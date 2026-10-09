@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::{mtime, read, set_mtime, write, TempDir};
-use rustpy_deploy::{plan_sync, FtpTarget, FtpTransport, SyncDirection, Transport};
+use rustpy_deploy::{FtpTarget, FtpTransport, SyncDirection, Transport};
 
 const T: i64 = 1_700_000_000;
 const USER: &str = "bob";
@@ -397,6 +397,7 @@ fn ftp_listing_falls_back_to_list_without_mlsd() {
     let local = tmp.path().join("local");
     write(&local.join("a b.py"), "12345", T);
     std::fs::create_dir_all(local.join("sub dir")).unwrap();
-    let plan = plan_sync(&local, &[], &t.list_recursive("www", &[]).unwrap(), SyncDirection::Both);
+    let opts = rustpy_deploy::SyncOptions { coarse_remote_times: t.coarse_times(), ..rustpy_deploy::SyncOptions::default() };
+    let plan = rustpy_deploy::plan_sync_with(&local, &[], &t.list_recursive("www", &[]).unwrap(), SyncDirection::Both, &opts);
     assert!(plan.is_empty(), "{plan:?}");
 }
