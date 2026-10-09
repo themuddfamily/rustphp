@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{default_excluded, Server};
 use crate::glob::ExcludeSet;
-use crate::paths::{join_remote, mapping_local_root, mapping_remote_root, normalize_local, push_rel, rel_string, remote_parent, remote_path};
+use crate::paths::{join_remote, local_path, mapping_local_root, mapping_remote_root, normalize_local, push_rel, rel_string, remote_parent, remote_path};
 use crate::{mtime_secs, RemoteEntry, Transport};
 
 /// Which side is the source of truth.
@@ -85,11 +85,14 @@ impl SyncItem {
 pub struct SyncOptions {
     /// Modification times at most this many seconds apart are considered equal.
     pub mtime_tolerance_secs: i64,
+    /// Remote times may be truncated to the minute or day (FTP); a truncated remote
+    /// time matching the local time's minute/day counts as equal.
+    pub coarse_remote_times: bool,
 }
 
 impl Default for SyncOptions {
     fn default() -> Self {
-        Self { mtime_tolerance_secs: 2 }
+        Self { mtime_tolerance_secs: 2, coarse_remote_times: false }
     }
 }
 
@@ -163,9 +166,12 @@ fn remote_map(entries: &[RemoteEntry], skip: &dyn Fn(&str) -> bool) -> BTreeMap<
 }
 
 /// Equal modification times, allowing for `tolerance` and coarse (minute/day) remote times.
-fn same_time(local: i64, remote: i64, tolerance: i64) -> bool {
+fn same_time(local: i64, remote: i64, tolerance: i64, coarse: bool) -> bool {
     if (local - remote).abs() <= tolerance {
         return true;
+    }
+    if !coarse {
+        return false;
     }
     (remote.rem_euclid(86_400) == 0 && local.div_euclid(86_400) * 86_400 == remote) || (remote.rem_euclid(60) == 0 && local.div_euclid(60) * 60 == remote)
 }
@@ -173,7 +179,7 @@ fn same_time(local: i64, remote: i64, tolerance: i64) -> bool {
 fn file_action(l: &Info, r: &Info, direction: SyncDirection, opts: &SyncOptions) -> Option<SyncAction> {
     use std::cmp::Ordering::{Equal, Greater, Less};
     let order = match (l.mtime, r.mtime) {
-        (Some(a), Some(b)) if same_time(a, b, opts.mtime_tolerance_secs) => None,
+        (Some(a), Some(b)) if same_time(a, b, opts.mtime_tolerance_secs, opts.coarse_remote_times) => None,
         (Some(a), Some(b)) => Some(a.cmp(&b)),
         _ => None,
     };
@@ -239,7 +245,7 @@ pub fn plan_server_sync(transport: &dyn Transport, server: &Server, project_root
     let project = normalize_local(project_root);
     let set = ExcludeSet::new(excluded);
     let remote_prune: Vec<String> = set.name_patterns().to_vec();
-    let opts = SyncOptions::default();
+    let opts = SyncOptions { coarse_remote_times: transport.coarse_times(), ..SyncOptions::default() };
     let roots: Vec<(PathBuf, String)> = server.effective_mappings().iter().map(|m| (mapping_local_root(&project, m), mapping_remote_root(server, m))).collect();
     let mut seen = HashSet::new();
     let mut items = Vec::new();
@@ -255,7 +261,11 @@ pub fn plan_server_sync(transport: &dyn Transport, server: &Server, project_root
         let skip = |rel: &str| nested.iter().any(|n| rel == n || (rel.starts_with(n.as_str()) && rel[n.len()..].starts_with('/'))) || set.is_excluded(&join_rel(&prefix, rel));
         let local = scan_local(local_root, &skip);
         let entries = transport.list_recursive(remote_root, &remote_prune)?;
-        let remote = remote_map(&entries, &skip);
+        // A remote file belongs to this mapping only if the inverse mapping takes it back
+        // here: files under a deeper mapping's remote root (e.g. /www/public for
+        // frontend/dist inside "" -> /www) are left to that mapping.
+        let remote_skip = |rel: &str| skip(rel) || local_path(server, &project, &join_remote(remote_root, rel)).map(|p| normalize_local(&p)) != Some(normalize_local(&push_rel(local_root, rel)));
+        let remote = remote_map(&entries, &remote_skip);
         items.extend(compare(&local, &remote, direction, &opts).into_iter().map(|mut item| {
             item.rel_path = join_rel(&prefix, &item.rel_path);
             item
@@ -388,7 +398,8 @@ pub fn download_paths(transport: &dyn Transport, server: &Server, project_root: 
                 for e in entries.into_iter().filter(|e| !e.is_dir) {
                     let target = push_rel(&local, &e.name);
                     let remote_file = join_remote(&remote, &e.name);
-                    let skip = rel_string(&project, &target).is_some_and(|rel| set.is_excluded(&rel)) || remote_path(server, &project, &target).as_deref() != Some(remote_file.as_str());
+                    let maps_back = local_path(server, &project, &remote_file).map(|p| normalize_local(&p)) == Some(normalize_local(&target));
+                    let skip = rel_string(&project, &target).is_some_and(|rel| set.is_excluded(&rel)) || remote_path(server, &project, &target).as_deref() != Some(remote_file.as_str()) || !maps_back;
                     if !skip {
                         jobs.push((target, Ok(remote_file)));
                     }
@@ -486,7 +497,7 @@ mod tests {
         let item = both.iter().find(|i| i.rel_path == "remote_newer.py").unwrap();
         assert_eq!((item.local_size, item.remote_size, item.local_mtime, item.remote_mtime), (Some(2), Some(2), Some(T), Some(T + 100)));
 
-        let strict = plan_sync_with(local.path(), &[], &remote, SyncDirection::Upload, &SyncOptions { mtime_tolerance_secs: 0 });
+        let strict = plan_sync_with(local.path(), &[], &remote, SyncDirection::Upload, &SyncOptions { mtime_tolerance_secs: 0, ..SyncOptions::default() });
         assert!(strict.iter().any(|i| i.rel_path == "tolerance.py" && i.action == Upload));
     }
 
@@ -501,7 +512,11 @@ mod tests {
             file("day.py", 2, crate::listing::unix_from_civil(2021, 6, 1, 0, 0, 0)),
             file("changed.py", 2, crate::listing::unix_from_civil(2024, 1, 15, 10, 31, 0)),
         ];
-        assert_eq!(actions(&plan_sync(local.path(), &[], &remote, SyncDirection::Both)), [("changed.py", SyncAction::Download)]);
+        let coarse = SyncOptions { coarse_remote_times: true, ..SyncOptions::default() };
+        assert_eq!(actions(&plan_sync_with(local.path(), &[], &remote, SyncDirection::Both, &coarse)), [("changed.py", SyncAction::Download)]);
+        // Transports with exact times (SFTP, rsync, local) do not get the truncation leeway.
+        let precise = plan_sync(local.path(), &[], &remote, SyncDirection::Both);
+        assert!(precise.iter().any(|i| i.rel_path == "minute.py"), "{precise:?}");
     }
 
     #[test]
@@ -625,6 +640,25 @@ mod tests {
         assert!(results.iter().all(|(_, r)| r.is_ok()));
         assert_eq!(std::fs::read_to_string(project.path().join("static/img/logo.svg")).unwrap(), "svg v2");
         assert_eq!(mtime_secs(&std::fs::metadata(project.path().join("static/new.css")).unwrap()), Some(T + 500));
+    }
+
+    #[test]
+    fn deeper_remote_root_inside_an_outer_mapping_is_not_mirrored_back() {
+        let project = tree(&[("app.py", "app", T), ("frontend/dist/site.css", "css", T)]);
+        let remote = TempDir::new("sync-nested-remote");
+        let t = LocalTransport::new(remote.path());
+        let server = Server::local("m", remote.path()).with_mapping("", "/www").with_mapping("frontend/dist", "/www/public");
+        let plan = plan_server_sync(&t, &server, project.path(), &default_excluded(), SyncDirection::Upload).unwrap();
+        let results = execute_sync(&t, &server, project.path(), &plan, |_, _, _| {});
+        assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
+        assert_eq!(std::fs::read_to_string(remote.path().join("www/public/site.css")).unwrap(), "css");
+        for direction in [SyncDirection::Both, SyncDirection::Download, SyncDirection::Upload] {
+            let plan = plan_server_sync(&t, &server, project.path(), &default_excluded(), direction).unwrap();
+            assert!(plan.iter().all(|i| i.rel_path != "public/site.css"), "{direction:?}: {plan:?}");
+        }
+        let results = download_paths(&t, &server, project.path(), &[PathBuf::from(".")], &default_excluded(), |_, _, _| {});
+        assert!(results.iter().all(|(p, _)| !p.ends_with("public/site.css")), "{results:?}");
+        assert!(!project.path().join("public").exists(), "no stray copy of the deeper mapping");
     }
 
     #[test]

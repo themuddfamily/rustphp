@@ -297,6 +297,10 @@ fn check_path(remote: &str) -> anyhow::Result<()> {
 }
 
 impl Transport for FtpTransport {
+    fn coarse_times(&self) -> bool {
+        true
+    }
+
     fn upload(&self, local: &Path, remote: &str) -> anyhow::Result<()> {
         check_path(remote)?;
         let meta = std::fs::metadata(local).with_context(|| format!("cannot read {}", local.display()))?;
@@ -341,10 +345,22 @@ impl Transport for FtpTransport {
         };
         // Not a deletable file: maybe a directory, or already gone (both answer 550).
         if self.list(&path).is_err() {
-            let name = remote_file_name(&path);
-            let parent = remote_parent(&path).unwrap_or_else(|| ".".to_string());
-            if self.list(&parent).is_ok_and(|entries| !entries.iter().any(|e| e.name == name)) {
-                return Ok(());
+            // Gone if the nearest listable ancestor lacks the next path component
+            // (the parent itself may be missing too).
+            let mut child = path.clone();
+            for _ in 0..64 {
+                let Some(parent) = remote_parent(&child) else { break };
+                match self.list(&parent) {
+                    Ok(entries) => {
+                        let name = remote_file_name(&child);
+                        if !entries.iter().any(|e| e.name == name) {
+                            return Ok(());
+                        }
+                        break;
+                    }
+                    Err(_) if parent != "/" && parent != "." => child = parent,
+                    Err(_) => break,
+                }
             }
             return Err(anyhow::Error::from(dele_err).context(format!("cannot delete {path}")));
         }

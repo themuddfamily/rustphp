@@ -99,6 +99,12 @@ pub trait Transport: Send + Sync {
     /// human-readable success message.
     fn test_connection(&self) -> anyhow::Result<String>;
 
+    /// Whether listed modification times are coarse (FTP `LIST` gives minutes, or only
+    /// days for old files), so sync planning should treat truncated times as equal.
+    fn coarse_times(&self) -> bool {
+        false
+    }
+
     /// Every entry below `remote_dir` (names are `/`-separated paths relative to it), skipping
     /// excluded paths; empty when `remote_dir` does not exist.
     fn list_recursive(&self, remote_dir: &str, excluded: &[String]) -> anyhow::Result<Vec<RemoteEntry>> {
