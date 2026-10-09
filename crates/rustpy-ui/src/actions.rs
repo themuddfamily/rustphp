@@ -44,7 +44,7 @@ actions! {
     CloseOtherEditors => ("CloseAllEditorsButActive", "Close Other Tabs", []),
     ReopenClosedTab => ("ReopenClosedTab", "Reopen Closed Tab", []),
     Settings => ("ShowSettings", "Settings…", ["Ctrl+Alt+S"]),
-    Exit => ("Exit", "Exit", ["Ctrl+Q"]),
+    Exit => ("Exit", "Exit", []),
     // ----- Edit ------------------------------------------------------------
     Undo => ("$Undo", "Undo", ["Ctrl+Z"]),
     Redo => ("$Redo", "Redo", ["Ctrl+Shift+Z"]),

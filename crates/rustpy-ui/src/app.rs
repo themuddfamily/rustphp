@@ -723,7 +723,7 @@ impl IdeApp {
         let v = tab.state.doc.version();
         if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
             if let Some(file) = analysis.file_for_path(&path) {
-                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect(), ..Default::default() };
+                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect() };
                 let problems = inspections::inspect(&analysis, &file, &opts);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
@@ -932,6 +932,30 @@ impl IdeApp {
             let caret = r.edit_range.start() + TextSize::new(r.caret as u32);
             tab.state.apply(vec![rustpy_text::Edit::replace(r.edit_range, r.text.clone())], vec![crate::editor::Caret::at(caret)], rustpy_text::EditGroup::Separate, Some("Postfix completion"));
             tab.state.last_op = crate::editor::state::LastOp::Other;
+        }
+    }
+
+    /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.
+    fn reformat_code(&mut self) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        if tab.state.language != Language::Python {
+            self.set_status("Reformat Code is available for Python files only");
+            return;
+        }
+        let text = tab.state.doc.text();
+        let mut opts = rustpy_format::FormatOptions::pep8();
+        opts.max_line_length = self.settings.editor.right_margin.max(40);
+        opts.indent = self.settings.editor.indent_size.max(1);
+        let k = tab.state.primary();
+        let range = if k.has_selection() { k.range() } else { TextRange::new(TextSize::new(0), tab.state.doc.len()) };
+        match rustpy_format::format_range(&text, range, &opts) {
+            Ok(edits) if edits.is_empty() => self.set_status("Already formatted"),
+            Ok(edits) => {
+                let n = edits.len();
+                tab.state.apply_text_edits(edits, "Reformat Code");
+                self.set_status(format!("Reformatted: {n} change(s)"));
+            }
+            Err(e) => self.set_status(format!("Cannot reformat: {e}")),
         }
     }
 
@@ -2130,6 +2154,7 @@ impl IdeApp {
                     }
                 }
             }
+            ReformatCode => self.reformat_code(),
             RunAllTests => self.run_tests(Vec::new(), ""),
             RunTestsInFile => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
