@@ -25,13 +25,17 @@ pub struct FileInfo {
     pub is_stub: bool,
     /// Whether the text comes from an open editor (vs. loaded from disk).
     pub is_open: bool,
+    /// For stubs: the interpreter version/platform their `if sys.version_info`
+    /// / `sys.platform` branches are evaluated for (dead branches bind nothing).
+    pub static_env: Option<crate::static_cond::StaticEnv>,
 }
 
 impl FileInfo {
-    fn new(id: FileId, path: PathBuf, module_name: Option<String>, text: String, is_stub: bool, is_open: bool) -> Self {
+    fn new(id: FileId, path: PathBuf, module_name: Option<String>, text: String, is_stub: bool, is_open: bool, env: &crate::static_cond::StaticEnv) -> Self {
         let parse = rustpy_syntax::parse(&text);
-        let scopes = scope::build(&parse);
-        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open }
+        let static_env = is_stub.then(|| env.clone());
+        let scopes = scope::build_with(&parse, static_env.as_ref());
+        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env }
     }
     pub fn is_package_init(&self) -> bool {
         self.path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == "__init__")
@@ -86,7 +90,7 @@ impl Analysis {
         };
         let module_name = self.resolver.module_name_of(&path);
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
-        let info = Arc::new(FileInfo::new(id, path, module_name.clone(), text.to_string(), is_stub, true));
+        let info = Arc::new(FileInfo::new(id, path, module_name.clone(), text.to_string(), is_stub, true, &self.resolver.static_env()));
         files.by_id.insert(id, info);
         if let Some(m) = module_name {
             files.by_module.insert(m, Some(id));
@@ -118,7 +122,7 @@ impl Analysis {
         let id = self.ids.alloc();
         let module_name = self.resolver.module_name_of(path);
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
-        let info = Arc::new(FileInfo::new(id, path.to_path_buf(), module_name.clone(), text, is_stub, false));
+        let info = Arc::new(FileInfo::new(id, path.to_path_buf(), module_name.clone(), text, is_stub, false, &self.resolver.static_env()));
         let mut files = self.files.write();
         files.by_path.insert(path.to_path_buf(), id);
         files.by_id.insert(id, info.clone());
@@ -156,7 +160,7 @@ impl Analysis {
             return self.file(*id);
         }
         let id = self.ids.alloc();
-        let info = Arc::new(FileInfo::new(id, path.clone(), module_name, text, is_stub, false));
+        let info = Arc::new(FileInfo::new(id, path.clone(), module_name, text, is_stub, false, &self.resolver.static_env()));
         let mut files = self.files.write();
         files.by_path.insert(path, id);
         files.by_id.insert(id, info.clone());

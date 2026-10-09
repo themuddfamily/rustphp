@@ -94,6 +94,11 @@ fn enclosing_class_of_binding(file: &FileInfo, scope: crate::scope::ScopeId) -> 
 
 fn member_decl(db: &Analysis, inf: &Inferer<'_>, owner: &Type, name: &str) -> Option<(Arc<FileInfo>, TextRange)> {
     match owner {
+        Type::Super { after, receiver } => {
+            let (classes, _) = inf.super_mro(after, receiver)?;
+            let m = classes.iter().find_map(|(cls, _)| inf.class_info(cls).and_then(|info| info.members.get(name).cloned()))?;
+            Some((db.file(m.file)?, m.range))
+        }
         Type::Instance(c, args) | Type::Class(c, args) => {
             for (cls, _) in inf.mro_with_args(c, args) {
                 if let Some(info) = inf.class_info(&cls) {

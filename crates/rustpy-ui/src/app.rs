@@ -743,7 +743,8 @@ impl IdeApp {
         let paths = i.search_paths();
         let mut roots = vec![p.root.clone()];
         roots.extend(p.tree.source_roots.iter().cloned());
-        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(roots, paths, i.major_minor()));
+        // Stub `sys.version_info` / `sys.platform` branches follow the interpreter.
+        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(roots, paths, i.major_minor()).with_platform(&i.platform));
         // Re-sync open files into the new database.
         let analysis = Arc::new(analysis);
         for tab in &mut self.tabs {
@@ -1786,7 +1787,8 @@ impl IdeApp {
         let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
         let mut items = features::complete(&analysis, &file, caret);
         let prefix = &before[prefix_start..];
-        if !prefix.is_empty() {
+        // Live and postfix templates only apply in code (not comments, strings or new names).
+        if !prefix.is_empty() && features::completion_context(&text, caret).is_code() {
             if prefix_start > 0 && before.as_bytes()[prefix_start - 1] == b'.' {
                 if templates::expression_before_dot(&text, prefix_start - 1).is_some() {
                     for t in templates::matching_postfix(prefix) {
@@ -1823,6 +1825,14 @@ impl IdeApp {
         }
     }
 
+    /// Whether the lookup may open by itself while typing: Settings › Code
+    /// Completion › "Show suggestions as you type" is on and the caret is in
+    /// code (not in a comment, string, number or a name being defined).
+    fn completion_auto_popup_allowed(&self, i: usize) -> bool {
+        let Some(tab) = self.tabs.get(i) else { return false };
+        self.settings.completion.show_as_you_type && features::completion_context(&tab.state.doc.text(), tab.state.primary().head()).allows_auto_popup()
+    }
+
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
     fn open_smart_completion(&mut self) {
         let Some(i) = self.active else { return };
@@ -1847,13 +1857,15 @@ impl IdeApp {
         let caret = tab.state.primary().head();
         let start = self.completion.prefix_start.min(caret);
         let range = TextRange::new(start, caret);
+        // "Insert parentheses when completing callables"; no second `(` before an existing one.
+        let (insert, caret_offset) = features::insert_text_for(&item, self.settings.completion.insert_parentheses, tab.state.doc.char_at(caret));
         if let Some(Some((module, name))) = self.completion.imports.get(self.completion.selected).cloned() {
             // Auto-import: insert the symbol and the import statement together.
             self.completion.visible = false;
             if let Some(i) = self.active {
                 if let Some((_, file)) = self.analysis_file(i) {
                     let (irange, itext) = rustpy_semantic::completion2::import_edit_for(&file, &module, &name);
-                    let mut edits = vec![(range, item.insert.clone())];
+                    let mut edits = vec![(range, insert.clone())];
                     if !itext.is_empty() {
                         edits.push((irange, itext));
                     }
@@ -1882,8 +1894,8 @@ impl IdeApp {
         *self.completion_stats.entry(item.label.to_string()).or_insert(0) += 1;
         save_completion_stats(&self.completion_stats);
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
-        let new_caret = start + TextSize::new(item.caret_offset.unwrap_or(item.insert.len()) as u32);
-        tab.state.apply(vec![rustpy_text::Edit::replace(range, item.insert.clone())], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete"));
+        let new_caret = start + TextSize::new(caret_offset.unwrap_or(insert.len()) as u32);
+        tab.state.apply(vec![rustpy_text::Edit::replace(range, insert)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete"));
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.completion.visible = false;
     }
@@ -5948,7 +5960,10 @@ impl IdeApp {
         if !typed.is_empty() {
             let last = typed.chars().last().unwrap();
             if last == '.' || rustpy_core::is_ident_continue(last) {
-                self.open_completion(false);
+                // An open lookup keeps filtering; a closed one opens by itself only in code.
+                if self.completion.visible || self.completion_auto_popup_allowed(i) {
+                    self.open_completion(false);
+                }
             } else {
                 self.completion.visible = false;
             }

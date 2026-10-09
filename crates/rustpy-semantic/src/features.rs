@@ -16,6 +16,8 @@ use crate::infer::Inferer;
 use crate::scope::{BindingKind, ScopeKind};
 use crate::types::Type;
 
+pub use crate::completion_ctx::{completion_context, insert_text_for, CompletionContext};
+
 /// A navigation target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
@@ -145,6 +147,12 @@ pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
                     }
                 }
             }
+            // Generated `__init__` (dataclass, NamedTuple, …): the field declaration.
+            if let Type::Class(c, args) = &ty {
+                if inf.generated_constructor(c).is_some() {
+                    return member_locations(db, &inf, &Type::Instance(c.clone(), args.clone()), name);
+                }
+            }
             Vec::new()
         }
         SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::GLOBAL_STMT | SyntaxKind::NONLOCAL_STMT | SyntaxKind::MATCH_CAPTURE_PATTERN => {
@@ -227,6 +235,16 @@ fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -
             }
         }
         Type::SelfType(c) => return member_locations(db, inf, &Type::Instance(c.clone(), vec![]), name),
+        Type::Super { after, receiver } => {
+            for (cls, _) in inf.super_mro(after, receiver).map(|(classes, _)| classes).unwrap_or_default() {
+                if let Some(m) = inf.class_info(&cls).and_then(|info| info.members.get(name).cloned()) {
+                    if let Some(f) = db.file(m.file) {
+                        push(&f, m.range);
+                    }
+                    break;
+                }
+            }
+        }
         Type::Union(ts) => {
             for t in ts {
                 for l in member_locations(db, inf, t, name) {
@@ -304,6 +322,8 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
         _ => return None,
     };
     let (signature, kind, doc) = describe(&inf, &name, &ty);
+    // Stubs carry no docstrings: use the interpreter's source of the same name.
+    let doc = doc.or_else(|| crate::stub_docs::doc_for_type(db, &ty));
     Some(HoverInfo { signature: user_facing_types(&signature), docstring: doc, origin, kind: Some(kind) })
 }
 
@@ -476,7 +496,8 @@ pub fn signature_help(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> 
             idx
         }
     };
-    Some(SignatureHelp { label, params, active, docstring: sig.docstring.as_ref().map(|d| d.lines().next().unwrap_or("").to_string()), overloads: sigs.len() })
+    let docstring = sig.docstring.as_ref().map(|d| d.to_string()).or_else(|| crate::stub_docs::doc_for_type(db, &Type::Function(sig.clone())));
+    Some(SignatureHelp { label, params, active, docstring: docstring.map(|d| d.lines().next().unwrap_or("").to_string()), overloads: sigs.len() })
 }
 
 /// Semantic diagnostics: syntax errors plus unresolved references.
@@ -486,9 +507,17 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
     if file.is_stub {
         return out;
     }
+    // Code under `if sys.version_info < ...` / `sys.platform` guards that cannot run
+    // on the target interpreter is not checked against its API.
+    let env = db.resolver.static_env();
+    let root = file.parse.syntax_node();
+    let dead = |range: TextRange| match root.covering_element(range) {
+        rustpy_syntax::rowan::NodeOrToken::Node(n) => crate::static_cond::in_dead_branch(&n, &env),
+        rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent().is_some_and(|n| crate::static_cond::in_dead_branch(&n, &env)),
+    };
     // Unresolved names.
     for r in &file.scopes.references {
-        if r.resolved.is_some() || r.is_write {
+        if r.resolved.is_some() || r.is_write || dead(r.range) {
             continue;
         }
         if inf.resolve_name(file, r.scope, &r.name).is_some() {
@@ -500,8 +529,13 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
         out.push(Diagnostic::new(r.range, Severity::Error, "PyUnresolvedReferences", format!("Unresolved reference '{}'", r.name)));
     }
     // Unresolved attributes on known types and unresolved imports.
-    let root = file.parse.syntax_node();
+    // Classes whose hierarchy is fully known and has no `__getattr__` (memoized per class).
+    let mut checkable_classes: std::collections::HashMap<crate::types::ClassRef, bool> = std::collections::HashMap::new();
+    let mut checkable = |c: &crate::types::ClassRef| *checkable_classes.entry(c.clone()).or_insert_with(|| !has_dynamic_getattr(&inf, c) && !inf.has_unknown_base(c));
     for node in root.descendants() {
+        if matches!(node.kind(), SyntaxKind::ATTRIBUTE_EXPR | SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT) && crate::static_cond::in_dead_branch(&node, &env) {
+            continue;
+        }
         match node.kind() {
             SyntaxKind::ATTRIBUTE_EXPR => {
                 let Some(attr) = ast::AttributeExpr::cast(node.clone()) else { continue };
@@ -509,7 +543,8 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                 let base = inf.type_of_expr(file, &obj);
                 let check = match &base {
                     Type::Module(_) => true,
-                    Type::Instance(c, _) | Type::Class(c, _) => !has_dynamic_getattr(&inf, c),
+                    Type::Instance(c, _) | Type::Class(c, _) => checkable(c),
+                    Type::Super { receiver, .. } => receiver.class_ref().is_some_and(&mut checkable),
                     _ => false,
                 };
                 if !check {
@@ -521,10 +556,21 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                     if is_assign_target {
                         continue;
                     }
+                    // Names a stub defines for another platform (`os.startfile` on Linux).
+                    if let Type::Module(fid) = &base {
+                        if db.file(*fid).is_some_and(|m| defined_on_other_platform(db, &m, name_tok.text(), 0)) {
+                            continue;
+                        }
+                    }
                     let what = match &base {
                         Type::Module(fid) => format!("Cannot find reference '{}' in '{}'", name_tok.text(), db.file(*fid).and_then(|m| m.module_name.clone()).unwrap_or_default()),
                         Type::Class(c, _) => format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), c.name),
                         Type::Instance(c, _) => format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), c.name),
+                        // `super().x`: name the class the lookup starts from.
+                        Type::Super { after, receiver } => {
+                            let next = inf.super_mro(after, receiver).and_then(|(classes, _)| classes.first().map(|(c, _)| c.name.to_string())).unwrap_or_else(|| "object".into());
+                            format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), next)
+                        }
                         _ => continue,
                     };
                     out.push(Diagnostic::new(name_tok.text_range(), Severity::Warning, "PyUnresolvedReferences", what));
@@ -557,7 +603,7 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                         for alias in imp.aliases() {
                             let name = alias.name();
                             let found = inf.resolve_in_module(&m, &name, 0).is_some() || m.module_name.as_ref().is_some_and(|mn| db.module(&format!("{mn}.{name}")).is_some()) || (m.module_name.is_none() && db.resolver.resolve_relative(&file.path, imp.level(), &if module.is_empty() { name.clone() } else { format!("{module}.{name}") }).is_some());
-                            if !found && !has_module_getattr(&m) {
+                            if !found && !has_module_getattr(&m) && !defined_on_other_platform(db, &m, &name, 0) {
                                 if let Some(t) = alias.name_token() {
                                     out.push(Diagnostic::new(t.text_range(), Severity::Error, "PyUnresolvedReferences", format!("Cannot find reference '{}' in '{}'", name, imp.module_path())));
                                 }
@@ -571,6 +617,22 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
     }
     out.sort_by_key(|d| d.range.start());
     out
+}
+
+/// Whether stub `m` defines `name` for some other platform than the target
+/// one (directly or through a star import such as `asyncio.windows_events`).
+fn defined_on_other_platform(db: &Analysis, m: &Arc<FileInfo>, name: &str, depth: usize) -> bool {
+    let Some(env) = &m.static_env else { return false };
+    if depth > 2 {
+        return false;
+    }
+    let any = env.any_platform();
+    let scopes = crate::scope::build_with(&m.parse, Some(&any));
+    let ms = scopes.module_scope();
+    if !scopes.bindings_in(ms, name).is_empty() {
+        return true;
+    }
+    scopes.scope(ms).star_imports.iter().any(|star| db.module_relative(m, star.level, star.module.trim_start_matches('.')).is_some_and(|sm| defined_on_other_platform(db, &sm, name, depth + 1)))
 }
 
 fn has_dynamic_getattr(inf: &Inferer<'_>, c: &crate::types::ClassRef) -> bool {
@@ -592,8 +654,15 @@ fn has_module_getattr(m: &FileInfo) -> bool {
 }
 
 /// Code completion at `offset`. `prefix` is the identifier typed so far.
+/// Comments, string literals, numbers and new-name positions get no items
+/// (after `def` in a class body: the overridable base-class methods).
 pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
+    match completion_context(&file.text, offset) {
+        CompletionContext::Code => {}
+        CompletionContext::DefinitionName => return crate::completion_ctx::override_completions(db, file, offset),
+        _ => return Vec::new(),
+    }
     let inf = Inferer::new(db);
     let text = &file.text;
     let off = usize::from(offset).min(text.len());
@@ -788,7 +857,7 @@ fn short_detail(ty: &Type) -> String {
     }
 }
 
-fn finish(mut items: Vec<CompletionItem>, prefix: &str) -> Vec<CompletionItem> {
+pub(crate) fn finish(mut items: Vec<CompletionItem>, prefix: &str) -> Vec<CompletionItem> {
     let lower = prefix.to_lowercase();
     items.retain(|i| matches_prefix(&i.label, &lower));
     items.sort_by(|a, b| {

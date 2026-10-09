@@ -1,0 +1,110 @@
+//! Documentation for definitions that come from typeshed stubs (roadmap
+//! §2.6 "Quick Documentation"). Stubs carry no docstrings, so the docstring of
+//! the same qualified name is read from the interpreter's Python sources
+//! (pure-Python stdlib modules such as `re`, `json` or `subprocess`).
+
+use rustpy_core::TextRange;
+use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::SyntaxKind;
+
+use crate::db::Analysis;
+use crate::types::Type;
+
+/// Docstring for a symbol of type `ty` defined in a typeshed stub, taken
+/// from the runtime source of the same module.
+pub fn doc_for_type(db: &Analysis, ty: &Type) -> Option<String> {
+    let (file_id, range) = match ty {
+        Type::Function(sig) | Type::BoundMethod(sig, _) => sig.def.as_ref().map(|d| (d.file, Some(d.range)))?,
+        Type::Overloaded(sigs) => sigs.iter().find_map(|s| s.def.as_ref()).map(|d| (d.file, Some(d.range)))?,
+        Type::Class(c, _) => (c.file, Some(c.range)),
+        Type::Module(fid) => (*fid, None),
+        _ => return None,
+    };
+    let file = db.file(file_id)?;
+    if !file.path.starts_with("<typeshed>") {
+        return None;
+    }
+    let module = file.module_name.as_deref()?;
+    let qualname = match range {
+        Some(r) => qualname_at(&file.parse.syntax_node(), r)?,
+        None => Vec::new(),
+    };
+    source_docstring(db, module, &qualname)
+}
+
+/// `["Class", "method"]` for the class or function node with `range`.
+fn qualname_at(root: &rustpy_syntax::SyntaxNode, range: TextRange) -> Option<Vec<String>> {
+    let el = root.covering_element(range);
+    let start = match el {
+        rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
+        rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
+    };
+    let node = start.ancestors().find(|a| a.text_range() == range && matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF))?;
+    let mut parts: Vec<String> = Vec::new();
+    for a in node.ancestors() {
+        match a.kind() {
+            SyntaxKind::FUNC_DEF => parts.push(ast::FuncDef::cast(a)?.name_text()),
+            SyntaxKind::CLASS_DEF => parts.push(ast::ClassDef::cast(a)?.name_text()),
+            _ => {}
+        }
+    }
+    parts.reverse();
+    Some(parts)
+}
+
+/// Definitions reachable at the top of a block: `if`/`try`/`with` bodies
+/// are searched too (platform-specific definitions).
+fn definitions(stmts: impl Iterator<Item = ast::Stmt>, out: &mut Vec<ast::Stmt>) {
+    for s in stmts {
+        match &s {
+            ast::Stmt::If(i) => {
+                let blocks = i.body().into_iter().chain(i.elif_clauses().filter_map(|e| e.body())).chain(i.else_clause().and_then(|e| e.body()));
+                for b in blocks {
+                    definitions(b.statements(), out);
+                }
+            }
+            ast::Stmt::Try(t) => {
+                let blocks = t.body().into_iter().chain(t.except_clauses().filter_map(|e| e.body())).chain(t.else_clause().and_then(|e| e.body())).chain(t.finally_clause().and_then(|f| f.body()));
+                for b in blocks {
+                    definitions(b.statements(), out);
+                }
+            }
+            ast::Stmt::With(w) => {
+                if let Some(b) = w.body() {
+                    definitions(b.statements(), out);
+                }
+            }
+            ast::Stmt::ClassDef(_) | ast::Stmt::FuncDef(_) => out.push(s),
+            _ => {}
+        }
+    }
+}
+
+/// Docstring of `qualname` (empty: the module) in the Python source of
+/// `module` found on the interpreter's search paths.
+pub fn source_docstring(db: &Analysis, module: &str, qualname: &[String]) -> Option<String> {
+    let path = db.resolver.resolve_source(module)?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    // Parsed on its own: the module itself keeps resolving to its stub.
+    let parse = rustpy_syntax::parse(&text);
+    let root = ast::Module::cast(parse.syntax_node())?;
+    if qualname.is_empty() {
+        return root.docstring().map(|d| d.value());
+    }
+    let mut scope: Vec<ast::Stmt> = Vec::new();
+    definitions(root.statements(), &mut scope);
+    let mut doc = None;
+    for part in qualname {
+        let found = scope.iter().find_map(|s| match s {
+            ast::Stmt::ClassDef(c) if c.name_text() == *part => Some((c.docstring().map(|d| d.value()), c.body())),
+            ast::Stmt::FuncDef(f) if f.name_text() == *part => Some((f.docstring().map(|d| d.value()), None)),
+            _ => None,
+        })?;
+        doc = found.0;
+        scope.clear();
+        if let Some(body) = found.1 {
+            definitions(body.statements(), &mut scope);
+        }
+    }
+    doc
+}
