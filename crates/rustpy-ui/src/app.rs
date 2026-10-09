@@ -17,6 +17,7 @@ mod local_history;
 mod project_dialogs;
 mod settings_ui;
 mod structural_ui;
+mod tasks_ui;
 
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
@@ -134,6 +135,8 @@ enum ChoiceKind {
     /// Choose among several declarations / implementations.
     Locations,
     QuickList,
+    SwitchTask,
+    LoadContext,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -153,7 +156,7 @@ enum ExtractKind {
 
 impl ChoiceKind {
     fn centered(self) -> bool {
-        matches!(self, ChoiceKind::RecentFiles | ChoiceKind::RecentLocations | ChoiceKind::Bookmarks | ChoiceKind::PasteHistory)
+        matches!(self, ChoiceKind::RecentFiles | ChoiceKind::RecentLocations | ChoiceKind::Bookmarks | ChoiceKind::PasteHistory | ChoiceKind::SwitchTask | ChoiceKind::LoadContext | ChoiceKind::QuickList)
     }
 }
 
@@ -277,6 +280,8 @@ enum Dialog {
     MoveSymbolPick(Box<FileBrowser>),
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
+    OpenTask(Box<tasks_ui::OpenTaskState>),
+    SaveContext(String),
     /// SciView data table.
     DataView { title: String, columns: Vec<String>, rows: Vec<Vec<String>>, total: usize, offset: usize, filter: String },
     RemoteInterpreter { kind: String, target: String, python: String, error: Option<String> },
@@ -390,6 +395,12 @@ pub struct IdeApp {
     safe_mode: bool,
     /// Scripted input for headless smoke tests.
     pub input_player: Option<crate::input_script::InputPlayer>,
+    /// Tasks & Contexts of the open project (loaded lazily).
+    tasks: Option<rustpy_settings::tasks::TaskStore>,
+    task_choice_ids: Vec<String>,
+    task_time_acc: f64,
+    last_task_tick: f64,
+    last_user_input: f64,
     /// Bottom tool window shown in its own OS window.
     floating_bottom: bool,
     /// Line counts per open file as of the last frame (marker shifting).
@@ -441,7 +452,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -2385,6 +2396,11 @@ impl IdeApp {
     }
 
     fn apply_choice(&mut self, idx: usize) {
+        if let Some(kind @ (ChoiceKind::SwitchTask | ChoiceKind::LoadContext)) = self.choice.as_ref().map(|c| c.kind) {
+            self.choice = None;
+            self.apply_task_choice(kind, idx);
+            return;
+        }
         let Some(choice) = self.choice.take() else { return };
         let Some((key, _)) = choice.items.get(idx) else { return };
         let Some(i) = self.active else { return };
@@ -2453,6 +2469,7 @@ impl IdeApp {
                     self.pending_action = Some(a);
                 }
             }
+            ChoiceKind::SwitchTask | ChoiceKind::LoadContext => {}
             ChoiceKind::RefactorThis => {
                 let action = match key.as_str() {
                     "Rename…" => Action::Rename,
@@ -3710,6 +3727,12 @@ impl IdeApp {
                     MarkdownMode::PreviewOnly => MarkdownMode::EditorOnly,
                 };
             }
+            OpenTask => self.open_task_dialog(),
+            SwitchTask => self.open_switch_task_popup(),
+            CloseActiveTask => self.close_active_task(),
+            SaveContext => self.dialog = Dialog::SaveContext(String::new()),
+            LoadContext => self.open_load_context_popup(),
+            ClearContext => self.restore_context(rustpy_settings::tasks::EditorContext::default(), true),
             ShowLogInFiles => {
                 let dir = rustpy_settings::Settings::config_dir().join("log");
                 let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
@@ -4646,6 +4669,15 @@ impl IdeApp {
                 for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList] {
                     item(ui, &mut pending, a);
                 }
+                ui.menu_button("Tasks & Contexts", |ui| {
+                    for a in [Action::OpenTask, Action::SwitchTask, Action::CloseActiveTask] {
+                        item(ui, &mut pending, a);
+                    }
+                    ui.separator();
+                    for a in [Action::SaveContext, Action::LoadContext, Action::ClearContext] {
+                        item(ui, &mut pending, a);
+                    }
+                });
                 let tools = self.settings.external_tools.clone();
                 if !tools.is_empty() {
                     ui.menu_button("External Tools", |ui| {
@@ -4735,6 +4767,12 @@ impl IdeApp {
                 ui.label(egui::RichText::new(msg).color(theme.text));
             } else if let Some(p) = &self.project {
                 ui.label(egui::RichText::new(p.root.display().to_string()).color(theme.text_dim));
+            }
+            let task = self.tasks.as_ref().and_then(|s| s.active_task()).filter(|t| t.id != rustpy_settings::tasks::DEFAULT_TASK_ID).map(|t| format!("Task: {} · {}", t.summary, rustpy_settings::tasks::format_duration(t.time_spent)));
+            if let Some(task) = task {
+                if ui.add(egui::Label::new(egui::RichText::new(task).color(theme.accent)).sense(Sense::click())).on_hover_text("Switch Task (Alt+Shift+T)").clicked() {
+                    self.open_switch_task_popup();
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let tab_info = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
@@ -7321,6 +7359,36 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            Dialog::OpenTask(st) => self.draw_open_task(ctx, st),
+            Dialog::SaveContext(mut name) => {
+                let mut done: Option<bool> = None;
+                egui::Window::new("Save Context").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0)).show(ctx, |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Context name").desired_width(320.0));
+                    r.request_focus();
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            done = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            done = Some(false);
+                        }
+                    });
+                });
+                match done {
+                    Some(true) if !name.trim().is_empty() => {
+                        let c = self.current_context();
+                        let n = c.open_files.len();
+                        if let Some(s) = self.task_store() {
+                            s.save_context(name.trim(), c);
+                        }
+                        self.save_tasks();
+                        self.set_status(format!("Context '{}' saved ({n} file(s))", name.trim()));
+                        self.focus_editor = true;
+                    }
+                    Some(_) => self.focus_editor = true,
+                    None => self.dialog = Dialog::SaveContext(name),
+                }
+            }
             Dialog::ConfirmPaste(text) => {
                 let mut choice: Option<bool> = None;
                 egui::Window::new("Paste Large Text").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
@@ -7847,6 +7915,7 @@ impl eframe::App for IdeApp {
         }
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
+        self.tasks_tick(&ctx);
         {
             let on = self.settings.semantic_highlighting;
             let rb = self.settings.editor.rainbow_brackets;

@@ -4,6 +4,7 @@
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent).
 
 pub mod editorconfig;
+pub mod tasks;
 
 use std::path::{Path, PathBuf};
 
