@@ -3787,6 +3787,40 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
+            CopyAsRichText | CopyAsPlainText => {
+                let Some(i) = self.active else { return };
+                let plain = self.tabs[i].state.copy_text();
+                if plain.is_empty() {
+                    return;
+                }
+                if action == CopyAsPlainText {
+                    ctx.copy_text(plain);
+                    self.set_status("Copied as plain text");
+                    return;
+                }
+                let (start, end) = {
+                    let st = &self.tabs[i].state;
+                    if st.has_selection() {
+                        let r = st.primary().range();
+                        (usize::from(r.start()), usize::from(r.end()))
+                    } else {
+                        let lines = st.selected_lines();
+                        let first = st.doc.line_range(*lines.first().unwrap_or(&0)).start();
+                        let last = st.doc.line_range_with_newline(*lines.last().unwrap_or(&0)).end();
+                        (usize::from(first), usize::from(last))
+                    }
+                };
+                let text = self.tabs[i].state.doc.text();
+                let spans = self.tabs[i].state.highlight_spans().to_vec();
+                let html = crate::editor::rich_copy::to_html(&text, start, end, &spans, &self.scheme, &self.settings.editor.font_family, self.settings.editor.font_size);
+                match crate::editor::rich_copy::set_clipboard_html(&html, &text[start..end]) {
+                    Ok(()) => self.set_status("Copied as rich text (HTML with syntax colors)"),
+                    Err(e) => {
+                        ctx.copy_text(plain);
+                        self.set_status(format!("Rich text clipboard unavailable ({e}); copied plain text"));
+                    }
+                }
+            }
             LearnIdeFeatures => {
                 self.learn.visible = !self.learn.visible;
                 if self.learn.completed.is_empty() {
@@ -4655,7 +4689,7 @@ impl IdeApp {
                     }
                 });
                 ui.separator();
-                for a in [Action::Cut, Action::Copy, Action::Paste, Action::PasteFromHistory, Action::PasteSimple, Action::CopyPath, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory, Action::ReloadFromDisk, Action::Synchronize] {
+                for a in [Action::Cut, Action::Copy, Action::CopyAsRichText, Action::CopyAsPlainText, Action::Paste, Action::PasteFromHistory, Action::PasteSimple, Action::CopyPath, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory, Action::ReloadFromDisk, Action::Synchronize] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();

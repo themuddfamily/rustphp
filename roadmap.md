@@ -134,7 +134,7 @@ equivalent and are listed only for completeness.
 - [x] Cut/copy/paste; copy whole line when no selection
 - [x] Paste from history (Ctrl+Shift+V) with multi-entry picker and preview
 - [x] Paste simple (without formatting / indentation adjustments)
-- [ ] Copy as plain text / copy with rich text (RTF/HTML) option
+- [x] Copy as plain text / copy with rich text (RTF/HTML) option — Edit › Copy as Rich Text (HTML with scheme colors via the system clipboard) and Copy as Plain Text
 - [~] Copy Reference (Ctrl+Alt+Shift+C): `module.Class.method`, Copy Path (absolute, relative, path:line, file name, content root path, source root path)
 - [~] Smart paste: adjust indentation to caret position (Python), "convert pasted string to raw/escaped" prompt
 - [x] Copy/paste of multiple carets

@@ -123,6 +123,8 @@ actions! {
     QuickList => ("QuickList", "Quick List", ["Ctrl+Alt+Shift+Q"]),
     ShowLogInFiles => ("ShowLogInFiles", "Show Log in Files", []),
     LearnIdeFeatures => ("ShowLearnPanel", "Learn IDE Features", []),
+    CopyAsRichText => ("CopyAsRichText", "Copy as Rich Text", []),
+    CopyAsPlainText => ("CopyAsPlainText", "Copy as Plain Text", []),
     OpenTask => ("tasks.goto", "Open Task…", ["Alt+Shift+N"]),
     ExportSettings => ("ExportSettings", "Export Settings…", []),
     ImportSettings => ("ImportSettings", "Import Settings…", []),

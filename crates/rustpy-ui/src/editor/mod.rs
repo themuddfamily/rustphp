@@ -3,6 +3,7 @@
 
 pub mod commands;
 pub mod state;
+pub mod rich_copy;
 pub mod syntax_support;
 #[cfg(test)]
 mod tests;
