@@ -67,6 +67,9 @@ pub struct AiConfig {
     pub max_tokens: u32,
     /// API origin; requests go to `{base_url}/v1/messages`. Blank means [`DEFAULT_BASE_URL`].
     pub base_url: String,
+    /// Opt into the API's server-side refusal fallback (sent as a beta header on
+    /// supported first-party models). Off by default.
+    pub refusal_fallback: bool,
 }
 
 impl Default for AiConfig {
@@ -76,6 +79,7 @@ impl Default for AiConfig {
             model: DEFAULT_MODEL.to_string(),
             max_tokens: DEFAULT_MAX_TOKENS,
             base_url: DEFAULT_BASE_URL.to_string(),
+            refusal_fallback: false,
         }
     }
 }
@@ -88,6 +92,7 @@ impl fmt::Debug for AiConfig {
             .field("model", &self.model)
             .field("max_tokens", &self.max_tokens)
             .field("base_url", &self.base_url)
+            .field("refusal_fallback", &self.refusal_fallback)
             .finish()
     }
 }

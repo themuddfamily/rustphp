@@ -27,6 +27,7 @@ pub(super) enum SettingsPage {
     FileWatchers,
     StartupTasks,
     WebBrowsers,
+    AiAssistant,
     LiveTemplates,
     Interpreter,
     Terminal,
@@ -52,6 +53,7 @@ impl SettingsPage {
             SettingsPage::StartupTasks => "Tools › Startup Tasks",
             SettingsPage::WebBrowsers => "Tools › Web Browsers and Preview",
             SettingsPage::PythonTools => "Tools › Python Integrated Tools",
+            SettingsPage::AiAssistant => "Tools › AI Assistant",
             SettingsPage::Inspections => "Editor › Inspections",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
             SettingsPage::Interpreter => "Project › Python Interpreter",
@@ -68,7 +70,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
-    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers)]),
+    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant)]),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
@@ -370,6 +372,36 @@ impl IdeApp {
                         } else {
                             ui.label("Open a project first.");
                         }
+                    }
+                    SettingsPage::AiAssistant => {
+                        let theme = self.theme.clone();
+                        let ai = &mut self.settings.ai;
+                        ui.label(egui::RichText::new("Anthropic Messages API. Prefer the ANTHROPIC_API_KEY environment variable: a key entered here is stored in plain text in settings.json.").color(theme.text_dim));
+                        ui.horizontal(|ui| {
+                            ui.label("API key:");
+                            ui.add(egui::TextEdit::singleline(&mut ai.api_key).password(true).hint_text(if std::env::var("ANTHROPIC_API_KEY").is_ok() { "using ANTHROPIC_API_KEY" } else { "sk-ant-…" }).desired_width(320.0));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Model:");
+                            let current = if ai.model.is_empty() { rustpy_ai::DEFAULT_MODEL.to_string() } else { ai.model.clone() };
+                            egui::ComboBox::from_id_salt("ai_model").selected_text(rustpy_ai::model_label(&current).to_string()).show_ui(ui, |ui| {
+                                for m in rustpy_ai::KNOWN_MODELS {
+                                    if ui.selectable_label(current == m.id, format!("{} ({})", m.label, m.id)).clicked() {
+                                        ai.model = m.id.to_string();
+                                    }
+                                }
+                            });
+                            ui.add(egui::TextEdit::singleline(&mut ai.model).hint_text("or a custom model id").desired_width(200.0));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Max output tokens (0 = default):");
+                            ui.add(egui::DragValue::new(&mut ai.max_tokens).range(0..=128_000).speed(256));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("API base URL:");
+                            ui.add(egui::TextEdit::singleline(&mut ai.base_url).hint_text(rustpy_ai::DEFAULT_BASE_URL).desired_width(320.0));
+                        });
+                        ui.checkbox(&mut ai.refusal_fallback, "Server-side refusal fallback (beta header; retries a declined request on a fallback model)");
                     }
                     SettingsPage::WebBrowsers => {
                         ui.heading("Web Browsers and Preview");

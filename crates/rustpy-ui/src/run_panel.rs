@@ -97,6 +97,18 @@ impl RunPanel {
         changed
     }
 
+    /// Error output of the most recent session that failed (for "Fix with AI").
+    pub fn last_error_text(&self) -> Option<String> {
+        let s = self.sessions.iter().rev().find(|s| matches!(s.status, SessionStatus::Exited(c) if c != 0) || matches!(s.status, SessionStatus::Failed(_)))?;
+        let err: String = s.output.iter().filter(|c| c.kind == OutputKind::Stderr).map(|c| c.text.as_str()).collect();
+        let tail: String = err.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev().collect();
+        if tail.trim().is_empty() {
+            None
+        } else {
+            Some(tail)
+        }
+    }
+
     pub fn has_running(&self) -> bool {
         self.sessions.iter().any(|s| s.is_running())
     }

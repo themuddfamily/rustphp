@@ -35,6 +35,21 @@ impl Default for AppearanceSettings {
     }
 }
 
+/// AI Assistant (Anthropic Messages API). The key is better kept in the
+/// `ANTHROPIC_API_KEY` environment variable: a key stored here is plain text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiSettings {
+    pub api_key: String,
+    /// Model id; empty = the default (Claude Opus 5.5).
+    pub model: String,
+    /// 0 = default.
+    pub max_tokens: u32,
+    /// Empty = https://api.anthropic.com.
+    pub base_url: String,
+    pub refusal_fallback: bool,
+}
+
 /// Editor → General / Appearance / Font / Code Style basics.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -316,6 +331,8 @@ pub struct Settings {
     pub docker_path: String,
     /// Run Python scripts/modules under the type collector (feeds code insight).
     pub collect_runtime_types: bool,
+    /// Settings › Tools › AI Assistant.
+    pub ai: AiSettings,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
     pub recent_projects: Vec<PathBuf>,

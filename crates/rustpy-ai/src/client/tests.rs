@@ -19,6 +19,7 @@ fn config(server: &MockServer) -> AiConfig {
         model: "claude-opus-5-5".into(),
         max_tokens: 1024,
         base_url: server.base_url.clone(),
+        refusal_fallback: false,
     }
 }
 
@@ -70,23 +71,63 @@ const INVALID_KEY: &str = r#"{"type":"error","error":{"type":"authentication_err
 
 #[test]
 fn refusal_fallback_only_on_the_first_party_api_for_supported_models() {
-    let opus = AiConfig::default();
+    // Off unless the user opts in.
+    assert!(!Options::for_config(&AiConfig::default()).refusal_fallback);
+    let on = AiConfig { refusal_fallback: true, ..AiConfig::default() };
+    let opus = on.clone();
     assert!(Options::for_config(&opus).refusal_fallback);
     let sonnet = AiConfig {
         model: "claude-sonnet-5-5".into(),
-        ..AiConfig::default()
+        ..on.clone()
     };
     assert!(Options::for_config(&sonnet).refusal_fallback);
     let haiku = AiConfig {
         model: "claude-haiku-4-5-20251001".into(),
-        ..AiConfig::default()
+        ..on.clone()
     };
     assert!(!Options::for_config(&haiku).refusal_fallback);
     let gateway = AiConfig {
         base_url: "https://llm-gateway.example.com".into(),
-        ..AiConfig::default()
+        ..on
     };
     assert!(!Options::for_config(&gateway).refusal_fallback);
+}
+
+#[test]
+fn chunked_stream_cut_after_the_stop_reason_still_finishes() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut req = [0u8; 8192];
+        let _ = sock.read(&mut req);
+        let events = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":15}}\n\n",
+        );
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+        let chunk = format!("{:x}\r\n{}\r\n", events.len(), events);
+        let _ = sock.write_all(head.as_bytes());
+        let _ = sock.write_all(chunk.as_bytes());
+        let _ = sock.flush();
+        // Close without the terminating 0-size chunk (and without message_stop).
+        let _ = sock.shutdown(std::net::Shutdown::Both);
+    });
+    let cfg = AiConfig { api_key: Some("k".into()), model: "claude-opus-5-5".into(), max_tokens: 64, base_url: format!("http://{addr}"), refusal_fallback: false };
+    let handle = start_stream(&cfg, request());
+    let mut events = Vec::new();
+    let deadline = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < deadline {
+        events.extend(handle.poll());
+        if events.iter().any(|e: &AiEvent| e.is_terminal()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(events.contains(&AiEvent::Delta("Hi".into())), "{events:?}");
+    assert!(matches!(events.last(), Some(AiEvent::Done { stop_reason: Some(r), .. }) if r == "end_turn"), "{events:?}");
 }
 
 #[test]

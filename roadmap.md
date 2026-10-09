@@ -418,7 +418,7 @@ equivalent and are listed only for completeness.
 - [ ] Behave/BDD, Twisted Trial — §3.4
 - [~] Diagrams (UML class, Django model, ER) — §2.7, §6
 - [~] File Watchers, Remote SSH External Tools — §6
-- [ ] Code With Me, AI Assistant *(optional/stretch)* — §5.1
+- [~] Code With Me, AI Assistant *(optional/stretch)* — §5.1 — AI Assistant done (rustpy-ai on the Anthropic Messages API, default Claude Opus 5.5): chat tool window with editor context and streamed Markdown, code-block Insert/Replace/Copy, AI Actions (Explain, Suggest Refactoring, Generate Unit Tests, Generate Documentation, Fix with AI), commit message generation, Settings › Tools › AI Assistant; Code With Me open
 
 ---
 
@@ -449,6 +449,8 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-09 — Merged packaging (AppImage/.deb/Inno Setup/macOS bundle scripts) and rustpy-ai. AI Assistant tool window, AI Actions and commit-message generation (refusal-fallback beta is opt-in); editor right-click menu; runtime type collection; Endpoints tool window; Jinja2/Django templates; Docker in Services; grammar checking; Features Trainer; Tasks & Contexts; settings export/import; rich-text copy. CI green except the smoke step, fixed by installing libxkbcommon-x11 and Mesa.
 
 - 2026-10-09 — Tasks & Contexts (local tasks, GitHub issue import via the origin remote, optional branch per task, per-task editor context, named contexts, time tracking). Repository published to github.com/themuddfamily/rustpy (private, SSH remote); CI runs on every push to main.
 

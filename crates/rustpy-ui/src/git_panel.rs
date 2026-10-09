@@ -24,6 +24,8 @@ pub enum GitEvent {
     Status(String),
     /// Files on disk changed (rollback/checkout): reload editors.
     FilesChanged,
+    /// "Generate with AI" in the commit message box.
+    GenerateCommitMessage,
 }
 
 pub struct GitPanel {
@@ -175,7 +177,12 @@ impl GitPanel {
     fn local_changes(&mut self, ui: &mut egui::Ui, theme: &UiTheme, repo: &GitRepo, now: f64, events: &mut Vec<GitEvent>) {
         let root = repo.root().to_path_buf();
         egui::Panel::right("git_commit_pane").resizable(true).default_size(380.0).show(ui, |ui| {
-            ui.label(egui::RichText::new("Commit Message").strong());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Commit Message").strong());
+                if ui.small_button("Generate with AI").on_hover_text("Write the message from the checked changes with the AI Assistant").clicked() {
+                    events.push(GitEvent::GenerateCommitMessage);
+                }
+            });
             let resp = ui.add(egui::TextEdit::multiline(&mut self.message).desired_rows(5).desired_width(f32::INFINITY).hint_text("Commit message"));
             if self.focus_message {
                 resp.request_focus();

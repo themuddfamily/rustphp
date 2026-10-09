@@ -60,7 +60,9 @@ struct Options {
 impl Options {
     fn for_config(cfg: &AiConfig) -> Self {
         Options {
-            refusal_fallback: cfg.is_first_party()
+            // Opt-in only: the beta header is sent when the user enables it.
+            refusal_fallback: cfg.refusal_fallback
+                && cfg.is_first_party()
                 && REFUSAL_FALLBACK_MODELS.contains(&cfg.effective_model()),
         }
     }
@@ -319,6 +321,7 @@ fn run_stream(
     let mut parser = SseParser::new();
     let mut decoder = StreamDecoder::new();
     let mut buf = vec![0u8; READ_CHUNK];
+    let mut read_error: Option<std::io::Error> = None;
     loop {
         // Checked between chunks: returning drops `reader`, which closes the connection.
         if cancel.load(Ordering::SeqCst) {
@@ -328,11 +331,12 @@ fn run_stream(
             Ok(0) => break,
             Ok(n) => n,
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            // A chunked body cut short (no terminating 0-size chunk) surfaces as a
+            // read error; finish like an early EOF so a reply whose stop reason
+            // already arrived still ends with `Done`.
             Err(err) => {
-                emit(AiEvent::Error(format!(
-                    "The connection was interrupted: {err}"
-                )));
-                return;
+                read_error = Some(err);
+                break;
             }
         };
         for sse in parser.feed(&buf[..n]) {
@@ -345,7 +349,10 @@ fn run_stream(
         }
     }
     let last = parser.finish().and_then(|sse| decoder.handle(&sse));
-    for event in last.into_iter().chain(decoder.finish()) {
+    for mut event in last.into_iter().chain(decoder.finish()) {
+        if let (AiEvent::Error(message), Some(err)) = (&mut event, &read_error) {
+            *message = format!("The connection was interrupted before the reply was complete ({err}).");
+        }
         if !emit(event) {
             return;
         }

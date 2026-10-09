@@ -30,9 +30,10 @@
 //!   HTTP errors are reported with the API's own error message.
 //! * `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` and `NO_PROXY` are honored
 //!   (loopback hosts are never proxied).
-//! * On the first-party API, requests to models whose safety classifiers can
-//!   decline a request (Opus 5.5, Sonnet 5.5, Opus 5, Fable 5 / 5.1) opt into
-//!   server-side refusal fallback (`"fallbacks": "default"` with the
+//! * Optional (`AiConfig::refusal_fallback`, off by default): on the first-party
+//!   API, requests to models whose safety classifiers can decline a request
+//!   (Opus 5.5, Sonnet 5.5, Opus 5, Fable 5 / 5.1) opt into server-side refusal
+//!   fallback (`"fallbacks": "default"` with the
 //!   `server-side-fallback-2026-07-01` beta header): a declined request is re-run
 //!   on Anthropic's recommended fallback model instead of ending with
 //!   `stop_reason: "refusal"`. If the API rejects the opt-in, the request is sent

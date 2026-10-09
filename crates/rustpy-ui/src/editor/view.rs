@@ -805,6 +805,66 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
 
         let mods = ui.input(|i| i.modifiers);
+        // Right-click: move the caret there unless the click lands in the selection.
+        if resp.secondary_clicked() {
+            if let Some(pointer) = resp.interact_pointer_pos() {
+                if pointer.x >= text_origin.x - 2.0 {
+                    let off = state.doc.position_to_offset(pos_from_pointer(pointer));
+                    let inside = state.carets.iter().any(|c| c.has_selection() && c.range().contains_inclusive(off));
+                    if !inside {
+                        state.set_carets(vec![Caret::at(off)]);
+                    }
+                }
+            }
+        }
+        resp.context_menu(|ui| {
+            let mut run = |ui: &mut egui::Ui, a: Action| {
+                if ui.add(egui::Button::new(a.text()).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
+                    if is_editor_action(a) && handle_editor_action(a, state, cfg.opts) {
+                        events.push(ViewEvent::Performed(a));
+                    } else {
+                        events.push(ViewEvent::Action(a));
+                    }
+                    ui.close();
+                }
+            };
+            run(ui, Action::ShowIntentionActions);
+            ui.separator();
+            for a in [Action::Cut, Action::Copy, Action::CopyAsRichText, Action::Paste, Action::PasteFromHistory, Action::CopyPath] {
+                run(ui, a);
+            }
+            ui.separator();
+            run(ui, Action::ToggleColumnSelectionMode);
+            run(ui, Action::FindUsages);
+            ui.menu_button("Refactor", |ui| {
+                for a in [Action::RefactorThis, Action::Rename, Action::ChangeSignature, Action::ExtractVariable, Action::ExtractMethod, Action::Inline] {
+                    run(ui, a);
+                }
+            });
+            ui.menu_button("Folding", |ui| {
+                for a in [Action::ExpandRegion, Action::CollapseRegion, Action::ExpandAll, Action::CollapseAll] {
+                    run(ui, a);
+                }
+            });
+            ui.menu_button("Go To", |ui| {
+                for a in [Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GotoSuperMethod] {
+                    run(ui, a);
+                }
+            });
+            run(ui, Action::Generate);
+            ui.menu_button("AI Actions", |ui| {
+                for a in [Action::AiExplainCode, Action::AiSuggestRefactoring, Action::AiWriteTests, Action::AiGenerateDocstring, Action::AiFixError] {
+                    run(ui, a);
+                }
+            });
+            ui.separator();
+            run(ui, Action::RunContext);
+            run(ui, Action::DebugContext);
+            ui.separator();
+            run(ui, Action::LocalHistory);
+            run(ui, Action::Annotate);
+            run(ui, Action::CompareWithClipboard);
+        });
         // Drag-and-drop: a drag that starts inside the (single) selection moves it (Ctrl copies).
         if resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {

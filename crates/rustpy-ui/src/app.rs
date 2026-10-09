@@ -402,6 +402,7 @@ pub struct IdeApp {
     /// Help › Learn IDE Features.
     learn: crate::learn_panel::LearnPanel,
     endpoints_panel: crate::endpoints_panel::EndpointsPanel,
+    ai_panel: crate::ai_panel::AiPanel,
     rt_checked: f64,
     rt_mtime: Option<std::time::SystemTime>,
     rt_analysis: usize,
@@ -465,7 +466,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, endpoints_panel: Default::default(), background_status: Vec::new(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -1310,6 +1311,90 @@ impl IdeApp {
             }
             log::info!("run-time types: {n} function(s) loaded");
         }
+    }
+
+    fn ai_config(&self) -> rustpy_ai::AiConfig {
+        let s = &self.settings.ai;
+        let mut c = rustpy_ai::AiConfig::default();
+        if !s.api_key.trim().is_empty() {
+            c.api_key = Some(s.api_key.trim().to_string());
+        }
+        if !s.model.trim().is_empty() {
+            c.model = s.model.trim().to_string();
+        }
+        if s.max_tokens > 0 {
+            c.max_tokens = s.max_tokens;
+        }
+        if !s.base_url.trim().is_empty() {
+            c.base_url = s.base_url.trim().to_string();
+        }
+        c.refusal_fallback = s.refusal_fallback;
+        c
+    }
+
+    /// Selected text, else the whole document, with file name and language.
+    fn ai_editor_context(&self) -> Option<(String, String, String, bool)> {
+        let i = self.active?;
+        let st = &self.tabs[i].state;
+        let name = st.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| st.title());
+        let lang = st.language.display_name().to_lowercase();
+        if st.has_selection() {
+            Some((st.doc.slice(st.primary().range()), name, lang, true))
+        } else {
+            Some((st.doc.text(), name, lang, false))
+        }
+    }
+
+    /// Source of the function or class enclosing the caret (for docstrings).
+    fn enclosing_def_source(&mut self) -> Option<String> {
+        let i = self.active?;
+        let caret = self.tabs[i].state.primary().head();
+        let text = self.tabs[i].state.doc.text();
+        let parse = self.tabs[i].state.syntax().clone();
+        let node = parse.syntax_node();
+        let tok = node.token_at_offset(caret).right_biased()?;
+        let def = tok.parent_ancestors().find(|n| matches!(n.kind(), rustpy_syntax::SyntaxKind::FUNC_DEF | rustpy_syntax::SyntaxKind::CLASS_DEF))?;
+        let r = def.text_range();
+        Some(text[usize::from(r.start())..usize::from(r.end())].to_string())
+    }
+
+    fn ai_action(&mut self, action: Action) {
+        let cfg = self.ai_config();
+        let Some((code, name, lang, selection)) = self.ai_editor_context() else {
+            self.set_status("Open a file to use AI actions");
+            return;
+        };
+        let scope = if selection { "selection" } else { "file" };
+        let (req, label) = match action {
+            Action::AiExplainCode => (rustpy_ai::explain_code(&code, &lang, &name), format!("Explain Code ({name}, {scope})")),
+            Action::AiSuggestRefactoring => (rustpy_ai::suggest_refactoring(&code), format!("Suggest Refactoring ({name}, {scope})")),
+            Action::AiWriteTests => {
+                (rustpy_ai::write_tests(&code, "pytest"), format!("Generate Unit Tests ({name}, {scope})"))
+            }
+            Action::AiGenerateDocstring => {
+                let src = self.enclosing_def_source().unwrap_or(code);
+                let style = match self.docstring_format() {
+                    rustpy_semantic::docstrings::DocstringFormat::Google => "google",
+                    rustpy_semantic::docstrings::DocstringFormat::NumPy => "numpy",
+                    _ => "rest",
+                };
+                (rustpy_ai::generate_docstring(&src, style), format!("Generate Documentation ({name})"))
+            }
+            Action::AiFixError => {
+                let Some(i) = self.active else { return };
+                let line = self.tabs[i].state.doc.line_of(self.tabs[i].state.primary().head());
+                let diags: Vec<String> = self.tabs[i].state.diagnostics().into_iter().filter(|d| self.tabs[i].state.doc.line_of(d.range.start()) == line && d.severity >= rustpy_core::Severity::Warning).map(|d| format!("line {}: {}", line + 1, d.message)).collect();
+                let error = if diags.is_empty() { self.run_panel.last_error_text().unwrap_or_default() } else { diags.join("\n") };
+                if error.trim().is_empty() {
+                    self.set_status("No error at the caret or in the last run to fix");
+                    return;
+                }
+                (rustpy_ai::fix_error(&code, &error), format!("Fix with AI ({name})"))
+            }
+            _ => return,
+        };
+        self.ai_panel.redirect = None;
+        self.ai_panel.start(&cfg, req, String::new(), Some(label));
     }
 
     /// Re-scans the project's Python files for HTTP routes.
@@ -3818,6 +3903,14 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
+            ToggleAiAssistant => {
+                if self.ai_panel.visible {
+                    self.ai_panel.visible = false;
+                } else {
+                    self.ai_panel.focus();
+                }
+            }
+            AiExplainCode | AiSuggestRefactoring | AiWriteTests | AiGenerateDocstring | AiFixError => self.ai_action(action),
             CopyAsRichText | CopyAsPlainText => {
                 let Some(i) = self.active else { return };
                 let plain = self.tabs[i].state.copy_text();
@@ -4749,7 +4842,7 @@ impl IdeApp {
                     }
                 });
                 ui.menu_button("Tool Windows", |ui| {
-                    for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView, Action::ToggleEndpointsView] {
+                    for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView, Action::ToggleEndpointsView, Action::ToggleAiAssistant] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -4782,6 +4875,11 @@ impl IdeApp {
                 for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
+                ui.menu_button("AI Actions", |ui| {
+                    for a in [Action::ToggleAiAssistant, Action::AiExplainCode, Action::AiSuggestRefactoring, Action::AiWriteTests, Action::AiGenerateDocstring, Action::AiFixError] {
+                        item(ui, &mut pending, a);
+                    }
+                });
                 ui.menu_button("Folding", |ui| {
                     for a in [Action::ToggleFold, Action::ExpandRegion, Action::CollapseRegion, Action::ExpandAll, Action::CollapseAll] {
                         item(ui, &mut pending, a);
@@ -5548,7 +5646,8 @@ impl IdeApp {
                 self.context_info = None;
             }
         }
-        // Hover documentation after the pointer rests on an identifier.
+        // Hover documentation after the pointer rests on an identifier (not while a menu is open).
+        let hovered = if egui::Popup::is_any_open(ui.ctx()) { None } else { hovered };
         if hovered != self.hover.offset {
             self.hover = HoverState { offset: hovered, since: now, info: None };
         } else if let Some(off) = hovered {
@@ -5984,6 +6083,25 @@ impl IdeApp {
                         GitEvent::FilesChanged => {
                             self.reload_changed_files();
                             refresh = true;
+                        }
+                        GitEvent::GenerateCommitMessage => {
+                            let (diff, recent) = {
+                                let git = self.project.as_ref().and_then(|p| p.git.as_ref());
+                                let mut paths: Vec<PathBuf> = self.git_panel.checked.iter().cloned().collect();
+                                paths.sort();
+                                let diff: String = git.map(|g| paths.iter().filter_map(|p| g.diff_file_to_head(p).ok().map(|d| format!("--- {}\n{d}", p.display()))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+                                let recent: Vec<String> = git.and_then(|g| g.log(10).ok()).map(|l| l.into_iter().map(|c| c.summary).collect()).unwrap_or_default();
+                                (diff, recent)
+                            };
+                            if diff.trim().is_empty() {
+                                self.set_status("Check the files to commit first");
+                            } else {
+                                let cfg = self.ai_config();
+                                self.ai_panel.redirect = Some(crate::ai_panel::Redirect::CommitMessage);
+                                self.ai_panel.start(&cfg, rustpy_ai::commit_message(&diff, &recent), String::new(), None);
+                                self.ai_panel.visible = false;
+                                self.set_status("Generating a commit message…");
+                            }
                         }
                     }
                 }
@@ -8350,6 +8468,50 @@ impl eframe::App for IdeApp {
         }
         if self.settings.appearance.show_status_bar {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+        }
+        if let Some((crate::ai_panel::Redirect::CommitMessage, text)) = self.ai_panel.poll(ui.ctx()) {
+            self.git_panel.message = text;
+            self.set_status("Commit message generated");
+        }
+        if self.ai_panel.visible {
+            let theme = self.theme.clone();
+            let cfg = self.ai_config();
+            let has_key = cfg.resolved_key().is_some();
+            let events = egui::Panel::right("ai_panel").resizable(true).default_size(380.0).min_size(260.0).show(ui, |ui| self.ai_panel.ui(ui, &theme, &cfg, has_key)).inner;
+            for ev in events {
+                match ev {
+                    crate::ai_panel::AiPanelEvent::Send(text) => {
+                        let context = if self.ai_panel.include_context {
+                            self.ai_editor_context().map(|(code, file, language, _)| rustpy_ai::ContextSnippet { file, selection: code, language })
+                        } else {
+                            None
+                        };
+                        let history = self.ai_panel.history();
+                        let req = rustpy_ai::chat(&history, &text, context);
+                        self.ai_panel.redirect = None;
+                        self.ai_panel.start(&cfg, req, text, None);
+                    }
+                    crate::ai_panel::AiPanelEvent::InsertAtCaret(code) => {
+                        if let Some(i) = self.active {
+                            let opts = self.edit_options();
+                            self.tabs[i].state.paste(&code, &opts);
+                            self.focus_editor = true;
+                        }
+                    }
+                    crate::ai_panel::AiPanelEvent::ReplaceSelection(code) => {
+                        if let Some(i) = self.active {
+                            let st = &mut self.tabs[i].state;
+                            let r = st.primary().range();
+                            st.apply_text_edits(vec![(r, code)], "AI: replace selection");
+                            self.focus_editor = true;
+                        }
+                    }
+                    crate::ai_panel::AiPanelEvent::OpenSettings => {
+                        self.settings_ui.page = settings_ui::SettingsPage::AiAssistant;
+                        self.dialog = Dialog::Settings;
+                    }
+                }
+            }
         }
         if self.learn.visible {
             let theme = self.theme.clone();

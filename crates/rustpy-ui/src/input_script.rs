@@ -7,6 +7,7 @@
 //! move 320 96              # pointer move
 //! click 320 96 [ctrl]      # press + release
 //! dclick 320 96            # double click
+//! rclick 320 96            # right click (context menu)
 //! down 320 96 [ctrl|shift|alt]...
 //! up 600 137
 //! drag 320 96 600 137 [ctrl]   # press, interpolated moves, release
@@ -24,6 +25,8 @@ pub enum Step {
     Wait(f64),
     Move(Pos2),
     Button { pos: Pos2, pressed: bool, mods: Modifiers },
+    /// Secondary (right) button press + release.
+    RightClick(Pos2),
     Key { key: Key, mods: Modifiers },
     Text(String),
     /// Clipboard paste (`\n` escapes allowed).
@@ -80,6 +83,11 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                     out.push_back(Step::Button { pos, pressed: false, mods });
                 }
                 out.push_back(Step::Mods(Modifiers::NONE));
+            }
+            "rclick" => {
+                let pos = Pos2::new(num(1)?, num(2)?);
+                out.push_back(Step::Move(pos));
+                out.push_back(Step::RightClick(pos));
             }
             "drag" => {
                 let (a, b) = (Pos2::new(num(1)?, num(2)?), Pos2::new(num(3)?, num(4)?));
@@ -155,6 +163,10 @@ impl InputPlayer {
                     self.last_pos = Some(pos);
                 }
                 raw.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: mods });
+            }
+            Step::RightClick(pos) => {
+                raw.events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: self.mods });
+                raw.events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: self.mods });
             }
             Step::Key { key, mods } => {
                 let held = self.mods;
