@@ -6,6 +6,7 @@ pub mod editor;
 pub mod git_panel;
 pub mod project_tree;
 pub mod run_panel;
+pub mod search_ui;
 pub mod terminal_panel;
 pub mod theme;
 

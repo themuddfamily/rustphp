@@ -10,6 +10,7 @@ use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo}
 use rustpy_semantic::Analysis;
 
 use crate::git_panel::{GitEvent, GitPanel};
+use crate::search_ui::{EverywhereTab, FindInFiles, NavEvent, SearchEverywhere};
 use crate::run_panel::{RunPanel, RunPanelEvent};
 use crate::terminal_panel::TerminalPanel;
 use rustpy_vcs::GitRepo;
@@ -138,6 +139,9 @@ pub struct IdeApp {
     terminal_panel: TerminalPanel,
     git_panel: GitPanel,
     console_panel: TerminalPanel,
+    find_in_files: FindInFiles,
+    everywhere: SearchEverywhere,
+    last_shift_press: f64,
     todo_items: Vec<(PathBuf, usize, String)>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
@@ -165,7 +169,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -556,6 +560,67 @@ impl IdeApp {
         self.completion.visible = false;
     }
 
+    fn selected_text_seed(&self) -> Option<String> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        let k = tab.state.primary();
+        if k.has_selection() {
+            Some(tab.state.doc.slice(k.range()))
+        } else {
+            tab.state.doc.word_range_at(k.head()).map(|r| tab.state.doc.slice(r))
+        }
+    }
+
+    fn open_everywhere(&mut self, tab: EverywhereTab) {
+        let now = self.frame_count as f64 / 60.0;
+        if let Some(p) = &self.project {
+            if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) && now - self.everywhere.symbols_scanned_at > 30.0 {
+                self.everywhere.symbols = crate::search_ui::scan_symbols(&p.root);
+                self.everywhere.symbols_scanned_at = now;
+            }
+        }
+        self.everywhere.open(tab);
+    }
+
+    fn handle_nav_event(&mut self, ev: NavEvent, ctx: &egui::Context) {
+        match ev {
+            NavEvent::OpenFile { path, line, column } => {
+                if path.is_dir() {
+                    return;
+                }
+                self.open_file(&path);
+                if let (Some(l), Some(tab)) = (line, self.active.and_then(|i| self.tabs.get_mut(i))) {
+                    let col = column.unwrap_or(0);
+                    let off = tab.state.doc.position_to_offset(rustpy_core::Position::new(l as u32, 0));
+                    // `column` is a byte column from search results: convert via the line text.
+                    let line_text = tab.state.doc.line_text(l);
+                    let char_col = line_text.get(..col.min(line_text.len())).map(|s| s.chars().count()).unwrap_or(0);
+                    let target = tab.state.doc.position_to_offset(rustpy_core::Position::new(l as u32, char_col as u32));
+                    let _ = off;
+                    tab.state.reveal_offset(target);
+                    tab.state.set_carets(vec![crate::editor::Caret::at(target)]);
+                    tab.state.last_op = crate::editor::state::LastOp::Other;
+                }
+                self.focus_editor = true;
+            }
+            NavEvent::RunAction(a) => {
+                if view::is_editor_action(a) {
+                    let opts = self.edit_options();
+                    if let Some(i) = self.active {
+                        view::handle_editor_action(a, &mut self.tabs[i].state, &opts);
+                    }
+                } else {
+                    self.handle_action(a, ctx);
+                }
+                self.focus_editor = true;
+            }
+            NavEvent::Status(m) => self.set_status(m),
+            NavEvent::FilesChanged => {
+                self.reload_changed_files();
+                self.find_in_files.last_query.clear();
+            }
+        }
+    }
+
     fn quick_documentation(&mut self) {
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else { return };
@@ -576,6 +641,9 @@ impl IdeApp {
             } else {
                 break;
             }
+        }
+        if let Some(p) = &state.path {
+            self.everywhere.note_recent(p);
         }
         self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false });
         self.active = Some(self.tabs.len() - 1);
@@ -756,6 +824,19 @@ impl IdeApp {
                 self.focus_editor = true;
             }
             FileStructure => self.dialog = Dialog::FileStructure { query: String::new(), selected: 0 },
+            FindInFiles => {
+                let seed = self.selected_text_seed();
+                self.find_in_files.open(false, seed);
+            }
+            ReplaceInFiles => {
+                let seed = self.selected_text_seed();
+                self.find_in_files.open(true, seed);
+            }
+            SearchEverywhere => self.open_everywhere(EverywhereTab::All),
+            GoToFile => self.open_everywhere(EverywhereTab::Files),
+            GoToClass | GoToSymbol => self.open_everywhere(EverywhereTab::Symbols),
+            FindAction => self.open_everywhere(EverywhereTab::Actions),
+            RecentFiles | Switcher => self.open_everywhere(EverywhereTab::Files),
             GoToDeclaration => {
                 if let Some(off) = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.primary().head()) {
                     self.go_to_declaration(off);
@@ -917,6 +998,23 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        // Double Shift → Search Everywhere.
+        let shift_pressed = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::ShiftLeft | egui::Key::ShiftRight, pressed: true, repeat: false, modifiers, .. } if !modifiers.ctrl && !modifiers.alt)));
+        if shift_pressed {
+            let now = ui.input(|i| i.time);
+            if now - self.last_shift_press < 0.35 && !self.everywhere.visible {
+                self.open_everywhere(EverywhereTab::All);
+                self.last_shift_press = -10.0;
+            } else {
+                self.last_shift_press = now;
+            }
+        }
+        if self.everywhere.visible || self.find_in_files.visible {
+            // Popups own the keyboard (arrows/enter/escape are handled inside them).
+            for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Enter, egui::Key::Tab] {
+                let _ = key;
+            }
+        }
         if self.completion.visible {
             let n = self.completion.items.len();
             let consume = |ui: &mut egui::Ui, key: egui::Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
@@ -941,6 +1039,14 @@ impl IdeApp {
         }
         if self.quick_doc.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.quick_doc = None;
+        }
+        if self.everywhere.visible || self.find_in_files.visible {
+            // Let the popup's text field keep focus; the editor must not see these keys.
+            let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if pressed_esc {
+                self.focus_editor = true;
+            }
+            return;
         }
         let pressed: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
             i.events
@@ -2395,12 +2501,27 @@ impl eframe::App for IdeApp {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| self.editor_area(ui));
         self.dialogs(&ctx);
+        {
+            let theme = self.theme.clone();
+            let keymap = self.keymap.clone();
+            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            let evs: Vec<NavEvent> = self.everywhere.ui(&ctx, &theme, &root, &keymap).into_iter().chain(self.find_in_files.ui(&ctx, &theme, &root)).collect();
+            for ev in evs {
+                self.handle_nav_event(ev, &ctx);
+            }
+        }
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
             self.run_action(true);
         }
         if let Some(tool) = self.tool_on_start.take() {
+            if let Some(q) = tool.strip_prefix("find:") {
+                self.find_in_files.open(false, Some(q.to_string()));
+            } else if let Some(q) = tool.strip_prefix("everywhere:") {
+                self.open_everywhere(EverywhereTab::All);
+                self.everywhere.query = q.to_string();
+            }
             self.bottom = match tool.as_str() {
                 "git" => Some(BottomTool::Git),
                 "run" => Some(BottomTool::Run),
@@ -2430,6 +2551,9 @@ impl eframe::App for IdeApp {
             ctx.request_repaint();
             // Capture once the UI has settled (semantic analysis is debounced).
             if self.frame_count == 60 {
+                if self.find_in_files.visible {
+                    log::info!("smoke: find query = {:?} ({} matches)", self.find_in_files.query, self.find_in_files.results.matches.len());
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
             let shot = ctx.input(|i| {

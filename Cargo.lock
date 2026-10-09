@@ -2755,6 +2755,7 @@ dependencies = [
  "rustpy-core",
  "rustpy-highlight",
  "rustpy-run",
+ "rustpy-search",
  "rustpy-semantic",
  "rustpy-settings",
  "rustpy-syntax",
