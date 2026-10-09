@@ -2,7 +2,9 @@
 //! index, typeshed stubs and type inference (roadmap §2.2).
 
 pub mod classes;
+pub mod completion2;
 pub mod db;
+pub mod docstrings;
 pub mod features;
 pub mod hierarchy;
 pub mod infer;
