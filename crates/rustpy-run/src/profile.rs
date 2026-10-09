@@ -1,0 +1,301 @@
+//! "Profile": runs a configuration under `cProfile` through an embedded runner
+//! script and parses the statistics (roadmap §3.4).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::config::RunConfig;
+use crate::interpreter::Interpreter;
+use crate::streamed::{PythonCommand, Streamed};
+
+/// The embedded runner (`python profile_runner.py [-m] target args…`).
+pub const RUNNER_SOURCE: &str = include_str!("profile_runner.py");
+
+/// Prefix of the JSON lines the runner prints after the program finished.
+pub const PROFILE_PREFIX: &str = "##rustpy-profile## ";
+
+/// One `caller → callee` edge as recorded by cProfile.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CallerRef {
+    pub file: String,
+    pub line: usize,
+    pub name: String,
+    pub ncalls: u64,
+    pub primitive_calls: u64,
+    /// Time spent in the callee when called from this caller.
+    pub tottime: f64,
+    pub cumtime: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FunctionStats {
+    /// Source file, or `~` for built-in functions.
+    pub file: String,
+    /// 1-based line of the `def` (0 for built-ins).
+    pub line: usize,
+    pub name: String,
+    pub ncalls: u64,
+    pub primitive_calls: u64,
+    /// Time inside the function excluding sub-calls (seconds).
+    pub tottime: f64,
+    /// Time including sub-calls (seconds).
+    pub cumtime: f64,
+    pub callers: Vec<CallerRef>,
+}
+
+impl FunctionStats {
+    pub fn is_builtin(&self) -> bool {
+        self.file == "~" || self.file.starts_with('<') && self.file != "<stdin>"
+    }
+
+    /// `name  (file:line)` for tables.
+    pub fn display_name(&self) -> String {
+        if self.is_builtin() {
+            self.name.clone()
+        } else {
+            let file = Path::new(&self.file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.file.clone());
+            format!("{}  ({file}:{})", self.name, self.line)
+        }
+    }
+
+    /// Average `tottime` per call.
+    pub fn per_call(&self) -> f64 {
+        if self.ncalls == 0 {
+            0.0
+        } else {
+            self.tottime / self.ncalls as f64
+        }
+    }
+
+    /// Average `cumtime` per primitive call.
+    pub fn cum_per_call(&self) -> f64 {
+        if self.primitive_calls == 0 {
+            0.0
+        } else {
+            self.cumtime / self.primitive_calls as f64
+        }
+    }
+
+    fn key(&self) -> (&str, usize, &str) {
+        (self.file.as_str(), self.line, self.name.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileReport {
+    pub functions: Vec<FunctionStats>,
+    /// Sum of `tottime` over all functions (seconds).
+    pub total_time: f64,
+    pub total_calls: u64,
+    /// Wall-clock time of the profiled program (seconds).
+    pub elapsed: f64,
+    pub exit_code: Option<i32>,
+}
+
+impl ProfileReport {
+    /// Function indices sorted by own time, largest first.
+    pub fn sorted_by_tottime(&self) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..self.functions.len()).collect();
+        idx.sort_by(|a, b| self.functions[*b].tottime.partial_cmp(&self.functions[*a].tottime).unwrap_or(std::cmp::Ordering::Equal));
+        idx
+    }
+
+    /// Function indices sorted by cumulative time, largest first.
+    pub fn sorted_by_cumtime(&self) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..self.functions.len()).collect();
+        idx.sort_by(|a, b| self.functions[*b].cumtime.partial_cmp(&self.functions[*a].cumtime).unwrap_or(std::cmp::Ordering::Equal));
+        idx
+    }
+
+    /// Index of the function with this cProfile key.
+    pub fn find(&self, file: &str, line: usize, name: &str) -> Option<usize> {
+        self.functions.iter().position(|f| f.key() == (file, line, name))
+    }
+
+    /// `(caller index, calls)` for the function at `index`, most calls first.
+    pub fn callers_of(&self, index: usize) -> Vec<(usize, u64)> {
+        let Some(f) = self.functions.get(index) else { return Vec::new() };
+        let mut out: Vec<(usize, u64)> = f.callers.iter().filter_map(|c| self.find(&c.file, c.line, &c.name).map(|i| (i, c.ncalls))).collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.1));
+        out
+    }
+
+    /// `(callee index, calls)` for the function at `index` (derived from the callers table).
+    pub fn callees_of(&self, index: usize) -> Vec<(usize, u64)> {
+        let Some(f) = self.functions.get(index) else { return Vec::new() };
+        let key = f.key();
+        let mut out: Vec<(usize, u64)> = self
+            .functions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, g)| g.callers.iter().find(|c| (c.file.as_str(), c.line, c.name.as_str()) == key).map(|c| (i, c.ncalls)))
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.1));
+        out
+    }
+
+    /// Indices of functions defined under `root` (project code), by own time.
+    pub fn project_functions(&self, root: &Path) -> Vec<usize> {
+        self.sorted_by_tottime().into_iter().filter(|i| Path::new(&self.functions[*i].file).starts_with(root)).collect()
+    }
+}
+
+/// Parses the runner's `##rustpy-profile##` JSON lines (other lines are ignored).
+pub fn load_json_lines(text: &str) -> anyhow::Result<ProfileReport> {
+    let mut report = ProfileReport::default();
+    let mut seen: HashMap<(String, usize, String), usize> = HashMap::new();
+    let mut saw_summary = false;
+    for line in text.lines() {
+        let Some(json) = line.trim_start().strip_prefix(PROFILE_PREFIX.trim_end()) else { continue };
+        let v: serde_json::Value = serde_json::from_str(json.trim())?;
+        if v.get("event").and_then(|e| e.as_str()) == Some("summary") {
+            report.total_time = v["total_time"].as_f64().unwrap_or(0.0);
+            report.total_calls = v["total_calls"].as_u64().unwrap_or(0);
+            report.elapsed = v["elapsed"].as_f64().unwrap_or(0.0);
+            report.exit_code = v["exit_code"].as_i64().map(|c| c as i32);
+            saw_summary = true;
+            continue;
+        }
+        let callers = v["callers"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|c| CallerRef {
+                        file: c["file"].as_str().unwrap_or("").to_string(),
+                        line: c["line"].as_u64().unwrap_or(0) as usize,
+                        name: c["name"].as_str().unwrap_or("").to_string(),
+                        ncalls: c["ncalls"].as_u64().unwrap_or(0),
+                        primitive_calls: c["primitive_calls"].as_u64().unwrap_or(0),
+                        tottime: c["tottime"].as_f64().unwrap_or(0.0),
+                        cumtime: c["cumtime"].as_f64().unwrap_or(0.0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let f = FunctionStats {
+            file: v["file"].as_str().unwrap_or("").to_string(),
+            line: v["line"].as_u64().unwrap_or(0) as usize,
+            name: v["name"].as_str().unwrap_or("").to_string(),
+            ncalls: v["ncalls"].as_u64().unwrap_or(0),
+            primitive_calls: v["primitive_calls"].as_u64().unwrap_or(0),
+            tottime: v["tottime"].as_f64().unwrap_or(0.0),
+            cumtime: v["cumtime"].as_f64().unwrap_or(0.0),
+            callers,
+        };
+        let key = (f.file.clone(), f.line, f.name.clone());
+        if let Some(&i) = seen.get(&key) {
+            report.functions[i] = f;
+        } else {
+            seen.insert(key, report.functions.len());
+            report.functions.push(f);
+        }
+    }
+    if report.functions.is_empty() {
+        anyhow::bail!("no profile data found in the output");
+    }
+    if !saw_summary {
+        report.total_time = report.functions.iter().map(|f| f.tottime).sum();
+        report.total_calls = report.functions.iter().map(|f| f.ncalls).sum();
+    }
+    Ok(report)
+}
+
+/// A run under the cProfile runner; the report becomes available after the process exits.
+pub struct ProfileRun {
+    pub id: u64,
+    pub name: String,
+    pub command_line: String,
+    process: Streamed,
+    runner_file: PathBuf,
+    profile_lines: String,
+    report: Option<ProfileReport>,
+    error: Option<String>,
+    exit_code: Option<i32>,
+    finished: bool,
+}
+
+/// Starts `python <runner> [-m] <target> args…` for the configuration.
+pub fn run_with_profiler(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> anyhow::Result<ProfileRun> {
+    let cmd = PythonCommand::for_config(cfg, interpreter, project_root, "Profile")?;
+    let runner_file = std::env::temp_dir().join(format!("rustpy-profile-runner-{}-{}.py", std::process::id(), id));
+    std::fs::write(&runner_file, RUNNER_SOURCE).map_err(|e| anyhow::anyhow!("Cannot write the profiler runner: {e}"))?;
+    let inserted = vec![runner_file.to_string_lossy().into_owned()];
+    let mut args = cmd.interpreter_options.clone();
+    args.extend(inserted.iter().cloned());
+    args.extend(cmd.target.iter().cloned());
+    let command_line = cmd.command_line(&inserted);
+    let process = match Streamed::spawn(&cmd.python, &args, &cmd.cwd, &cmd.env) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_file(&runner_file);
+            return Err(e);
+        }
+    };
+    Ok(ProfileRun { id, name: cfg.name.clone(), command_line, process, runner_file, profile_lines: String::new(), report: None, error: None, exit_code: None, finished: false })
+}
+
+impl ProfileRun {
+    /// New program output lines as `(text, is_stderr)`; profile lines are consumed.
+    pub fn poll(&mut self) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        for (line, is_stderr) in self.process.poll_lines() {
+            if !is_stderr && line.starts_with(PROFILE_PREFIX.trim_end()) {
+                self.profile_lines.push_str(&line);
+                self.profile_lines.push('\n');
+            } else {
+                out.push((line, is_stderr));
+            }
+        }
+        if !self.finished {
+            if let Some(exit) = self.process.exit().cloned() {
+                self.finished = true;
+                self.exit_code = exit.code();
+                let _ = std::fs::remove_file(&self.runner_file);
+                match load_json_lines(&self.profile_lines) {
+                    Ok(r) => {
+                        out.push((format!("Profile: {} function(s), {} call(s), {:.3}s total", r.functions.len(), r.total_calls, r.total_time), false));
+                        self.report = Some(r);
+                    }
+                    Err(e) => {
+                        let msg = if exit.code().is_none() { "Process was stopped before profile data could be collected".to_string() } else { format!("No profile data: {e}") };
+                        out.push((msg.clone(), true));
+                        self.error = Some(msg);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn is_running(&self) -> bool {
+        !self.finished
+    }
+
+    pub fn stop(&mut self) {
+        self.process.stop();
+    }
+
+    pub fn report(&self) -> Option<&ProfileReport> {
+        self.report.as_ref()
+    }
+
+    /// Exit code of the program (`None` while running or when killed).
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit_code
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.process.elapsed()
+    }
+}
+
+impl Drop for ProfileRun {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.runner_file);
+    }
+}
