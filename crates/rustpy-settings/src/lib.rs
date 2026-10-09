@@ -282,12 +282,22 @@ impl Default for CopyrightSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
     /// Shell executable; empty = system default.
     pub shell: String,
+    /// Put the project interpreter's virtualenv on `PATH` in new terminal tabs
+    /// (on by default, as in PyCharm). Stored under a new key: earlier builds
+    /// saved this option as an unused `activate_virtualenv: false`.
+    #[serde(rename = "activate_venv")]
     pub activate_virtualenv: bool,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self { shell: String::new(), activate_virtualenv: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -496,5 +506,18 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor": {"font_size": 15, "bogus": 1}, "future": true}"#).unwrap();
         assert_eq!(s.editor.font_size, 15.0);
         assert_eq!(s.editor.tab_size, 4);
+    }
+
+    #[test]
+    fn terminal_activates_virtualenv_by_default() {
+        assert!(Settings::default().terminal.activate_virtualenv);
+        // Older builds saved the (then unused) option as `false` under its old key.
+        let s: Settings = serde_json::from_str(r#"{"terminal": {"shell": "/bin/zsh", "activate_virtualenv": false}}"#).unwrap();
+        assert!(s.terminal.activate_virtualenv);
+        assert_eq!(s.terminal.shell, "/bin/zsh");
+        let s: Settings = serde_json::from_str(r#"{"terminal": {"activate_venv": false}}"#).unwrap();
+        assert!(!s.terminal.activate_virtualenv);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""activate_venv":false"#), "{json}");
     }
 }

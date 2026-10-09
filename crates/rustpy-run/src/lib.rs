@@ -3,6 +3,7 @@
 
 pub mod ansi;
 pub mod config;
+pub mod console_buffer;
 pub mod coverage;
 pub mod interpreter;
 pub mod process;

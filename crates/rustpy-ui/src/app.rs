@@ -4756,6 +4756,9 @@ impl IdeApp {
         for (key, mods) in pressed {
             let chord = KeyChord::new(key, mods);
             let Some(action) = self.keymap.lookup(chord) else { continue };
+            if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
+                continue; // the Run console has its own find bar
+            }
             if terminal_focused && !matches!(action, Action::ToggleTerminal | Action::HideAllToolWindows | Action::ToggleProjectView | Action::Switcher | Action::SearchEverywhere | Action::FindAction | Action::Exit | Action::Settings | Action::Run | Action::Stop | Action::NextTab | Action::PreviousTab) {
                 continue; // let the shell see the key (Terminal → "Override IDE shortcuts")
             }
@@ -6408,7 +6411,7 @@ impl IdeApp {
             BottomTool::Terminal => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                let env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
+                let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
                 self.terminal_panel.ui(ui, &theme, mono, &cwd, &env);
             }
         }
@@ -8632,7 +8635,7 @@ impl eframe::App for IdeApp {
                     Some(TreeAction::Run(path)) => self.run_config(RunConfig::for_script(&path)),
                     Some(TreeAction::OpenInTerminal(dir)) => {
                         self.bottom = Some(BottomTool::Terminal);
-                        let env = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).filter(|i| i.is_venv).map(|i| vec![("VIRTUAL_ENV".to_string(), i.prefix.display().to_string()), ("PATH".to_string(), format!("{}:{}", i.path.parent().map(|d| d.display().to_string()).unwrap_or_default(), std::env::var("PATH").unwrap_or_default()))]).unwrap_or_default();
+                        let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
                         if let Err(e) = self.terminal_panel.open(&dir, &env) {
                             self.set_status(format!("Cannot open terminal: {e}"));
                         }
