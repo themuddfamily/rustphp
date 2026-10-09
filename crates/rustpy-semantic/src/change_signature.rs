@@ -59,7 +59,7 @@ impl SigParam {
         }
         if let Some(d) = &self.default {
             s.push_str(if self.annotation.is_some() { " = " } else { "=" });
-            s.push_str(d);
+            s.push_str(d.trim());
         }
         s
     }
@@ -152,7 +152,10 @@ fn model_of(func: &ast::FuncDef) -> Result<SignatureModel, String> {
     Ok(SignatureModel { func_name: func.name_text(), def_range: func.syntax().text_range(), original: list.clone(), params: list, implicit_first })
 }
 
-fn validate(model: &SignatureModel) -> Result<(), String> {
+/// Checks the edited parameter list: valid unique names, the order
+/// positional-only, normal, `*args`, keyword-only, `**kwargs`, no required
+/// positional parameter after a defaulted one, `self` / `cls` kept first.
+pub fn validate(model: &SignatureModel) -> Result<(), String> {
     let mut names = HashSet::new();
     let mut stage = 0;
     let mut seen_default = false;
@@ -204,8 +207,8 @@ pub struct ChangeSummary {
     pub updated_calls: usize,
     /// Files with rewritten calls.
     pub files: usize,
-    /// Calls left alone, with the reason: `(path, line, reason)`.
-    pub skipped: Vec<(PathBuf, usize, String)>,
+    /// Calls left alone (for a Find window), with the reason.
+    pub skipped: Vec<(crate::usages::Usage, String)>,
 }
 
 impl ChangeSummary {
@@ -306,7 +309,7 @@ pub fn change_signature(db: &Analysis, file: &Arc<FileInfo>, model: &SignatureMo
         let mut rewrote = false;
         for site in here {
             if site.unresolved {
-                summary.skipped.push((path.clone(), site.line(), "the receiver's type is unknown".into()));
+                summary.skipped.push((site_usage(site), "the receiver's type is unknown".into()));
                 continue;
             }
             let Some(args) = site.args() else { continue };
@@ -321,7 +324,7 @@ pub fn change_signature(db: &Analysis, file: &Arc<FileInfo>, model: &SignatureMo
                     rewrote = true;
                 }
                 Ok(None) => {}
-                Err(reason) => summary.skipped.push((path.clone(), site.line(), reason)),
+                Err(reason) => summary.skipped.push((site_usage(site), reason)),
             }
         }
         if rewrote {
@@ -336,6 +339,10 @@ pub fn change_signature(db: &Analysis, file: &Arc<FileInfo>, model: &SignatureMo
         }
     }
     Ok((MultiFileRefactoring { title: format!("Change signature of '{}'", model.func_name), changes }, summary))
+}
+
+fn site_usage(site: &CallSite) -> crate::usages::Usage {
+    crate::usages::usage_at(&site.file, site.call.syntax().text_range(), false, false)
 }
 
 /// The range between the brackets of a parameter or argument list.
@@ -471,7 +478,7 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
                 // Positional-only arguments cannot skip a parameter: pass its default.
                 let needed_later = p.kind == ParamKind::PositionalOnly && (i + 1..new.len()).any(|j| last_positional_only.is_some_and(|l| j <= l) && values[j].is_some());
                 match &p.default {
-                    Some(d) if needed_later => items.push(d.clone()),
+                    Some(d) if needed_later => items.push(d.trim().to_string()),
                     _ => by_position = false,
                 }
             }
@@ -649,7 +656,7 @@ mod tests {
         let (out, summary) = p.apply("m.py", &m).unwrap();
         assert_eq!(get(&out, "m.py"), "class Box:\n    def __init__(self, size, color='red'):\n        self.size = size\n\n    def grow(self, times, by=1):\n        self.size += by * times\n\n\nb = Box(1, color='blue')\nb.grow(1, 2)\nBox.grow(b, 4, 3)\n\n\ndef use(x):\n    x.grow(5)\n");
         assert_eq!(summary.skipped.len(), 1, "{summary:?}");
-        assert_eq!(summary.skipped[0].1, 15);
+        assert_eq!(summary.skipped[0].0.line + 1, 15);
         // `self` stays first.
         let mut m = p.model("m.py", "def grow");
         m.params.swap(0, 1);

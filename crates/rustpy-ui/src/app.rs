@@ -15,7 +15,9 @@ use rustpy_semantic::Analysis;
 
 mod local_history;
 mod project_dialogs;
+mod refactor_ui;
 mod settings_ui;
+mod signature_ui;
 mod structural_ui;
 mod tasks_ui;
 
@@ -131,6 +133,8 @@ enum ChoiceKind {
     Generate,
     /// Choose the expression to extract.
     Extract(ExtractKind),
+    /// Replace this occurrence only / all occurrences of the expression at the range.
+    ExtractOccurrences(ExtractKind, TextRange),
     RefactorThis,
     /// Choose among several declarations / implementations.
     Locations,
@@ -262,7 +266,11 @@ enum Dialog {
     Breakpoints,
     QuickDefinition { title: String, path: PathBuf, line: usize, text: String },
     ExtractMethod { range: TextRange, name: String, error: Option<String> },
-    ChangeSignature { func_name: String, line: usize, params: Vec<String>, new_name: String, new_default: String, error: Option<String> },
+    ChangeSignature(Box<signature_ui::ChangeSignatureState>),
+    /// Safe Delete found usages: "Delete Anyway" or cancel.
+    SafeDelete(Box<refactor_ui::SafeDeleteState>),
+    /// Deleting a module other files import (Project view).
+    DeleteModule(Box<refactor_ui::DeleteModuleState>),
     BookmarkDescription { index: usize, text: String },
     RunConfigurations,
     InterpreterPicker,
@@ -1013,6 +1021,7 @@ impl IdeApp {
     /// semantic diagnostics for the active tab (debounced after edits).
     fn sync_analysis(&mut self, now: f64) {
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        self.release_closed_editors(&analysis);
         for tab in &mut self.tabs {
             let Some(path) = tab.state.path.clone() else { continue };
             if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
@@ -1135,6 +1144,7 @@ impl IdeApp {
         }
         if !touched.is_empty() {
             self.fs_dirty_since.get_or_insert(now);
+            self.invalidate_analysis_paths(&touched);
             for p in touched {
                 if self.tabs.iter().any(|t| t.state.path.as_deref() == Some(p.as_path())) && !self.external_changes.contains(&p) {
                     self.external_changes.push(p);
@@ -1773,15 +1783,17 @@ impl IdeApp {
     fn apply_file_ops(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) {
         use rustpy_semantic::refactor2::FileOp;
         let mut touched = 0;
+        let touched_paths = refactor_ui::file_op_paths(&ops);
+        let mut failed: Vec<String> = Vec::new();
         for op in ops {
             match op {
                 FileOp::Edit(path, edits) => {
                     if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
                         self.snapshot(i, &format!("Before {title}"));
                         self.tabs[i].state.apply_text_edits(edits, title);
-                    } else if let Ok(text) = std::fs::read_to_string(&path) {
-                        let new_text = rustpy_semantic::refactor::apply_edits(&text, &edits);
-                        let _ = std::fs::write(&path, new_text);
+                    } else if let Err(e) = refactor_ui::edit_closed_file(&path, &edits) {
+                        failed.push(e);
+                        continue;
                     }
                     touched += 1;
                 }
@@ -1797,16 +1809,18 @@ impl IdeApp {
                         let _ = std::fs::create_dir_all(parent);
                     }
                     if std::fs::rename(&from, &to).is_ok() {
+                        // Tabs of the moved file, or of files inside a moved package.
                         for t in &mut self.tabs {
-                            if t.state.path.as_deref() == Some(from.as_path()) {
-                                t.state.path = Some(to.clone());
+                            if let Some(rest) = t.state.path.as_ref().and_then(|p| p.strip_prefix(&from).ok()).map(Path::to_path_buf) {
+                                t.state.path = Some(if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) });
+                                t.state.synced_version = None;
                             }
                         }
                         touched += 1;
                     }
                 }
                 FileOp::Delete(path) => {
-                    let idxs: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.state.path.as_deref() == Some(path.as_path())).map(|(i, _)| i).collect();
+                    let idxs: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.state.path.as_ref().is_some_and(|p| p.starts_with(&path))).map(|(i, _)| i).collect();
                     for i in idxs.into_iter().rev() {
                         self.close_tab(i);
                     }
@@ -1818,9 +1832,14 @@ impl IdeApp {
         if let Some(p) = &mut self.project {
             p.tree.invalidate_all();
         }
+        self.invalidate_analysis_paths(&touched_paths);
         self.reload_changed_files();
         self.sync_analysis_now();
-        self.set_status(format!("{title}: {touched} file operation(s) applied"));
+        if failed.is_empty() {
+            self.set_status(format!("{title}: {touched} file operation(s) applied"));
+        } else {
+            self.set_status(format!("{title}: {touched} file operation(s) applied; not changed: {}", failed.join("; ")));
+        }
     }
 
     fn apply_multi(&mut self, r: Result<rustpy_semantic::refactor2::MultiFileRefactoring, String>) {
@@ -1884,15 +1903,8 @@ impl IdeApp {
     }
 
     fn run_extract(&mut self, kind: ExtractKind, range: TextRange) {
-        let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
-        let r = match kind {
-            ExtractKind::Variable => refactor::extract_variable(&analysis, &file, range, true),
-            ExtractKind::Constant => refactor::introduce_constant(&file, range, true),
-            ExtractKind::Field => refactor::introduce_field(&analysis, &file, range),
-            ExtractKind::Parameter => refactor::introduce_parameter(&analysis, &file, range),
-        };
-        self.apply_refactoring(r);
+        // Asks "this occurrence / all occurrences" first when the expression repeats.
+        self.run_extract_with(kind, range, None);
     }
 
     /// Extract Variable/Constant/Field/Parameter: uses the selection, or offers the expressions around the caret.
@@ -1936,56 +1948,9 @@ impl IdeApp {
         }
         items.push(("Inline…".into(), "Ctrl+Alt+N".into()));
         items.push(("Change Signature…".into(), "Ctrl+F6".into()));
-        items.push(("Move to top level".into(), "F6".into()));
+        items.push(("Move…".into(), "F6".into()));
         items.push(("Safe Delete…".into(), "Alt+Delete".into()));
         self.choice = Some(ChoicePopup { kind: ChoiceKind::RefactorThis, title: "Refactor This".into(), items, selected: 0 });
-    }
-
-    /// Finds the `def` named `name` closest to `line` (1-based) in the active file.
-    fn find_def_offset(&mut self, name: &str, line: usize) -> Option<TextSize> {
-        use rustpy_syntax::SyntaxKind;
-        let tab = self.active.and_then(|i| self.tabs.get_mut(i))?;
-        let root = tab.state.syntax().syntax_node();
-        let mut best: Option<(usize, TextSize)> = None;
-        for n in root.descendants().filter(|n| n.kind() == SyntaxKind::FUNC_DEF) {
-            let Some(f) = rustpy_syntax::ast::FuncDef::cast(n.clone()) else { continue };
-            if f.name_text() != name {
-                continue;
-            }
-            let off = n.text_range().start();
-            let l = tab.state.doc.line_of(off) + 1;
-            let dist = l.abs_diff(line);
-            if best.is_none_or(|(d, _)| dist < d) {
-                best = Some((dist, off));
-            }
-        }
-        best.map(|(_, o)| o)
-    }
-
-    fn signature_params(&mut self, name: &str, line: usize) -> Vec<String> {
-        use rustpy_syntax::SyntaxKind;
-        let Some(off) = self.find_def_offset(name, line) else { return Vec::new() };
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return Vec::new() };
-        let root = tab.state.syntax().syntax_node();
-        let Some(def) = root.token_at_offset(off).right_biased().and_then(|t| t.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF)) else { return Vec::new() };
-        let Some(params) = def.children().find(|n| n.kind() == SyntaxKind::PARAM_LIST) else { return Vec::new() };
-        params.children().filter(|n| matches!(n.kind(), SyntaxKind::PARAM)).map(|n| n.text().to_string().trim().to_string()).collect()
-    }
-
-    fn open_change_signature(&mut self) {
-        use rustpy_syntax::SyntaxKind;
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
-        let caret = tab.state.primary().head();
-        let root = tab.state.syntax().syntax_node();
-        let Some(def) = root.token_at_offset(caret).left_biased().or_else(|| root.token_at_offset(caret).right_biased()).and_then(|t| t.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF)) else {
-            self.set_status("Place the caret inside a function to change its signature");
-            return;
-        };
-        let Some(f) = rustpy_syntax::ast::FuncDef::cast(def.clone()) else { return };
-        let name = f.name_text();
-        let line = tab.state.doc.line_of(def.text_range().start()) + 1;
-        let params = self.signature_params(&name, line);
-        self.dialog = Dialog::ChangeSignature { func_name: name, line, params, new_name: String::new(), new_default: String::new(), error: None };
     }
 
     /// Navigate → Show Diagram: UML class diagram of the active file (plus direct bases from other files).
@@ -2651,6 +2616,10 @@ impl IdeApp {
                     self.run_extract(kind, r);
                 }
             }
+            ChoiceKind::ExtractOccurrences(kind, range) => {
+                self.sticky_highlights.clear();
+                self.run_extract_with(kind, range, Some(idx == 1));
+            }
             ChoiceKind::Locations => {
                 if let Some(l) = self.location_choices.get(idx).cloned() {
                     self.navigate_to(&l.path, l.range);
@@ -2672,7 +2641,7 @@ impl IdeApp {
                     "Extract Method…" => Action::ExtractMethod,
                     "Inline…" => Action::Inline,
                     "Change Signature…" => Action::ChangeSignature,
-                    "Move to top level" => Action::MoveRefactoring,
+                    "Move…" => Action::MoveRefactoring,
                     _ => Action::SafeDelete,
                 };
                 self.pending_action = Some(action);
@@ -3303,6 +3272,7 @@ impl IdeApp {
 
     /// Alt+F7: Find Usages into the Find tool window.
     fn find_usages(&mut self) {
+        self.sync_open_tabs_now();
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else { return };
         let caret = self.tabs[i].state.primary().head();
@@ -3319,40 +3289,10 @@ impl IdeApp {
         self.bottom = Some(BottomTool::Find);
     }
 
-    /// Applies rename edits across open tabs and files on disk.
+    /// Applies rename edits across open tabs and files on disk (closed files
+    /// only when they still match what was analysed).
     fn apply_rename(&mut self, new_name: &str) -> Result<usize, String> {
-        let Some(i) = self.active else { return Err("No editor".into()) };
-        let Some((analysis, file)) = self.analysis_file(i) else { return Err("No analysis".into()) };
-        let caret = self.tabs[i].state.primary().head();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let files = rustpy_search::project_files(&root);
-        let by_file = usages::rename(&analysis, &file, caret, new_name, &files)?;
-        let mut count = 0;
-        for (path, edits) in by_file {
-            count += edits.len();
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.state.path.as_deref() == Some(path.as_path())) {
-                tab.state.apply_text_edits(edits, "Rename");
-                continue;
-            }
-            // Closed file: edit on disk.
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                let mut out = text.clone();
-                let mut sorted = edits;
-                sorted.sort_by_key(|(r, _)| std::cmp::Reverse(r.start()));
-                for (r, rep) in sorted {
-                    let (a, b) = (usize::from(r.start()), usize::from(r.end()));
-                    if b <= out.len() {
-                        out.replace_range(a..b, &rep);
-                    }
-                }
-                let _ = std::fs::write(&path, out);
-                analysis.close_file(&path);
-            }
-        }
-        if let Some(p) = &mut self.project {
-            p.git_refreshed = -100.0;
-        }
-        Ok(count)
+        self.rename_everywhere(new_name)
     }
 
     fn selected_text_seed(&self) -> Option<String> {
@@ -3412,6 +3352,7 @@ impl IdeApp {
             NavEvent::Status(m) => self.set_status(m),
             NavEvent::FilesChanged => {
                 self.reload_changed_files();
+                self.reload_analysis_from_disk();
                 self.find_in_files.last_query.clear();
             }
         }
@@ -3718,12 +3659,14 @@ impl IdeApp {
             FindUsages => self.find_usages(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
             Rename => {
+                self.sync_open_tabs_now();
                 let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.doc.word_range_at(t.state.primary().head()).map(|r| t.state.doc.slice(r)));
                 match current {
                     Some(name) => {
                         // In-place rename when every usage is in this file: multi-caret editing of all occurrences.
+                        // Symbols that cannot be renamed go to the dialog, which explains why.
                         let in_place: Option<Vec<TextRange>> = if self.settings.refactoring.rename_in_place {
-                            self.active.and_then(|i| self.analysis_file(i).map(|(a, f)| (a, f, self.tabs[i].state.primary().head()))).and_then(|(a, f, caret)| {
+                            self.active.and_then(|i| self.analysis_file(i).map(|(a, f)| (a, f, self.tabs[i].state.primary().head()))).filter(|(a, f, caret)| usages::check_rename_at(a, f, *caret).is_ok()).and_then(|(a, f, caret)| {
                                 let files = self.project_files();
                                 let all = usages::find_usages(&a, &f, caret, &files);
                                 let local: Vec<TextRange> = all.iter().filter(|u| u.path == f.path).map(|u| u.range).collect();
@@ -3821,6 +3764,7 @@ impl IdeApp {
                     }
                 }
                 self.reconcile_external_changes();
+                self.reload_analysis_from_disk();
                 if let Some(p) = &mut self.project {
                     p.tree.invalidate_all();
                     p.git_refreshed = -100.0;
@@ -4195,20 +4139,8 @@ impl IdeApp {
                 let r = refactor::inline_variable(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
-            SafeDelete => {
-                let Some(i) = self.active else { return };
-                let Some((analysis, file)) = self.analysis_file(i) else { return };
-                let caret = self.tabs[i].state.primary().head();
-                let r = refactor::safe_delete(&analysis, &file, caret);
-                self.apply_refactoring(r);
-            }
-            MoveRefactoring => {
-                let Some(i) = self.active else { return };
-                let Some((_, file)) = self.analysis_file(i) else { return };
-                let caret = self.tabs[i].state.primary().head();
-                let r = refactor::move_to_top_level(&file, caret);
-                self.apply_refactoring(r);
-            }
+            SafeDelete => self.safe_delete_at_caret(),
+            MoveRefactoring => self.move_refactoring(),
             ChangeSignature => self.open_change_signature(),
             RunAllTests => self.run_tests(Vec::new(), ""),
             RunDoctests => {
@@ -4682,6 +4614,9 @@ impl IdeApp {
                 let s = self.choice.as_ref().map(|c| c.selected).unwrap_or(0);
                 self.apply_choice(s);
             } else if consume(ui, egui::Key::Escape) {
+                if matches!(self.choice.as_ref().map(|c| c.kind), Some(ChoiceKind::ExtractOccurrences(..))) {
+                    self.sticky_highlights.clear();
+                }
                 self.choice = None;
                 self.focus_editor = true;
             } else {
@@ -6103,6 +6038,7 @@ impl IdeApp {
                         }
                         GitEvent::FilesChanged => {
                             self.reload_changed_files();
+                            self.reload_analysis_from_disk();
                             refresh = true;
                         }
                         GitEvent::GenerateCommitMessage => {
@@ -6693,115 +6629,9 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::ChangeSignature { func_name, line, mut params, mut new_name, mut new_default, error } => {
-                let mut open = true;
-                let mut esc = false;
-                let theme = self.theme.clone();
-                enum Op {
-                    Add,
-                    Remove(usize),
-                    Up(usize),
-                    Down(usize),
-                    KeywordOnly(usize),
-                    PositionalOnly(usize),
-                    Rename(usize),
-                    SetDefault(usize),
-                }
-                let mut op: Option<Op> = None;
-                egui::Window::new(format!("Change Signature — {func_name}")).collapsible(false).resizable(true).default_width(480.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label(egui::RichText::new("Parameters").strong());
-                    egui::Grid::new("sig_grid").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-                        for (i, p) in params.iter().enumerate() {
-                            ui.label(egui::RichText::new(p).monospace());
-                            ui.horizontal(|ui| {
-                                if ui.small_button("↑").clicked() && i > 0 {
-                                    op = Some(Op::Up(i));
-                                }
-                                if ui.small_button("↓").clicked() && i + 1 < params.len() {
-                                    op = Some(Op::Down(i));
-                                }
-                                if ui.small_button("Remove").clicked() {
-                                    op = Some(Op::Remove(i));
-                                }
-                                if ui.small_button("Keyword-only").on_hover_text("Insert `*` before this parameter").clicked() {
-                                    op = Some(Op::KeywordOnly(i));
-                                }
-                                if ui.small_button("Positional-only").on_hover_text("Insert `/` after this parameter").clicked() {
-                                    op = Some(Op::PositionalOnly(i));
-                                }
-                                if ui.small_button("Rename").on_hover_text("Rename to the name typed below").clicked() {
-                                    op = Some(Op::Rename(i));
-                                }
-                                if ui.small_button("Default").on_hover_text("Set the default typed below (empty removes it)").clicked() {
-                                    op = Some(Op::SetDefault(i));
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("Add parameter:");
-                        ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("name").desired_width(120.0));
-                        ui.add(egui::TextEdit::singleline(&mut new_default).hint_text("default (optional)").desired_width(140.0));
-                        if ui.button("Add").clicked() && !new_name.trim().is_empty() {
-                            op = Some(Op::Add);
-                        }
-                    });
-                    if let Some(e) = &error {
-                        ui.colored_label(theme.error, e);
-                    }
-                    ui.label(egui::RichText::new("Every change is applied immediately to the definition and the call sites in this file.").color(theme.text_dim).small());
-                    if ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        esc = true;
-                    }
-                });
-                if esc {
-                    open = false;
-                }
-                let mut error = error;
-                if let Some(op) = op {
-                    let Some(i) = self.active else { return };
-                    if let (Some((analysis, file)), Some(off)) = (self.analysis_file(i), self.find_def_offset(&func_name, line)) {
-                        let res = match op {
-                            Op::Add => refactor::add_parameter(&analysis, &file, off, new_name.trim(), Some(new_default.trim()).filter(|d| !d.is_empty())),
-                            Op::Remove(idx) => refactor::remove_parameter(&analysis, &file, off, idx),
-                            Op::Up(idx) => {
-                                let mut order: Vec<usize> = (0..params.len()).collect();
-                                order.swap(idx, idx - 1);
-                                refactor::reorder_parameters(&analysis, &file, off, &order)
-                            }
-                            Op::Down(idx) => {
-                                let mut order: Vec<usize> = (0..params.len()).collect();
-                                order.swap(idx, idx + 1);
-                                refactor::reorder_parameters(&analysis, &file, off, &order)
-                            }
-                            Op::KeywordOnly(idx) => rustpy_semantic::refactor2::make_keyword_only(&analysis, &file, off, idx),
-                            Op::PositionalOnly(idx) => rustpy_semantic::refactor2::make_positional_only(&analysis, &file, off, idx),
-                            Op::Rename(idx) => rustpy_semantic::refactor2::rename_parameter(&analysis, &file, off, idx, new_name.trim()),
-                            Op::SetDefault(idx) => rustpy_semantic::refactor2::set_default(&analysis, &file, off, idx, Some(new_default.trim()).filter(|d| !d.is_empty())),
-                        };
-                        match res {
-                            Ok(r) => {
-                                if let Some(tab) = self.tabs.get_mut(i) {
-                                    tab.state.apply_text_edits(r.edits.clone(), &r.title);
-                                }
-                                self.sync_analysis_now();
-                                params = self.signature_params(&func_name, line);
-                                new_name.clear();
-                                new_default.clear();
-                                error = None;
-                            }
-                            Err(e) => error = Some(e),
-                        }
-                    }
-                }
-                if open {
-                    self.dialog = Dialog::ChangeSignature { func_name, line, params, new_name, new_default, error };
-                } else {
-                    self.focus_editor = true;
-                }
-            }
+            Dialog::ChangeSignature(st) => self.draw_change_signature(ctx, st),
+            Dialog::SafeDelete(st) => self.draw_safe_delete(ctx, st),
+            Dialog::DeleteModule(st) => self.draw_delete_module(ctx, st),
             Dialog::BookmarkDescription { index, mut text } => {
                 let mut open = true;
                 let mut done = false;
@@ -7357,10 +7187,12 @@ impl IdeApp {
                     match std::fs::rename(&path, &new_path) {
                         Ok(()) => {
                             for t in &mut self.tabs {
-                                if t.state.path.as_deref() == Some(path.as_path()) {
-                                    t.state.path = Some(new_path.clone());
+                                if let Some(rest) = t.state.path.as_ref().and_then(|p| p.strip_prefix(&path).ok()).map(Path::to_path_buf) {
+                                    t.state.path = Some(if rest.as_os_str().is_empty() { new_path.clone() } else { new_path.join(rest) });
+                                    t.state.synced_version = None;
                                 }
                             }
+                            self.invalidate_analysis_paths(&[path.clone(), new_path.clone()]);
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
@@ -7401,6 +7233,7 @@ impl IdeApp {
                             for i in idxs.into_iter().rev() {
                                 self.close_tab(i);
                             }
+                            self.invalidate_analysis_paths(std::slice::from_ref(&path));
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
@@ -7758,15 +7591,8 @@ impl IdeApp {
                     }
                 });
                 if go && !name.trim().is_empty() {
-                    self.save_all();
-                    self.sync_analysis_now();
-                    let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                    let files = self.project_files();
-                    if let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) {
-                        match rustpy_semantic::refactor2::rename_module(&analysis, &root, &path, name.trim(), &files) {
-                            Ok(ops) => self.apply_file_ops(ops, "Rename module"),
-                            Err(e) => self.set_status(format!("Cannot rename: {e}")),
-                        }
+                    if let Err(e) = self.rename_module_from_dialog(&path, &name) {
+                        self.set_status(format!("Cannot rename: {e}"));
                     }
                     self.focus_editor = true;
                 } else if open && !cancel {
@@ -8620,11 +8446,8 @@ impl eframe::App for IdeApp {
                     Some(TreeAction::NewFile(dir, kind)) => self.dialog = Dialog::NewFileKind { dir, kind, name: default_name_for(kind).into() },
                     Some(TreeAction::NewDirectory(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "directory", name: "new_dir".into() },
                     Some(TreeAction::NewPackage(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "package", name: "new_package".into() },
-                    Some(TreeAction::Rename(path)) => {
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        self.dialog = Dialog::RenamePath { path, name };
-                    }
-                    Some(TreeAction::Delete(path)) => self.dialog = Dialog::ConfirmDelete(path),
+                    Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
+                    Some(TreeAction::Delete(path)) => self.open_tree_delete(path),
                     Some(TreeAction::CopyPath(path)) => {
                         self.pending_copy = Some(path.display().to_string());
                         self.set_status(format!("Copied {}", path.display()));
