@@ -9,28 +9,28 @@ const AUG_ASSIGN: TokenSet = TokenSet::new(&[PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_E
 pub(super) fn module(p: &mut Parser<'_>) {
     let m = p.start();
     while !p.at(EOF) {
-        p.step();
-        if p.at(NEWLINE) {
-            p.bump_any();
-            continue;
-        }
-        if p.at(INDENT) {
-            p.error_and_bump("unexpected indent");
-            // Parse the indented statements anyway.
-            while !p.at(EOF) && !p.at(DEDENT) {
-                p.step();
-                statement(p);
-            }
-            p.eat(DEDENT);
-            continue;
-        }
-        if p.at(DEDENT) {
-            p.bump_any();
-            continue;
-        }
-        statement(p);
+        module_item(p);
     }
     m.complete(p, MODULE);
+}
+
+/// One iteration of the module-level statement loop (shared with the
+/// incremental reparser, see [`super::parse_statement_run`]).
+pub(super) fn module_item(p: &mut Parser<'_>) {
+    p.step();
+    if p.at(NEWLINE) {
+        p.bump_any();
+        return;
+    }
+    if p.at(INDENT) {
+        unexpected_indent(p);
+        return;
+    }
+    if p.at(DEDENT) {
+        p.bump_any();
+        return;
+    }
+    statement(p);
 }
 
 /// Parses an indented block after `:` (or simple statements on the same line).
@@ -41,16 +41,7 @@ pub(super) fn block(p: &mut Parser<'_>) {
         if p.at(INDENT) {
             p.bump_any();
             while !p.at(EOF) && !p.at(DEDENT) {
-                p.step();
-                if p.at(NEWLINE) {
-                    p.bump_any();
-                    continue;
-                }
-                if p.at(INDENT) {
-                    p.error_and_bump("unexpected indent");
-                    continue;
-                }
-                statement(p);
+                block_item(p);
             }
             p.eat(DEDENT);
         } else {
@@ -62,6 +53,36 @@ pub(super) fn block(p: &mut Parser<'_>) {
         simple_stmts(p);
     }
     m.complete(p, BLOCK);
+}
+
+/// One iteration of an indented block's statement loop (shared with the
+/// incremental reparser, see [`super::parse_statement_run`]).
+pub(super) fn block_item(p: &mut Parser<'_>) {
+    p.step();
+    if p.at(NEWLINE) {
+        p.bump_any();
+        return;
+    }
+    if p.at(INDENT) {
+        unexpected_indent(p);
+        return;
+    }
+    statement(p);
+}
+
+/// An `INDENT` where a statement should start (module or block level): the
+/// error is reported and the indented statements are parsed anyway, up to
+/// the matching `DEDENT`. `error_and_bump` leaves the `INDENT` in place, so
+/// the first `statement` call wraps it (with the rest of its line) in an
+/// `ERROR` node; this guarantees progress (a block loop that only reported
+/// the error used to spin until the parser's step limit panicked).
+fn unexpected_indent(p: &mut Parser<'_>) {
+    p.error_and_bump("unexpected indent");
+    while !p.at(EOF) && !p.at(DEDENT) {
+        p.step();
+        statement(p);
+    }
+    p.eat(DEDENT);
 }
 
 pub(super) fn statement(p: &mut Parser<'_>) {

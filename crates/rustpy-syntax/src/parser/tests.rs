@@ -139,6 +139,20 @@ fn error_recovery() {
 }
 
 #[test]
+fn unexpected_indent_inside_a_block_is_recovered() {
+    // A block's statement loop used to spin on the INDENT until the parser's
+    // step limit panicked; it now recovers like the module-level loop.
+    for src in ["if a:\n    x\n        y\n", "def f():\n    x = 1\n        y = 2\n            z = 3\n    w = 4\nv = 5\n"] {
+        let p = std::panic::catch_unwind(|| parse(src)).unwrap_or_else(|_| panic!("parser panicked on {src:?}"));
+        assert_eq!(p.syntax_node().text().to_string(), src);
+        assert_eq!(p.errors().iter().filter(|e| e.message == "unexpected indent").count(), 1, "{:?}", p.errors());
+    }
+    let src = "def f():\n    x = 1\n        y = 2\n    z = 3\n";
+    let tree = sexp(&parse(src).syntax_node());
+    assert!(tree.contains("(ERROR y = 2) (ASSIGN_STMT (NAME_EXPR z) = (LITERAL_EXPR 3))"), "{tree}");
+}
+
+#[test]
 fn decorated_class_and_nested_blocks() {
     let src = "class A:\n    @property\n    def x(self):\n        if self:\n            return 1\n        return 2\n\n    y = 3\n";
     let p = parse(src);

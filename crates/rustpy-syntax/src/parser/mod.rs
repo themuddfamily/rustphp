@@ -25,6 +25,10 @@ pub struct Parse {
 }
 
 impl Parse {
+    /// Assembles a parse result from its parts (used by incremental reparsing).
+    pub(crate) fn new(green: GreenNode, errors: Vec<Diagnostic>) -> Parse {
+        Parse { green, errors }
+    }
     pub fn syntax_node(&self) -> SyntaxNode {
         SyntaxNode::new_root(self.green.clone())
     }
@@ -72,6 +76,50 @@ pub fn parse_expression(text: &str) -> Parse {
     errors.extend(parse_errors);
     let green = Sink::new(text, &tokens, events).build();
     Parse { green, errors }
+}
+
+/// The statement list a run of statements belongs to (see [`parse_statement_run`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StatementList {
+    /// The module body (`stmt::module` loop).
+    Module,
+    /// The body of an indented `BLOCK` (`stmt::block` loop).
+    Block,
+}
+
+/// Why [`parse_statement_run`] did not stop exactly at its stop token.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RunMismatch {
+    /// A statement consumed the stop token.
+    Overran,
+    /// A `DEDENT` ended the block before the stop token.
+    EndedEarly,
+}
+
+/// Incremental-reparse entry point: runs the statement loop of `list` over
+/// `tokens` (lexed from `text`), stopping at the loop head once the next
+/// significant token is `tokens[stop]` (the end of input when
+/// `stop == tokens.len()`). Returns a `MODULE`/`BLOCK` node built from
+/// `tokens[..stop]` whose children are the parsed elements, plus the parser
+/// errors; an error if the loop did not stop exactly before `tokens[stop]`.
+pub(crate) fn parse_statement_run(text: &str, tokens: &[Token], list: StatementList, stop: usize) -> Result<(GreenNode, Vec<Diagnostic>), RunMismatch> {
+    debug_assert!(stop <= tokens.len());
+    let mut p = Parser::new(text, tokens);
+    let stop_sig = p.sig.partition_point(|&i| i < stop);
+    let m = p.start();
+    while p.pos < stop_sig {
+        match list {
+            StatementList::Module => stmt::module_item(&mut p),
+            StatementList::Block if p.at(DEDENT) => return Err(RunMismatch::EndedEarly),
+            StatementList::Block => stmt::block_item(&mut p),
+        }
+    }
+    if p.pos != stop_sig {
+        return Err(RunMismatch::Overran);
+    }
+    m.complete(&mut p, if list == StatementList::Module { MODULE } else { BLOCK });
+    let (events, errors) = p.finish();
+    Ok((Sink::new(text, &tokens[..stop], events).build(), errors))
 }
 
 // ---------------------------------------------------------------------------
