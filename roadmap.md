@@ -37,7 +37,7 @@ equivalent and are listed only for completeness.
   - `crates/rustpy-syntax` — Python lexer, parser, lossless CST + AST, error recovery, incremental reparse
   - `crates/rustpy-semantic` — scopes, name resolution, imports, type inference, stubs/typeshed, project index
   - `crates/rustpy-analysis` — inspections, intentions/quick-fixes, code cleanup, duplicate detection
-  - `crates/rustpy-completion` — completion engine, postfix templates, live templates, ranking
+  - `crates/rustpy-templates` — live templates, surround templates, postfix completion (completion ranking lives in `rustpy-semantic`)
   - `crates/rustpy-refactor` — rename, extract, inline, move, change signature, safe delete, pull/push members
   - `crates/rustpy-format` — formatter (PEP 8 code style engine), import optimizer, rearranger, EditorConfig
   - `crates/rustpy-highlight` — syntax/semantic highlighting for Python and bundled languages
@@ -120,7 +120,7 @@ equivalent and are listed only for completeness.
 - [x] Comment with line comment (Ctrl+/), block comment (none in Python → falls back to line), comment at first column vs indent, add space after `#`
 - [~] Toggle case (Ctrl+Shift+U), sort lines, reverse lines, remove duplicate lines, convert indents to tabs/spaces, trim trailing whitespace
 - [ ] Complete Current Statement (Ctrl+Shift+Enter): add `:` and newline+indent, close brackets
-- [ ] Insert live template by abbreviation + Tab, surround with (Ctrl+Alt+T): `if`, `while`, `try/except`, `try/finally`, `with`, `for`, `def`, parentheses, quotes, f-string
+- [~] Insert live template by abbreviation + Tab, surround with (Ctrl+Alt+T): `if`, `while`, `try/except`, `try/finally`, `with`, `for`, `def`, parentheses, quotes, f-string
 - [ ] Unwrap/remove (Ctrl+Shift+Delete): unwrap `if`/`while`/`for`/`with`/`try`
 - [x] Overwrite mode (Insert), virtual space
 - [ ] Drag & drop text (move / copy with Ctrl)
@@ -188,9 +188,9 @@ equivalent and are listed only for completeness.
 - [ ] Accessibility: screen-reader announcements for popups/editor, high-contrast theme, keyboard-only operation of every component
 
 ### 1.7 Live templates, postfix completion, Emmet
-- [ ] Live Templates engine: `$VAR$` variables, `$END$`, `$SELECTION$`, predefined functions (`fileName()`, `className()`, `date()`, `time()`, `user()`, `clipboard()`, `complete()`, `suggestVariableName()`, `pyIterableVariable()`, `pyFunctionName()`, `pyClassName()`, `lineNumber()`, `camelCase()`, `capitalize()`, `snakeCase()`, `firstWord()`, `regularExpression()`, `enum()`, `escapeString()`, `groovyScript()`*(N/A)*), applicable contexts (Python statement/expression/class/comment/string, Django templates, HTML, JS…), expand with Tab/Enter/Space option, template groups, shortcut to select template, surround templates, template editing UI with variables dialog, import/export, "Save as Live Template" from selection
+- [~] Live Templates engine: `$VAR$` variables, `$END$`, `$SELECTION$`, predefined functions (`fileName()`, `className()`, `date()`, `time()`, `user()`, `clipboard()`, `complete()`, `suggestVariableName()`, `pyIterableVariable()`, `pyFunctionName()`, `pyClassName()`, `lineNumber()`, `camelCase()`, `capitalize()`, `snakeCase()`, `firstWord()`, `regularExpression()`, `enum()`, `escapeString()`, `groovyScript()`*(N/A)*), applicable contexts (Python statement/expression/class/comment/string, Django templates, HTML, JS…), expand with Tab/Enter/Space option, template groups, shortcut to select template, surround templates, template editing UI with variables dialog, import/export, "Save as Live Template" from selection
 - [ ] Bundled Python templates: `iter`, `itere`, `main`, `comp`, `compd`, `compg`, `compl`, `comps`, `prop`, `props`, `propsd`, `propsg`, `super`, `defs`, `cls`, `if__name__`, `__init__`, `print`, `tryex`, `tryfin`, `withopen`, `lambda`, `kwargs`, `def`, `class`, `dataclass`, `async def`, `pytest` fixture/test templates, unittest `setUp`/`tearDown`, Django model/view/url templates (Pro)
-- [ ] Postfix completion: `.if`, `.ifn`, `.ifnn`, `.not`, `.return`, `.print`, `.main`, `.par`, `.len`, `.while`, `.for`, `.isnone`, `.isnotnone`, `.await`?, `.lambda`?, `.list`, `.set`, `.dict`?, enable/disable per template, custom postfix templates (editing), Postfix Completion settings page
+- [x] Postfix completion: `.if`, `.ifn`, `.ifnn`, `.not`, `.return`, `.print`, `.main`, `.par`, `.len`, `.while`, `.for`, `.isnone`, `.isnotnone`, `.await`?, `.lambda`?, `.list`, `.set`, `.dict`?, enable/disable per template, custom postfix templates (editing), Postfix Completion settings page
 - [ ] Emmet for HTML/CSS/XML (Pro web), Emmet preview, abbreviation expansion with Tab, surround with Emmet, filters, custom snippets
 
 ### 1.8 Code generation (Alt+Insert) & file templates
@@ -238,7 +238,7 @@ equivalent and are listed only for completeness.
 - [ ] Smart completion (Ctrl+Shift+Space): filter/rank by expected type at call site/assignment/return, suggest constructor calls, `None`, enum members, `lambda`, matching variables, `await` wrapping
 - [ ] Second-press completion (names from all modules + auto-import), Cyclic/hippie completion
 - [~] Completion UI: popup with icons by kind, type/tail text, package origin (gray), match highlighting, documentation side-panel (auto or Ctrl+Q), quick definition, prefix/middle/camel-hump/fuzzy matching, case sensitivity (first letter/all/none), sort lexicographically vs relevance, ML-like ranking features (locality, recency, frequency, type match, prefix), auto-popup delay and triggers (`.`, after letters, in strings for paths), insert with Enter/Tab (Tab replaces identifier), `.` / `(` / `=` char-insert-completion, parentheses & parameter info auto-insert, auto-import on selection with "from X import Y" placement respecting existing imports and style, "Show the parameter info popup", "Insert selected suggestion by pressing space, dot or other context-dependent keys", "Autopopup code completion in (ms)", "Show full signatures", "Preselect the first suggestion", "Lookup item height", "Match case", Alt+Enter inside popup for "Import / Show import options"
-- [ ] Postfix templates and live templates merged into the lookup list; statement completion (Ctrl+Shift+Enter); "complete with `()` or without" for callables; completion in comments (names), in docstrings (`:param`, names), in `# type:`
+- [~] Postfix templates and live templates merged into the lookup list; statement completion (Ctrl+Shift+Enter); "complete with `()` or without" for callables; completion in comments (names), in docstrings (`:param`, names), in `# type:`
 - [ ] Code completion settings page and per-item disabling; "Hide suggestions already used"? "Show suggestions as you type"
 
 ### 2.5 Inspections (`rustpy-analysis`) — full PyCharm Python inspection list
@@ -450,6 +450,7 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-09 — Live templates (`rustpy-templates`, built by a subagent): 33 builtin templates with `$VAR$`/`$END$`/`$SELECTION$` and predefined functions, abbreviation + Tab expansion with tab-stop sessions (Tab to next variable, mirrored variables), templates and postfix items (`.if`, `.not`, `.return`, `.print`, `.len`, `.for`, …) in the completion lookup, Surround With (Ctrl+Alt+T, numbered popup) and Insert Live Template (Ctrl+J); user templates from `live_templates.json` in the config dir.
 - 2026-10-09 — M3 debugger: `rustpy-debug` crate (DAP client over TCP to `python -m debugpy --listen`, launch/attach handshake, breakpoints, exception breakpoints, stepping, threads/frames/scopes/variables, watches, evaluate/REPL, setVariable, exceptionInfo, stdio capture). IDE: gutter breakpoints (click / Ctrl+F8, persisted in workspace), execution-point highlight and arrow, Debug tool window (Resume/Pause/Stop/Step Over/Into/Out, frames with navigation, lazy variables tree, watches, console + REPL), Evaluate Expression (Alt+F8), Breakpoints dialog (Ctrl+Shift+F8), Run to Cursor, Debug (Shift+F9) from toolbar/menu. Verified headlessly against debugpy 1.8.
 - 2026-10-09 — Roadmap created. Toolchain: Rust 1.99, eframe/egui 0.36, ropey, git2 verified building and running on Linux (WSLg). Starting M0.
 - 2026-10-09 — Intelligence batch 2: usages engine (highlight usages in file, project-wide Find Usages with semantic verification, Rename across open and closed files), Parameter Info (Ctrl+P and auto on `(`/`,` with active-parameter highlighting, overload count), inspections with quick fixes (unused imports/variables, PEP 8 subset E2xx/E3xx/E4xx/E5xx/E7xx/W2xx with fixes), Alt+Enter intention popup, Add Import fixes (stdlib + project symbols), Optimize Imports (Ctrl+Alt+O). Smoke flags `--goto line:col`, `--action <Id>` for headless verification.

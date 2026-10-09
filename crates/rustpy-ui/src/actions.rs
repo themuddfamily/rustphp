@@ -88,6 +88,7 @@ actions! {
     ParameterInfo => ("ParameterInfo", "Parameter Info", ["Ctrl+P"]),
     QuickDocumentation => ("QuickJavaDoc", "Quick Documentation", ["Ctrl+Q"]),
     SurroundWith => ("SurroundWith", "Surround With…", ["Ctrl+Alt+T"]),
+    InsertLiveTemplate => ("InsertLiveTemplate", "Insert Live Template…", ["Ctrl+J"]),
     Generate => ("Generate", "Generate…", ["Alt+Insert"]),
     Rename => ("RenameElement", "Rename…", ["Shift+F6"]),
     // ----- Find ------------------------------------------------------------

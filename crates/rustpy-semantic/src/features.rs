@@ -48,6 +48,10 @@ pub enum CompletionKind {
     Attribute,
     Property,
     Constant,
+    /// Live template abbreviation.
+    Template,
+    /// Postfix completion key (`expr.if`).
+    Postfix,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -14,6 +14,7 @@ use rustpy_semantic::Analysis;
 use crate::debug_panel::{DebugEvent, DebugPanel};
 use crate::git_panel::{GitEvent, GitPanel};
 use rustpy_debug::{Breakpoint, DebugSession};
+use rustpy_templates::{self as templates, ExpandContext, LiveTemplate, TemplateContext};
 use crate::search_ui::{EverywhereTab, FindInFiles, NavEvent, SearchEverywhere};
 use crate::run_panel::{RunPanel, RunPanelEvent};
 use crate::terminal_panel::TerminalPanel;
@@ -58,6 +59,32 @@ struct CompletionPopup {
     prefix_start: TextSize,
     doc_version: u64,
     explicit: bool,
+}
+
+/// Active live-template editing session (tab stops).
+struct TemplateSession {
+    tab_id: egui::Id,
+    /// Variables in tab order with every occurrence range (absolute).
+    vars: Vec<(String, Vec<TextRange>)>,
+    idx: usize,
+    end: TextSize,
+    version: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChoiceKind {
+    Surround,
+    LiveTemplate,
+}
+
+/// Generic list popup at the caret (Surround With, Insert Live Template).
+#[derive(Clone)]
+struct ChoicePopup {
+    kind: ChoiceKind,
+    title: String,
+    /// `(key, description)` rows.
+    items: Vec<(String, String)>,
+    selected: usize,
 }
 
 /// Hover documentation state.
@@ -168,6 +195,9 @@ pub struct IdeApp {
     /// `(path, 1-based line)` of the current execution point.
     exec_point: Option<(PathBuf, usize)>,
     debug_was_stopped: bool,
+    templates: Vec<LiveTemplate>,
+    template_session: Option<TemplateSession>,
+    choice: Option<ChoicePopup>,
     todo_items: Vec<(PathBuf, usize, String)>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
@@ -203,7 +233,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), exec_point: None, debug_was_stopped: false, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -683,7 +713,22 @@ impl IdeApp {
         let off = usize::from(caret).min(text.len());
         let before = &text[..off];
         let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
-        let items = features::complete(&analysis, &file, caret);
+        let mut items = features::complete(&analysis, &file, caret);
+        let prefix = &before[prefix_start..];
+        if !prefix.is_empty() {
+            if prefix_start > 0 && before.as_bytes()[prefix_start - 1] == b'.' {
+                if templates::expression_before_dot(&text, prefix_start - 1).is_some() {
+                    for t in templates::matching_postfix(prefix) {
+                        items.push(CompletionItem { label: t.key.into(), kind: CompletionKind::Postfix, detail: t.description.to_string(), insert: t.key.to_string(), caret_offset: None, priority: 200 });
+                    }
+                }
+            } else {
+                let ctx = self.template_context(i);
+                for t in self.templates.iter().filter(|t| t.abbreviation.starts_with(prefix) && t.applies_in(ctx) && !t.is_surround()) {
+                    items.push(CompletionItem { label: t.abbreviation.clone().into(), kind: CompletionKind::Template, detail: t.description.clone(), insert: t.abbreviation.clone(), caret_offset: None, priority: 150 });
+                }
+            }
+        }
         self.completion = CompletionPopup { visible: !items.is_empty(), items, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), explicit };
         if explicit && !self.completion.visible {
             self.set_status("No suggestions");
@@ -696,10 +741,270 @@ impl IdeApp {
         let caret = tab.state.primary().head();
         let start = self.completion.prefix_start.min(caret);
         let range = TextRange::new(start, caret);
+        if item.kind == CompletionKind::Template {
+            self.completion.visible = false;
+            if let Some(t) = self.templates.iter().find(|t| t.abbreviation == item.label.as_str()).cloned() {
+                self.expand_template(&t, range, None);
+            }
+            return;
+        }
+        if item.kind == CompletionKind::Postfix {
+            self.completion.visible = false;
+            self.apply_postfix(&item.insert, usize::from(start).saturating_sub(1));
+            return;
+        }
         let new_caret = start + TextSize::new(item.caret_offset.unwrap_or(item.insert.len()) as u32);
         tab.state.apply(vec![rustpy_text::Edit::replace(range, item.insert.clone())], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete"));
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.completion.visible = false;
+    }
+
+    /// Statement context when only whitespace precedes the word at the caret on its line.
+    fn template_context(&self, i: usize) -> TemplateContext {
+        let tab = &self.tabs[i];
+        let caret = tab.state.primary().head();
+        let line = tab.state.doc.line_of(caret);
+        let lr = tab.state.doc.line_range(line);
+        let before = tab.state.doc.slice(TextRange::new(lr.start(), caret.max(lr.start())));
+        let head = before.trim_end_matches(|c: char| rustpy_core::is_ident_continue(c));
+        if head.trim().is_empty() {
+            TemplateContext::Statement
+        } else {
+            TemplateContext::Expression
+        }
+    }
+
+    fn expand_context(&mut self, i: usize, at: TextSize, selection: Option<String>) -> ExpandContext {
+        let tab = &mut self.tabs[i];
+        let line = tab.state.doc.line_of(at);
+        let text = tab.state.doc.line_text(line);
+        let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let file_name = tab.state.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "untitled.py".into());
+        let (class_name, function_name) = {
+            let crumbs = crate::editor::syntax_support::breadcrumbs(tab.state.syntax(), at);
+            let class_name = crumbs.iter().rev().find(|(c, _)| !c.ends_with(')')).map(|(c, _)| c.clone());
+            let function_name = crumbs.iter().rev().find(|(c, _)| c.ends_with(')')).map(|(c, _)| c.trim_end_matches("()").to_string());
+            (class_name, function_name)
+        };
+        ExpandContext { indent, selection, file_name, class_name, function_name, user: std::env::var("USER").unwrap_or_else(|_| "user".into()), clipboard: None, line_number: line + 1 }
+    }
+
+    /// Replaces `replace` with the expanded template and starts a tab-stop session.
+    fn expand_template(&mut self, t: &LiveTemplate, replace: TextRange, selection: Option<String>) {
+        let Some(i) = self.active else { return };
+        let ctx = self.expand_context(i, replace.start(), selection);
+        let exp = templates::expand(t, &ctx);
+        let base = usize::from(replace.start());
+        let tab = &mut self.tabs[i];
+        let mut vars: Vec<(String, Vec<TextRange>)> = Vec::new();
+        for (s, e, name) in &exp.tab_stops {
+            let r = TextRange::new(TextSize::new((base + s) as u32), TextSize::new((base + e) as u32));
+            if let Some(v) = vars.iter_mut().find(|(n, _)| n == name) {
+                v.1.push(r);
+            } else {
+                vars.push((name.clone(), vec![r]));
+            }
+        }
+        let end = TextSize::new((base + exp.end_offset.unwrap_or(exp.text.len())) as u32);
+        let caret = match vars.first().and_then(|v| v.1.first()) {
+            Some(r) => crate::editor::Caret::new(r.start(), r.end()),
+            None => crate::editor::Caret::at(end),
+        };
+        tab.state.apply(vec![rustpy_text::Edit::replace(replace, exp.text.clone())], vec![caret], rustpy_text::EditGroup::Separate, Some("Live template"));
+        tab.state.last_op = crate::editor::state::LastOp::Other;
+        self.template_session = if vars.is_empty() { None } else { Some(TemplateSession { tab_id: tab.view.id, vars, idx: 0, end, version: tab.state.doc.version() }) };
+        self.focus_editor = true;
+    }
+
+    fn apply_postfix(&mut self, key: &str, dot_off: usize) {
+        let Some(i) = self.active else { return };
+        let tab = &mut self.tabs[i];
+        let text = tab.state.doc.text();
+        let line = tab.state.doc.line_of(TextSize::new(dot_off as u32));
+        let lt = tab.state.doc.line_text(line);
+        let indent: String = lt.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        if let Some(r) = templates::apply_postfix(&text, dot_off, key, &indent) {
+            let caret = r.edit_range.start() + TextSize::new(r.caret as u32);
+            tab.state.apply(vec![rustpy_text::Edit::replace(r.edit_range, r.text.clone())], vec![crate::editor::Caret::at(caret)], rustpy_text::EditGroup::Separate, Some("Postfix completion"));
+            tab.state.last_op = crate::editor::state::LastOp::Other;
+        }
+    }
+
+    /// Tab with a template abbreviation before the caret → expand it. Returns true when handled.
+    fn try_expand_abbreviation(&mut self) -> bool {
+        let Some(i) = self.active else { return false };
+        let tab = &self.tabs[i];
+        let k = tab.state.primary();
+        if k.has_selection() {
+            return false;
+        }
+        let caret = k.head();
+        let line = tab.state.doc.line_of(caret);
+        let lr = tab.state.doc.line_range(line);
+        let before = tab.state.doc.slice(TextRange::new(lr.start(), caret));
+        let word_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|p| p + 1).unwrap_or(0);
+        let word = &before[word_start..];
+        if word.is_empty() {
+            return false;
+        }
+        let ctx = self.template_context(i);
+        let Some(t) = self.templates.iter().find(|t| t.abbreviation == word && t.applies_in(ctx) && !t.is_surround()).cloned() else { return false };
+        let range = TextRange::new(lr.start() + TextSize::new(word_start as u32), caret);
+        self.expand_template(&t, range, None);
+        true
+    }
+
+    /// Re-syncs the session's ranges with document edits; drops the session when a stop was destroyed.
+    fn sync_template_session(&mut self) {
+        let Some(sess) = &mut self.template_session else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { self.template_session = None; return };
+        if tab.view.id != sess.tab_id {
+            self.template_session = None;
+            return;
+        }
+        let Some(changes) = tab.state.doc.changes_since(sess.version) else { self.template_session = None; return };
+        for edits in changes {
+            let mut ok = true;
+            let active_var = sess.idx;
+            for (vi, (_, ranges)) in sess.vars.iter_mut().enumerate() {
+                for (ri, r) in ranges.iter_mut().enumerate() {
+                    match remap_range(*r, edits, vi == active_var && ri == 0) {
+                        Some(n) => *r = n,
+                        None => ok = false,
+                    }
+                }
+            }
+            match remap_range(TextRange::new(sess.end, sess.end), edits, false) {
+                Some(n) => sess.end = n.start(),
+                None => ok = false,
+            }
+            if !ok {
+                self.template_session = None;
+                return;
+            }
+        }
+        sess.version = tab.state.doc.version();
+    }
+
+    /// Tab inside a template session: mirror the current variable and move to the next stop.
+    fn next_template_stop(&mut self) {
+        self.sync_template_session();
+        let Some(sess) = &mut self.template_session else { return };
+        let Some(i) = self.active else { return };
+        let tab = &mut self.tabs[i];
+        // Mirror the first occurrence's text into the others.
+        if let Some((_, ranges)) = sess.vars.get(sess.idx) {
+            if ranges.len() > 1 {
+                let value = tab.state.doc.slice(ranges[0]);
+                let edits: Vec<rustpy_text::Edit> = ranges[1..].iter().filter(|r| tab.state.doc.slice(**r) != value).map(|r| rustpy_text::Edit::replace(*r, value.clone())).collect();
+                if !edits.is_empty() {
+                    let caret = tab.state.primary();
+                    tab.state.apply(edits.clone(), vec![caret], rustpy_text::EditGroup::Separate, Some("Live template"));
+                    for (_, rs) in sess.vars.iter_mut() {
+                        for r in rs.iter_mut() {
+                            if let Some(n) = remap_range(*r, &edits, false) {
+                                *r = n;
+                            }
+                        }
+                    }
+                    if let Some(n) = remap_range(TextRange::new(sess.end, sess.end), &edits, false) {
+                        sess.end = n.start();
+                    }
+                    sess.version = tab.state.doc.version();
+                }
+            }
+        }
+        sess.idx += 1;
+        if let Some((_, ranges)) = sess.vars.get(sess.idx) {
+            let r = ranges[0];
+            tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
+        } else {
+            let end = sess.end.min(tab.state.doc.len());
+            tab.state.set_carets(vec![crate::editor::Caret::at(end)]);
+            self.template_session = None;
+        }
+    }
+
+    fn open_surround_with(&mut self) {
+        let Some(i) = self.active else { return };
+        let tab = &mut self.tabs[i];
+        let k = tab.state.primary();
+        if !k.has_selection() {
+            let line = tab.state.doc.line_of(k.head());
+            let lr = tab.state.doc.line_range(line);
+            let text = tab.state.doc.slice(lr);
+            let lead = text.len() - text.trim_start().len();
+            tab.state.set_carets(vec![crate::editor::Caret::new(lr.start() + TextSize::new(lead as u32), lr.end())]);
+        }
+        let items = templates::surround_templates().iter().map(|t| (t.abbreviation.clone(), t.description.clone())).collect();
+        self.choice = Some(ChoicePopup { kind: ChoiceKind::Surround, title: "Surround With".into(), items, selected: 0 });
+    }
+
+    fn open_insert_live_template(&mut self) {
+        let Some(i) = self.active else { return };
+        let ctx = self.template_context(i);
+        let mut items: Vec<(String, String)> = self.templates.iter().filter(|t| t.applies_in(ctx) && !t.is_surround()).map(|t| (t.abbreviation.clone(), t.description.clone())).collect();
+        items.sort();
+        self.choice = Some(ChoicePopup { kind: ChoiceKind::LiveTemplate, title: "Insert Live Template".into(), items, selected: 0 });
+    }
+
+    fn apply_choice(&mut self, idx: usize) {
+        let Some(choice) = self.choice.take() else { return };
+        let Some((key, _)) = choice.items.get(idx) else { return };
+        let Some(i) = self.active else { return };
+        match choice.kind {
+            ChoiceKind::Surround => {
+                let tab = &self.tabs[i];
+                let k = tab.state.primary();
+                let range = k.range();
+                let selection = tab.state.doc.slice(range);
+                if let Some(t) = templates::surround_templates().into_iter().find(|t| &t.abbreviation == key) {
+                    self.expand_template(&t, range, Some(selection));
+                }
+            }
+            ChoiceKind::LiveTemplate => {
+                let caret = self.tabs[i].state.primary().head();
+                if let Some(t) = self.templates.iter().find(|t| &t.abbreviation == key).cloned() {
+                    self.expand_template(&t, TextRange::new(caret, caret), None);
+                }
+            }
+        }
+        self.focus_editor = true;
+    }
+
+    fn draw_choice(&mut self, ui: &mut egui::Ui, caret: Rect) {
+        let Some(choice) = self.choice.clone() else { return };
+        let theme = self.theme.clone();
+        let pos = Pos2::new(caret.left(), caret.bottom() + 2.0);
+        let mut clicked: Option<usize> = None;
+        egui::Area::new(ui.id().with("choice_popup")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                ui.set_min_width(300.0);
+                ui.label(egui::RichText::new(&choice.title).color(theme.text_dim).small());
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for (i, (key, desc)) in choice.items.iter().enumerate() {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(300.0), 22.0), Sense::click());
+                        if i == choice.selected {
+                            ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
+                        }
+                        let fg = if i == choice.selected { Color32::WHITE } else { theme.text };
+                        if i < 9 {
+                            ui.painter().text(Pos2::new(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, format!("{}.", i + 1), egui::FontId::proportional(12.0), theme.text_dim);
+                        }
+                        ui.painter().text(Pos2::new(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, key, egui::FontId::monospace(13.0), fg);
+                        ui.painter().text(Pos2::new(rect.left() + 120.0, rect.center().y), Align2::LEFT_CENTER, desc, egui::FontId::proportional(12.0), if i == choice.selected { Color32::WHITE } else { theme.text_dim });
+                        if resp.clicked() {
+                            clicked = Some(i);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(i) = clicked {
+            self.apply_choice(i);
+        }
     }
 
     /// Alt+Enter: collect quick fixes for problems at the caret (or on its line).
@@ -1132,6 +1437,8 @@ impl IdeApp {
                 }
             }
             ToggleFindView => self.toggle_bottom(BottomTool::Find),
+            SurroundWith => self.open_surround_with(),
+            InsertLiveTemplate => self.open_insert_live_template(),
             Run => self.run_action(false),
             RunContext => self.run_action(true),
             Debug => self.debug_action(false),
@@ -1381,6 +1688,50 @@ impl IdeApp {
         if self.quick_doc.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.quick_doc = None;
         }
+        if self.choice.is_some() {
+            let n = self.choice.as_ref().map(|c| c.items.len()).unwrap_or(0);
+            let consume = |ui: &mut egui::Ui, key: egui::Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+            if consume(ui, egui::Key::ArrowDown) && n > 0 {
+                if let Some(c) = &mut self.choice {
+                    c.selected = (c.selected + 1).min(n - 1);
+                }
+            }
+            if consume(ui, egui::Key::ArrowUp) {
+                if let Some(c) = &mut self.choice {
+                    c.selected = c.selected.saturating_sub(1);
+                }
+            }
+            if consume(ui, egui::Key::Enter) {
+                let s = self.choice.as_ref().map(|c| c.selected).unwrap_or(0);
+                self.apply_choice(s);
+            } else if consume(ui, egui::Key::Escape) {
+                self.choice = None;
+                self.focus_editor = true;
+            } else {
+                for (n_key, key) in [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9].into_iter().enumerate() {
+                    if consume(ui, key) && n_key < n {
+                        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+                        self.apply_choice(n_key);
+                        break;
+                    }
+                }
+            }
+        } else if !self.completion.visible && ui.input(|i| i.key_pressed(egui::Key::Tab) && i.modifiers.is_none()) {
+            let handled = if self.template_session.is_some() {
+                self.next_template_stop();
+                self.template_session.is_some() || true
+            } else {
+                self.try_expand_abbreviation()
+            };
+            if handled {
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+            }
+        } else if self.template_session.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.template_session = None;
+        }
+        if self.template_session.is_some() {
+            self.sync_template_session();
+        }
         if self.intentions.is_some() {
             for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Enter, egui::Key::Escape] {
                 // Peek without consuming: the popup reads key_pressed itself, but keep the editor from acting.
@@ -1543,7 +1894,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("Folding", |ui| {
@@ -1966,6 +2317,11 @@ impl IdeApp {
         if let Some((fixes, selected)) = self.intentions.clone() {
             if let Some(rect) = caret_rect {
                 self.draw_intentions(ui, rect, &fixes, selected);
+            }
+        }
+        if self.choice.is_some() {
+            if let Some(rect) = caret_rect {
+                self.draw_choice(ui, rect);
             }
         }
         // Hover documentation after the pointer rests on an identifier.
@@ -3184,6 +3540,15 @@ impl eframe::App for IdeApp {
             }
         }
         if let Some(tool) = self.tool_on_start.take() {
+            if let Some(abbr) = tool.strip_prefix("expand:") {
+                if let Some(i) = self.active {
+                    let caret = self.tabs[i].state.primary().head();
+                    let abbr = abbr.to_string();
+                    self.tabs[i].state.apply(vec![rustpy_text::Edit::insert(caret, abbr.clone())], vec![crate::editor::Caret::at(caret + TextSize::new(abbr.len() as u32))], rustpy_text::EditGroup::Separate, Some("type"));
+                    let ok = self.try_expand_abbreviation();
+                    log::info!("smoke: expand {abbr}: {ok}");
+                }
+            }
             if let Some(spec) = tool.strip_prefix("breakpoint:") {
                 if let Some((f, l)) = spec.rsplit_once(':') {
                     if let Ok(line) = l.parse::<usize>() {
@@ -3312,8 +3677,56 @@ fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
     out
 }
 
+fn load_templates() -> Vec<LiveTemplate> {
+    let mut all = templates::builtin_templates();
+    let user = templates::load_user_templates(&Settings::config_dir().join("live_templates.json"));
+    for t in user {
+        all.retain(|b| b.abbreviation != t.abbreviation);
+        all.push(t);
+    }
+    all
+}
+
+/// Shifts `range` through `edits` (applied together, sorted by position). `active` extends on insertion at its end.
+fn remap_range(range: TextRange, edits: &[rustpy_text::Edit], active: bool) -> Option<TextRange> {
+    let mut start = usize::from(range.start()) as i64;
+    let mut end = usize::from(range.end()) as i64;
+    let mut sorted: Vec<&rustpy_text::Edit> = edits.iter().collect();
+    sorted.sort_by_key(|e| e.range.start());
+    let mut acc = 0i64;
+    for e in sorted {
+        let es = usize::from(e.range.start()) as i64 + acc;
+        let ee = usize::from(e.range.end()) as i64 + acc;
+        let delta = e.text.len() as i64 - (ee - es);
+        if ee <= start && !(es == start && ee == start && es == end) {
+            if ee == start && es == ee && active {
+                // Insertion right at the start of an empty/active stop: it becomes part of the stop.
+                end += delta;
+            } else {
+                start += delta;
+                end += delta;
+            }
+        } else if es >= end {
+            if es == end && ee == es && active {
+                end += delta;
+            }
+        } else if es >= start && ee <= end {
+            end += delta;
+        } else {
+            return None;
+        }
+        acc += delta;
+    }
+    if start < 0 || end < start {
+        return None;
+    }
+    Some(TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)))
+}
+
 fn completion_badge(kind: CompletionKind) -> (&'static str, Color32) {
     match kind {
+        CompletionKind::Template => ("T", Color32::from_rgb(0xC8, 0x8F, 0xD6)),
+        CompletionKind::Postfix => ("⇢", Color32::from_rgb(0x9E, 0x9E, 0x9E)),
         CompletionKind::Keyword => ("k", Color32::from_rgb(0xCC, 0x78, 0x32)),
         CompletionKind::Variable => ("v", Color32::from_rgb(0x6E, 0x9E, 0xD8)),
         CompletionKind::Parameter => ("p", Color32::from_rgb(0x8A, 0x6E, 0xC4)),

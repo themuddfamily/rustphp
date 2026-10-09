@@ -2787,6 +2787,7 @@ dependencies = [
  "rustpy-semantic",
  "rustpy-settings",
  "rustpy-syntax",
+ "rustpy-templates",
  "rustpy-terminal",
  "rustpy-text",
  "rustpy-vcs",
