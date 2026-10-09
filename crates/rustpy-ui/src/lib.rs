@@ -20,6 +20,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut screenshot: Option<PathBuf> = None;
     let mut open_file: Option<PathBuf> = None;
     let mut run_on_start = false;
+    let mut welcome = false;
     let mut terminal_cmd: Option<String> = None;
     let mut tool: Option<String> = None;
     let mut goto: Option<(usize, usize)> = None;
@@ -30,6 +31,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             "--screenshot" => screenshot = it.next().map(PathBuf::from),
             "--open-file" => open_file = it.next().map(PathBuf::from),
             "--run" => run_on_start = true,
+            "--welcome" => welcome = true,
             "--terminal" => terminal_cmd = it.next().cloned(),
             "--tool" => tool = it.next().cloned(),
             "--goto" => {
@@ -60,6 +62,9 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
             let mut app = app::IdeApp::new(settings, open_path);
+            if welcome {
+                app.show_welcome();
+            }
             if let Some(f) = open_file {
                 app.open_file(&f);
             }

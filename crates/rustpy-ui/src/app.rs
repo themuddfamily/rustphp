@@ -13,7 +13,10 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod project_dialogs;
 mod settings_ui;
+
+use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 
 use crate::debug_panel::{DebugEvent, DebugPanel};
 use crate::test_panel::{TestPanel, TestPanelEvent};
@@ -208,6 +211,9 @@ enum Dialog {
     NewFile(String),
     About,
     Settings,
+    OpenPath(Box<FileBrowser>),
+    NewProject(Box<NewProjectState>),
+    CloneRepo(Box<CloneState>),
 }
 
 pub struct IdeApp {
@@ -274,6 +280,8 @@ pub struct IdeApp {
     extract_candidates: Vec<TextRange>,
     /// Action to run on the next frame (from popups that cannot call `handle_action`).
     pending_action: Option<Action>,
+    /// Virtualenv creation in progress for a freshly created project.
+    pending_venv: Option<(PathBuf, crossbeam_channel::Receiver<Result<(), String>>)>,
     todo_items: Vec<(PathBuf, usize, String)>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
@@ -309,7 +317,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), pending_action: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), pending_action: None, pending_venv: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -322,7 +330,7 @@ impl IdeApp {
                 match last {
                     Some(p) if app.settings.reopen_last_project && p.is_dir() => app.open_project(&p),
                     _ => {
-                        if let Ok(cwd) = std::env::current_dir() {
+                        if let Some(cwd) = std::env::current_dir().ok().filter(|d| project_dialogs::looks_like_project(d)) {
                             app.open_project(&cwd);
                         }
                     }
@@ -385,6 +393,11 @@ impl IdeApp {
         self.recent_files.retain(|p| p != path);
         self.recent_files.insert(0, path.to_path_buf());
         self.recent_files.truncate(50);
+    }
+
+    /// Closes any project so the Welcome screen shows (smoke tests).
+    pub fn show_welcome(&mut self) {
+        self.close_project();
     }
 
     pub fn open_file(&mut self, path: &Path) {
@@ -2337,6 +2350,19 @@ impl IdeApp {
                 }
             }
             ReformatCode => self.reformat_code(),
+            OpenProject => {
+                let start = self.project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                self.dialog = Dialog::OpenPath(Box::new(FileBrowser::new(start)));
+            }
+            NewProject => {
+                let start = self.project.as_ref().and_then(|p| p.root.parent().map(Path::to_path_buf)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                self.dialog = Dialog::NewProject(Box::new(NewProjectState::new(start)));
+            }
+            CloseProject => self.close_project(),
+            GetFromVcs => {
+                let dir = self.project.as_ref().and_then(|p| p.root.parent().map(Path::to_path_buf)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                self.dialog = Dialog::CloneRepo(Box::new(CloneState { url: String::new(), dir: dir.display().to_string(), rx: None, log: String::new() }));
+            }
             RefactorThis => self.open_refactor_this(),
             ExtractVariable => self.start_extract(ExtractKind::Variable),
             ExtractConstant => self.start_extract(ExtractKind::Constant),
@@ -2821,9 +2847,12 @@ impl IdeApp {
         };
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                item(ui, &mut pending, Action::NewProject);
                 item(ui, &mut pending, Action::NewFile);
                 item(ui, &mut pending, Action::NewScratchFile);
                 item(ui, &mut pending, Action::OpenProject);
+                item(ui, &mut pending, Action::GetFromVcs);
+                item(ui, &mut pending, Action::CloseProject);
                 ui.menu_button("Recent Projects", |ui| {
                     let recents = self.settings.recent_projects.clone();
                     if recents.is_empty() {
@@ -3254,6 +3283,10 @@ impl IdeApp {
 
     fn editor_area(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
+        if self.project.is_none() && self.tabs.is_empty() {
+            self.welcome_screen(ui);
+            return;
+        }
         if self.tabs.is_empty() {
             let rect = ui.available_rect_before_wrap();
             ui.painter().rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
@@ -4740,6 +4773,9 @@ impl IdeApp {
             Dialog::Settings => {
                 self.settings_window(ctx);
             }
+            Dialog::OpenPath(b) => self.open_path_dialog(ctx, b),
+            Dialog::NewProject(st) => self.new_project_dialog(ctx, st),
+            Dialog::CloneRepo(st) => self.clone_dialog(ctx, st),
         }
     }
 }
@@ -4796,6 +4832,7 @@ impl eframe::App for IdeApp {
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);
         }
+        self.poll_pending_venv(&ctx);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             let v = tab.state.doc.version();
             if v != self.last_seen_version {
