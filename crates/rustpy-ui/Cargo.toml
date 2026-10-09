@@ -21,6 +21,7 @@ rustpy-debug.workspace = true
 rustpy-templates.workspace = true
 rustpy-test.workspace = true
 rustpy-format.workspace = true
+rustpy-packages.workspace = true
 dirs.workspace = true
 chrono.workspace = true
 pulldown-cmark.workspace = true

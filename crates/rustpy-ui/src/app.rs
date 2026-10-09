@@ -21,6 +21,7 @@ use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 
 use crate::debug_panel::{DebugEvent, DebugPanel};
+use crate::packages_panel::{PackagesEvent, PackagesPanel};
 use crate::test_panel::{TestPanel, TestPanelEvent};
 use crate::git_panel::{GitEvent, GitPanel};
 use rustpy_debug::{Breakpoint, DebugSession};
@@ -165,6 +166,7 @@ enum BottomTool {
     Run,
     Debug,
     Tests,
+    Packages,
     Problems,
     Todo,
     PythonConsole,
@@ -184,6 +186,7 @@ impl BottomTool {
             BottomTool::Find => "Find",
             BottomTool::Debug => "Debug",
             BottomTool::Tests => "Tests",
+            BottomTool::Packages => "Python Packages",
         }
     }
 }
@@ -258,6 +261,7 @@ pub struct IdeApp {
     debug: Option<DebugSession>,
     debug_panel: DebugPanel,
     test_panel: TestPanel,
+    packages_panel: PackagesPanel,
     split: Option<SplitDir>,
     settings_ui: settings_ui::SettingsUi,
     shortcuts_applied: bool,
@@ -323,7 +327,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -2446,6 +2450,20 @@ impl IdeApp {
                 }
             }
             ToggleTestsView => self.toggle_bottom(BottomTool::Tests),
+            TogglePythonPackages => self.toggle_bottom(BottomTool::Packages),
+            InstallRequirements => {
+                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                match path {
+                    Some(p) if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("requirements")) => {
+                        self.packages_panel.interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
+                        if let Some(e) = self.packages_panel.install_requirements(&p) {
+                            self.set_status(e);
+                        }
+                        self.bottom = Some(BottomTool::Packages);
+                    }
+                    _ => self.set_status("Open a requirements.txt file first"),
+                }
+            }
             SurroundWith => self.open_surround_with(),
             InsertLiveTemplate => self.open_insert_live_template(),
             PasteFromHistory => {
@@ -3890,7 +3908,7 @@ impl IdeApp {
         let Some(current) = self.bottom else { return };
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo] {
+            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Packages, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -3985,6 +4003,16 @@ impl IdeApp {
                             }
                         }
                         DebugEvent::Status(m) => self.set_status(m),
+                    }
+                }
+            }
+            BottomTool::Packages => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                self.packages_panel.interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()));
+                let events = self.packages_panel.ui(ui, &theme, mono);
+                for ev in events {
+                    match ev {
+                        PackagesEvent::Status(m) => self.set_status(m),
                     }
                 }
             }
@@ -4887,6 +4915,9 @@ impl eframe::App for IdeApp {
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
         self.poll_debug(&ctx);
+        if self.packages_panel.poll() {
+            ctx.request_repaint();
+        }
         if self.test_panel.poll() || self.test_panel.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
@@ -5067,6 +5098,7 @@ impl eframe::App for IdeApp {
                 "problems" => Some(BottomTool::Problems),
                 "debug" => Some(BottomTool::Debug),
                 "tests" => Some(BottomTool::Tests),
+                "packages" => Some(BottomTool::Packages),
                 "todo" => Some(BottomTool::Todo),
                 "console" => Some(BottomTool::PythonConsole),
                 _ => None,

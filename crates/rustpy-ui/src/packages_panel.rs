@@ -1,0 +1,375 @@
+//! Python Packages tool window: installed packages, PyPI lookup, install /
+//! upgrade / uninstall with streamed pip output, requirements support.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crossbeam_channel::Receiver;
+use egui::{Sense, Vec2};
+use rustpy_packages::{InstalledPackage, PackageInfo, PipTask, PypiProject};
+
+use crate::theme::UiTheme;
+
+pub enum PackagesEvent {
+    Status(String),
+}
+
+#[derive(Default)]
+pub struct PackagesPanel {
+    pub interpreter: Option<PathBuf>,
+    installed: Vec<InstalledPackage>,
+    installed_rx: Option<Receiver<Result<Vec<InstalledPackage>, String>>>,
+    loaded_for: Option<PathBuf>,
+    error: Option<String>,
+    filter: String,
+    selected: Option<String>,
+    info: Option<PackageInfo>,
+    info_rx: Option<Receiver<Result<PackageInfo, String>>>,
+    outdated: HashMap<String, String>,
+    outdated_rx: Option<Receiver<Result<Vec<(String, String, String)>, String>>>,
+    pypi: Option<PypiProject>,
+    pypi_rx: Option<Receiver<Result<PypiProject, String>>>,
+    pypi_error: Option<String>,
+    install_version: Option<String>,
+    task: Option<PipTask>,
+    log: Vec<String>,
+    externally_managed: bool,
+    pub allow_break_system: bool,
+}
+
+impl PackagesPanel {
+    pub fn is_running(&self) -> bool {
+        self.task.as_ref().is_some_and(|t| t.is_running())
+    }
+
+    pub fn installed(&self) -> &[InstalledPackage] {
+        &self.installed
+    }
+
+    pub fn refresh(&mut self) {
+        let Some(interp) = self.interpreter.clone() else { return };
+        self.loaded_for = Some(interp.clone());
+        self.externally_managed = rustpy_packages::is_externally_managed(&interp);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::thread::spawn(move || {
+            let _ = tx.send(rustpy_packages::list_installed(&interp).map_err(|e| e.to_string()));
+        });
+        self.installed_rx = Some(rx);
+        let (tx2, rx2) = crossbeam_channel::unbounded();
+        let interp2 = self.interpreter.clone().unwrap();
+        std::thread::spawn(move || {
+            let _ = tx2.send(rustpy_packages::outdated(&interp2).map_err(|e| e.to_string()));
+        });
+        self.outdated_rx = Some(rx2);
+    }
+
+    fn start_task(&mut self, task: anyhow::Result<PipTask>) -> Option<String> {
+        match task {
+            Ok(t) => {
+                self.log.clear();
+                self.log.push(format!("$ {}", t.command_line));
+                self.task = Some(t);
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        }
+    }
+
+    pub fn install_requirements(&mut self, path: &Path) -> Option<String> {
+        let interp = self.interpreter.clone()?;
+        let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
+        self.start_task(rustpy_packages::install_requirements_with(&interp, path, &args))
+    }
+
+    /// Drains background work; returns true when something changed.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(rx) = &self.installed_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(list) => self.installed = list,
+                    Err(e) => self.error = Some(e),
+                }
+                self.installed_rx = None;
+                changed = true;
+            }
+        }
+        if let Some(rx) = &self.outdated_rx {
+            if let Ok(res) = rx.try_recv() {
+                if let Ok(list) = res {
+                    self.outdated = list.into_iter().map(|(n, _, latest)| (rustpy_packages::normalize_name(&n), latest)).collect();
+                }
+                self.outdated_rx = None;
+                changed = true;
+            }
+        }
+        if let Some(rx) = &self.info_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.info = res.ok();
+                self.info_rx = None;
+                changed = true;
+            }
+        }
+        if let Some(rx) = &self.pypi_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(p) => {
+                        self.install_version = p.versions.first().cloned();
+                        self.pypi = Some(p);
+                        self.pypi_error = None;
+                    }
+                    Err(e) => {
+                        self.pypi = None;
+                        self.pypi_error = Some(e);
+                    }
+                }
+                self.pypi_rx = None;
+                changed = true;
+            }
+        }
+        if let Some(t) = &mut self.task {
+            let lines = t.poll();
+            if !lines.is_empty() {
+                self.log.extend(lines);
+                changed = true;
+            }
+            if !t.is_running() {
+                let code = t.exit_code();
+                let label = t.kind.label();
+                self.log.push(match code {
+                    Some(0) => format!("{label}: finished successfully"),
+                    Some(c) => format!("{label}: exited with code {c}"),
+                    None => format!("{label}: stopped"),
+                });
+                if rustpy_packages::is_externally_managed_error(&self.log) {
+                    self.log.push("This interpreter is externally managed (PEP 668). Create a virtual environment, or enable 'Allow --break-system-packages' below.".into());
+                }
+                self.task = None;
+                self.refresh();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn select(&mut self, name: &str) {
+        self.selected = Some(name.to_string());
+        self.info = None;
+        let Some(interp) = self.interpreter.clone() else { return };
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let n = name.to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(rustpy_packages::package_info(&interp, &n).map_err(|e| e.to_string()));
+        });
+        self.info_rx = Some(rx);
+    }
+
+    fn lookup_pypi(&mut self, name: &str) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let n = name.trim().to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(rustpy_packages::pypi_project(&n).map_err(|e| e.to_string()));
+        });
+        self.pypi_rx = Some(rx);
+        self.pypi = None;
+        self.pypi_error = None;
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId) -> Vec<PackagesEvent> {
+        let mut events = Vec::new();
+        let Some(interp) = self.interpreter.clone() else {
+            ui.label(egui::RichText::new("No Python interpreter configured for this project.").color(theme.text_dim));
+            return events;
+        };
+        if self.loaded_for.as_deref() != Some(interp.as_path()) && self.installed_rx.is_none() {
+            self.refresh();
+        }
+        if self.installed_rx.is_some() || self.outdated_rx.is_some() || self.info_rx.is_some() || self.pypi_rx.is_some() || self.is_running() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search installed or type a PyPI package name…").desired_width(300.0));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.button("Look up on PyPI").clicked() || enter) && !self.filter.trim().is_empty() {
+                let q = self.filter.trim().to_string();
+                self.lookup_pypi(&q);
+            }
+            if ui.button("⟳").on_hover_text("Refresh").clicked() {
+                self.refresh();
+            }
+            if self.is_running() {
+                if ui.button(egui::RichText::new("■ Stop").color(theme.error)).clicked() {
+                    if let Some(t) = &mut self.task {
+                        t.stop();
+                    }
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(interp.display().to_string()).color(theme.text_dim).small());
+                if self.externally_managed {
+                    ui.checkbox(&mut self.allow_break_system, "Allow --break-system-packages").on_hover_text("This interpreter is externally managed (PEP 668). Prefer a virtual environment.");
+                }
+            });
+        });
+        ui.separator();
+        if let Some(e) = &self.error {
+            ui.colored_label(theme.error, e);
+        }
+        // Output log at the bottom while / after running pip.
+        if !self.log.is_empty() {
+            egui::Panel::bottom("pip_log").resizable(true).default_size(120.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("pip_log_scroll").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                    for l in &self.log {
+                        ui.label(egui::RichText::new(l).font(mono.clone()).color(theme.text));
+                    }
+                });
+            });
+        }
+        // Installed list (left) and details (right).
+        egui::Panel::left("pkg_list").resizable(true).default_size(420.0).min_size(240.0).show(ui, |ui| {
+            let filter = self.filter.trim().to_lowercase();
+            let mut select: Option<String> = None;
+            let mut upgrade: Option<String> = None;
+            let mut uninstall: Option<String> = None;
+            egui::ScrollArea::vertical().id_salt("pkg_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                if self.installed.is_empty() && self.installed_rx.is_some() {
+                    ui.label(egui::RichText::new("Loading installed packages…").color(theme.text_dim));
+                }
+                let items: Vec<(String, String)> = self.installed.iter().filter(|p| filter.is_empty() || p.name.to_lowercase().contains(&filter)).map(|p| (p.name.clone(), p.version.clone())).collect();
+                for (name, version) in items {
+                    let latest = self.outdated.get(&rustpy_packages::normalize_name(&name)).cloned();
+                    let selected = self.selected.as_deref() == Some(name.as_str());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+                    if selected {
+                        ui.painter().rect_filled(rect, 2.0, theme.selection_bg);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+                    }
+                    ui.painter().text(egui::Pos2::new(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(13.0), if selected { egui::Color32::WHITE } else { theme.text });
+                    ui.painter().text(egui::Pos2::new(rect.right() - 120.0, rect.center().y), egui::Align2::RIGHT_CENTER, &version, egui::FontId::proportional(13.0), theme.text_dim);
+                    if let Some(l) = &latest {
+                        let r = egui::Rect::from_min_size(egui::Pos2::new(rect.right() - 112.0, rect.top() + 2.0), Vec2::new(104.0, 18.0));
+                        let b = ui.put(r, egui::Button::new(egui::RichText::new(format!("⬆ {l}")).small()));
+                        if b.on_hover_text("Upgrade to the latest version").clicked() {
+                            upgrade = Some(name.clone());
+                        }
+                    }
+                    if resp.clicked() {
+                        select = Some(name.clone());
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button("Upgrade").clicked() {
+                            upgrade = Some(name.clone());
+                            ui.close();
+                        }
+                        if ui.button("Uninstall").clicked() {
+                            uninstall = Some(name.clone());
+                            ui.close();
+                        }
+                    });
+                }
+            });
+            if let Some(n) = select {
+                self.select(&n);
+            }
+            let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
+            if let Some(n) = upgrade {
+                if let Some(e) = self.start_task(rustpy_packages::upgrade_with(&interp, &n, &args)) {
+                    events.push(PackagesEvent::Status(e));
+                }
+            }
+            if let Some(n) = uninstall {
+                if let Some(e) = self.start_task(rustpy_packages::uninstall_with(&interp, &n, &args)) {
+                    events.push(PackagesEvent::Status(e));
+                }
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("pkg_details").auto_shrink([false, false]).show(ui, |ui| {
+            // PyPI lookup result.
+            if self.pypi_rx.is_some() {
+                ui.label(egui::RichText::new("Looking up on PyPI…").color(theme.text_dim));
+            }
+            if let Some(e) = &self.pypi_error {
+                ui.colored_label(theme.error, format!("PyPI: {e}"));
+            }
+            let mut install: Option<String> = None;
+            if let Some(p) = self.pypi.clone() {
+                ui.label(egui::RichText::new(format!("{} (PyPI)", p.name)).strong().size(16.0));
+                if !p.summary.is_empty() {
+                    ui.label(&p.summary);
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Version:");
+                    let cur = self.install_version.clone().unwrap_or_default();
+                    egui::ComboBox::from_id_salt("pypi_version").selected_text(&cur).show_ui(ui, |ui| {
+                        for v in p.versions.iter().take(60) {
+                            if ui.selectable_label(cur == *v, v).clicked() {
+                                self.install_version = Some(v.clone());
+                            }
+                        }
+                    });
+                    if ui.add_enabled(!self.is_running(), egui::Button::new("Install package")).clicked() {
+                        install = Some(match &self.install_version {
+                            Some(v) => format!("{}=={}", p.name, v),
+                            None => p.name.clone(),
+                        });
+                    }
+                });
+                for (k, v) in [("Author", &p.author), ("License", &p.license), ("Requires Python", &p.requires_python), ("Home page", &p.home_page)] {
+                    if !v.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{k}:")).color(theme.text_dim));
+                            ui.label(v);
+                        });
+                    }
+                }
+                if !p.requires_dist.is_empty() {
+                    ui.label(egui::RichText::new(format!("Requires: {}", p.requires_dist.iter().take(12).cloned().collect::<Vec<_>>().join(", "))).color(theme.text_dim).small());
+                }
+                ui.separator();
+            }
+            if let Some(spec) = install {
+                let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
+                if let Some(e) = self.start_task(rustpy_packages::install(&interp, &spec, &args)) {
+                    events.push(PackagesEvent::Status(e));
+                }
+            }
+            // Installed package details.
+            match (&self.selected, &self.info) {
+                (Some(name), Some(info)) => {
+                    ui.label(egui::RichText::new(format!("{} {}", info.name, info.version)).strong().size(16.0));
+                    if !info.summary.is_empty() {
+                        ui.label(&info.summary);
+                    }
+                    for (k, v) in [("Author", &info.author), ("License", &info.license), ("Home page", &info.home_page)] {
+                        if !v.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("{k}:")).color(theme.text_dim));
+                                ui.label(v);
+                            });
+                        }
+                    }
+                    if let Some(loc) = &info.location {
+                        ui.label(egui::RichText::new(format!("Location: {}", loc.display())).color(theme.text_dim).small());
+                    }
+                    if !info.requires.is_empty() {
+                        ui.label(egui::RichText::new(format!("Requires: {}", info.requires.join(", "))).color(theme.text_dim).small());
+                    }
+                    if !info.required_by.is_empty() {
+                        ui.label(egui::RichText::new(format!("Required by: {}", info.required_by.join(", "))).color(theme.text_dim).small());
+                    }
+                    let _ = name;
+                }
+                (Some(name), None) => {
+                    ui.label(egui::RichText::new(format!("{name}: loading details…")).color(theme.text_dim));
+                }
+                _ => {
+                    if self.pypi.is_none() {
+                        ui.label(egui::RichText::new("Select an installed package to see its details, or look up a package on PyPI to install it.").color(theme.text_dim));
+                    }
+                }
+            }
+        });
+        events
+    }
+}

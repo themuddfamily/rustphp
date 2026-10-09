@@ -101,6 +101,7 @@ actions! {
     QuickDocumentation => ("QuickJavaDoc", "Quick Documentation", ["Ctrl+Q"]),
     SurroundWith => ("SurroundWith", "Surround With…", ["Ctrl+Alt+T"]),
     RunAllTests => ("RunAllTests", "Run All Tests", []),
+    InstallRequirements => ("InstallRequirements", "Install Requirements", []),
     RunTestsInFile => ("RunTestsInFile", "Run Tests in Current File", []),
     RerunFailedTests => ("RerunFailedTests", "Rerun Failed Tests", []),
     ToggleTestsView => ("ActivateTestsToolWindow", "Tests", []),

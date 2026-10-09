@@ -3039,6 +3039,7 @@ dependencies = [
  "rustpy-debug",
  "rustpy-format",
  "rustpy-highlight",
+ "rustpy-packages",
  "rustpy-run",
  "rustpy-search",
  "rustpy-semantic",
