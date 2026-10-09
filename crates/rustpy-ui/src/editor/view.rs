@@ -834,10 +834,29 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
         if resp.dragged_by(egui::PointerButton::Primary) && view.click_count <= 1 {
             if let (Some(anchor), Some(pointer)) = (view.drag_anchor, ui.input(|i| i.pointer.interact_pos())) {
-                let off = state.doc.position_to_offset(pos_from_pointer(pointer));
-                let mut carets = state.carets.clone();
-                carets[0] = Caret::new(anchor, off);
-                state.set_carets(carets);
+                let pos = pos_from_pointer(pointer);
+                let off = state.doc.position_to_offset(pos);
+                if state.column_mode || mods.alt {
+                    // Block selection: one caret per line between the anchor and the pointer.
+                    let a = state.doc.offset_to_position(anchor);
+                    let (l0, l1) = (a.line.min(pos.line), a.line.max(pos.line));
+                    let mut carets = Vec::new();
+                    for line in l0..=l1 {
+                        let len = state.doc.line_text(line as usize).chars().count() as u32;
+                        let c0 = a.column.min(len);
+                        let c1 = pos.column.min(len);
+                        let s = state.doc.position_to_offset(Position::new(line, c0));
+                        let e = state.doc.position_to_offset(Position::new(line, c1));
+                        carets.push(Caret::new(s, e));
+                    }
+                    if !carets.is_empty() {
+                        state.set_carets(carets);
+                    }
+                } else {
+                    let mut carets = state.carets.clone();
+                    carets[0] = Caret::new(anchor, off);
+                    state.set_carets(carets);
+                }
                 state.scroll_to_caret = true;
             }
         }

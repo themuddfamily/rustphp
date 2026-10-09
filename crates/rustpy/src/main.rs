@@ -1,4 +1,24 @@
 fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // Log to stderr and to <config>/log/rustpy.log (the idea.log equivalent).
+    let log_dir = rustpy_settings::Settings::config_dir().join("log");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(log_dir.join("rustpy.log")).ok();
+    struct Tee(Option<std::fs::File>);
+    impl std::io::Write for Tee {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let _ = std::io::stderr().write_all(buf);
+            if let Some(f) = &mut self.0 {
+                let _ = f.write_all(buf);
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            if let Some(f) = &mut self.0 {
+                f.flush()?;
+            }
+            std::io::stderr().flush()
+        }
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).target(env_logger::Target::Pipe(Box::new(Tee(file)))).init();
     rustpy_ui::run(std::env::args().skip(1).collect())
 }

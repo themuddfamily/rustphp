@@ -53,10 +53,10 @@ equivalent and are listed only for completeness.
   - `crates/rustpy-lsp` — optional LSP server exposing the engine to other editors
   - `src/main.rs` — the `rustpy` binary (IDE launcher + CLI subcommands)
 - [ ] Shared `rustpy-core` utilities: file IDs, VFS abstraction, cancellation tokens, background task scheduler, event bus
-- [ ] Virtual file system with change watching (notify), external-change detection and reload prompts
-- [ ] Persistent caches / indexes with invalidation ("Invalidate Caches")
-- [ ] Logging (idea.log equivalent), diagnostics bundle, crash reporting hooks
-- [ ] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test
+- [~] Virtual file system with change watching (notify), external-change detection and reload prompts
+- [~] Persistent caches / indexes with invalidation ("Invalidate Caches")
+- [~] Logging (idea.log equivalent), diagnostics bundle, crash reporting hooks
+- [x] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test
 
 ### 0.2 Text buffer (`rustpy-text`)
 - [x] Rope-backed document with O(log n) edits and line/column ⇄ offset mapping
@@ -107,7 +107,7 @@ equivalent and are listed only for completeness.
 - [~] Scrollbars with preview (mini-map-like error stripe), horizontal scroll, smooth scrolling, scroll beyond end
 - [x] Highlight matching brace / tag, highlight current scope
 - [x] Highlight usages of element under caret (read/write distinction), highlight exit points of a function (return/raise/yield on `def`), highlight exceptions (on `try`)
-- [ ] Virtual space / column selection, sticky selection
+- [~] Virtual space / column selection, sticky selection
 
 ### 1.2 Core editing operations
 - [x] Typing with auto-indent (Python-aware: after `:`, continuation lines, dedent on `return`/`pass`/`break`/`continue`/`raise`/`else`/`elif`/`except`/`finally`)
@@ -126,14 +126,14 @@ equivalent and are listed only for completeness.
 - [ ] Drag & drop text (move / copy with Ctrl)
 - [x] Hippie completion (Alt+/ cyclic expand word in document), hippie backward
 - [~] Transpose characters? (Emacs keymap), delete to word start/end, delete to line start/end, kill ring (Emacs keymap)
-- [ ] Column editing with Alt+Shift+Insert and block selection paste
+- [~] Column editing with Alt+Shift+Insert and block selection paste
 - [~] Scroll to center (Ctrl+M-like), page up/down with caret move, move caret to code block start/end (Ctrl+[ / ])
 - [ ] Toggle read-only attribute (lock icon), make writable prompt
 
 ### 1.3 Clipboard
 - [x] Cut/copy/paste; copy whole line when no selection
 - [x] Paste from history (Ctrl+Shift+V) with multi-entry picker and preview
-- [ ] Paste simple (without formatting / indentation adjustments)
+- [x] Paste simple (without formatting / indentation adjustments)
 - [ ] Copy as plain text / copy with rich text (RTF/HTML) option
 - [~] Copy Reference (Ctrl+Alt+Shift+C): `module.Class.method`, Copy Path (absolute, relative, path:line, file name, content root path, source root path)
 - [~] Smart paste: adjust indentation to caret position (Python), "convert pasted string to raw/escaped" prompt
@@ -176,15 +176,15 @@ equivalent and are listed only for completeness.
 - [x] Context Info (Alt+Q) shows enclosing class/function
 - [~] Show Error Description (Ctrl+F1), next/previous highlighted error (F2 / Shift+F2), configurable to include warnings or errors only
 - [~] Intention bulb (Alt+Enter) with grouped actions: quick fixes, intentions, inspection toggles, "Edit inspection profile setting", "Disable inspection", "Run inspection on…", "Suppress for statement/function/class/file"
-- [ ] External change reload prompt, read-only prompts, "File was changed in editor and on disk" conflict dialog, "Make writable" for read-only files
+- [~] External change reload prompt, read-only prompts, "File was changed in editor and on disk" conflict dialog, "Make writable" for read-only files
 - [~] Code style application on paste/typing (indent), EditorConfig (`.editorconfig`) support with import of `root`, `indent_style`, `indent_size`, `tab_width`, `end_of_line`, `charset`, `trim_trailing_whitespace`, `insert_final_newline`, `max_line_length`, and `ij_*` IDE properties
 - [ ] Encoding/line separator status bar widgets with change actions (convert file; "Reload in…")
 - [ ] Line separators: change for file / project, warn on mixed, "Convert Line Separators"
-- [ ] Macros: record (Edit → Macros → Start/Stop Macro Recording), play back, edit, bind shortcut
+- [~] Macros: record (Edit → Macros → Start/Stop Macro Recording), play back, edit, bind shortcut
 - [ ] Quick Lists (user-defined action lists invoked by shortcut)
-- [ ] Column selection mode toggle (Alt+Shift+Insert), virtual space setting
+- [x] Column selection mode toggle (Alt+Shift+Insert), virtual space setting
 - [~] "Open source in new window", "Compare with Clipboard", "Compare Files" (Ctrl+D in project view), "Compare with…" (another file picker), "Show Diff with Previous Version" via Local History / VCS
-- [ ] Reload from disk, "Synchronize", auto-save on frame deactivation/idle, safe write (write to temp then rename), backup files
+- [~] Reload from disk, "Synchronize", auto-save on frame deactivation/idle, safe write (write to temp then rename), backup files
 - [ ] Accessibility: screen-reader announcements for popups/editor, high-contrast theme, keyboard-only operation of every component
 
 ### 1.7 Live templates, postfix completion, Emmet
@@ -450,6 +450,7 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-09 — Platform: file-system watcher (notify) with debounced project tree refresh, silent reload of unmodified editors and a Reload/Keep dialog for files changed both on disk and in the editor; Reload from Disk and Synchronize actions; Invalidate Caches; editor macros (record actions and typed text, play back, edit/rename/delete, persisted); block selection with Alt-drag or column mode; Paste as Plain Text; logging to `<config>/log/rustpy.log`; GitHub Actions CI (clippy, tests, build, headless smoke screenshot).
 - 2026-10-09 — Structural Search & Replace (`rustpy-semantic::structural`, built by a subagent: `$x$`/`$xs...$` placeholders over the CST, constraints, 18 templates) with a dialog (templates, project-wide results, Replace All); Run with Coverage (coverage.py JSON → per-file table and green/red gutter bars) and Profile (cProfile → sortable table with callers/callees) from `rustpy-run` backends built by a subagent; project tree context menu (New Python file/unit test/pytest/stub/Markdown/JSON/requirements with File and Code Templates, package, directory, run, open in terminal, rename, delete, .gitignore, copy path, reveal); EditorConfig support (indent style/size, tab width); Keyboard Shortcuts reference, Help window, Tip of the Day.
 - 2026-10-09 — Inspections batch 2 (built by a subagent): create-from-usage quick fixes (function/class/parameter/variable/attribute/method), argument-list and type-checker diagnostics with PyCharm-style messages, Python version compatibility (match/walrus/positional-only/type statements/PEP 695/except*/parenthesized with, Python 2 leftovers with fixes), ~40 code-smell inspections with quick fixes (unreachable code, redeclaration, mutable defaults, bare except, shadowed builtins, statement has no effect, chained comparisons, …), security warnings, PEP 8 naming, optional docstring checks; Inspections settings page gates each group and the project interpreter version feeds compatibility checks.
 - 2026-10-09 — Services tool window (run configurations grouped by type with Run/Debug/Edit/Delete, processes with status and Stop, debugger and test run entries, terminals) and sticky scroll lines (enclosing class/def headers pinned at the top of the editor, click to jump; limit from settings).

@@ -2828,6 +2828,7 @@ dependencies = [
  "env_logger",
  "log",
  "rustpy-core",
+ "rustpy-settings",
  "rustpy-ui",
 ]
 

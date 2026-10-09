@@ -239,6 +239,8 @@ enum Dialog {
     ConfirmDelete(PathBuf),
     KeymapReference,
     HelpTopics,
+    ExternalChange(PathBuf),
+    Macros { selected: usize, new_name: String },
     Structural(Box<structural_ui::StructuralState>),
     TipOfTheDay(usize),
     About,
@@ -323,6 +325,17 @@ pub struct IdeApp {
     location_choices: Vec<features::Location>,
     /// Dialog to open after the current one closes (set from inside a dialog closure).
     pending_dialog: Option<Dialog>,
+    /// File-system watcher for the project root.
+    fs_watcher: Option<notify::RecommendedWatcher>,
+    fs_events: Option<crossbeam_channel::Receiver<notify::Result<notify::Event>>>,
+    fs_dirty_since: Option<f64>,
+    /// Paths changed on disk that still need a decision (modified in the editor too).
+    external_changes: Vec<PathBuf>,
+    /// Modification times of open files as last loaded/saved.
+    disk_mtimes: std::collections::HashMap<PathBuf, std::time::SystemTime>,
+    /// Macro recording: steps collected since Start.
+    macro_recording: Option<Vec<String>>,
+    macro_playing: bool,
     /// Blame annotations for the active tab: `(path, doc version, lines)`.
     blame: Option<BlameCache>,
     annotate_enabled: bool,
@@ -366,7 +379,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -409,6 +422,7 @@ impl IdeApp {
         self.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis, run_configs, interpreters: Vec::new(), interpreter: None, interpreter_rx: Some(rx), git, git_refreshed: -100.0, git_branch: None });
         self.settings.add_recent_project(&root);
         let _ = self.settings.save();
+        self.start_fs_watcher(&root);
         let ws = Workspace::load(&root);
         if let Some(p) = &mut self.project {
             for d in &ws.expanded_dirs {
@@ -451,6 +465,7 @@ impl IdeApp {
 
     pub fn open_file(&mut self, path: &Path) {
         self.record_recent(path);
+        self.record_mtime(path);
         if path.starts_with("<typeshed>") {
             self.open_virtual(path);
             return;
@@ -831,6 +846,172 @@ impl IdeApp {
                 };
             }
         }
+    }
+
+    fn start_fs_watcher(&mut self, root: &Path) {
+        use notify::Watcher;
+        self.fs_watcher = None;
+        self.fs_events = None;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+            let _ = tx.send(ev);
+        }) {
+            Ok(mut w) => {
+                if w.watch(root, notify::RecursiveMode::Recursive).is_ok() {
+                    self.fs_watcher = Some(w);
+                    self.fs_events = Some(rx);
+                } else {
+                    log::warn!("cannot watch {}", root.display());
+                }
+            }
+            Err(e) => log::warn!("file watcher unavailable: {e}"),
+        }
+    }
+
+    fn record_mtime(&mut self, path: &Path) {
+        if let Ok(m) = std::fs::metadata(path).and_then(|m| m.modified()) {
+            self.disk_mtimes.insert(path.to_path_buf(), m);
+        }
+    }
+
+    /// Drains file-system events (debounced) and reconciles open editors with the disk.
+    fn poll_fs_events(&mut self, now: f64) {
+        let mut touched: Vec<PathBuf> = Vec::new();
+        if let Some(rx) = &self.fs_events {
+            while let Ok(ev) = rx.try_recv() {
+                if let Ok(ev) = ev {
+                    if matches!(ev.kind, notify::EventKind::Access(_)) {
+                        continue;
+                    }
+                    for p in ev.paths {
+                        if p.components().any(|c| matches!(c.as_os_str().to_str(), Some(".git" | "__pycache__" | ".rustpy" | "target" | ".venv" | "venv"))) {
+                            continue;
+                        }
+                        touched.push(p);
+                    }
+                }
+            }
+        }
+        if !touched.is_empty() {
+            self.fs_dirty_since.get_or_insert(now);
+            for p in touched {
+                if self.tabs.iter().any(|t| t.state.path.as_deref() == Some(p.as_path())) && !self.external_changes.contains(&p) {
+                    self.external_changes.push(p);
+                }
+            }
+        }
+        // Debounce: refresh the tree and reconcile editors 300 ms after the last burst.
+        if let Some(since) = self.fs_dirty_since {
+            if now - since > 0.3 {
+                self.fs_dirty_since = None;
+                if let Some(p) = &mut self.project {
+                    p.tree.invalidate_all();
+                    p.git_refreshed = -100.0;
+                }
+                self.reconcile_external_changes();
+            }
+        }
+    }
+
+    /// Reloads unmodified editors whose files changed on disk; asks about modified ones.
+    fn reconcile_external_changes(&mut self) {
+        let paths = std::mem::take(&mut self.external_changes);
+        for path in paths {
+            let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) else { continue };
+            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if mtime.is_some() && mtime == self.disk_mtimes.get(&path).copied() {
+                continue; // our own save
+            }
+            let on_disk = match std::fs::read(&path) {
+                Ok(b) => Document::from_bytes(&b).text(),
+                Err(_) => {
+                    self.set_status(format!("{} was deleted on disk", path.display()));
+                    continue;
+                }
+            };
+            if on_disk == self.tabs[i].state.doc.text() {
+                self.record_mtime(&path);
+                continue;
+            }
+            if self.tabs[i].state.doc.is_modified() {
+                if matches!(self.dialog, Dialog::None) {
+                    self.dialog = Dialog::ExternalChange(path.clone());
+                } else {
+                    self.external_changes.push(path.clone());
+                }
+            } else {
+                let carets = self.tabs[i].state.carets.clone();
+                self.tabs[i].state.doc.reset(&on_disk);
+                self.tabs[i].state.set_carets(carets);
+                self.record_mtime(&path);
+                self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
+            }
+        }
+    }
+
+    fn reload_tab_from_disk(&mut self, i: usize) {
+        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return };
+        if let Ok(b) = std::fs::read(&path) {
+            let on_disk = Document::from_bytes(&b).text();
+            let carets = self.tabs[i].state.carets.clone();
+            self.tabs[i].state.doc.reset(&on_disk);
+            self.tabs[i].state.set_carets(carets);
+            self.record_mtime(&path);
+            self.set_status(format!("Reloaded {}", path.display()));
+        }
+    }
+
+    /// Records a macro step while recording (ignores the recording actions themselves).
+    fn macro_record_action(&mut self, action: Action) {
+        if self.macro_playing {
+            return;
+        }
+        if let Some(steps) = &mut self.macro_recording {
+            if !matches!(action, Action::StartStopMacroRecording | Action::PlaybackLastMacro | Action::EditMacros) {
+                steps.push(format!("action:{}", action.id()));
+            }
+        }
+    }
+
+    fn macro_record_text(&mut self, text: &str) {
+        if self.macro_playing || text.is_empty() {
+            return;
+        }
+        if let Some(steps) = &mut self.macro_recording {
+            if let Some(last) = steps.last_mut() {
+                if let Some(prev) = last.strip_prefix("text:") {
+                    *last = format!("text:{prev}{text}");
+                    return;
+                }
+            }
+            steps.push(format!("text:{text}"));
+        }
+    }
+
+    fn play_macro(&mut self, steps: Vec<String>, ctx: &egui::Context) {
+        self.macro_playing = true;
+        let opts = self.edit_options();
+        for step in steps {
+            if let Some(id) = step.strip_prefix("action:") {
+                if let Some(a) = Keymap::action_by_id(id) {
+                    if !self.dispatch_editor_action(a) {
+                        self.handle_action(a, ctx);
+                    }
+                }
+            } else if let Some(text) = step.strip_prefix("text:") {
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                    tab.state.insert_text(text, &opts);
+                }
+            }
+        }
+        self.macro_playing = false;
+    }
+
+    /// Runs editor-level actions (caret moves, edits) directly on the active editor state.
+    fn dispatch_editor_action(&mut self, action: Action) -> bool {
+        let opts = self.edit_options();
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return false };
+        crate::editor::view::handle_editor_action(action, &mut tab.state, &opts)
     }
 
     /// Recomputes blame annotations for the active tab when enabled and stale.
@@ -2269,6 +2450,9 @@ impl IdeApp {
         match std::fs::write(&path, bytes) {
             Ok(()) => {
                 tab.state.doc.mark_saved();
+                if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
+                    self.disk_mtimes.insert(path.clone(), m);
+                }
                 self.set_status(format!("Saved {}", path.display()));
                 if let Some(p) = &mut self.project {
                     p.git_refreshed = -100.0;
@@ -2384,6 +2568,7 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        self.macro_record_action(action);
         use Action::*;
         match action {
             Save => {
@@ -2557,6 +2742,80 @@ impl IdeApp {
                 self.reformat_code();
             }
             LocalHistory => self.open_local_history(),
+            ReloadFromDisk => {
+                if let Some(i) = self.active {
+                    self.reload_tab_from_disk(i);
+                }
+            }
+            Synchronize => {
+                for i in 0..self.tabs.len() {
+                    if let Some(p) = self.tabs[i].state.path.clone() {
+                        if !self.tabs[i].state.doc.is_modified() {
+                            if let Ok(b) = std::fs::read(&p) {
+                                let on_disk = Document::from_bytes(&b).text();
+                                if on_disk != self.tabs[i].state.doc.text() {
+                                    self.reload_tab_from_disk(i);
+                                }
+                            }
+                        } else {
+                            self.external_changes.push(p);
+                        }
+                    }
+                }
+                self.reconcile_external_changes();
+                if let Some(p) = &mut self.project {
+                    p.tree.invalidate_all();
+                    p.git_refreshed = -100.0;
+                }
+                self.set_status("Synchronized with the file system");
+            }
+            InvalidateCaches => {
+                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                    if let Some(p) = &mut self.project {
+                        p.analysis = Arc::new(Analysis::for_project(&root));
+                        p.tree.invalidate_all();
+                    }
+                    for t in &mut self.tabs {
+                        t.state.semantic_version = None;
+                        t.state.synced_version = None;
+                    }
+                    self.apply_interpreter_paths();
+                    self.set_status("Caches invalidated: analysis rebuilt");
+                }
+            }
+            StartStopMacroRecording => {
+                if let Some(steps) = self.macro_recording.take() {
+                    if steps.is_empty() {
+                        self.set_status("Macro recording stopped (nothing recorded)");
+                    } else {
+                        let name = format!("Macro {}", self.settings.macros.len() + 1);
+                        self.settings.macros.push((name.clone(), steps));
+                        let _ = self.settings.save();
+                        self.set_status(format!("Recorded {name} — Edit → Macros → Play Back Last Macro"));
+                    }
+                } else {
+                    self.macro_recording = Some(Vec::new());
+                    self.set_status("Macro recording started (Edit → Macros → Start/Stop Macro Recording to finish)");
+                }
+            }
+            PlaybackLastMacro => {
+                if let Some((_, steps)) = self.settings.macros.last().cloned() {
+                    self.play_macro(steps, ctx);
+                } else {
+                    self.set_status("No recorded macro");
+                }
+            }
+            EditMacros => self.dialog = Dialog::Macros { selected: 0, new_name: String::new() },
+            PasteSimple => {
+                if let Some(text) = self.clipboard_history.first().cloned() {
+                    let opts = self.edit_options();
+                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                        tab.state.insert_text(&text, &EditOptions { auto_indent: false, auto_close_brackets: false, auto_close_quotes: false, surround_selection: false, ..opts });
+                    }
+                } else {
+                    self.set_status("Clipboard history is empty (copy inside the IDE first)");
+                }
+            }
             Annotate => {
                 self.annotate_enabled = !self.annotate_enabled;
                 self.blame = None;
@@ -3176,6 +3435,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::OpenProject);
                 item(ui, &mut pending, Action::GetFromVcs);
                 item(ui, &mut pending, Action::CloseProject);
+                item(ui, &mut pending, Action::InvalidateCaches);
                 ui.menu_button("Recent Projects", |ui| {
                     let recents = self.settings.recent_projects.clone();
                     if recents.is_empty() {
@@ -3205,8 +3465,13 @@ impl IdeApp {
                 for a in [Action::Undo, Action::Redo] {
                     item(ui, &mut pending, a);
                 }
+                ui.menu_button("Macros", |ui| {
+                    for a in [Action::StartStopMacroRecording, Action::PlaybackLastMacro, Action::EditMacros] {
+                        item(ui, &mut pending, a);
+                    }
+                });
                 ui.separator();
-                for a in [Action::Cut, Action::Copy, Action::Paste, Action::PasteFromHistory, Action::CopyPath, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory] {
+                for a in [Action::Cut, Action::Copy, Action::Paste, Action::PasteFromHistory, Action::PasteSimple, Action::CopyPath, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory, Action::ReloadFromDisk, Action::Synchronize] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -3783,6 +4048,9 @@ impl IdeApp {
             return;
         }
         // Completion: auto-popup after `.` or identifier characters; refresh while typing.
+        if !typed.is_empty() {
+            self.macro_record_text(&typed);
+        }
         if !typed.is_empty() {
             let last = typed.chars().last().unwrap();
             if last == '.' || rustpy_core::is_ident_continue(last) {
@@ -5412,6 +5680,95 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            Dialog::ExternalChange(path) => {
+                let mut open = true;
+                let mut reload = false;
+                let mut keep = false;
+                egui::Window::new("File Changed on Disk").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label(format!("{} was changed on disk and in the editor.", path.display()));
+                    ui.horizontal(|ui| {
+                        if ui.button("Reload from disk (lose editor changes)").clicked() {
+                            reload = true;
+                        }
+                        if ui.button("Keep editor version").clicked() {
+                            keep = true;
+                        }
+                    });
+                });
+                if reload {
+                    if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                        self.snapshot(i, "Before reload from disk");
+                        self.reload_tab_from_disk(i);
+                    }
+                } else if keep {
+                    self.record_mtime(&path);
+                } else if open {
+                    self.dialog = Dialog::ExternalChange(path);
+                }
+                if !matches!(self.dialog, Dialog::ExternalChange(_)) && !self.external_changes.is_empty() {
+                    self.reconcile_external_changes();
+                }
+            }
+            Dialog::Macros { mut selected, mut new_name } => {
+                let mut open = true;
+                let theme = self.theme.clone();
+                let mut play: Option<Vec<String>> = None;
+                let mut delete: Option<usize> = None;
+                let mut rename = false;
+                egui::Window::new("Edit Macros").collapsible(false).resizable(true).default_size([560.0, 400.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    if self.settings.macros.is_empty() {
+                        ui.label(egui::RichText::new("No macros recorded. Use Edit → Macros → Start/Stop Macro Recording.").color(theme.text_dim));
+                    }
+                    egui::Panel::left("macros_list").resizable(true).default_size(200.0).show(ui, |ui| {
+                        for (i, (name, _)) in self.settings.macros.iter().enumerate() {
+                            if ui.selectable_label(selected == i, name).clicked() {
+                                selected = i;
+                            }
+                        }
+                    });
+                    if let Some((name, steps)) = self.settings.macros.get(selected).cloned() {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&name).strong());
+                            if ui.button("Play").clicked() {
+                                play = Some(steps.clone());
+                            }
+                            if ui.button("Delete").clicked() {
+                                delete = Some(selected);
+                            }
+                            ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("New name").desired_width(140.0));
+                            if ui.button("Rename").clicked() && !new_name.trim().is_empty() {
+                                rename = true;
+                            }
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for s in &steps {
+                                ui.label(egui::RichText::new(s).monospace().color(theme.text));
+                            }
+                        });
+                    }
+                });
+                if rename {
+                    if let Some(m) = self.settings.macros.get_mut(selected) {
+                        m.0 = new_name.trim().to_string();
+                        new_name.clear();
+                        let _ = self.settings.save();
+                    }
+                }
+                if let Some(i) = delete {
+                    self.settings.macros.remove(i);
+                    let _ = self.settings.save();
+                    selected = 0;
+                }
+                if let Some(steps) = play {
+                    self.play_macro(steps, ctx);
+                    self.focus_editor = true;
+                } else if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.dialog = Dialog::Macros { selected, new_name };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::KeymapReference => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -5668,6 +6025,11 @@ impl eframe::App for IdeApp {
             self.handle_action(a, &ctx);
         }
         self.poll_pending_venv(&ctx);
+        let now_t = ctx.input(|i| i.time);
+        self.poll_fs_events(now_t);
+        if self.fs_dirty_since.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             let v = tab.state.doc.version();
             if v != self.last_seen_version {

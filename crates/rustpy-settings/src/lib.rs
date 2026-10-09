@@ -195,6 +195,8 @@ pub struct Settings {
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub vcs: VcsSettings,
+    /// Recorded editor macros: `(name, steps)` where a step is `action:<id>` or `text:<text>`.
+    pub macros: Vec<(String, Vec<String>)>,
     pub recent_projects: Vec<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,
