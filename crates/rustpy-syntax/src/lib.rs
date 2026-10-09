@@ -1,5 +1,6 @@
 //! RustPy IDE — Python lexer, parser and lossless syntax tree (roadmap §2.1).
 
+pub mod ast;
 pub mod lexer;
 pub mod parser;
 pub mod syntax_kind;

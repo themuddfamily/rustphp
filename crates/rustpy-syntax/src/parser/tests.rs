@@ -88,6 +88,7 @@ fn displays_and_comprehensions() {
     check("[1, *a,]\n", "(MODULE (EXPR_STMT (LIST_EXPR [ (LITERAL_EXPR 1) , (STAR_EXPR * (NAME_EXPR a)) , ])))");
     check("[x async for x in y]\n", "(MODULE (EXPR_STMT (LIST_COMP [ (NAME_EXPR x) (COMP_FOR async for (NAME_EXPR x) in (NAME_EXPR y)) ])))");
     check("{}\n", "(MODULE (EXPR_STMT (DICT_EXPR { })))");
+    check("{**a, **b, 1: 2}\n", "(MODULE (EXPR_STMT (DICT_EXPR { (DICT_UNPACK ** (NAME_EXPR a)) , (DICT_UNPACK ** (NAME_EXPR b)) , (DICT_ITEM (LITERAL_EXPR 1) : (LITERAL_EXPR 2)) })))");
     check("{1: 2, **d}\n", "(MODULE (EXPR_STMT (DICT_EXPR { (DICT_ITEM (LITERAL_EXPR 1) : (LITERAL_EXPR 2)) , (DICT_UNPACK ** (NAME_EXPR d)) })))");
     check("{k: v for k, v in d}\n", "(MODULE (EXPR_STMT (DICT_COMP { (DICT_ITEM (NAME_EXPR k) : (NAME_EXPR v)) (COMP_FOR for (TUPLE_EXPR (NAME_EXPR k) , (NAME_EXPR v)) in (NAME_EXPR d)) })))");
     check("{1, 2}\n", "(MODULE (EXPR_STMT (SET_EXPR { (LITERAL_EXPR 1) , (LITERAL_EXPR 2) })))");

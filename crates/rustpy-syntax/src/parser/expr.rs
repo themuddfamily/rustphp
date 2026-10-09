@@ -662,6 +662,10 @@ fn dict_or_set(p: &mut Parser<'_>) -> CompletedMarker {
     // First element decides dict vs set.
     if p.at(STAR_STAR) {
         dict_items(p, true);
+        if !p.eat(R_BRACE) {
+            p.error_recover("expected '}'", TokenSet::new(&[R_BRACE, NEWLINE, DEDENT]));
+            p.eat(R_BRACE);
+        }
         return m.complete(p, DICT_EXPR);
     }
     let first = p.start();
