@@ -310,6 +310,8 @@ pub struct Settings {
     pub semantic_highlighting: bool,
     /// Action ids shown by the Quick List popup.
     pub quick_list: Vec<String>,
+    /// Completed Learn IDE Features lessons.
+    pub learned_lessons: Vec<String>,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
     pub recent_projects: Vec<PathBuf>,

@@ -86,6 +86,8 @@ pub enum ViewEvent {
     Copied(String),
     /// A paste larger than [`LARGE_PASTE_BYTES`] waits for confirmation.
     LargePaste(String),
+    /// An editor action ran inside the view (for the Features Trainer).
+    Performed(Action),
 }
 
 /// Pastes above this size ask for confirmation first.
@@ -968,7 +970,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                         let chord = KeyChord::new(key, modifiers);
                         if let Some(action) = cfg.keymap.lookup(chord) {
                             view.blink_anchor = time;
-                            if !handle_editor_action(action, state, cfg.opts) {
+                            if handle_editor_action(action, state, cfg.opts) {
+                                events.push(ViewEvent::Performed(action));
+                            } else {
                                 events.push(ViewEvent::Action(action));
                             }
                         }

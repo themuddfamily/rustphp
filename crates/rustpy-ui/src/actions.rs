@@ -122,6 +122,7 @@ actions! {
     AddRemoteInterpreter => ("AddRemoteInterpreter", "Add Remote Interpreter…", []),
     QuickList => ("QuickList", "Quick List", ["Ctrl+Alt+Shift+Q"]),
     ShowLogInFiles => ("ShowLogInFiles", "Show Log in Files", []),
+    LearnIdeFeatures => ("ShowLearnPanel", "Learn IDE Features", []),
     OpenTask => ("tasks.goto", "Open Task…", ["Alt+Shift+N"]),
     ExportSettings => ("ExportSettings", "Export Settings…", []),
     ImportSettings => ("ImportSettings", "Import Settings…", []),

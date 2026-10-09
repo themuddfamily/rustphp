@@ -397,6 +397,9 @@ pub struct IdeApp {
     safe_mode: bool,
     /// Scripted input for headless smoke tests.
     pub input_player: Option<crate::input_script::InputPlayer>,
+    /// Help › Learn IDE Features.
+    learn: crate::learn_panel::LearnPanel,
+    learn_seen_version: Option<u64>,
     /// Tasks & Contexts of the open project (loaded lazily).
     tasks: Option<rustpy_settings::tasks::TaskStore>,
     task_choice_ids: Vec<String>,
@@ -454,7 +457,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -3233,6 +3236,7 @@ impl IdeApp {
                     if let Some(i) = self.active {
                         view::handle_editor_action(a, &mut self.tabs[i].state, &opts);
                     }
+                    self.learn_observe(a);
                 } else {
                     self.handle_action(a, ctx);
                 }
@@ -3429,6 +3433,7 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        self.learn_observe(action);
         self.macro_record_action(action);
         use Action::*;
         match action {
@@ -3752,6 +3757,12 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
+            LearnIdeFeatures => {
+                self.learn.visible = !self.learn.visible;
+                if self.learn.completed.is_empty() {
+                    self.learn.completed = self.settings.learned_lessons.iter().cloned().collect();
+                }
+            }
             ExportSettings | ImportSettings | RestoreDefaultSettings => {
                 let home = dirs::home_dir().unwrap_or_default();
                 let mode = match action {
@@ -4751,7 +4762,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Help", |ui| {
-                for a in [Action::HelpTopics, Action::KeymapReference, Action::TipOfTheDay, Action::ShowLogInFiles, Action::About] {
+                for a in [Action::HelpTopics, Action::LearnIdeFeatures, Action::KeymapReference, Action::TipOfTheDay, Action::ShowLogInFiles, Action::About] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -4764,10 +4775,48 @@ impl IdeApp {
                     view::handle_editor_action(a, &mut self.tabs[i].state, &opts);
                     self.focus_editor = true;
                 }
+                self.learn_observe(a);
                 continue;
             }
             self.handle_action(a, &ctx);
         }
+    }
+
+    /// Feeds an executed action to the Features Trainer.
+    fn learn_observe(&mut self, a: Action) {
+        if self.learn.active.is_some() && self.learn.observe_action(a) {
+            self.lesson_completed();
+        }
+    }
+
+    fn lesson_completed(&mut self) {
+        let mut done: Vec<String> = self.learn.completed.iter().cloned().collect();
+        done.sort();
+        self.settings.learned_lessons = done;
+        let _ = self.settings.save();
+        self.set_status("Lesson complete!");
+    }
+
+    /// Opens lesson `index` in a fresh practice file.
+    fn start_lesson(&mut self, index: usize) {
+        let Some((id, code, caret)) = self.learn.lessons().get(index).map(|l| (l.id, l.code, l.caret)) else { return };
+        let dir = Settings::config_dir().join("learn");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("{}.py", id.replace('-', "_")));
+        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+            self.close_tab(i);
+        }
+        if let Err(e) = std::fs::write(&path, code) {
+            self.set_status(format!("Cannot create the lesson file: {e}"));
+            return;
+        }
+        self.open_file(&path);
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            tab.state.move_primary_to(rustpy_core::Position::new(caret.0, caret.1));
+        }
+        self.learn.active = Some(crate::learn_panel::ActiveLesson { index, step: 0, path });
+        self.learn_seen_version = None;
+        self.focus_editor = true;
     }
 
     /// Main toolbar: project name, run configuration selector, Run/Debug/Stop.
@@ -5255,6 +5304,7 @@ impl IdeApp {
                 ViewEvent::Action(a) => self.handle_action(a, &ctx),
                 ViewEvent::Zoom(d) => self.zoom += d,
                 ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
+                ViewEvent::Performed(a) => self.learn_observe(a),
                 ViewEvent::Copied(text) => {
                     if !text.is_empty() {
                         self.clipboard_history.retain(|t| t != &text);
@@ -8105,6 +8155,27 @@ impl eframe::App for IdeApp {
         }
         if self.settings.appearance.show_status_bar {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
+        }
+        if self.learn.visible {
+            let theme = self.theme.clone();
+            let keymap = self.keymap.clone();
+            let ev = egui::Panel::right("learn_panel").resizable(true).default_size(340.0).min_size(240.0).show(ui, |ui| self.learn.ui(ui, &theme, &keymap)).inner;
+            match ev {
+                Some(crate::learn_panel::LearnEvent::Start(i)) => self.start_lesson(i),
+                Some(crate::learn_panel::LearnEvent::Close) => self.learn.visible = false,
+                None => {}
+            }
+            // Document-state expectations of the active lesson.
+            if let Some(i) = self.active {
+                let tab = &self.tabs[i];
+                if tab.state.path.as_deref().is_some_and(|p| self.learn.is_lesson_file(p)) && self.learn_seen_version != Some(tab.state.doc.version()) {
+                    self.learn_seen_version = Some(tab.state.doc.version());
+                    let text = tab.state.doc.text();
+                    if self.learn.observe_text(&text) {
+                        self.lesson_completed();
+                    }
+                }
+            }
         }
         if self.settings.appearance.show_tool_window_bars && self.project.is_some() {
             let theme = self.theme.clone();
