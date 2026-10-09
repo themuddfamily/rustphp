@@ -133,6 +133,13 @@ impl ColorScheme {
             (T::TypeAnnotation, TextStyle::fg(0xA9B7C6)),
             (T::LocalVariable, TextStyle::fg(0xA9B7C6)),
             (T::Error, TextStyle { fg: Some(Rgb::hex(0xBC3F3C)), underline: true, ..Default::default() }),
+            (T::Key, TextStyle::fg(0x5CA7A7)),
+            (T::Tag, TextStyle::fg(0xE8BF6A)),
+            (T::Heading, TextStyle::fg(0xFFC66D).bold()),
+            (T::Link, TextStyle { fg: Some(Rgb::hex(0x287BDE)), underline: true, ..Default::default() }),
+            (T::Emphasis, TextStyle { italic: true, ..Default::default() }),
+            (T::Strong, TextStyle { bold: true, ..Default::default() }),
+            (T::Variable, TextStyle::fg(0x9876AA)),
         ];
         ColorScheme {
             name: "Darcula".into(),
@@ -209,6 +216,13 @@ impl ColorScheme {
             (T::TypeAnnotation, TextStyle::fg(0x080808)),
             (T::LocalVariable, TextStyle::fg(0x080808)),
             (T::Error, TextStyle { fg: Some(Rgb::hex(0xFF0000)), underline: true, ..Default::default() }),
+            (T::Key, TextStyle::fg(0x007070)),
+            (T::Tag, TextStyle::fg(0x000080)),
+            (T::Heading, TextStyle::fg(0x0033B3).bold()),
+            (T::Link, TextStyle { fg: Some(Rgb::hex(0x006DCC)), underline: true, ..Default::default() }),
+            (T::Emphasis, TextStyle { italic: true, ..Default::default() }),
+            (T::Strong, TextStyle { bold: true, ..Default::default() }),
+            (T::Variable, TextStyle::fg(0x871094)),
         ];
         ColorScheme {
             name: "IntelliJ Light".into(),
@@ -281,6 +295,11 @@ impl ColorScheme {
             (T::Parenthesis, TextStyle::fg(0xFFFFFF)),
             (T::Comma, TextStyle::fg(0xFFFFFF)),
             (T::Dot, TextStyle::fg(0xFFFFFF)),
+            (T::Key, TextStyle::fg(0x5FE0E0)),
+            (T::Tag, TextStyle::fg(0xFFB454)),
+            (T::Heading, TextStyle::fg(0xFFFF00).bold()),
+            (T::Link, TextStyle { fg: Some(Rgb::hex(0x4FC3F7)), underline: true, ..Default::default() }),
+            (T::Variable, TextStyle::fg(0xC792EA)),
         ];
         for (t, s) in overrides {
             scheme.styles.insert(t, s);
