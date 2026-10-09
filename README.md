@@ -1,0 +1,103 @@
+# RustPy
+
+RustPy is a Python IDE written from scratch in Rust with an
+[egui](https://github.com/emilk/egui) user interface. [roadmap.md](roadmap.md) lists every feature and marks it done (`[x]`), partial (`[~]`) or
+open (`[ ]`); its status log records what changed.
+
+> Status: active development. Most day-to-day editing, navigation, refactoring, run/debug, test,
+> VCS and tool-window features work; many advanced options are still partial. Expect rough edges.
+
+![Editor](docs/images/editor.png)
+
+## Highlights
+
+- **Editor:** multi-caret editing, block selection, smart keys, folding, soft wrap, sticky lines,
+  inlay hints, rainbow brackets and semantic highlighting, live/postfix/surround templates, macros,
+  drag-and-drop, local history, Markdown preview, image viewer, rich-text copy.
+- **Code insight** (own parser and type inference, typeshed stubs): completion (basic, smart,
+  second-press auto-import, usage-ranked), parameter info, quick documentation, ~60 inspections
+  with quick fixes, intentions, grammar checks, regex injection, run-time type collection.
+- **Navigation and refactoring:** Search Everywhere, go to class/file/symbol/action, find usages,
+  structural search and replace, type/method/call hierarchies, rename (in place), extract
+  variable/method/constant, inline, change signature, move, pull up/push down, safe delete.
+- **Run, debug, test:** run configurations, debugpy-based debugger (breakpoints, frames, variables,
+  watches, evaluate), pytest/unittest runner, coverage, profiler, Python Console with variables and
+  a DataFrame viewer, Jupyter-style `# %%` support in progress.
+- **Tools:** Git (commit, diff, log/graph, branches, merge/rebase basics, stash, blame, conflicts),
+  terminal, Python Packages with PyPI and OSV vulnerability checks, HTTP client, SQLite database
+  tools, Docker in Services, Endpoints (Flask/FastAPI/Django), Jinja2/Django templates, remote
+  interpreters (SSH/Docker/WSL), Tasks & Contexts, a Features Trainer.
+- **AI Assistant:** chat with editor context, AI actions (explain, refactor, tests, docstrings,
+  fix errors) and commit-message generation on the Anthropic Messages API (default model Claude
+  Opus 5.5; set `ANTHROPIC_API_KEY` or enter a key in Settings › Tools › AI Assistant).
+
+| Debugger | AI Assistant |
+|---|---|
+| ![Debugger](docs/images/debugger.png) | ![AI Assistant](docs/images/ai-assistant.png) |
+
+## Build and run
+
+Requirements: Rust 1.85 or newer, a C toolchain (for libgit2 and SQLite), and Python 3 for
+running and analysing code. On Debian/Ubuntu:
+
+```bash
+sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev
+cargo run --release -- /path/to/python/project
+```
+
+Useful command-line options: `--open-file <file>` opens a file, `--verbose` enables debug
+logging, and `--welcome` starts on the welcome screen. Settings, logs and per-project files are
+described in [docs/configuration-directories.md](docs/configuration-directories.md); set
+`RUSTPY_CONFIG_DIR` to use a separate configuration directory.
+
+Installers and portable builds: see [packaging/README.md](packaging/README.md) (AppImage, `.deb`,
+Inno Setup, macOS app bundle) and [WINDOWS.md](WINDOWS.md) for cross-building Windows binaries
+from WSL.
+
+## Development
+
+The workspace is split into crates under [crates/](crates):
+
+| Crate | Purpose |
+|---|---|
+| `rustpy` | Binary entry point and logging |
+| `rustpy-ui` | The egui application: editor, tool windows, dialogs, settings |
+| `rustpy-syntax` | Lossless Python lexer and parser (rowan CST) |
+| `rustpy-semantic` | Scopes, module resolution, type inference, inspections, refactorings, completion |
+| `rustpy-highlight` | Syntax highlighters for Python and other languages, color schemes |
+| `rustpy-text` | Rope-backed documents with undo/redo |
+| `rustpy-format` | Black / PEP 8 style formatter |
+| `rustpy-run`, `rustpy-debug`, `rustpy-test` | Run configurations and processes, debugpy (DAP) client, test runners, coverage and profiler |
+| `rustpy-console`, `rustpy-terminal` | Python Console backend, embedded PTY terminal |
+| `rustpy-vcs` | Git integration (libgit2) |
+| `rustpy-packages`, `rustpy-http`, `rustpy-db`, `rustpy-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
+| `rustpy-search`, `rustpy-templates`, `rustpy-regex`, `rustpy-grammar` | Find in files, live templates, regex injection, grammar checks |
+| `rustpy-ai` | AI Assistant backend (Anthropic Messages API, streaming) |
+| `rustpy-settings`, `rustpy-core` | Settings and project files, shared types |
+
+Checks run by CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+### Headless UI testing
+
+`scripts/smoke.sh` runs the IDE on a virtual X display (Xvfb) and saves a screenshot, so UI checks
+never open a window on your desktop:
+
+```bash
+RUSTPY_CONFIG_DIR=$(mktemp -d) RUSTPY_SMOKE_DELAY=5 \
+  scripts/smoke.sh <project-dir> --open-file main.py --input-script steps.txt --screenshot out.png
+```
+
+`--action <ActionId>` runs IDE actions and `--tool <name>` opens tool windows. `--input-script`
+replays mouse and keyboard input (`click`, `dclick`, `rclick`, `drag`, `key S ctrl`, `type text`,
+`paste`, `wait`); see [crates/rustpy-ui/src/input_script.rs](crates/rustpy-ui/src/input_script.rs).
+
+## License
+
+The crates declare the Apache-2.0 license in their manifests. Bundled third-party assets keep
+their own licenses: rustphp Mono (SIL OFL, `crates/rustpy-ui/assets/fonts/OFL.txt`) and
+typeshed stubs (Apache-2.0/MIT, `crates/rustpy-semantic/typeshed/LICENSE`).
