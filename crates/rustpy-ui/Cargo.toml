@@ -17,6 +17,7 @@ rustpy-run.workspace = true
 rustpy-terminal.workspace = true
 rustpy-vcs.workspace = true
 rustpy-search.workspace = true
+rustpy-debug.workspace = true
 similar.workspace = true
 egui.workspace = true
 eframe.workspace = true

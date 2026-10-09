@@ -53,6 +53,10 @@ pub struct ViewConfig<'a> {
     pub run_lines: &'a [usize],
     /// VCS change markers (gutter bars).
     pub line_changes: &'a [rustpy_vcs::LineChange],
+    /// Lines (0-based) with breakpoints.
+    pub breakpoints: &'a [usize],
+    /// Current execution line (0-based) while debugging.
+    pub exec_line: Option<usize>,
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -62,6 +66,8 @@ pub enum ViewEvent {
     Zoom(f32),
     /// The ▶ gutter icon of a line was clicked.
     GutterRun(usize),
+    /// The gutter of a line was clicked (toggle breakpoint).
+    GutterClick(usize),
 }
 
 struct LineLayout {
@@ -143,6 +149,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             if let Some(row) = line_row(primary_line) {
                 let y = row_y(row);
                 painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + line_h)), 0.0, rgb(cfg.scheme.editor.caret_row));
+            }
+        }
+
+        if let Some(exec) = cfg.exec_line {
+            if let Some(row) = line_row(exec) {
+                let y = row_y(row);
+                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + line_h)), 0.0, if cfg.theme.dark { Color32::from_rgb(0x2D, 0x60, 0x99) } else { Color32::from_rgb(0xBF, 0xD6, 0xF2) });
             }
         }
 
@@ -427,8 +440,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let color = if is_current { rgb(cfg.scheme.editor.line_number_current) } else { rgb(cfg.scheme.editor.line_number) };
                 painter.text(Pos2::new(gutter_rect.right() - 18.0, y), Align2::RIGHT_CENTER, n.to_string(), num_font.clone(), color);
             }
+            if cfg.breakpoints.contains(&line) {
+                painter.circle_filled(Pos2::new(gutter_rect.left() + 9.0, y), 5.5, Color32::from_rgb(0xDB, 0x5C, 0x5C));
+            }
+            if cfg.exec_line == Some(line) {
+                let x = gutter_rect.left() + 23.0;
+                let tri = [Pos2::new(x - 4.0, y - 5.0), Pos2::new(x + 4.0, y), Pos2::new(x - 4.0, y + 5.0)];
+                painter.add(egui::Shape::convex_polygon(tri.to_vec(), Color32::from_rgb(0xF0, 0xD0, 0x50), Stroke::NONE));
+            }
             if cfg.run_lines.contains(&line) {
-                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + 9.0, y), Vec2::splat(12.0));
+                let has_bp = cfg.breakpoints.contains(&line);
+                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
                 let r = ui.interact(icon, view.id.with(("run", line)), Sense::click());
                 let c = if r.hovered() { Color32::from_rgb(0x6C, 0xC6, 0x6C) } else { Color32::from_rgb(0x59, 0xA8, 0x69) };
                 let tri = [Pos2::new(icon.left() + 2.0, icon.top() + 1.0), Pos2::new(icon.right() - 1.0, icon.center().y), Pos2::new(icon.left() + 2.0, icon.bottom() - 1.0)];
@@ -526,9 +548,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let off = state.doc.position_to_offset(pos);
                 view.blink_anchor = time;
                 if pointer.x < text_origin.x - 6.0 && resp.clicked() {
-                    // Gutter click: select the whole line.
-                    let lr = state.doc.line_range_with_newline(pos.line as usize);
-                    state.set_carets(vec![Caret::new(lr.start(), lr.end())]);
+                    // Gutter click: toggle a breakpoint (left part) or select the line (numbers).
+                    if pointer.x < gutter_rect.right() - 40.0 {
+                        events.push(ViewEvent::GutterClick(pos.line as usize));
+                    } else {
+                        let lr = state.doc.line_range_with_newline(pos.line as usize);
+                        state.set_carets(vec![Caret::new(lr.start(), lr.end())]);
+                    }
                     view.click_count = 0;
                 } else if resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt {
                     // Ctrl+click: go to declaration.

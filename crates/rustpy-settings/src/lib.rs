@@ -214,6 +214,9 @@ pub struct Workspace {
     pub expanded_dirs: Vec<PathBuf>,
     pub tool_windows: ToolWindowLayout,
     pub interpreter: Option<PathBuf>,
+    /// Line breakpoints per file (1-based lines).
+    pub breakpoints: Vec<(PathBuf, Vec<usize>)>,
+    pub watches: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
