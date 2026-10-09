@@ -1,0 +1,25 @@
+[package]
+name = "rustpy-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: ui"
+
+[dependencies]
+rustpy-core.workspace = true
+rustpy-text.workspace = true
+rustpy-syntax.workspace = true
+rustpy-highlight.workspace = true
+rustpy-settings.workspace = true
+egui.workspace = true
+eframe.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+rustc-hash.workspace = true
+ignore.workspace = true
+notify.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "rustpy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy: a PyCharm-like Python IDE written in Rust"
+default-run = "rustpy"
+
+[[bin]]
+name = "rustpy"
+path = "src/main.rs"
+
+[dependencies]
+rustpy-ui.workspace = true
+rustpy-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+env_logger.workspace = true

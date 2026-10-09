@@ -1,0 +1,531 @@
+//! The [`Document`]: a rope-backed, undoable text buffer addressed by byte
+//! offsets ([`TextSize`]) with line/column ([`Position`]) conversions.
+
+use std::collections::VecDeque;
+
+use ropey::{Rope, RopeSlice};
+use rustpy_core::{Position, TextRange, TextSize};
+
+use crate::encoding::{Encoding, LineEnding};
+use crate::undo::{Step, UndoHistory};
+
+/// A caret with an anchor; `anchor == head` means no selection.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Selection {
+    pub anchor: TextSize,
+    pub head: TextSize,
+}
+
+impl Selection {
+    pub fn caret(at: TextSize) -> Self {
+        Self { anchor: at, head: at }
+    }
+    pub fn new(anchor: TextSize, head: TextSize) -> Self {
+        Self { anchor, head }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+    pub fn range(&self) -> TextRange {
+        TextRange::new(self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+    pub fn start(&self) -> TextSize {
+        self.anchor.min(self.head)
+    }
+    pub fn end(&self) -> TextSize {
+        self.anchor.max(self.head)
+    }
+}
+
+/// Replace `range` with `text`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Edit {
+    pub range: TextRange,
+    pub text: String,
+}
+
+impl Edit {
+    pub fn replace(range: TextRange, text: impl Into<String>) -> Self {
+        Self { range, text: text.into() }
+    }
+    pub fn insert(at: TextSize, text: impl Into<String>) -> Self {
+        Self { range: TextRange::empty(at), text: text.into() }
+    }
+    pub fn delete(range: TextRange) -> Self {
+        Self { range, text: String::new() }
+    }
+}
+
+/// How an edit relates to the previous undo transaction.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EditGroup {
+    /// Start a new undo transaction that cannot absorb later edits.
+    Separate,
+    /// Start a new transaction that later `Merge` edits may join (e.g. first typed char).
+    Open,
+    /// Join the previous transaction if it is open (consecutive typing).
+    Merge,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum EditError {
+    #[error("edit range {0:?} is out of bounds (document length {1:?})")]
+    OutOfBounds(TextRange, TextSize),
+    #[error("edits overlap at {0:?}")]
+    Overlapping(TextRange),
+    #[error("document is read-only")]
+    ReadOnly,
+}
+
+const CHANGE_LOG_LIMIT: usize = 64;
+const UNDO_LIMIT: usize = 10_000;
+
+/// Rope-backed text document. Text is always LF-normalized UTF-8 internally.
+#[derive(Debug)]
+pub struct Document {
+    rope: Rope,
+    version: u64,
+    /// Identity of the current *content*; restored by undo/redo so that
+    /// returning to the saved state reports "not modified".
+    content_id: u64,
+    next_content_id: u64,
+    saved_content_id: u64,
+    line_ending: LineEnding,
+    mixed_line_endings: bool,
+    encoding: Encoding,
+    read_only: bool,
+    undo: UndoHistory,
+    /// Recent `(version_after, edits)` pairs for incremental consumers.
+    change_log: VecDeque<(u64, Vec<Edit>)>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl Document {
+    /// Creates a document from text (line endings are normalized to LF).
+    pub fn new(text: &str) -> Self {
+        let (line_ending, mixed) = LineEnding::detect(text);
+        let normalized = LineEnding::normalize_to_lf(text);
+        Self {
+            rope: Rope::from_str(&normalized),
+            version: 0,
+            content_id: 0,
+            next_content_id: 1,
+            saved_content_id: 0,
+            line_ending,
+            mixed_line_endings: mixed,
+            encoding: Encoding::Utf8,
+            read_only: false,
+            undo: UndoHistory::new(UNDO_LIMIT),
+            change_log: VecDeque::new(),
+        }
+    }
+
+    /// Creates a document from raw file bytes, detecting encoding and line endings.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let (text, encoding) = Encoding::decode(bytes);
+        let mut doc = Self::new(&text);
+        doc.encoding = encoding;
+        doc
+    }
+
+    /// Serializes the document using its encoding and line-ending convention.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let text = self.text();
+        self.encoding.encode(&self.line_ending.apply(&text))
+    }
+
+    // ----- metadata -------------------------------------------------------
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+    pub fn is_modified(&self) -> bool {
+        self.content_id != self.saved_content_id
+    }
+    /// Marks the current content as persisted.
+    pub fn mark_saved(&mut self) {
+        self.saved_content_id = self.content_id;
+    }
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+    pub fn set_line_ending(&mut self, le: LineEnding) {
+        self.line_ending = le;
+        self.mixed_line_endings = false;
+        self.version += 1;
+    }
+    pub fn has_mixed_line_endings(&self) -> bool {
+        self.mixed_line_endings
+    }
+    pub fn encoding(&self) -> Encoding {
+        self.encoding
+    }
+    pub fn set_encoding(&mut self, enc: Encoding) {
+        self.encoding = enc;
+        self.version += 1;
+    }
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+    pub fn set_read_only(&mut self, ro: bool) {
+        self.read_only = ro;
+    }
+
+    // ----- reading --------------------------------------------------------
+
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+    pub fn len(&self) -> TextSize {
+        TextSize::new(self.rope.len_bytes() as u32)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.rope.len_bytes() == 0
+    }
+    pub fn len_chars(&self) -> usize {
+        self.rope.len_chars()
+    }
+    /// Number of lines; a trailing newline yields an extra empty last line.
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+    pub fn slice(&self, range: TextRange) -> String {
+        let range = self.clamp_range(range);
+        let s = self.rope.byte_to_char(range.start().into());
+        let e = self.rope.byte_to_char(range.end().into());
+        self.rope.slice(s..e).to_string()
+    }
+    /// The line's text *without* its trailing newline.
+    pub fn line_text(&self, line: usize) -> String {
+        self.line_slice(line).to_string()
+    }
+    /// The line's content as a rope slice without its trailing newline.
+    pub fn line_slice(&self, line: usize) -> RopeSlice<'_> {
+        let line = line.min(self.line_count().saturating_sub(1));
+        let slice = self.rope.line(line);
+        let mut end = slice.len_chars();
+        if end > 0 && slice.char(end - 1) == '\n' {
+            end -= 1;
+        }
+        slice.slice(..end)
+    }
+    /// Byte range of the line content excluding the newline.
+    pub fn line_range(&self, line: usize) -> TextRange {
+        let line = line.min(self.line_count().saturating_sub(1));
+        let start = self.rope.line_to_byte(line);
+        let end = start + self.line_slice(line).len_bytes();
+        TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
+    }
+    /// Byte range of the line including its newline (if any).
+    pub fn line_range_with_newline(&self, line: usize) -> TextRange {
+        let line = line.min(self.line_count().saturating_sub(1));
+        let start = self.rope.line_to_byte(line);
+        let end = if line + 1 < self.line_count() { self.rope.line_to_byte(line + 1) } else { self.rope.len_bytes() };
+        TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
+    }
+    pub fn line_of(&self, offset: TextSize) -> usize {
+        self.rope.byte_to_line(self.clamp(offset).into())
+    }
+    pub fn char_at(&self, offset: TextSize) -> Option<char> {
+        let off: usize = offset.into();
+        if off >= self.rope.len_bytes() {
+            return None;
+        }
+        Some(self.rope.char(self.rope.byte_to_char(off)))
+    }
+    pub fn char_before(&self, offset: TextSize) -> Option<char> {
+        let off: usize = self.clamp(offset).into();
+        if off == 0 {
+            return None;
+        }
+        let ci = self.rope.byte_to_char(off);
+        Some(self.rope.char(ci - 1))
+    }
+    /// Next character boundary after `offset`.
+    pub fn next_boundary(&self, offset: TextSize) -> TextSize {
+        match self.char_at(offset) {
+            Some(c) => offset + TextSize::new(c.len_utf8() as u32),
+            None => self.len(),
+        }
+    }
+    /// Previous character boundary before `offset`.
+    pub fn prev_boundary(&self, offset: TextSize) -> TextSize {
+        match self.char_before(offset) {
+            Some(c) => offset - TextSize::new(c.len_utf8() as u32),
+            None => TextSize::new(0),
+        }
+    }
+    pub fn offset_to_position(&self, offset: TextSize) -> Position {
+        let off: usize = self.clamp(offset).into();
+        let line = self.rope.byte_to_line(off);
+        let line_start = self.rope.line_to_char(line);
+        let col = self.rope.byte_to_char(off) - line_start;
+        Position::new(line as u32, col as u32)
+    }
+    /// Converts a position to a byte offset, clamping line and column.
+    pub fn position_to_offset(&self, pos: Position) -> TextSize {
+        let line = (pos.line as usize).min(self.line_count().saturating_sub(1));
+        let line_start = self.rope.line_to_char(line);
+        let len = self.line_slice(line).len_chars();
+        let col = (pos.column as usize).min(len);
+        TextSize::new(self.rope.char_to_byte(line_start + col) as u32)
+    }
+    /// Byte range of the identifier-like word containing or touching `offset`.
+    pub fn word_range_at(&self, offset: TextSize) -> Option<TextRange> {
+        let is_word = |c: char| rustpy_core::is_ident_continue(c);
+        let mut start = offset;
+        let mut end = offset;
+        while let Some(c) = self.char_before(start) {
+            if !is_word(c) {
+                break;
+            }
+            start -= TextSize::new(c.len_utf8() as u32);
+        }
+        while let Some(c) = self.char_at(end) {
+            if !is_word(c) {
+                break;
+            }
+            end += TextSize::new(c.len_utf8() as u32);
+        }
+        (start < end).then(|| TextRange::new(start, end))
+    }
+    pub fn clamp(&self, offset: TextSize) -> TextSize {
+        offset.min(self.len())
+    }
+    pub fn clamp_range(&self, range: TextRange) -> TextRange {
+        TextRange::new(self.clamp(range.start()), self.clamp(range.end()))
+    }
+
+    // ----- editing --------------------------------------------------------
+
+    /// Applies `edits` (any order, non-overlapping, in current coordinates)
+    /// as one step and records it for undo.
+    pub fn edit(&mut self, edits: Vec<Edit>, before: &[Selection], after: &[Selection], group: EditGroup, label: Option<&str>) -> Result<(), EditError> {
+        if self.read_only {
+            return Err(EditError::ReadOnly);
+        }
+        let step = self.apply_step(edits)?;
+        if step.edits.is_empty() {
+            return Ok(());
+        }
+        let (merge, mergeable) = match group {
+            EditGroup::Separate => (false, false),
+            EditGroup::Open => (false, true),
+            EditGroup::Merge => (true, true),
+        };
+        let content_before = self.content_id;
+        self.content_id = self.next_content_id;
+        self.next_content_id += 1;
+        self.undo.push(step, before.to_vec(), after.to_vec(), merge, mergeable, label.map(str::to_owned), content_before, self.content_id);
+        Ok(())
+    }
+
+    /// Replaces the whole content without recording undo history (used for reload).
+    pub fn reset(&mut self, text: &str) {
+        *self = Self::new(text);
+    }
+
+    /// Replaces the entire text as a single undoable step.
+    pub fn set_text(&mut self, text: &str, before: &[Selection], after: &[Selection]) -> Result<(), EditError> {
+        let normalized = LineEnding::normalize_to_lf(text).into_owned();
+        let whole = TextRange::new(TextSize::new(0), self.len());
+        self.edit(vec![Edit::replace(whole, normalized)], before, after, EditGroup::Separate, Some("Replace All"))
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+    pub fn can_redo(&self) -> bool {
+        self.undo.can_redo()
+    }
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.undo_label()
+    }
+    pub fn redo_label(&self) -> Option<&str> {
+        self.undo.redo_label()
+    }
+    /// Ends the current typing group so the next edit becomes a new undo unit.
+    pub fn break_undo_group(&mut self) {
+        self.undo.break_merge();
+    }
+
+    /// Undoes the last transaction; returns the selections to restore.
+    pub fn undo(&mut self) -> Option<Vec<Selection>> {
+        let t = self.undo.pop_undo()?;
+        for step in t.steps.iter().rev() {
+            self.apply_raw(&step.inverse);
+        }
+        self.content_id = t.content_before;
+        let sel = t.before.clone();
+        self.undo.push_redo(t);
+        Some(sel)
+    }
+
+    /// Redoes the last undone transaction; returns the selections to restore.
+    pub fn redo(&mut self) -> Option<Vec<Selection>> {
+        let t = self.undo.pop_redo()?;
+        for step in &t.steps {
+            self.apply_raw(&step.edits);
+        }
+        self.content_id = t.content_after;
+        let sel = t.after.clone();
+        self.undo.push_undo_from_redo(t);
+        Some(sel)
+    }
+
+    /// Changes applied after `version`, oldest first, or `None` if the log no
+    /// longer covers that version (caller must do a full refresh).
+    pub fn changes_since(&self, version: u64) -> Option<Vec<&[Edit]>> {
+        if version >= self.version {
+            return Some(Vec::new());
+        }
+        let oldest = self.change_log.front().map(|(v, _)| *v)?;
+        if oldest > version + 1 {
+            return None;
+        }
+        Some(self.change_log.iter().filter(|(v, _)| *v > version).map(|(_, e)| e.as_slice()).collect())
+    }
+
+    fn apply_step(&mut self, mut edits: Vec<Edit>) -> Result<Step, EditError> {
+        let len = self.len();
+        for e in &mut edits {
+            if e.range.end() > len {
+                return Err(EditError::OutOfBounds(e.range, len));
+            }
+            // Snap to char boundaries.
+            let s = self.rope.char_to_byte(self.rope.byte_to_char(e.range.start().into()));
+            let en = self.rope.char_to_byte(self.rope.byte_to_char(e.range.end().into()));
+            e.range = TextRange::new(TextSize::new(s as u32), TextSize::new(en as u32));
+            if e.text.contains('\r') {
+                e.text = LineEnding::normalize_to_lf(&e.text).into_owned();
+            }
+        }
+        edits.retain(|e| !(e.range.is_empty() && e.text.is_empty()));
+        edits.sort_by_key(|e| (e.range.start(), e.range.end()));
+        for w in edits.windows(2) {
+            if w[1].range.start() < w[0].range.end() {
+                return Err(EditError::Overlapping(w[1].range));
+            }
+        }
+        if edits.is_empty() {
+            return Ok(Step { edits, inverse: Vec::new() });
+        }
+        // Build inverse edits in post-edit coordinates.
+        let mut inverse = Vec::with_capacity(edits.len());
+        let mut delta: i64 = 0;
+        for e in &edits {
+            let old_text = self.slice(e.range);
+            let new_start = (u32::from(e.range.start()) as i64 + delta) as u32;
+            let new_len = e.text.len() as u32;
+            inverse.push(Edit { range: TextRange::at(TextSize::new(new_start), TextSize::new(new_len)), text: old_text });
+            delta += e.text.len() as i64 - u32::from(e.range.len()) as i64;
+        }
+        self.apply_raw(&edits);
+        Ok(Step { edits, inverse })
+    }
+
+    /// Applies sorted, non-overlapping edits from last to first.
+    fn apply_raw(&mut self, edits: &[Edit]) {
+        for e in edits.iter().rev() {
+            let s = self.rope.byte_to_char(e.range.start().into());
+            let en = self.rope.byte_to_char(e.range.end().into());
+            if s < en {
+                self.rope.remove(s..en);
+            }
+            if !e.text.is_empty() {
+                self.rope.insert(s, &e.text);
+            }
+        }
+        self.version += 1;
+        self.change_log.push_back((self.version, edits.to_vec()));
+        if self.change_log.len() > CHANGE_LOG_LIMIT {
+            self.change_log.pop_front();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    fn ts(n: u32) -> TextSize {
+        TextSize::new(n)
+    }
+
+    #[test]
+    fn positions_roundtrip_with_multibyte() {
+        let d = Document::new("héllo\nwörld\n");
+        assert_eq!(d.line_count(), 3);
+        assert_eq!(d.offset_to_position(ts(0)), Position::new(0, 0));
+        assert_eq!(d.offset_to_position(ts(3)), Position::new(0, 2)); // after 'é' (2 bytes)
+        assert_eq!(d.position_to_offset(Position::new(1, 2)), ts(10));
+        assert_eq!(d.position_to_offset(Position::new(1, 99)), ts(13));
+        assert_eq!(d.position_to_offset(Position::new(99, 99)), d.len());
+        assert_eq!(d.line_text(1), "wörld");
+        assert_eq!(d.line_range(1), TextRange::new(ts(7), ts(13)));
+    }
+
+    #[test]
+    fn edit_undo_redo() {
+        let mut d = Document::new("abc");
+        let c = [Selection::caret(ts(1))];
+        d.edit(vec![Edit::insert(ts(1), "XY")], &c, &[Selection::caret(ts(3))], EditGroup::Open, None).unwrap();
+        d.edit(vec![Edit::insert(ts(3), "Z")], &c, &[Selection::caret(ts(4))], EditGroup::Merge, None).unwrap();
+        assert_eq!(d.text(), "aXYZbc");
+        assert!(d.is_modified());
+        assert_eq!(d.undo(), Some(vec![Selection::caret(ts(1))]));
+        assert_eq!(d.text(), "abc");
+        assert_eq!(d.redo(), Some(vec![Selection::caret(ts(4))]));
+        assert_eq!(d.text(), "aXYZbc");
+    }
+
+    #[test]
+    fn multi_edit_inverse() {
+        let mut d = Document::new("0123456789");
+        let edits = vec![Edit::replace(TextRange::new(ts(8), ts(9)), "EIGHT"), Edit::delete(TextRange::new(ts(1), ts(3))), Edit::insert(ts(5), "-")];
+        d.edit(edits, &[], &[], EditGroup::Separate, Some("Multi")).unwrap();
+        assert_eq!(d.text(), "034-567EIGHT9");
+        assert_eq!(d.undo_label(), Some("Multi"));
+        d.undo();
+        assert_eq!(d.text(), "0123456789");
+        assert!(!d.is_modified());
+    }
+
+    #[test]
+    fn rejects_bad_edits() {
+        let mut d = Document::new("abc");
+        assert!(matches!(d.edit(vec![Edit::delete(TextRange::new(ts(2), ts(9)))], &[], &[], EditGroup::Separate, None), Err(EditError::OutOfBounds(..))));
+        let overlapping = vec![Edit::delete(TextRange::new(ts(0), ts(2))), Edit::delete(TextRange::new(ts(1), ts(3)))];
+        assert!(matches!(d.edit(overlapping, &[], &[], EditGroup::Separate, None), Err(EditError::Overlapping(..))));
+        d.set_read_only(true);
+        assert_eq!(d.edit(vec![Edit::insert(ts(0), "x")], &[], &[], EditGroup::Separate, None), Err(EditError::ReadOnly));
+    }
+
+    #[test]
+    fn crlf_roundtrip() {
+        let mut d = Document::from_bytes(b"a\r\nb\r\n");
+        assert_eq!(d.line_ending(), LineEnding::CrLf);
+        assert_eq!(d.text(), "a\nb\n");
+        d.edit(vec![Edit::insert(ts(1), "\r\nX")], &[], &[], EditGroup::Separate, None).unwrap();
+        assert_eq!(d.text(), "a\nX\nb\n");
+        assert_eq!(d.to_bytes(), b"a\r\nX\r\nb\r\n");
+    }
+
+    #[test]
+    fn word_at() {
+        let d = Document::new("foo_bar + baz1");
+        assert_eq!(d.word_range_at(ts(2)), Some(TextRange::new(ts(0), ts(7))));
+        assert_eq!(d.word_range_at(ts(7)), Some(TextRange::new(ts(0), ts(7))));
+        assert_eq!(d.word_range_at(ts(8)), None);
+        assert_eq!(d.word_range_at(ts(14)), Some(TextRange::new(ts(10), ts(14))));
+    }
+}

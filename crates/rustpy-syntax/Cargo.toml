@@ -1,0 +1,19 @@
+[package]
+name = "rustpy-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: syntax"
+
+[dependencies]
+rustpy-core.workspace = true
+rowan.workspace = true
+smol_str.workspace = true
+rustc-hash.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+insta.workspace = true
