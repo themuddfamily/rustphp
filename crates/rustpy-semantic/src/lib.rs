@@ -11,6 +11,7 @@ pub mod intentions;
 pub mod module;
 pub mod refactor;
 pub mod scope;
+pub mod structural;
 pub mod typeshed;
 pub mod types;
 pub mod usages;
