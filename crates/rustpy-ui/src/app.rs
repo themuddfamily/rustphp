@@ -185,6 +185,8 @@ struct HoverState {
     offset: Option<TextSize>,
     since: f64,
     info: Option<HoverInfo>,
+    /// Document version the hover was computed for (edits invalidate it).
+    version: u64,
 }
 
 #[derive(Default)]
@@ -406,6 +408,8 @@ pub struct IdeApp {
     rt_checked: f64,
     rt_mtime: Option<std::time::SystemTime>,
     rt_analysis: usize,
+    /// Active in-place rename: (editor id, original name).
+    inplace_rename: Option<(egui::Id, String)>,
     /// How often each completion was accepted (ranks the popup).
     completion_stats: std::collections::HashMap<String, u32>,
     /// Messages from background jobs (shown in the status bar when they finish).
@@ -468,7 +472,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -3735,11 +3739,19 @@ impl IdeApp {
                         match in_place {
                             Some(ranges) if !ranges.is_empty() => {
                                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    // Primary caret on the occurrence under the caret.
+                                    let head = tab.state.primary().head();
+                                    let mut ranges = ranges.clone();
+                                    if let Some(k) = ranges.iter().position(|r| r.contains_inclusive(head)) {
+                                        let r = ranges.remove(k);
+                                        ranges.insert(0, r);
+                                    }
                                     let carets: Vec<crate::editor::Caret> = ranges.iter().map(|r| crate::editor::Caret::new(r.start(), r.end())).collect();
                                     tab.state.set_carets(carets);
                                     tab.state.last_op = crate::editor::state::LastOp::Other;
+                                    self.inplace_rename = Some((tab.view.id, name.clone()));
                                 }
-                                self.set_status(format!("Rename in place: type the new name for `{name}` ({} occurrence(s)), Esc to finish", ranges.len()));
+                                self.set_status(format!("Rename in place: type the new name for `{name}` ({} occurrence(s)), Enter or Esc to finish", ranges.len()));
                             }
                             _ => self.dialog = Dialog::Rename { name, error: None },
                         }
@@ -5496,6 +5508,25 @@ impl IdeApp {
                 self.focus_editor = true;
             }
         }
+        // In-place rename: Enter/Escape finish it (instead of typing a newline at
+        // every occurrence); clicking away (one caret left) ends it as well.
+        if let Some((tab_id, old_name)) = self.inplace_rename.clone() {
+            let tab = &self.tabs[i];
+            if tab.view.id != tab_id || tab.state.carets.len() < 2 {
+                self.inplace_rename = None;
+            } else if ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || inp.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                let tab = &mut self.tabs[i];
+                let head = tab.state.primary().head();
+                let new_name = tab.state.doc.word_range_at(head).map(|r| tab.state.doc.slice(r)).unwrap_or_default();
+                tab.state.set_carets(vec![crate::editor::Caret::at(head)]);
+                self.inplace_rename = None;
+                if new_name.is_empty() || new_name == old_name {
+                    self.set_status("Rename finished");
+                } else {
+                    self.set_status(format!("Renamed `{old_name}` to `{new_name}`"));
+                }
+            }
+        }
         let opts = self.edit_options();
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
@@ -5669,8 +5700,13 @@ impl IdeApp {
         }
         // Hover documentation after the pointer rests on an identifier (not while a menu is open).
         let hovered = if egui::Popup::is_any_open(ui.ctx()) { None } else { hovered };
+        if self.hover.version != self.tabs[i].state.doc.version() {
+            self.hover.info = None;
+            self.hover.version = self.tabs[i].state.doc.version();
+            self.hover.since = now;
+        }
         if hovered != self.hover.offset {
-            self.hover = HoverState { offset: hovered, since: now, info: None };
+            self.hover = HoverState { offset: hovered, since: now, info: None, version: self.tabs[i].state.doc.version() };
         } else if let Some(off) = hovered {
             if now - self.hover.since > 0.6 {
                 if self.hover.info.is_none() {

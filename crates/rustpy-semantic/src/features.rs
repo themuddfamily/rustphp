@@ -263,6 +263,10 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
     let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let tok = ident_at(file, offset)?;
+    // Hard keywords (`def`, `class`, `return`, …) have no documentation of their own.
+    if tok.kind() != SyntaxKind::IDENT && !matches!(tok.text(), "match" | "case" | "type" | "_") {
+        return None;
+    }
     let parent = tok.parent()?;
     let name = tok.text().to_string();
     let (ty, origin) = match parent.kind() {
@@ -300,7 +304,13 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
         _ => return None,
     };
     let (signature, kind, doc) = describe(&inf, &name, &ty);
-    Some(HoverInfo { signature, docstring: doc, origin, kind: Some(kind) })
+    Some(HoverInfo { signature: user_facing_types(&signature), docstring: doc, origin, kind: Some(kind) })
+}
+
+/// Shows types inference could not determine as `Any`, as PyCharm does.
+fn user_facing_types(text: &str) -> String {
+    static UNKNOWN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    UNKNOWN.get_or_init(|| regex::Regex::new(r"\bUnknown\b").expect("valid regex")).replace_all(text, "Any").into_owned()
 }
 
 fn inf_enclosing_class_name(file: &FileInfo, node: &rustpy_syntax::SyntaxNode) -> Option<String> {
@@ -1039,4 +1049,22 @@ pub fn inlay_hints(db: &Analysis, file: &Arc<FileInfo>, params: bool, types: boo
     }
     out.sort_by_key(|h| h.offset);
     out
+}
+
+#[cfg(test)]
+mod hover_keyword_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn keywords_have_no_hover_and_unknown_reads_any() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let src = "def calc(a, b):\n    return a * b\n";
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let file = db.file(id).unwrap();
+        assert!(hover_at(&db, &file, TextSize::new(1)).is_none(), "hovering `def` shows nothing");
+        let h = hover_at(&db, &file, TextSize::new(5)).expect("hover on the name");
+        assert!(h.signature.starts_with("def calc(a, b)"), "{}", h.signature);
+        assert!(!h.signature.contains("Unknown"), "{}", h.signature);
+    }
 }
