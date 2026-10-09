@@ -26,6 +26,7 @@ use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
 use crate::packages_panel::{PackagesEvent, PackagesPanel};
 use crate::coverage_panel::{CoverageEvent, CoveragePanel};
 use crate::db_panel::{DbEvent, DbPanel};
+use crate::diagram_panel::{DiagramClass, DiagramEvent, DiagramPanel};
 use crate::http_panel::{HttpEvent, HttpPanel};
 use crate::profiler_panel::{ProfilerEvent, ProfilerPanel};
 use crate::services_panel::{ProcessRow, ServicesEvent, ServicesInput, ServicesPanel};
@@ -188,6 +189,7 @@ enum BottomTool {
     Profiler,
     HttpClient,
     Database,
+    Diagram,
     Problems,
     Todo,
     PythonConsole,
@@ -214,6 +216,7 @@ impl BottomTool {
             BottomTool::Profiler => "Profiler",
             BottomTool::HttpClient => "HTTP Client",
             BottomTool::Database => "Database",
+            BottomTool::Diagram => "Diagram",
         }
     }
 }
@@ -308,6 +311,7 @@ pub struct IdeApp {
     profiler_panel: ProfilerPanel,
     http_panel: HttpPanel,
     db_panel: DbPanel,
+    diagram_panel: DiagramPanel,
     split: Option<SplitDir>,
     settings_ui: settings_ui::SettingsUi,
     shortcuts_applied: bool,
@@ -347,6 +351,8 @@ pub struct IdeApp {
     /// Macro recording: steps collected since Start.
     macro_recording: Option<Vec<String>>,
     window_title: String,
+    /// Source file for the Copy File dialog.
+    copy_source: Option<PathBuf>,
     macro_playing: bool,
     /// Blame annotations for the active tab: `(path, doc version, lines)`.
     blame: Option<BlameCache>,
@@ -391,7 +397,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -1493,6 +1499,103 @@ impl IdeApp {
         self.dialog = Dialog::ChangeSignature { func_name: name, line, params, new_name: String::new(), new_default: String::new(), error: None };
     }
 
+    /// Navigate → Show Diagram: UML class diagram of the active file (plus direct bases from other files).
+    fn show_diagram(&mut self) {
+        let Some(i) = self.active else { return };
+        self.sync_analysis_now();
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            self.set_status("Show Diagram works for Python files in a project");
+            return;
+        };
+        use rustpy_syntax::SyntaxKind;
+        let inf = rustpy_semantic::infer::Inferer::new(&analysis);
+        let root = file.parse.syntax_node();
+        let mut classes: Vec<DiagramClass> = Vec::new();
+        let mut queue: Vec<rustpy_semantic::types::ClassRef> = Vec::new();
+        for node in root.descendants().filter(|n| n.kind() == SyntaxKind::CLASS_DEF) {
+            if let Some(def) = rustpy_syntax::ast::ClassDef::cast(node.clone()) {
+                queue.push(rustpy_semantic::types::ClassRef { file: file.id, range: node.text_range(), name: def.name_text().into() });
+            }
+        }
+        let mut seen: Vec<rustpy_semantic::types::ClassRef> = Vec::new();
+        while let Some(c) = queue.pop() {
+            if seen.contains(&c) || seen.len() > 60 {
+                continue;
+            }
+            seen.push(c.clone());
+            let Some(info) = inf.class_info(&c) else { continue };
+            let Some(cfile) = analysis.file(c.file) else { continue };
+            let mut bases = Vec::new();
+            for (bc, _) in inf.mro_with_args(&c, &[]).into_iter().skip(1).take(8) {
+                // Direct bases only: those whose MRO is the tail of ours.
+                let direct = info.base_exprs.iter().any(|r| cfile.text.get(usize::from(r.start())..usize::from(r.end())).is_some_and(|t| t.trim_end_matches(']').rsplit(['.', '[']).next().is_some_and(|n| n == bc.name.as_str()) || t == bc.name.as_str()));
+                if direct && bc.name.as_str() != "object" {
+                    bases.push(bc.name.to_string());
+                    if cfile.path == file.path || !cfile.path.starts_with("<typeshed>") {
+                        queue.push(bc.clone());
+                    }
+                }
+            }
+            let mut fields = Vec::new();
+            let mut methods = Vec::new();
+            for (name, m) in info.members.iter() {
+                match m.kind {
+                    rustpy_semantic::classes::MemberKind::Method | rustpy_semantic::classes::MemberKind::StaticMethod | rustpy_semantic::classes::MemberKind::ClassMethod => methods.push(name.to_string()),
+                    rustpy_semantic::classes::MemberKind::NestedClass => {}
+                    _ => fields.push(name.to_string()),
+                }
+            }
+            let name_range = {
+                let r = cfile.parse.syntax_node();
+                r.covering_element(c.range).into_node().and_then(|n| n.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::IDENT).map(|t| t.text_range())).unwrap_or(c.range)
+            };
+            classes.push(DiagramClass { name: c.name.to_string(), path: cfile.path.clone(), range: name_range, bases, fields, methods });
+        }
+        if classes.is_empty() {
+            self.set_status("No classes in this file");
+            return;
+        }
+        let title = format!("Classes in {}", self.tabs[i].state.title());
+        self.diagram_panel.set(title, classes);
+        self.bottom = Some(BottomTool::Diagram);
+    }
+
+    /// Code → Update Copyright: inserts or refreshes the copyright header comment.
+    fn update_copyright(&mut self) {
+        if !self.settings.copyright.enabled {
+            self.set_status("Enable the copyright notice in Settings › Editor › Code Style");
+            return;
+        }
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let project = self.project.as_ref().map(|p| p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_default();
+        let file = tab.state.title();
+        let now = chrono::Local::now();
+        let text = self.settings.copyright.text.replace("$today.year", &now.format("%Y").to_string()).replace("$today.date", &now.format("%Y-%m-%d").to_string()).replace("$project", &project).replace("$user", &std::env::var("USER").unwrap_or_else(|_| "user".into())).replace("$file", &file);
+        let header: String = text.lines().map(|l| format!("# {l}")).collect::<Vec<_>>().join("\n") + "\n";
+        let doc_text = tab.state.doc.text();
+        // Replace an existing header block (leading comment lines containing "Copyright").
+        let mut end = 0usize;
+        let mut has_old = false;
+        for line in doc_text.lines() {
+            if line.starts_with('#') {
+                if line.contains("Copyright") || line.contains("copyright") {
+                    has_old = true;
+                }
+                end += line.len() + 1;
+            } else {
+                break;
+            }
+        }
+        let (range, new_text) = if has_old { (TextRange::new(TextSize::new(0), TextSize::new(end.min(doc_text.len()) as u32)), header) } else { (TextRange::new(TextSize::new(0), TextSize::new(0)), format!("{header}\n")) };
+        if doc_text.get(usize::from(range.start())..usize::from(range.end())) == Some(new_text.trim_end_matches('\n')) {
+            self.set_status("Copyright is up to date");
+            return;
+        }
+        let carets = tab.state.carets.clone();
+        tab.state.apply(vec![rustpy_text::Edit::replace(range, new_text)], carets, rustpy_text::EditGroup::Separate, Some("Update copyright"));
+        self.set_status("Copyright updated");
+    }
+
     /// Sends the HTTP request whose block contains `line` of tab `i`.
     fn run_http_at(&mut self, i: usize, line: usize) {
         let tab = &self.tabs[i];
@@ -1621,9 +1724,57 @@ impl IdeApp {
             return;
         }
         let text = tab.state.doc.text();
+        let cs = self.settings.code_style.clone();
+        if cs.formatter != "builtin" {
+            let interp = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
+            let mut args: Vec<String> = vec!["-m".into(), cs.formatter.clone()];
+            match cs.formatter.as_str() {
+                "black" => args.extend(["-q".into(), "-".into()]),
+                "ruff" => args.extend(["format".into(), "-".into()]),
+                "autopep8" => args.push("-".into()),
+                "yapf" => {}
+                _ => {}
+            }
+            args.extend(cs.formatter_args.split_whitespace().map(|s| s.to_string()));
+            use std::io::Write;
+            let mut child = match std::process::Command::new(&interp).args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    self.set_status(format!("Cannot run {}: {e}", cs.formatter));
+                    return;
+                }
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            match child.wait_with_output() {
+                Ok(out) if out.status.success() => {
+                    let formatted = String::from_utf8_lossy(&out.stdout).to_string();
+                    if formatted != text && !formatted.is_empty() {
+                        let whole = TextRange::new(TextSize::new(0), tab.state.doc.len());
+                        let carets = tab.state.carets.clone();
+                        tab.state.apply(vec![rustpy_text::Edit::replace(whole, formatted)], carets, rustpy_text::EditGroup::Separate, Some("Reformat Code"));
+                        self.set_status(format!("Reformatted with {}", cs.formatter));
+                    } else {
+                        self.set_status("Already formatted");
+                    }
+                }
+                Ok(out) => self.set_status(format!("{} failed: {}", cs.formatter, String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("error"))),
+                Err(e) => self.set_status(format!("{} failed: {e}", cs.formatter)),
+            }
+            return;
+        }
         let mut opts = rustpy_format::FormatOptions::pep8();
         opts.max_line_length = self.settings.editor.right_margin.max(40);
         opts.indent = self.settings.editor.indent_size.max(1);
+        opts.quote = match cs.quote_style.as_str() {
+            "double" => rustpy_format::QuoteStyle::Double,
+            "single" => rustpy_format::QuoteStyle::Single,
+            _ => rustpy_format::QuoteStyle::Preserve,
+        };
+        opts.magic_trailing_comma = cs.magic_trailing_comma;
+        opts.blank_lines_top_level = cs.blank_lines_top_level;
+        opts.blank_lines_in_class = cs.blank_lines_in_class;
         let k = tab.state.primary();
         let range = if k.has_selection() { k.range() } else { TextRange::new(TextSize::new(0), tab.state.doc.len()) };
         match rustpy_format::format_range(&text, range, &opts) {
@@ -2603,6 +2754,19 @@ impl IdeApp {
             let carets = tab.state.carets.clone();
             tab.state.apply(vec![rustpy_text::Edit::insert(end, "\n")], carets, rustpy_text::EditGroup::Separate, Some("Add newline"));
         }
+        if self.settings.code_style.format_on_save && self.tabs[i].state.language == Language::Python && self.active == Some(i) {
+            self.reformat_code();
+        }
+        if self.settings.code_style.optimize_imports_on_save && self.tabs[i].state.language == Language::Python {
+            self.sync_analysis_now();
+            if let Some((_, file)) = self.analysis_file(i) {
+                let edits = inspections::optimize_imports(&file);
+                if !edits.is_empty() {
+                    self.tabs[i].state.apply_text_edits(edits, "Optimize imports");
+                }
+            }
+        }
+        let tab = &mut self.tabs[i];
         let bytes = tab.state.doc.to_bytes();
         self.snapshot(i, "Save");
         let tab = &mut self.tabs[i];
@@ -3109,6 +3273,19 @@ impl IdeApp {
             ToggleCoverageView => self.toggle_bottom(BottomTool::Coverage),
             ToggleHttpClientView => self.toggle_bottom(BottomTool::HttpClient),
             ToggleDatabaseView => self.toggle_bottom(BottomTool::Database),
+            ToggleDiagramView => self.toggle_bottom(BottomTool::Diagram),
+            ShowUmlDiagram => self.show_diagram(),
+            UpdateCopyright => self.update_copyright(),
+            CopyFile => {
+                if let Some(p) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
+                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let stem = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                    let _ = name;
+                    self.dialog = Dialog::NewFileKind { dir: p.parent().map(Path::to_path_buf).unwrap_or_default(), kind: "copy", name: format!("{stem}_copy{ext}") };
+                    self.copy_source = Some(p);
+                }
+            }
             RunHttpRequest => {
                 if let Some(i) = self.active {
                     let line = self.tabs[i].state.doc.line_of(self.tabs[i].state.primary().head());
@@ -3614,6 +3791,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::NewScratchFile);
                 item(ui, &mut pending, Action::OpenProject);
                 item(ui, &mut pending, Action::GetFromVcs);
+                item(ui, &mut pending, Action::CopyFile);
                 item(ui, &mut pending, Action::CloseProject);
                 item(ui, &mut pending, Action::InvalidateCaches);
                 ui.menu_button("Recent Projects", |ui| {
@@ -3700,12 +3878,12 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Navigate", |ui| {
-                for a in [Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToImplementation, Action::GoToTypeDeclaration, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoImplementation, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy] {
+                for a in [Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToImplementation, Action::GoToTypeDeclaration, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoImplementation, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("Folding", |ui| {
@@ -4843,6 +5021,14 @@ impl IdeApp {
                     }
                 }
             }
+            BottomTool::Diagram => {
+                let events = self.diagram_panel.ui(ui, &theme);
+                for ev in events {
+                    match ev {
+                        DiagramEvent::Navigate(p, r) => self.navigate_to(&p, r),
+                    }
+                }
+            }
             BottomTool::Database => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
@@ -5846,6 +6032,14 @@ impl IdeApp {
                 if create && !name.trim().is_empty() {
                     let name = name.trim().to_string();
                     let result = match kind {
+                        "copy" => {
+                            let target = dir.join(&name);
+                            match self.copy_source.clone() {
+                                Some(src) if !target.exists() => std::fs::copy(&src, &target).map(|_| Some(target)),
+                                Some(_) => Ok(Some(target)),
+                                None => Ok(None),
+                            }
+                        }
                         "directory" => std::fs::create_dir_all(dir.join(&name)).map(|_| None),
                         "package" => {
                             let p = dir.join(&name);
@@ -6673,6 +6867,7 @@ impl eframe::App for IdeApp {
                 "coverage" => Some(BottomTool::Coverage),
                 "http" => Some(BottomTool::HttpClient),
                 "database" => Some(BottomTool::Database),
+                "diagram" => Some(BottomTool::Diagram),
                 "profiler" => Some(BottomTool::Profiler),
                 "gitlog" => {
                     self.git_panel.tab = crate::git_panel::GitTab::Log;

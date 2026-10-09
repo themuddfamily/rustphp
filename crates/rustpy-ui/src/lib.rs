@@ -4,6 +4,7 @@ pub mod actions;
 pub mod app;
 pub mod coverage_panel;
 pub mod db_panel;
+pub mod diagram_panel;
 pub mod debug_panel;
 pub mod http_panel;
 pub mod profiler_panel;

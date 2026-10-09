@@ -167,6 +167,43 @@ impl Default for InspectionSettings {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeStyleSettings {
+    /// "preserve" | "double" | "single".
+    pub quote_style: String,
+    pub magic_trailing_comma: bool,
+    pub blank_lines_top_level: usize,
+    pub blank_lines_in_class: usize,
+    /// "builtin" | "black" | "ruff" | "autopep8" | "yapf".
+    pub formatter: String,
+    pub format_on_save: bool,
+    pub optimize_imports_on_save: bool,
+    /// Extra arguments for the external formatter.
+    pub formatter_args: String,
+}
+
+impl Default for CodeStyleSettings {
+    fn default() -> Self {
+        Self { quote_style: "preserve".into(), magic_trailing_comma: true, blank_lines_top_level: 2, blank_lines_in_class: 1, formatter: "builtin".into(), format_on_save: false, optimize_imports_on_save: false, formatter_args: String::new() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CopyrightSettings {
+    pub enabled: bool,
+    /// Template with `$today.year`, `$project`, `$user`, `$file` variables.
+    pub text: String,
+    pub add_to_new_files: bool,
+}
+
+impl Default for CopyrightSettings {
+    fn default() -> Self {
+        Self { enabled: false, text: "Copyright (c) $today.year $user. All rights reserved.".into(), add_to_new_files: false }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TerminalSettings {
@@ -197,6 +234,8 @@ pub struct Settings {
     pub vcs: VcsSettings,
     /// Recorded editor macros: `(name, steps)` where a step is `action:<id>` or `text:<text>`.
     pub macros: Vec<(String, Vec<String>)>,
+    pub code_style: CodeStyleSettings,
+    pub copyright: CopyrightSettings,
     pub recent_projects: Vec<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,

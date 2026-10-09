@@ -614,7 +614,49 @@ impl IdeApp {
                 e.visual_guides = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
             }
         });
-        ui.label(egui::RichText::new("Formatting follows PEP 8 (Black-compatible) via Code › Reformat Code.").color(self.theme.text_dim).small());
+        ui.heading("Formatter");
+        let cs = &mut self.settings.code_style;
+        ui.horizontal(|ui| {
+            ui.label("Quote style");
+            for (label, v) in [("Preserve", "preserve"), ("Double", "double"), ("Single", "single")] {
+                if ui.selectable_label(cs.quote_style == v, label).clicked() {
+                    cs.quote_style = v.into();
+                }
+            }
+        });
+        ui.checkbox(&mut cs.magic_trailing_comma, "Magic trailing comma (one element per line when a trailing comma is present)");
+        ui.horizontal(|ui| {
+            ui.label("Blank lines around top-level definitions");
+            ui.add(egui::Slider::new(&mut cs.blank_lines_top_level, 0..=3));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Blank lines around methods");
+            ui.add(egui::Slider::new(&mut cs.blank_lines_in_class, 0..=2));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Engine");
+            for (label, v) in [("Built-in", "builtin"), ("Black", "black"), ("Ruff", "ruff"), ("autopep8", "autopep8"), ("yapf", "yapf")] {
+                if ui.selectable_label(cs.formatter == v, label).clicked() {
+                    cs.formatter = v.into();
+                }
+            }
+        });
+        if cs.formatter != "builtin" {
+            ui.horizontal(|ui| {
+                ui.label("Extra arguments");
+                ui.add(egui::TextEdit::singleline(&mut cs.formatter_args).desired_width(300.0));
+            });
+            ui.label(egui::RichText::new(format!("Runs `python -m {}` from the project interpreter on the file text (install it in the interpreter).", cs.formatter)).color(self.theme.text_dim).small());
+        }
+        ui.checkbox(&mut cs.format_on_save, "Reformat code on save");
+        ui.checkbox(&mut cs.optimize_imports_on_save, "Optimize imports on save");
+        ui.add_space(8.0);
+        ui.heading("Copyright");
+        let cp = &mut self.settings.copyright;
+        ui.checkbox(&mut cp.enabled, "Enable copyright notice (Code › Update Copyright)");
+        ui.checkbox(&mut cp.add_to_new_files, "Add to new Python files");
+        ui.add(egui::TextEdit::multiline(&mut cp.text).desired_rows(3).desired_width(f32::INFINITY));
+        ui.label(egui::RichText::new("Variables: $today.year, $today.date, $project, $user, $file").color(self.theme.text_dim).small());
     }
 
     fn page_inlay_hints(&mut self, ui: &mut egui::Ui) {
