@@ -415,7 +415,7 @@ equivalent and are listed only for completeness.
 - [~] Profiler, Concurrency diagram, Thread concurrency visualization — §3.4
 - [~] Cython support — §6 — .pyx/.pxd/.pxi highlighting (Cython keywords and C types); no Cython analysis yet
 - [x] Vulnerable Dependencies (Package Checker) — §2.12 — OSV checks of installed packages (Python Packages › Check vulnerabilities): count badges, per-package advisories with severity, fixed versions, links and one-click upgrade to the first fixing version
-- [ ] Behave/BDD, Twisted Trial — §3.4
+- [~] Behave/BDD, Twisted Trial — §3.4 — rustpy-gherkin: .feature highlighting (en/de/fr dialects), Go to step definition, undefined-step inspection with Create step definition, run icons on Feature/Scenario lines (behave via the Tests window); Twisted Trial runner; pytest-bdd step scanning
 - [~] Diagrams (UML class, Django model, ER) — §2.7, §6
 - [~] File Watchers, Remote SSH External Tools — §6
 - [~] Code With Me, AI Assistant *(optional/stretch)* — §5.1 — AI Assistant done (rustpy-ai on the Anthropic Messages API, default Claude Opus 5.5): chat tool window with editor context and streamed Markdown, code-block Insert/Replace/Copy, AI Actions (Explain, Suggest Refactoring, Generate Unit Tests, Generate Documentation, Fix with AI), commit message generation, Settings › Tools › AI Assistant; Code With Me open

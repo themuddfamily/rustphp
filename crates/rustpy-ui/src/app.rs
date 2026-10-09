@@ -413,6 +413,8 @@ pub struct IdeApp {
     rt_analysis: usize,
     /// Last time a notebook model was written into its document.
     notebook_synced: f64,
+    /// Cached step definitions: (time, definitions).
+    step_defs_cache: Option<(f64, Vec<rustpy_gherkin::StepDef>)>,
     /// Active in-place rename: (editor id, original name).
     inplace_rename: Option<(egui::Id, String)>,
     /// How often each completion was accepted (ranks the popup).
@@ -478,7 +480,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -772,9 +774,9 @@ impl IdeApp {
             return;
         };
         let root = p.root.clone();
-        let framework = rustpy_test::detect_framework(&root, Some(&interp));
+        let framework = rustpy_test::detect_framework_for(&root, &targets, Some(&interp));
         let mut args = Vec::new();
-        if !keywords.trim().is_empty() {
+        if !keywords.trim().is_empty() && framework == rustpy_test::Framework::Pytest {
             args.push("-k".to_string());
             args.push(keywords.trim().to_string());
         }
@@ -987,6 +989,15 @@ impl IdeApp {
             let text = tab.state.doc.text();
             return rustpy_http::parse(&text).iter().map(|r| r.line.saturating_sub(1)).collect();
         }
+        if tab.state.language == Language::Gherkin {
+            let f = rustpy_gherkin::parse(&tab.state.doc.text());
+            let mut lines: Vec<usize> = Vec::new();
+            if f.line > 0 {
+                lines.push(f.line - 1);
+            }
+            lines.extend(f.scenarios.iter().map(|s| s.line.saturating_sub(1)));
+            return lines;
+        }
         if tab.state.language != Language::Python || tab.state.path.as_ref().is_some_and(|p| p.starts_with("<typeshed>")) {
             return Vec::new();
         }
@@ -1053,6 +1064,13 @@ impl IdeApp {
         }
         let Some(i) = self.active else { return };
         let grammar_on = self.settings.inspections.grammar;
+        if self.tabs[i].state.language == Language::Gherkin {
+            let v = self.tabs[i].state.doc.version();
+            if self.tabs[i].state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
+                self.gherkin_diagnostics(i);
+            }
+            return;
+        }
         let tab = &mut self.tabs[i];
         let Some(path) = tab.state.path.clone() else { return };
         // Prose files: grammar only.
@@ -1423,6 +1441,111 @@ impl IdeApp {
         };
         self.ai_panel.redirect = None;
         self.ai_panel.start(&cfg, req, String::new(), Some(label));
+    }
+
+    /// behave / pytest-bdd step definitions of the project (cached for a few seconds).
+    fn step_definitions(&mut self) -> Vec<rustpy_gherkin::StepDef> {
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let now = EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+        if let Some((at, defs)) = &self.step_defs_cache {
+            if now - at < 5.0 {
+                return defs.clone();
+            }
+        }
+        let mut defs = Vec::new();
+        for p in self.project_files().into_iter().filter(|p| p.extension().is_some_and(|e| e == "py")).take(5000) {
+            let open = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(p.as_path())).map(|t| t.state.doc.text());
+            let Some(text) = open.or_else(|| std::fs::read_to_string(&p).ok()) else { continue };
+            if rustpy_gherkin::looks_like_step_module(&text) {
+                defs.extend(rustpy_gherkin::scan_step_definitions(&text, &p));
+            }
+        }
+        self.step_defs_cache = Some((now, defs.clone()));
+        defs
+    }
+
+    /// Ctrl+B on a Gherkin step: jump to its step definition.
+    fn goto_step_definition(&mut self) -> bool {
+        let Some(i) = self.active else { return false };
+        if self.tabs[i].state.language != Language::Gherkin {
+            return false;
+        }
+        let text = self.tabs[i].state.doc.text();
+        let caret = usize::from(self.tabs[i].state.primary().head());
+        let feature = rustpy_gherkin::parse(&text);
+        let defs = self.step_definitions();
+        let hit = feature.background.iter().flat_map(|b| b.steps.iter().map(move |s| (None, s))).chain(feature.scenarios.iter().flat_map(|sc| sc.steps.iter().map(move |s| (Some(sc), s)))).find(|(_, s)| s.range.start <= caret && caret <= s.range.end);
+        let Some((scenario, step)) = hit else {
+            self.set_status("Place the caret on a step");
+            return true;
+        };
+        let found: Vec<rustpy_gherkin::StepDef> = match scenario {
+            Some(sc) => rustpy_gherkin::definitions_for_step(sc, step, &defs).into_iter().cloned().collect(),
+            None => rustpy_gherkin::find_step_definitions(step, &defs).into_iter().cloned().collect(),
+        };
+        match found.first() {
+            Some(d) => {
+                let (path, line) = (d.path.clone(), d.line.saturating_sub(1));
+                self.goto_file_line(&path, line);
+            }
+            None => self.set_status(format!("No step definition matches \"{}\" (Alt+Enter creates one)", step.text)),
+        }
+        true
+    }
+
+    /// Undefined steps of a `.feature` file as weak warnings with a create fix.
+    fn gherkin_diagnostics(&mut self, i: usize) {
+        let text = self.tabs[i].state.doc.text();
+        let feature = rustpy_gherkin::parse(&text);
+        let defs = self.step_definitions();
+        let mut diags = Vec::new();
+        let mut fixes = Vec::new();
+        for step in rustpy_gherkin::unresolved_steps(&feature, &defs) {
+            let range = TextRange::new(TextSize::new(step.text_range.start as u32), TextSize::new(step.text_range.end as u32));
+            diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message: format!("Undefined step reference: {}", step.text), code: "BehaveUndefinedStep".into() });
+            fixes.push((range, vec![rustpy_semantic::inspections::QuickFix { title: format!("Create step definition: {} {}", step.keyword, step.text), edits: Vec::new() }]));
+        }
+        for d in &feature.diagnostics {
+            let range = TextRange::new(TextSize::new(d.range.start as u32), TextSize::new(d.range.end as u32));
+            diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Error, message: d.message.clone(), code: "GherkinSyntax".into() });
+        }
+        let st = &mut self.tabs[i].state;
+        st.extra_diagnostics = diags;
+        st.quick_fixes = fixes;
+        st.semantic_version = Some(st.doc.version());
+    }
+
+    /// Appends a behave stub for `step_line` ("Given I have 3 apples") to the steps module.
+    fn create_step_definition(&mut self, step_line: &str) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        let feature = rustpy_gherkin::parse(&format!("Feature: f\n  Scenario: s\n    {step_line}\n"));
+        let Some(step) = feature.scenarios.first().and_then(|s| s.steps.first()).cloned() else { return };
+        let defs = self.step_definitions();
+        let target = defs.first().map(|d| d.path.clone()).unwrap_or_else(|| root.join("features/steps/steps.py"));
+        let stub = rustpy_gherkin::step_definition_stub(&step, rustpy_gherkin::Matcher::Parse);
+        let existing = std::fs::read_to_string(&target).unwrap_or_default();
+        let mut text = if existing.trim().is_empty() { "from behave import given, when, then, step".to_string() } else { existing.trim_end().to_string() };
+        // Two blank lines before a top-level definition (PEP 8).
+        text.push_str("\n\n\n");
+        text.push_str(&stub);
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&target, &text) {
+            Ok(()) => {
+                self.step_defs_cache = None;
+                if let Some(t) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(target.as_path())) {
+                    self.reload_tab_from_disk(t);
+                }
+                let line = text.lines().count().saturating_sub(stub.lines().count());
+                self.goto_file_line(&target, line);
+                self.set_status(format!("Step definition created in {}", target.display()));
+            }
+            Err(e) => self.set_status(format!("Cannot write {}: {e}", target.display())),
+        }
     }
 
     /// Re-scans the project's Python files for HTTP routes.
@@ -3332,6 +3455,11 @@ impl IdeApp {
     fn apply_intention(&mut self, idx: usize) {
         let Some((fixes, _)) = self.intentions.take() else { return };
         let Some(fix) = fixes.get(idx) else { return };
+        if let Some(step) = fix.title.strip_prefix("Create step definition: ") {
+            let step = step.to_string();
+            self.create_step_definition(&step);
+            return;
+        }
         if fix.title == "Insert documentation string stub" {
             self.generate_docstring();
             self.focus_editor = true;
@@ -3801,6 +3929,7 @@ impl IdeApp {
             GoToClass | GoToSymbol => self.open_everywhere(EverywhereTab::Symbols),
             FindAction => self.open_everywhere(EverywhereTab::Actions),
             Switcher => self.open_everywhere(EverywhereTab::Files),
+            GoToDeclaration if self.goto_step_definition() => {}
             GoToDeclaration => {
                 if let Some(off) = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.primary().head()) {
                     self.go_to_declaration(off);
@@ -5714,7 +5843,13 @@ impl IdeApp {
                     if let Some(path) = path {
                         let t = line_text.trim_start();
                         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                        if t.starts_with(">>>") {
+                        if self.tabs[i].state.language == Language::Gherkin {
+                            // behave: whole feature from its Feature line, else feature:LINE for one scenario.
+                            let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone()).to_string_lossy().into_owned();
+                            let is_feature = rustpy_gherkin::parse(&self.tabs[i].state.doc.text()).line == line + 1;
+                            let target = if is_feature { rel } else { format!("{rel}:{}", line + 1) };
+                            self.run_tests(vec![target], "");
+                        } else if t.starts_with(">>>") {
                             let ctx2 = ctx.clone();
                             self.handle_action(Action::RunDoctests, &ctx2);
                         } else if t.starts_with("def test_") || t.starts_with("async def test_") || t.starts_with("class Test") {

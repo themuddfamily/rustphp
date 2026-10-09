@@ -33,6 +33,8 @@ pub enum Language {
     Cython,
     /// Jinja2 / Django templates.
     Template,
+    /// Gherkin `.feature` files (behave / pytest-bdd).
+    Gherkin,
     Other,
 }
 
@@ -54,6 +56,9 @@ impl Language {
         let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
         if matches!(ext.as_str(), "jinja" | "jinja2" | "j2" | "djhtml") {
             return Language::Template;
+        }
+        if ext == "feature" {
+            return Language::Gherkin;
         }
         // HTML/text files inside a `templates` folder are template files (Flask/Django convention).
         if matches!(ext.as_str(), "html" | "htm" | "xml" | "txt") && path.ancestors().skip(1).any(|a| a.file_name().is_some_and(|n| n == "templates")) {
@@ -97,13 +102,14 @@ impl Language {
             Language::Requirements => "Requirements",
             Language::Cython => "Cython",
             Language::Template => "Jinja2 / Django Template",
+            Language::Gherkin => "Gherkin",
             Language::Other => "Text",
         }
     }
 
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Language::Python | Language::Cython | Language::Toml | Language::Yaml | Language::Shell | Language::Ini => Some("#"),
+            Language::Python | Language::Cython | Language::Gherkin | Language::Toml | Language::Yaml | Language::Shell | Language::Ini => Some("#"),
             Language::JavaScript => Some("//"),
             _ => None,
         }
@@ -408,6 +414,25 @@ impl EditorState {
                 Language::Dockerfile => rustpy_highlight::highlight_for("dockerfile", &self.doc.text()),
                 Language::Requirements => rustpy_highlight::highlight_for("requirements", &self.doc.text()),
                 Language::Template => rustpy_highlight::highlight_for("jinja", &self.doc.text()),
+                Language::Gherkin => {
+                    let text = self.doc.text();
+                    rustpy_gherkin::highlight(&text)
+                        .into_iter()
+                        .filter_map(|(r, tag)| {
+                            let tag = match tag {
+                                "Keyword" => HighlightTag::Keyword,
+                                "String" => HighlightTag::String,
+                                "Comment" => HighlightTag::Comment,
+                                "Tag" => HighlightTag::Decorator,
+                                "Variable" => HighlightTag::Variable,
+                                "Key" => HighlightTag::Key,
+                                "Number" => HighlightTag::Number,
+                                _ => return None,
+                            };
+                            Some(Span { range: TextRange::new(TextSize::new(r.start as u32), TextSize::new(r.end as u32)), tag })
+                        })
+                        .collect()
+                }
                 Language::Cython => {
                     let text = self.doc.text();
                     let spans = rustpy_highlight::highlight_python(&text);

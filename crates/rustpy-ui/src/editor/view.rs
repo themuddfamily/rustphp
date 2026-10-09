@@ -150,7 +150,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let diagnostics = match state.language {
         super::Language::Python => state.diagnostics(),
         // Prose files only carry grammar findings once analysed.
-        super::Language::Markdown | super::Language::PlainText if state.semantic_version == Some(state.doc.version()) => state.extra_diagnostics.clone(),
+        super::Language::Markdown | super::Language::PlainText | super::Language::Gherkin if state.semantic_version == Some(state.doc.version()) => state.extra_diagnostics.clone(),
         _ => Vec::new(),
     };
 

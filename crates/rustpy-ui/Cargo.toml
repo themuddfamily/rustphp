@@ -31,6 +31,7 @@ rustpy-ai.workspace = true
 rustpy-emmet.workspace = true
 rustpy-notebook.workspace = true
 rustpy-deploy.workspace = true
+rustpy-gherkin.workspace = true
 base64 = "0.22"
 arboard = { version = "3", default-features = false }
 rustpy-console.workspace = true

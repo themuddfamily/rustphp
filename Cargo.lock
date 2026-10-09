@@ -3721,6 +3721,7 @@ dependencies = [
  "rustpy-docker",
  "rustpy-emmet",
  "rustpy-format",
+ "rustpy-gherkin",
  "rustpy-grammar",
  "rustpy-highlight",
  "rustpy-http",
