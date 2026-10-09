@@ -98,7 +98,7 @@ equivalent and are listed only for completeness.
 - [~] Show whitespace (leading/inner/trailing), show line separators, show method separators, show breadcrumbs, show CSS color preview
 - [x] Code folding regions with fold outline, placeholder text, fold imports/docstrings/collapsed by default options, custom `#region` / `#endregion` and `# <editor-fold>` folding
 - [ ] Sticky lines (sticky scroll of enclosing scopes)
-- [ ] Inlay hints: parameter names, inferred types for variables, return types, usages count (Code Vision), code author (VCS)
+- [~] Inlay hints: parameter names, inferred types for variables, return types, usages count (Code Vision), code author (VCS)
 - [~] Blinking caret, block/thin/underscore caret, caret width, caret in insert/overwrite mode
 - [x] Zoom via Ctrl+wheel, per-editor and global font size reset
 - [~] Ligatures, fallback fonts, bold/italic attribute support

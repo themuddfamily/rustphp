@@ -212,6 +212,8 @@ actions! {
     ToggleLineNumbers => ("EditorToggleShowLineNumbers", "Show Line Numbers", []),
     ToggleWhitespaces => ("EditorToggleShowWhitespaces", "Show Whitespaces", []),
     ToggleSoftWrap => ("EditorToggleUseSoftWraps", "Soft-Wrap", []),
+    ToggleInlayParameterHints => ("ToggleInlayParameterHints", "Inlay Hints: Parameter Names", []),
+    ToggleInlayTypeHints => ("ToggleInlayTypeHints", "Inlay Hints: Variable Types", []),
     ToggleIndentGuides => ("EditorToggleShowIndentLines", "Show Indent Guides", []),
     ToggleDistractionFree => ("ToggleDistractionFreeMode", "Enter Distraction Free Mode", []),
     ToggleFullScreen => ("ToggleFullScreen", "Enter Full Screen", []),

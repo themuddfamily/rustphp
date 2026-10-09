@@ -78,8 +78,10 @@ struct LineLayout {
     line: usize,
     galley: Arc<Galley>,
     origin: Pos2,
-    /// Display char index → source char index (only when the line has tabs).
+    /// Display char index → source char index (only when the line has tabs or inlay hints).
     map: Option<Vec<usize>>,
+    /// Inlay hints on this line: `(source char index, display start, label chars)`.
+    hints: Vec<(usize, usize, usize)>,
 }
 
 /// Lays out and paints the editor; processes input. Returns app-level events.
@@ -169,6 +171,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
+        let all_hints = &state.inlay_hints;
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
             let lr = state.doc.line_range(line);
             // Skip spans belonging to hidden lines before this one.
@@ -177,6 +180,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
             let text = state.doc.line_text(line);
             let (display, map) = expand_tabs(&text, tab_size);
+            // Inlay hints of this line as (byte offset in line, label).
+            let hs = all_hints.partition_point(|h| h.offset < lr.start());
+            let he = all_hints.partition_point(|h| h.offset <= lr.end());
+            let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (usize::from(h.offset - lr.start()).min(text.len()), h.label.as_str())).collect();
+            let (map, hint_layout) = if line_hints.is_empty() { (map, Vec::new()) } else { display_map_with_hints(&text, tab_size, &line_hints) };
             let mut job = LayoutJob::default();
             job.wrap.max_width = f32::INFINITY;
             // Build sections from spans intersecting this line.
@@ -196,7 +204,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
                 span_idx += 1;
             }
-            let push = |job: &mut LayoutJob, seg: &str, tag: Option<HighlightTag>| {
+            let hint_color = if cfg.theme.dark { Color32::from_rgb(0xA0, 0xA4, 0xA8) } else { Color32::from_rgb(0x70, 0x74, 0x78) };
+            let push_plain = |job: &mut LayoutJob, seg: &str, tag: Option<HighlightTag>| {
                 if seg.is_empty() {
                     return;
                 }
@@ -205,15 +214,37 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, underline: if style.underline { Stroke::new(1.0, color) } else { Stroke::NONE }, ..Default::default() };
                 job.append(&expand_tabs_simple(seg, tab_size), 0.0, fmt);
             };
+            let push_hint = |job: &mut LayoutJob, label: &str| {
+                let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(false, false)), color: hint_color, italics: false, ..Default::default() };
+                job.append(label, 0.0, fmt);
+            };
+            // Pushes `text[a..b]`, inserting inlay hints that start inside the range.
+            let push = |job: &mut LayoutJob, a: usize, b: usize, tag: Option<HighlightTag>| {
+                let mut cur = a;
+                for (off, label) in line_hints.iter().filter(|(off, _)| *off >= a && *off < b) {
+                    if cur < *off {
+                        push_plain(job, &text[cur..*off], tag);
+                    }
+                    push_hint(job, label);
+                    cur = *off;
+                }
+                if cur < b {
+                    push_plain(job, &text[cur..b], tag);
+                }
+            };
             for (s, e, tag) in local_spans {
                 if pos < s {
-                    push(&mut job, &text[pos..s], None);
+                    push(&mut job, pos, s, None);
                 }
-                push(&mut job, &text[s..e], Some(tag));
+                push(&mut job, s, e, Some(tag));
                 pos = e;
             }
             if pos < line_len {
-                push(&mut job, &text[pos..], None);
+                push(&mut job, pos, line_len, None);
+            }
+            for (off, label) in line_hints.iter().filter(|(off, _)| *off >= line_len) {
+                let _ = off;
+                push_hint(&mut job, label);
             }
             if job.sections.is_empty() {
                 job.append("", 0.0, TextFormat { font_id: font_id.clone(), color: default_color, ..Default::default() });
@@ -221,7 +252,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let origin = Pos2::new(text_origin.x, row_y(row));
             let _ = display;
-            layouts.push(LineLayout { line, galley, origin, map });
+            layouts.push(LineLayout { line, galley, origin, map, hints: hint_layout });
         }
 
         // ---- selection ----------------------------------------------------
@@ -308,6 +339,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         // ---- text -----------------------------------------------------------
         let mut placeholder_clicks: Vec<usize> = Vec::new();
         for ll in &layouts {
+            for (_, dstart, dlen) in &ll.hints {
+                let x0 = ll.galley.pos_from_cursor(CCursor::new(*dstart)).min.x + ll.origin.x;
+                let x1 = ll.galley.pos_from_cursor(CCursor::new(dstart + dlen)).min.x + ll.origin.x;
+                let r = Rect::from_min_max(Pos2::new(x0 - 1.0, ll.origin.y + 2.0), Pos2::new(x1 + 1.0, ll.origin.y + line_h - 2.0));
+                painter.rect_filled(r, 3.0, if cfg.theme.dark { Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x14) } else { Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x12) });
+            }
             painter.galley(Pos2::new(ll.origin.x, ll.origin.y + (line_h - ll.galley.size().y) / 2.0), ll.galley.clone(), default_color);
             if let Some((true, placeholder)) = fold_starts.get(&ll.line) {
                 let x = ll.origin.x + ll.galley.size().x + char_w * 0.5;
@@ -829,7 +866,51 @@ fn x_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> f32 {
         vis += w;
         display_col += if c == '\t' { w } else { 1 };
     }
+    // Inlay hints inserted before this column shift the display position.
+    for (src, _, len) in &ll.hints {
+        if *src < col {
+            display_col += len;
+        }
+    }
     ll.galley.pos_from_cursor(CCursor::new(display_col)).min.x
+}
+
+/// Display → source char map for a line with inlay hints (tabs expanded to
+/// `tab_size` spaces like the layout does). Returns the map and the hints as
+/// `(source char index, display start, label chars)`.
+fn display_map_with_hints(text: &str, tab_size: usize, hints: &[(usize, &str)]) -> (Option<Vec<usize>>, Vec<(usize, usize, usize)>) {
+    let mut map = Vec::with_capacity(text.len() + 16);
+    let mut out = Vec::new();
+    let mut hi = 0usize;
+    let mut ci = 0usize;
+    for (bi, c) in text.char_indices() {
+        while hi < hints.len() && hints[hi].0 <= bi {
+            let len = hints[hi].1.chars().count();
+            out.push((ci, map.len(), len));
+            for _ in 0..len {
+                map.push(ci);
+            }
+            hi += 1;
+        }
+        if c == '\t' {
+            for _ in 0..tab_size {
+                map.push(ci);
+            }
+        } else {
+            map.push(ci);
+        }
+        ci += 1;
+    }
+    while hi < hints.len() {
+        let len = hints[hi].1.chars().count();
+        out.push((ci, map.len(), len));
+        for _ in 0..len {
+            map.push(ci);
+        }
+        hi += 1;
+    }
+    map.push(ci);
+    (Some(map), out)
 }
 
 fn estimate_max_columns(state: &EditorState, tab_size: usize) -> usize {

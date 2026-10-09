@@ -723,6 +723,8 @@ impl IdeApp {
                 let problems = inspections::inspect(&analysis, &file, &opts);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
+                let (ph, th) = (self.settings.editor.inlay_parameter_hints, self.settings.editor.inlay_type_hints);
+                tab.state.inlay_hints = if ph || th { features::inlay_hints(&analysis, &file, ph, th) } else { Vec::new() };
                 tab.state.semantic_version = Some(v);
             }
         }
@@ -2311,6 +2313,17 @@ impl IdeApp {
             ToggleWhitespaces => self.settings.editor.show_whitespaces = !self.settings.editor.show_whitespaces,
             ToggleIndentGuides => self.settings.editor.show_indent_guides = !self.settings.editor.show_indent_guides,
             ToggleSoftWrap => self.settings.editor.soft_wrap = !self.settings.editor.soft_wrap,
+            ToggleInlayParameterHints | ToggleInlayTypeHints => {
+                if action == ToggleInlayParameterHints {
+                    self.settings.editor.inlay_parameter_hints = !self.settings.editor.inlay_parameter_hints;
+                } else {
+                    self.settings.editor.inlay_type_hints = !self.settings.editor.inlay_type_hints;
+                }
+                let _ = self.settings.save();
+                for t in &mut self.tabs {
+                    t.state.semantic_version = None;
+                }
+            }
             ToggleFullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
@@ -2611,6 +2624,11 @@ impl IdeApp {
                 }
             });
             ui.menu_button("View", |ui| {
+                ui.menu_button("Inlay Hints", |ui| {
+                    for a in [Action::ToggleInlayParameterHints, Action::ToggleInlayTypeHints] {
+                        item(ui, &mut pending, a);
+                    }
+                });
                 ui.menu_button("Tool Windows", |ui| {
                     for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView] {
                         item(ui, &mut pending, a);

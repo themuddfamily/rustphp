@@ -151,6 +151,8 @@ pub struct EditorState {
     pub folded: HashSet<usize>,
     /// Semantic diagnostics (unresolved references, …) computed by the app.
     pub extra_diagnostics: Vec<Diagnostic>,
+    /// Inlay hints for `semantic_version` (sorted by offset).
+    pub inlay_hints: Vec<rustpy_semantic::features::InlayHint>,
     /// Quick fixes per diagnostic range (parallel to `extra_diagnostics` entries that have fixes).
     pub quick_fixes: Vec<(TextRange, Vec<rustpy_semantic::inspections::QuickFix>)>,
     /// Usages of the symbol under the caret: `(range, is_write)`.
@@ -170,7 +172,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {

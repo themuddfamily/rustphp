@@ -924,3 +924,116 @@ mod tests {
         assert!(!matches_prefix("abc", "xyz"));
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// Inlay hints
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlayKind {
+    /// `name:` before a positional argument.
+    Parameter,
+    /// `: Type` after an assignment target.
+    Type,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlayHint {
+    pub offset: TextSize,
+    pub label: String,
+    pub kind: InlayKind,
+}
+
+const NO_PARAM_HINTS: &[&str] = &["print", "len", "str", "int", "float", "bool", "list", "dict", "set", "tuple", "repr", "isinstance", "issubclass", "hasattr", "getattr", "setattr", "delattr", "range", "enumerate", "zip", "map", "filter", "sorted", "reversed", "min", "max", "sum", "abs", "round", "open", "super", "type", "id", "hash", "iter", "next", "format", "input", "any", "all", "ord", "chr", "divmod", "pow", "append", "add", "remove", "discard", "pop", "insert", "extend", "index", "count", "join", "split", "strip", "startswith", "endswith", "get", "update", "write", "read", "exit"];
+
+/// Parameter-name and variable-type inlay hints for a file.
+pub fn inlay_hints(db: &Analysis, file: &Arc<FileInfo>, params: bool, types: bool) -> Vec<InlayHint> {
+    let inf = Inferer::new(db);
+    let root = file.parse.syntax_node();
+    let mut out = Vec::new();
+    for node in root.descendants() {
+        match node.kind() {
+            SyntaxKind::CALL_EXPR if params => {
+                let Some(call) = ast::CallExpr::cast(node.clone()) else { continue };
+                let Some(callee) = call.callee() else { continue };
+                let callee_name = match &callee {
+                    ast::Expr::Name(n) => n.name_text(),
+                    ast::Expr::Attribute(a) => a.attr_text(),
+                    _ => String::new(),
+                };
+                if NO_PARAM_HINTS.contains(&callee_name.as_str()) {
+                    continue;
+                }
+                let args: Vec<ast::AnyArg> = call.arg_list().map(|l| l.args().collect()).unwrap_or_default();
+                let positional: Vec<ast::Expr> = args.iter().filter_map(|a| match a { ast::AnyArg::Positional(p) => p.expr(), _ => None }).collect();
+                if positional.is_empty() || args.iter().any(|a| matches!(a, ast::AnyArg::Star(_))) {
+                    continue;
+                }
+                let callee_ty = inf.type_of_expr(file, &callee);
+                let sig: Option<Arc<crate::types::Signature>> = match &callee_ty {
+                    Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => Some(s.clone()),
+                    Type::Overloaded(v) => v.first().cloned(),
+                    Type::Class(c, _) => match inf.constructor(c) {
+                        Some(Type::Overloaded(v)) => v.first().cloned(),
+                        Some(t) => t.signature().cloned(),
+                        None => None,
+                    },
+                    _ => None,
+                };
+                let Some(sig) = sig else { continue };
+                let mut pi = 0usize;
+                for arg in &positional {
+                    let Some(p) = sig.params.get(pi) else { break };
+                    match p.kind {
+                        crate::types::ParamKind::VarArgs => break,
+                        crate::types::ParamKind::KeywordOnly | crate::types::ParamKind::KwArgs => break,
+                        _ => {}
+                    }
+                    pi += 1;
+                    let text = arg.syntax().text().to_string();
+                    let simple = text.rsplit('.').next().unwrap_or(&text).trim().to_string();
+                    let pname = p.name.to_string();
+                    if simple == pname || pname.len() <= 1 || pname.starts_with('_') || text.contains(&format!("{pname}=")) {
+                        continue;
+                    }
+                    // Skip when the argument is itself a call to something named like the parameter.
+                    if text.starts_with(&format!("{pname}(")) {
+                        continue;
+                    }
+                    out.push(InlayHint { offset: arg.syntax().text_range().start(), label: format!("{pname}:"), kind: InlayKind::Parameter });
+                }
+            }
+            SyntaxKind::ASSIGN_STMT if types => {
+                let Some(assign) = ast::AssignStmt::cast(node.clone()) else { continue };
+                let targets = assign.targets();
+                if targets.len() != 1 {
+                    continue;
+                }
+                let ast::Expr::Name(name) = &targets[0] else { continue };
+                let Some(value) = assign.value() else { continue };
+                // Obvious cases are not annotated (literals, displays, constructor calls, lambdas).
+                let obvious = match &value {
+                    ast::Expr::Literal(_) | ast::Expr::List(_) | ast::Expr::Dict(_) | ast::Expr::Set(_) | ast::Expr::Tuple(_) | ast::Expr::Lambda(_) | ast::Expr::String(_) | ast::Expr::FString(_) => true,
+                    ast::Expr::Call(c) => matches!(c.callee(), Some(ast::Expr::Name(n)) if n.name_text().chars().next().is_some_and(|ch| ch.is_uppercase())),
+                    _ => false,
+                };
+                if obvious {
+                    continue;
+                }
+                let ty = inf.type_of_expr(file, &value);
+                if ty.is_unknown() {
+                    continue;
+                }
+                let label = format!("{ty}");
+                if label.is_empty() || label == "None" || label.len() > 40 || label.contains("Unknown") {
+                    continue;
+                }
+                out.push(InlayHint { offset: name.syntax().text_range().end(), label: format!(": {label}"), kind: InlayKind::Type });
+            }
+            _ => {}
+        }
+    }
+    out.sort_by_key(|h| h.offset);
+    out
+}
