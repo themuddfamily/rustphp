@@ -12,6 +12,7 @@
 //! up 600 137
 //! drag 320 96 600 137 [ctrl]   # press, interpolated moves, release
 //! key S ctrl               # key press + release (egui key names)
+//! key C ctrl               # Copy event, as winit sends for Ctrl+C (Ctrl+X: Cut)
 //! type hello               # text input, one character per frame
 //! typefast hello           # the whole string in one event
 //! paste echo a\necho b     # clipboard paste (\n = newline)
@@ -121,6 +122,21 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
     Ok(out)
 }
 
+/// The event winit sends instead of a key press for a clipboard shortcut
+/// (mirrors egui-winit's `is_copy_command` / `is_cut_command`): widgets never
+/// see Ctrl+C or Ctrl+X (Cmd on macOS) as keys. Ctrl+V would carry the
+/// clipboard contents, so it stays a key press here; use `paste` for that.
+fn clipboard_event(key: Key, mods: Modifiers) -> Option<Event> {
+    let windows = cfg!(target_os = "windows");
+    if key == Key::Cut || (mods.command && key == Key::X) || (windows && mods.shift && key == Key::Delete) {
+        Some(Event::Cut)
+    } else if key == Key::Copy || (mods.command && key == Key::C) || (windows && mods.ctrl && key == Key::Insert) {
+        Some(Event::Copy)
+    } else {
+        None
+    }
+}
+
 /// Feeds scripted steps into egui, one step per frame.
 #[derive(Default)]
 pub struct InputPlayer {
@@ -180,8 +196,12 @@ impl InputPlayer {
                 if mods != held {
                     raw.events.push(Event::ModifiersChanged(mods));
                 }
-                raw.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods });
-                raw.events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: mods });
+                if let Some(ev) = clipboard_event(key, mods) {
+                    raw.events.push(ev);
+                } else {
+                    raw.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods });
+                    raw.events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: mods });
+                }
                 if mods != held {
                     raw.events.push(Event::ModifiersChanged(held));
                 }
@@ -223,6 +243,27 @@ mod tests {
         let releases = steps.iter().filter(|s| matches!(s, Step::Button { pressed: false, .. })).count();
         let moves = steps.iter().filter(|s| matches!(s, Step::Move(_))).count();
         assert_eq!((presses, releases, moves), (1, 1, 9));
+    }
+
+    #[test]
+    fn clipboard_shortcuts_arrive_as_copy_and_cut_events() {
+        let frame = |script: &str| {
+            let mut p = InputPlayer::new(parse(script).unwrap());
+            let mut raw = RawInput { time: Some(0.0), ..Default::default() };
+            p.feed(&mut raw);
+            raw.events
+        };
+        let is_key = |e: &Event| matches!(e, Event::Key { .. });
+        let copy = frame("key C ctrl");
+        assert!(copy.contains(&Event::Copy) && !copy.iter().any(is_key), "{copy:?}");
+        let copy_shift = frame("key C ctrl shift");
+        assert!(copy_shift.contains(&Event::Copy), "Ctrl+Shift+C is a copy too: {copy_shift:?}");
+        // The shift state is visible to the widget at the time of the event.
+        assert!(matches!(copy_shift.first(), Some(Event::ModifiersChanged(m)) if m.shift && m.ctrl));
+        let cut = frame("key X ctrl");
+        assert!(cut.contains(&Event::Cut) && !cut.iter().any(is_key), "{cut:?}");
+        assert!(frame("key C").iter().any(is_key), "a plain C is a key press");
+        assert!(frame("key V ctrl").iter().any(is_key), "paste stays a key press");
     }
 
     #[test]

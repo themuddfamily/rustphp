@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod app;
 pub mod console_panel;
+pub mod console_view;
 pub mod input_script;
 pub mod learn_panel;
 pub mod endpoints_panel;
@@ -27,6 +28,7 @@ pub mod project_tree;
 pub mod run_panel;
 pub mod search_ui;
 pub mod terminal_panel;
+pub mod text_selection;
 pub mod theme;
 
 use std::path::PathBuf;
