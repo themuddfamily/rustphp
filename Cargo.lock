@@ -2480,6 +2480,7 @@ dependencies = [
  "eframe",
  "egui",
  "ignore",
+ "image",
  "log",
  "notify",
  "parking_lot",

@@ -3,6 +3,8 @@
 
 pub mod commands;
 pub mod state;
+#[cfg(test)]
+mod tests;
 pub mod view;
 
 pub use state::{Caret, EditOptions, EditorState, Language};

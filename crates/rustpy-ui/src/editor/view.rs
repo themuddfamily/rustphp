@@ -568,11 +568,7 @@ fn indent_levels(state: &EditorState, line: usize, indent_size: usize, tab_size:
     } else {
         rustpy_text::util::indent_width(&text, tab_size)
     };
-    if indent_size == 0 {
-        0
-    } else {
-        width / indent_size
-    }
+    width.checked_div(indent_size).unwrap_or(0)
 }
 
 /// Finds the bracket pair at/before the caret: returns (open, close) offsets.

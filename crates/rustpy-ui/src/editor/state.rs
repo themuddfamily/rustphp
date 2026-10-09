@@ -348,12 +348,43 @@ pub fn map_offset(edits: &[Edit], off: TextSize, after: bool) -> TextSize {
         if off < e.range.start() {
             break;
         }
-        if off <= e.range.end() && (off < e.range.end() || !e.range.is_empty() || after) {
-            let base = u32::from(e.range.start()) as i64 + delta;
-            let mapped = if after || off == e.range.end() { base + e.text.len() as i64 } else { base };
-            return TextSize::new(mapped.max(0) as u32);
+        let base = u32::from(e.range.start()) as i64 + delta;
+        if e.range.is_empty() {
+            if off == e.range.start() {
+                // Insertion exactly at `off`: stay before it unless `after`.
+                return TextSize::new((base + if after { e.text.len() as i64 } else { 0 }).max(0) as u32);
+            }
+        } else if off < e.range.end() {
+            // Strictly inside a replaced range.
+            return TextSize::new((base + if after { e.text.len() as i64 } else { 0 }).max(0) as u32);
+        } else if off == e.range.end() {
+            // Right after a replaced range: follows the replacement text.
+            return TextSize::new((base + e.text.len() as i64).max(0) as u32);
         }
         delta += e.text.len() as i64 - u32::from(e.range.len()) as i64;
     }
     TextSize::new((u32::from(off) as i64 + delta).max(0) as u32)
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+
+    fn ts(n: u32) -> TextSize {
+        TextSize::new(n)
+    }
+
+    #[test]
+    fn maps_offsets_through_edits() {
+        let edits = vec![Edit::insert(ts(1), "XX"), Edit::replace(TextRange::new(ts(4), ts(6)), "Y"), Edit::delete(TextRange::new(ts(8), ts(9)))];
+        assert_eq!(map_offset(&edits, ts(0), false), ts(0));
+        assert_eq!(map_offset(&edits, ts(1), false), ts(1));
+        assert_eq!(map_offset(&edits, ts(1), true), ts(3));
+        assert_eq!(map_offset(&edits, ts(2), false), ts(4));
+        assert_eq!(map_offset(&edits, ts(5), false), ts(6));
+        assert_eq!(map_offset(&edits, ts(6), false), ts(7));
+        assert_eq!(map_offset(&edits, ts(7), false), ts(8));
+        assert_eq!(map_offset(&edits, ts(9), false), ts(9));
+        assert_eq!(map_offset(&edits, ts(12), true), ts(12));
+    }
 }

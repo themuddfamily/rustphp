@@ -84,13 +84,16 @@ pub struct IdeApp {
     focus_editor: bool,
     next_tab_id: u64,
     exit_requested: bool,
+    /// Headless smoke test: capture a screenshot to this path after a few frames, then exit.
+    pub screenshot_path: Option<PathBuf>,
+    frame_count: u64,
 }
 
 impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -801,7 +804,7 @@ impl IdeApp {
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
         let request_focus = std::mem::take(&mut self.focus_editor) && !self.find.visible;
-        let mut events = Vec::new();
+        let events;
         {
             let scheme = &self.scheme;
             let settings = &self.settings.editor;
@@ -948,8 +951,7 @@ impl IdeApp {
                         let _ = std::fs::create_dir_all(parent);
                     }
                     if !path.exists() {
-                        let content = if path.extension().and_then(|e| e.to_str()) == Some("py") { "" } else { "" };
-                        if let Err(e) = std::fs::write(&path, content) {
+                        if let Err(e) = std::fs::write(&path, "") {
                             self.set_status(format!("Cannot create file: {e}"));
                         }
                     }
@@ -1068,13 +1070,13 @@ impl eframe::App for IdeApp {
 
         self.global_shortcuts(ui);
 
-        egui::Panel::top("menu_bar").show_inside(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
         if self.settings.appearance.show_status_bar {
-            egui::Panel::bottom("status_bar").show_inside(ui, |ui| self.status_bar(ui));
+            egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         }
         if self.settings.appearance.show_tool_window_bars && self.project.is_some() {
             let theme = self.theme.clone();
-            egui::Panel::left("project_panel").resizable(true).default_size(260.0).min_size(140.0).show_inside(ui, |ui| {
+            egui::Panel::left("project_panel").resizable(true).default_size(260.0).min_size(140.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Project").strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1101,10 +1103,42 @@ impl eframe::App for IdeApp {
             });
         }
         if self.bottom.is_some() {
-            egui::Panel::bottom("bottom_tools").resizable(true).default_size(220.0).min_size(80.0).show_inside(ui, |ui| self.bottom_panel(ui));
+            egui::Panel::bottom("bottom_tools").resizable(true).default_size(220.0).min_size(80.0).show(ui, |ui| self.bottom_panel(ui));
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show_inside(ui, |ui| self.editor_area(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| self.editor_area(ui));
         self.dialogs(&ctx);
+        self.frame_count += 1;
+        if let Some(path) = self.screenshot_path.clone() {
+            ctx.request_repaint();
+            if self.frame_count == 12 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+            }
+            let shot = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(img) = shot {
+                let [w, h] = img.size;
+                let buf: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b(), 255u8]).collect();
+                match image::RgbaImage::from_raw(w as u32, h as u32, buf) {
+                    Some(rgba) => {
+                        if let Err(e) = rgba.save(&path) {
+                            log::error!("cannot save screenshot: {e}");
+                        } else {
+                            log::info!("screenshot saved to {}", path.display());
+                        }
+                    }
+                    None => log::error!("screenshot buffer size mismatch"),
+                }
+                self.exit_requested = true;
+            }
+            if self.frame_count > 240 {
+                log::error!("screenshot timed out");
+                self.exit_requested = true;
+            }
+        }
         if self.exit_requested {
             self.save_workspace();
             let _ = self.settings.save();

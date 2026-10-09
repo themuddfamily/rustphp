@@ -11,9 +11,15 @@ use std::path::PathBuf;
 /// Entry point used by the `rustpy` binary.
 pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut open_path: Option<PathBuf> = None;
-    for a in &args {
-        if !a.starts_with('-') {
-            open_path = Some(PathBuf::from(a));
+    let mut screenshot: Option<PathBuf> = None;
+    let mut open_file: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--screenshot" => screenshot = it.next().map(PathBuf::from),
+            "--open-file" => open_file = it.next().map(PathBuf::from),
+            _ if !a.starts_with('-') => open_path = Some(PathBuf::from(a)),
+            _ => {}
         }
     }
     let settings = rustpy_settings::Settings::load();
@@ -26,7 +32,12 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
-            Ok(Box::new(app::IdeApp::new(settings, open_path)))
+            let mut app = app::IdeApp::new(settings, open_path);
+            if let Some(f) = open_file {
+                app.open_file(&f);
+            }
+            app.screenshot_path = screenshot;
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))

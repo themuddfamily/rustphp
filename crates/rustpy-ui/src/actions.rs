@@ -252,7 +252,10 @@ impl KeyChord {
                 "ctrl" | "control" | "cmd" | "meta" => chord.ctrl = true,
                 "alt" | "option" => chord.alt = true,
                 "shift" => chord.shift = true,
-                _ => key = Key::from_name(part).or_else(|| Key::from_name(&part.to_ascii_uppercase())),
+                _ => {
+                    let name = part.strip_prefix("Num").filter(|r| r.len() == 1 && r.chars().all(|c| c.is_ascii_digit())).unwrap_or(part);
+                    key = Key::from_name(name).or_else(|| Key::from_name(&name.to_ascii_uppercase()));
+                }
             }
         }
         chord.key = key?;
@@ -356,7 +359,8 @@ mod tests {
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+S").unwrap()), Some(Action::Save));
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+Z").unwrap()), Some(Action::Redo));
         assert_eq!(km.lookup(KeyChord::parse("Shift+F10").unwrap()), Some(Action::Run));
-        assert!(km.shortcuts(Action::Redo).len() >= 2);
+        assert!(km.shortcuts(Action::Copy).len() >= 2);
+        assert_eq!(km.lookup(KeyChord::parse("Alt+Num1").unwrap()), Some(Action::ToggleProjectView));
         // Every action id must be unique.
         let mut ids: Vec<_> = Action::ALL.iter().map(|a| a.id()).collect();
         ids.sort();

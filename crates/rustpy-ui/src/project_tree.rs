@@ -103,7 +103,7 @@ impl ProjectTree {
         let selected = self.selected.as_deref() == Some(entry.path.as_path());
         let expanded = entry.is_dir && self.expanded.contains(&entry.path);
         if selected {
-            ui.painter().rect_filled(rect, 0.0, if ui.memory(|m| m.focused().is_some()) { theme.selection_inactive_bg } else { theme.selection_inactive_bg });
+            ui.painter().rect_filled(rect, 0.0, theme.selection_inactive_bg);
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, 0.0, theme.hover_bg);
         }
