@@ -7,6 +7,7 @@ pub mod input_script;
 pub mod learn_panel;
 pub mod endpoints_panel;
 pub mod ai_panel;
+pub mod notebook_view;
 pub mod coverage_panel;
 pub mod db_panel;
 pub mod diagram_panel;

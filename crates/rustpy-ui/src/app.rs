@@ -60,6 +60,8 @@ pub struct Tab {
     pub preview: bool,
     /// Non-text viewer: decoded image bytes (texture created lazily) and its texture.
     pub image: Option<ImageTab>,
+    /// Jupyter notebook editor (the document holds the `.ipynb` JSON).
+    pub notebook: Option<Box<crate::notebook_view::NotebookTab>>,
 }
 
 pub struct ImageTab {
@@ -408,6 +410,8 @@ pub struct IdeApp {
     rt_checked: f64,
     rt_mtime: Option<std::time::SystemTime>,
     rt_analysis: usize,
+    /// Last time a notebook model was written into its document.
+    notebook_synced: f64,
     /// Active in-place rename: (editor id, original name).
     inplace_rename: Option<(egui::Id, String)>,
     /// How often each completion was accepted (ranks the popup).
@@ -473,7 +477,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -592,6 +596,22 @@ impl IdeApp {
             return;
         }
         let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+        if ext == "ipynb" {
+            match crate::notebook_view::NotebookTab::open(path) {
+                Ok(nb) => {
+                    let text = std::fs::read_to_string(path).unwrap_or_default();
+                    let mut state = EditorState::from_text(&text, Language::Json);
+                    state.path = Some(path.to_path_buf());
+                    self.push_tab(state);
+                    if let Some(t) = self.tabs.last_mut() {
+                        t.notebook = Some(Box::new(nb));
+                    }
+                    self.record_recent(path);
+                    return;
+                }
+                Err(e) => self.set_status(format!("Cannot open the notebook as a notebook ({e}); showing JSON")),
+            }
+        }
         if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "tiff" | "tif") {
             match std::fs::read(path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
                 Some(img) => {
@@ -3480,7 +3500,7 @@ impl IdeApp {
             self.everywhere.note_recent(p);
         }
         let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
-        self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false, group, preview: false, image: None });
+        self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false, group, preview: false, image: None, notebook: None });
         self.active = Some(self.tabs.len() - 1);
         self.focus_editor = true;
         if let (Some(p), Some(path)) = (&mut self.project, self.tabs.last().and_then(|t| t.state.path.clone())) {
@@ -3488,7 +3508,47 @@ impl IdeApp {
         }
     }
 
+    /// Writes a notebook's model into its document (marks the tab modified).
+    fn sync_notebook_doc(tab: &mut Tab) {
+        let Some(nb) = tab.notebook.as_mut() else { return };
+        if !nb.dirty {
+            return;
+        }
+        nb.dirty = false;
+        let text = nb.nb.to_string();
+        if text != tab.state.doc.text() {
+            let full = TextRange::new(TextSize::new(0), tab.state.doc.len());
+            tab.state.apply_text_edits(vec![(full, text)], "Edit notebook");
+        }
+    }
+
+    fn notebook_area(&mut self, ui: &mut egui::Ui, i: usize) {
+        let theme = self.theme.clone();
+        let scheme = self.scheme.clone();
+        let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+        let interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone());
+        let path = self.tabs[i].state.path.clone().unwrap_or_default();
+        let cwd = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let events = match self.tabs[i].notebook.as_mut() {
+            Some(nb) => nb.ui(ui, &theme, &scheme, mono, interpreter.as_deref(), &cwd, &path),
+            None => Vec::new(),
+        };
+        for ev in events {
+            match ev {
+                crate::notebook_view::NotebookEvent::Status(m) => self.set_status(m),
+            }
+        }
+        let now = ui.input(|inp| inp.time);
+        if self.tabs[i].notebook.as_ref().is_some_and(|n| n.dirty) && now - self.notebook_synced > 0.5 {
+            self.notebook_synced = now;
+            Self::sync_notebook_doc(&mut self.tabs[i]);
+        }
+    }
+
     fn save_tab(&mut self, i: usize) -> bool {
+        if let Some(tab) = self.tabs.get_mut(i) {
+            Self::sync_notebook_doc(tab);
+        }
         let Some(tab) = self.tabs.get_mut(i) else { return false };
         let Some(path) = tab.state.path.clone() else { return false };
         if self.settings.editor.ensure_newline_at_eof && !tab.state.doc.is_empty() && !tab.state.doc.text().ends_with('\n') {
@@ -5515,6 +5575,10 @@ impl IdeApp {
         }
         if self.tabs[i].image.is_some() {
             self.image_viewer(ui, i);
+            return;
+        }
+        if self.tabs[i].notebook.is_some() {
+            self.notebook_area(ui, i);
             return;
         }
         if matches!(self.tabs[i].state.language, Language::Markdown | Language::Rst) && self.markdown_preview(ui, i) {
@@ -8451,6 +8515,16 @@ impl eframe::App for IdeApp {
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.tasks_tick(&ctx);
+        let mut nb_busy = false;
+        for t in &mut self.tabs {
+            if let Some(nb) = t.notebook.as_mut() {
+                nb.poll();
+                nb_busy |= nb.is_busy();
+            }
+        }
+        if nb_busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         if !self.background_status.is_empty() {
             let mut done = Vec::new();
             self.background_status.retain(|rx| match rx.try_recv() {

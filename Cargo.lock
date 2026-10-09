@@ -3677,6 +3677,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "base64",
  "chrono",
  "crossbeam-channel",
  "dirs",
@@ -3700,6 +3701,7 @@ dependencies = [
  "rustpy-grammar",
  "rustpy-highlight",
  "rustpy-http",
+ "rustpy-notebook",
  "rustpy-packages",
  "rustpy-regex",
  "rustpy-run",
