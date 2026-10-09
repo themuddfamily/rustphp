@@ -406,6 +406,7 @@ pub struct IdeApp {
     /// Help › Learn IDE Features.
     learn: crate::learn_panel::LearnPanel,
     endpoints_panel: crate::endpoints_panel::EndpointsPanel,
+    deploy: crate::deploy_ui::DeployUi,
     ai_panel: crate::ai_panel::AiPanel,
     rt_checked: f64,
     rt_mtime: Option<std::time::SystemTime>,
@@ -477,7 +478,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -3580,6 +3581,9 @@ impl IdeApp {
                 }
                 self.run_file_watchers(&path);
                 self.set_status(format!("Saved {}", path.display()));
+                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                    self.deploy.on_saved(&root, &path, true);
+                }
                 if let Some(p) = &mut self.project {
                     p.git_refreshed = -100.0;
                 }
@@ -4030,6 +4034,32 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
+            DeploymentConfiguration | DeploymentUpload | DeploymentDownload | DeploymentSync | DeploymentBrowse => {
+                let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+                    self.set_status("Open a project first");
+                    return;
+                };
+                let target: Vec<PathBuf> = vec![self.active.and_then(|i| self.tabs[i].state.path.clone()).unwrap_or_else(|| root.clone())];
+                let err = match action {
+                    DeploymentConfiguration => {
+                        self.deploy.open_config(&root);
+                        None
+                    }
+                    DeploymentUpload => {
+                        self.save_all();
+                        self.deploy.upload(&root, target)
+                    }
+                    DeploymentDownload => self.deploy.download(&root, target),
+                    DeploymentSync => {
+                        self.save_all();
+                        self.deploy.open_sync(&root)
+                    }
+                    _ => self.deploy.open_browser(&root),
+                };
+                if let Some(e) = err {
+                    self.set_status(e);
+                }
+            }
             ToggleAiAssistant => {
                 if self.ai_panel.visible {
                     self.ai_panel.visible = false;
@@ -5056,6 +5086,11 @@ impl IdeApp {
                 for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList] {
                     item(ui, &mut pending, a);
                 }
+                ui.menu_button("Deployment", |ui| {
+                    for a in [Action::DeploymentConfiguration, Action::DeploymentUpload, Action::DeploymentDownload, Action::DeploymentSync, Action::DeploymentBrowse] {
+                        item(ui, &mut pending, a);
+                    }
+                });
                 ui.menu_button("Tasks & Contexts", |ui| {
                     for a in [Action::OpenTask, Action::SwitchTask, Action::CloseActiveTask] {
                         item(ui, &mut pending, a);
@@ -8515,6 +8550,16 @@ impl eframe::App for IdeApp {
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.tasks_tick(&ctx);
+        {
+            let theme = self.theme.clone();
+            let root = self.project.as_ref().map(|p| p.root.clone());
+            for ev in self.deploy.ui(&ctx, &theme, root.as_deref()) {
+                match ev {
+                    crate::deploy_ui::DeployEvent::Status(m) => self.set_status(m),
+                    crate::deploy_ui::DeployEvent::FilesChanged => self.reload_changed_files(),
+                }
+            }
+        }
         let mut nb_busy = false;
         for t in &mut self.tabs {
             if let Some(nb) = t.notebook.as_mut() {

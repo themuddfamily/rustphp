@@ -3706,6 +3706,7 @@ dependencies = [
  "rustpy-core",
  "rustpy-db",
  "rustpy-debug",
+ "rustpy-deploy",
  "rustpy-docker",
  "rustpy-emmet",
  "rustpy-format",
