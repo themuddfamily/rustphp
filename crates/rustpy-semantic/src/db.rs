@@ -181,11 +181,13 @@ impl Analysis {
         }
     }
 
-    /// Forgets every file read from disk and every module lookup (File ›
-    /// Synchronize, bulk changes): everything is re-read on next access.
+    /// Forgets every file read from disk (and every namespace-package
+    /// placeholder) and every module lookup (File › Synchronize, bulk
+    /// changes): everything is re-read on next access. Editor texts and
+    /// bundled stubs stay.
     pub fn invalidate_disk_files(&self) {
         let mut files = self.files.write();
-        let disk: Vec<PathBuf> = files.by_id.values().filter(|f| f.disk_stamp.is_some()).map(|f| f.path.clone()).collect();
+        let disk: Vec<PathBuf> = files.by_id.values().filter(|f| !f.is_open && !f.path.starts_with("<typeshed>")).map(|f| f.path.clone()).collect();
         for p in &disk {
             files.drop_disk_entry(p);
         }
@@ -429,6 +431,13 @@ mod tests {
         assert!(db.module("pkg.mod").is_none(), "cached miss");
         db.invalidate_path(&dir.path().join("pkg"));
         assert_eq!(&*db.module("pkg.mod").unwrap().text, "Y = 3\n");
+        // A namespace package that gains an `__init__.py` stops being a placeholder.
+        std::fs::create_dir_all(dir.path().join("ns")).unwrap();
+        std::fs::write(dir.path().join("ns/m.py"), "").unwrap();
+        assert_eq!(&*db.module("ns").unwrap().text, "");
+        std::fs::write(dir.path().join("ns/__init__.py"), "Z = 4\n").unwrap();
+        db.invalidate_disk_files();
+        assert_eq!(&*db.module("ns").unwrap().text, "Z = 4\n");
     }
 
     #[test]

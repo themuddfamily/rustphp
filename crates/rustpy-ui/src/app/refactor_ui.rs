@@ -321,14 +321,19 @@ impl IdeApp {
         if !importers.is_empty() {
             return Err(format!("'{name}' is not a valid module name, and {} import(s) refer to this module", importers.len()));
         }
-        let file_name = if path.is_dir() || name.contains('.') { name.to_string() } else { format!("{name}.py") };
-        let new_path = path.with_file_name(&file_name);
+        // A package is renamed through its directory, also from its `__init__.py`.
+        let target = match path.parent() {
+            Some(dir) if path.file_name().and_then(|n| n.to_str()) == Some("__init__.py") => dir.to_path_buf(),
+            _ => path.to_path_buf(),
+        };
+        let file_name = if target.is_dir() || name.contains('.') { name.to_string() } else { format!("{name}.py") };
+        let new_path = target.with_file_name(&file_name);
         if new_path.exists() {
             return Err(format!("{} already exists", new_path.display()));
         }
-        self.apply_file_ops(vec![FileOp::Move(path.to_path_buf(), new_path.clone())], "Rename");
-        if path.exists() {
-            return Err(format!("{} could not be renamed", path.display()));
+        self.apply_file_ops(vec![FileOp::Move(target.clone(), new_path.clone())], "Rename");
+        if target.exists() {
+            return Err(format!("{} could not be renamed", target.display()));
         }
         self.set_status(format!("Renamed to {} (not importable under that name)", new_path.display()));
         Ok(())
@@ -391,5 +396,43 @@ impl IdeApp {
         } else {
             self.focus_editor = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_ops_report_every_touched_path() {
+        let ops = vec![FileOp::Edit("/p/a.py".into(), Vec::new()), FileOp::Move("/p/b.py".into(), "/p/c.py".into()), FileOp::Create("/p/d.py".into(), String::new()), FileOp::Delete("/p/pkg".into())];
+        let paths: Vec<String> = file_op_paths(&ops).iter().map(|p| p.display().to_string()).collect();
+        assert_eq!(paths, vec!["/p/a.py", "/p/b.py", "/p/c.py", "/p/d.py", "/p/pkg"]);
+    }
+
+    #[test]
+    fn closed_file_edits_refuse_text_that_moved() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("rustpy-refactor-ui-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.py");
+        std::fs::write(&path, "x = 1\n").unwrap();
+        let edit = |s: u32, e: u32, t: &str| (TextRange::new(TextSize::new(s), TextSize::new(e)), t.to_string());
+        edit_closed_file(&path, &[edit(0, 1, "y")]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "y = 1\n");
+        // Out of bounds, or inside a multi-byte character: refused, file untouched.
+        assert!(edit_closed_file(&path, &[edit(4, 40, "2")]).is_err());
+        std::fs::write(&path, "é = 1\n").unwrap();
+        assert!(edit_closed_file(&path, &[edit(1, 2, "z")]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "é = 1\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn module_names_and_kinds() {
+        assert!(is_module_name("helpers") && is_module_name("_private2"));
+        assert!(!is_module_name("my-script") && !is_module_name("class") && !is_module_name("2fast") && !is_module_name(""));
+        assert!(is_module_file(Path::new("/p/util.py")));
+        assert!(!is_module_file(Path::new("/p/__init__.py")) && !is_module_file(Path::new("/p/notes.txt")));
     }
 }

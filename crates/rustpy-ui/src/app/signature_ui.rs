@@ -70,7 +70,7 @@ impl IdeApp {
                 for (i, p) in st.model.params.iter_mut().enumerate() {
                     let fixed = implicit && i == 0;
                     let star = matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs);
-                    ui.add_enabled(!fixed, egui::TextEdit::singleline(&mut p.name).desired_width(130.0).font(egui::TextStyle::Monospace));
+                    ui.add_enabled_ui(!fixed, |ui| ui.add_sized([140.0, 20.0], egui::TextEdit::singleline(&mut p.name).font(egui::TextStyle::Monospace)));
                     ui.add_enabled_ui(!fixed && !star, |ui| {
                         egui::ComboBox::from_id_salt(("sig_kind", i)).selected_text(kind_label(p.kind)).width(120.0).show_ui(ui, |ui| {
                             for k in [ParamKind::PositionalOnly, ParamKind::Normal, ParamKind::KeywordOnly] {
@@ -79,15 +79,16 @@ impl IdeApp {
                         });
                     });
                     let mut default = p.default.clone().unwrap_or_default();
-                    if ui.add_enabled(!fixed && !star, egui::TextEdit::singleline(&mut default).desired_width(120.0).hint_text("none").font(egui::TextStyle::Monospace)).changed() {
+                    let edited = ui.add_enabled_ui(!fixed && !star, |ui| ui.add_sized([120.0, 20.0], egui::TextEdit::singleline(&mut default).hint_text("none").font(egui::TextStyle::Monospace)).changed()).inner;
+                    if edited {
                         p.default = Some(default).filter(|d| !d.trim().is_empty());
                     }
                     ui.horizontal(|ui| {
                         let lowest = usize::from(implicit);
-                        if ui.add_enabled(i > lowest, egui::Button::new("↑").small()).on_hover_text("Move up").clicked() {
+                        if ui.add_enabled(i > lowest, egui::Button::new("Up").small()).on_hover_text("Move up").clicked() {
                             row_op = Some(RowOp::Up(i));
                         }
-                        if ui.add_enabled(i >= lowest && i + 1 < n, egui::Button::new("↓").small()).on_hover_text("Move down").clicked() {
+                        if ui.add_enabled(i >= lowest && i + 1 < n, egui::Button::new("Down").small()).on_hover_text("Move down").clicked() {
                             row_op = Some(RowOp::Down(i));
                         }
                         if ui.add_enabled(!fixed, egui::Button::new("Remove").small()).clicked() {
