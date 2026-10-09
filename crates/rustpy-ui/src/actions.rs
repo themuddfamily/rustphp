@@ -1,0 +1,366 @@
+//! Action system and keymaps (roadmap §0.3, §5.1 Keymap).
+//!
+//! Every user-invokable command is an [`Action`] with a stable id, a menu
+//! text and default shortcuts in the *Default* (PyCharm Windows/Linux) keymap.
+
+use std::fmt;
+
+use egui::{Key, Modifiers};
+use rustc_hash::FxHashMap;
+
+macro_rules! actions {
+    ($( $variant:ident => ($id:literal, $text:literal, [$($chord:literal),*]) ),* $(,)?) => {
+        #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum Action { $( $variant ),* }
+
+        impl Action {
+            pub const ALL: &'static [Action] = &[ $( Action::$variant ),* ];
+
+            /// Stable identifier (used in keymap files), e.g. `EditorUndo`.
+            pub fn id(self) -> &'static str {
+                match self { $( Action::$variant => $id ),* }
+            }
+            /// Human readable text for menus and *Find Action*.
+            pub fn text(self) -> &'static str {
+                match self { $( Action::$variant => $text ),* }
+            }
+            /// Default-keymap shortcuts as strings like `"Ctrl+Shift+Z"`.
+            pub fn default_shortcuts(self) -> &'static [&'static str] {
+                match self { $( Action::$variant => &[ $( $chord ),* ] ),* }
+            }
+        }
+    };
+}
+
+actions! {
+    // ----- File ------------------------------------------------------------
+    NewFile => ("NewFile", "New File…", ["Ctrl+Alt+Insert"]),
+    NewScratchFile => ("NewScratchFile", "New Scratch File", ["Ctrl+Alt+Shift+Insert"]),
+    OpenProject => ("OpenFile", "Open…", ["Ctrl+O"]),
+    Save => ("SaveDocument", "Save", ["Ctrl+S"]),
+    SaveAll => ("SaveAll", "Save All", ["Ctrl+Shift+S"]),
+    CloseEditor => ("CloseContent", "Close Tab", ["Ctrl+F4"]),
+    CloseAllEditors => ("CloseAllEditors", "Close All Tabs", []),
+    CloseOtherEditors => ("CloseAllEditorsButActive", "Close Other Tabs", []),
+    ReopenClosedTab => ("ReopenClosedTab", "Reopen Closed Tab", []),
+    Settings => ("ShowSettings", "Settings…", ["Ctrl+Alt+S"]),
+    Exit => ("Exit", "Exit", ["Ctrl+Q"]),
+    // ----- Edit ------------------------------------------------------------
+    Undo => ("$Undo", "Undo", ["Ctrl+Z"]),
+    Redo => ("$Redo", "Redo", ["Ctrl+Shift+Z"]),
+    Cut => ("$Cut", "Cut", ["Ctrl+X", "Shift+Delete"]),
+    Copy => ("$Copy", "Copy", ["Ctrl+C", "Ctrl+Insert"]),
+    Paste => ("$Paste", "Paste", ["Ctrl+V", "Shift+Insert"]),
+    PasteFromHistory => ("PasteMultiple", "Paste from History…", ["Ctrl+Shift+V"]),
+    PasteSimple => ("PasteSimple", "Paste as Plain Text", ["Ctrl+Alt+Shift+V"]),
+    CopyPath => ("CopyPaths", "Copy Path…", ["Ctrl+Shift+C"]),
+    SelectAll => ("$SelectAll", "Select All", ["Ctrl+A"]),
+    ExtendSelection => ("EditorSelectWord", "Extend Selection", ["Ctrl+W"]),
+    ShrinkSelection => ("EditorUnSelectWord", "Shrink Selection", ["Ctrl+Shift+W"]),
+    AddSelectionForNextOccurrence => ("SelectNextOccurrence", "Add Selection for Next Occurrence", ["Alt+J"]),
+    UnselectOccurrence => ("UnselectPreviousOccurrence", "Unselect Occurrence", ["Alt+Shift+J"]),
+    SelectAllOccurrences => ("SelectAllOccurrences", "Select All Occurrences", ["Ctrl+Alt+Shift+J"]),
+    AddCaretAbove => ("EditorCloneCaretAbove", "Clone Caret Above", ["Ctrl+Alt+Shift+ArrowUp"]),
+    AddCaretBelow => ("EditorCloneCaretBelow", "Clone Caret Below", ["Ctrl+Alt+Shift+ArrowDown"]),
+    ToggleColumnSelectionMode => ("EditorToggleColumnMode", "Column Selection Mode", ["Alt+Shift+Insert"]),
+    DuplicateLine => ("EditorDuplicate", "Duplicate Line or Selection", ["Ctrl+D"]),
+    DeleteLine => ("EditorDeleteLine", "Delete Line", ["Ctrl+Y"]),
+    JoinLines => ("EditorJoinLines", "Join Lines", ["Ctrl+Shift+J"]),
+    MoveLineUp => ("MoveLineUp", "Move Line Up", ["Alt+Shift+ArrowUp"]),
+    MoveLineDown => ("MoveLineDown", "Move Line Down", ["Alt+Shift+ArrowDown"]),
+    MoveStatementUp => ("MoveStatementUp", "Move Statement Up", ["Ctrl+Shift+ArrowUp"]),
+    MoveStatementDown => ("MoveStatementDown", "Move Statement Down", ["Ctrl+Shift+ArrowDown"]),
+    CommentLine => ("CommentByLineComment", "Comment with Line Comment", ["Ctrl+Slash"]),
+    ToggleCase => ("EditorToggleCase", "Toggle Case", ["Ctrl+Shift+U"]),
+    IndentSelection => ("EditorIndentSelection", "Indent Selection", ["Tab"]),
+    UnindentSelection => ("EditorUnindentSelection", "Unindent Line or Selection", ["Shift+Tab"]),
+    CompleteStatement => ("EditorCompleteStatement", "Complete Current Statement", ["Ctrl+Shift+Enter"]),
+    StartNewLine => ("EditorStartNewLine", "Start New Line", ["Shift+Enter"]),
+    StartNewLineBefore => ("EditorStartNewLineBefore", "Start New Line Before Current", ["Ctrl+Alt+Enter"]),
+    DeleteToWordStart => ("EditorDeleteToWordStart", "Delete to Word Start", ["Ctrl+Backspace"]),
+    DeleteToWordEnd => ("EditorDeleteToWordEnd", "Delete to Word End", ["Ctrl+Delete"]),
+    DeleteToLineStart => ("EditorDeleteToLineStart", "Delete to Line Start", []),
+    DeleteToLineEnd => ("EditorDeleteToLineEnd", "Delete to Line End", []),
+    ReformatCode => ("ReformatCode", "Reformat Code", ["Ctrl+Alt+L"]),
+    OptimizeImports => ("OptimizeImports", "Optimize Imports", ["Ctrl+Alt+O"]),
+    ShowIntentionActions => ("ShowIntentionActions", "Show Context Actions", ["Alt+Enter"]),
+    CodeCompletion => ("CodeCompletion", "Basic Completion", ["Ctrl+Space"]),
+    ParameterInfo => ("ParameterInfo", "Parameter Info", ["Ctrl+P"]),
+    QuickDocumentation => ("QuickJavaDoc", "Quick Documentation", ["Ctrl+Q"]),
+    SurroundWith => ("SurroundWith", "Surround With…", ["Ctrl+Alt+T"]),
+    Generate => ("Generate", "Generate…", ["Alt+Insert"]),
+    Rename => ("RenameElement", "Rename…", ["Shift+F6"]),
+    // ----- Find ------------------------------------------------------------
+    Find => ("Find", "Find…", ["Ctrl+F"]),
+    Replace => ("Replace", "Replace…", ["Ctrl+R"]),
+    FindNext => ("FindNext", "Find Next / Move to Next Occurrence", ["F3"]),
+    FindPrevious => ("FindPrevious", "Find Previous / Move to Previous Occurrence", ["Shift+F3"]),
+    FindWordAtCaret => ("FindWordAtCaret", "Find Word at Caret", ["Ctrl+F3"]),
+    FindInFiles => ("FindInPath", "Find in Files…", ["Ctrl+Shift+F"]),
+    ReplaceInFiles => ("ReplaceInPath", "Replace in Files…", ["Ctrl+Shift+R"]),
+    FindUsages => ("FindUsages", "Find Usages", ["Alt+F7"]),
+    HighlightUsagesInFile => ("HighlightUsagesInFile", "Highlight Usages in File", ["Ctrl+Shift+F7"]),
+    // ----- Navigate --------------------------------------------------------
+    SearchEverywhere => ("SearchEverywhere", "Search Everywhere", ["Shift+Shift"]),
+    FindAction => ("GotoAction", "Find Action…", ["Ctrl+Shift+A"]),
+    GoToClass => ("GotoClass", "Go to Class…", ["Ctrl+N"]),
+    GoToFile => ("GotoFile", "Go to File…", ["Ctrl+Shift+N"]),
+    GoToSymbol => ("GotoSymbol", "Go to Symbol…", ["Ctrl+Alt+Shift+N"]),
+    GoToLine => ("GotoLine", "Go to Line:Column…", ["Ctrl+G"]),
+    GoToDeclaration => ("GotoDeclaration", "Go to Declaration or Usages", ["Ctrl+B"]),
+    GoToImplementation => ("GotoImplementation", "Go to Implementation(s)", ["Ctrl+Alt+B"]),
+    GoToTypeDeclaration => ("GotoTypeDeclaration", "Go to Type Declaration", ["Ctrl+Shift+B"]),
+    GoToSuperMethod => ("GotoSuperMethod", "Go to Super Method", ["Ctrl+U"]),
+    GoToTest => ("GotoTest", "Go to Test", ["Ctrl+Shift+T"]),
+    FileStructure => ("FileStructurePopup", "File Structure", ["Ctrl+F12"]),
+    RecentFiles => ("RecentFiles", "Recent Files", ["Ctrl+E"]),
+    RecentLocations => ("RecentLocations", "Recent Locations", ["Ctrl+Shift+E"]),
+    Switcher => ("Switcher", "Switcher", ["Ctrl+Tab"]),
+    NavigateBack => ("Back", "Back", ["Ctrl+Alt+ArrowLeft"]),
+    NavigateForward => ("Forward", "Forward", ["Ctrl+Alt+ArrowRight"]),
+    LastEditLocation => ("JumpToLastChange", "Last Edit Location", ["Ctrl+Shift+Backspace"]),
+    NextError => ("GotoNextError", "Next Highlighted Error", ["F2"]),
+    PreviousError => ("GotoPreviousError", "Previous Highlighted Error", ["Shift+F2"]),
+    NextMethod => ("MethodDown", "Next Method", ["Alt+ArrowDown"]),
+    PreviousMethod => ("MethodUp", "Previous Method", ["Alt+ArrowUp"]),
+    NextTab => ("NextTab", "Select Next Tab", ["Alt+ArrowRight"]),
+    PreviousTab => ("PreviousTab", "Select Previous Tab", ["Alt+ArrowLeft"]),
+    MatchingBrace => ("EditorMatchBrace", "Move Caret to Matching Brace", ["Ctrl+Shift+M"]),
+    CodeBlockStart => ("EditorCodeBlockStart", "Move Caret to Code Block Start", ["Ctrl+OpenBracket"]),
+    CodeBlockEnd => ("EditorCodeBlockEnd", "Move Caret to Code Block End", ["Ctrl+CloseBracket"]),
+    ToggleBookmark => ("ToggleBookmark", "Toggle Bookmark", ["F11"]),
+    ShowBookmarks => ("ShowBookmarks", "Show Bookmarks", ["Shift+F11"]),
+    SelectInProjectView => ("SelectIn", "Select In…", ["Alt+F1"]),
+    // ----- Caret movement (handled by the editor) ----------------------------
+    CaretLeft => ("EditorLeft", "Left", ["ArrowLeft"]),
+    CaretRight => ("EditorRight", "Right", ["ArrowRight"]),
+    CaretUp => ("EditorUp", "Up", ["ArrowUp"]),
+    CaretDown => ("EditorDown", "Down", ["ArrowDown"]),
+    CaretWordLeft => ("EditorPreviousWord", "Move Caret to Previous Word", ["Ctrl+ArrowLeft"]),
+    CaretWordRight => ("EditorNextWord", "Move Caret to Next Word", ["Ctrl+ArrowRight"]),
+    CaretLineStart => ("EditorLineStart", "Move Caret to Line Start", ["Home"]),
+    CaretLineEnd => ("EditorLineEnd", "Move Caret to Line End", ["End"]),
+    CaretPageUp => ("EditorPageUp", "Page Up", ["PageUp"]),
+    CaretPageDown => ("EditorPageDown", "Page Down", ["PageDown"]),
+    CaretTextStart => ("EditorTextStart", "Move Caret to Text Start", ["Ctrl+Home"]),
+    CaretTextEnd => ("EditorTextEnd", "Move Caret to Text End", ["Ctrl+End"]),
+    SelectLeft => ("EditorLeftWithSelection", "Left with Selection", ["Shift+ArrowLeft"]),
+    SelectRight => ("EditorRightWithSelection", "Right with Selection", ["Shift+ArrowRight"]),
+    SelectUp => ("EditorUpWithSelection", "Up with Selection", ["Shift+ArrowUp"]),
+    SelectDown => ("EditorDownWithSelection", "Down with Selection", ["Shift+ArrowDown"]),
+    SelectWordLeft => ("EditorPreviousWordWithSelection", "Move Caret to Previous Word with Selection", ["Ctrl+Shift+ArrowLeft"]),
+    SelectWordRight => ("EditorNextWordWithSelection", "Move Caret to Next Word with Selection", ["Ctrl+Shift+ArrowRight"]),
+    SelectLineStart => ("EditorLineStartWithSelection", "Move Caret to Line Start with Selection", ["Shift+Home"]),
+    SelectLineEnd => ("EditorLineEndWithSelection", "Move Caret to Line End with Selection", ["Shift+End"]),
+    SelectPageUp => ("EditorPageUpWithSelection", "Page Up with Selection", ["Shift+PageUp"]),
+    SelectPageDown => ("EditorPageDownWithSelection", "Page Down with Selection", ["Shift+PageDown"]),
+    SelectTextStart => ("EditorTextStartWithSelection", "Move Caret to Text Start with Selection", ["Ctrl+Shift+Home"]),
+    SelectTextEnd => ("EditorTextEndWithSelection", "Move Caret to Text End with Selection", ["Ctrl+Shift+End"]),
+    ScrollUp => ("EditorScrollUp", "Scroll Up", ["Ctrl+ArrowUp"]),
+    ScrollDown => ("EditorScrollDown", "Scroll Down", ["Ctrl+ArrowDown"]),
+    Backspace => ("EditorBackSpace", "Backspace", ["Backspace", "Shift+Backspace"]),
+    Delete => ("EditorDelete", "Delete", ["Delete"]),
+    Enter => ("EditorEnter", "Enter", ["Enter"]),
+    Escape => ("EditorEscape", "Escape", ["Escape"]),
+    ToggleInsertState => ("EditorToggleInsertState", "Toggle Insert/Overwrite", ["Insert"]),
+    // ----- View --------------------------------------------------------------
+    ToggleProjectView => ("ActivateProjectToolWindow", "Project", ["Alt+Num1"]),
+    ToggleCommitView => ("ActivateCommitToolWindow", "Commit", ["Alt+Num0"]),
+    ToggleFindView => ("ActivateFindToolWindow", "Find", ["Alt+Num3"]),
+    ToggleRunView => ("ActivateRunToolWindow", "Run", ["Alt+Num4"]),
+    ToggleDebugView => ("ActivateDebugToolWindow", "Debug", ["Alt+Num5"]),
+    ToggleProblemsView => ("ActivateProblemsViewToolWindow", "Problems", ["Alt+Num6"]),
+    ToggleStructureView => ("ActivateStructureToolWindow", "Structure", ["Alt+Num7"]),
+    ToggleServicesView => ("ActivateServicesToolWindow", "Services", ["Alt+Num8"]),
+    ToggleGitView => ("ActivateVersionControlToolWindow", "Git", ["Alt+Num9"]),
+    ToggleTerminal => ("ActivateTerminalToolWindow", "Terminal", ["Alt+F12"]),
+    TogglePythonConsole => ("ActivatePythonConsoleToolWindow", "Python Console", []),
+    TogglePythonPackages => ("ActivatePythonPackagesToolWindow", "Python Packages", []),
+    ToggleTodoView => ("ActivateTODOToolWindow", "TODO", []),
+    ToggleBookmarksView => ("ActivateBookmarksToolWindow", "Bookmarks", ["Alt+Num2"]),
+    HideAllToolWindows => ("HideAllWindows", "Hide All Tool Windows", ["Ctrl+Shift+F12"]),
+    JumpToLastToolWindow => ("JumpToLastWindow", "Jump to Last Tool Window", ["F12"]),
+    SplitVertically => ("SplitVertically", "Split Right", []),
+    SplitHorizontally => ("SplitHorizontally", "Split Down", []),
+    Unsplit => ("Unsplit", "Unsplit", []),
+    ZoomIn => ("EditorIncreaseFontSize", "Increase Font Size", ["Ctrl+Plus", "Ctrl+Equals"]),
+    ZoomOut => ("EditorDecreaseFontSize", "Decrease Font Size", ["Ctrl+Minus"]),
+    ZoomReset => ("EditorResetFontSize", "Reset Font Size", ["Ctrl+Num0"]),
+    ToggleLineNumbers => ("EditorToggleShowLineNumbers", "Show Line Numbers", []),
+    ToggleWhitespaces => ("EditorToggleShowWhitespaces", "Show Whitespaces", []),
+    ToggleSoftWrap => ("EditorToggleUseSoftWraps", "Soft-Wrap", []),
+    ToggleIndentGuides => ("EditorToggleShowIndentLines", "Show Indent Guides", []),
+    ToggleDistractionFree => ("ToggleDistractionFreeMode", "Enter Distraction Free Mode", []),
+    ToggleFullScreen => ("ToggleFullScreen", "Enter Full Screen", []),
+    TogglePresentationMode => ("TogglePresentationMode", "Enter Presentation Mode", []),
+    QuickSwitchScheme => ("QuickChangeScheme", "Quick Switch Scheme…", ["Ctrl+Backtick"]),
+    // ----- Run ---------------------------------------------------------------
+    Run => ("Run", "Run", ["Shift+F10"]),
+    Debug => ("Debug", "Debug", ["Shift+F9"]),
+    Stop => ("Stop", "Stop", ["Ctrl+F2"]),
+    RunContext => ("RunClass", "Run context configuration", ["Ctrl+Shift+F10"]),
+    DebugContext => ("DebugClass", "Debug context configuration", ["Ctrl+Shift+F9"]),
+    ChooseRunConfiguration => ("ChooseRunConfiguration", "Run…", ["Alt+Shift+F10"]),
+    ChooseDebugConfiguration => ("ChooseDebugConfiguration", "Debug…", ["Alt+Shift+F9"]),
+    EditRunConfigurations => ("editRunConfigurations", "Edit Configurations…", []),
+    ToggleLineBreakpoint => ("ToggleLineBreakpoint", "Toggle Line Breakpoint", ["Ctrl+F8"]),
+    ViewBreakpoints => ("ViewBreakpoints", "View Breakpoints…", ["Ctrl+Shift+F8"]),
+    StepOver => ("StepOver", "Step Over", ["F8"]),
+    StepInto => ("StepInto", "Step Into", ["F7"]),
+    StepOut => ("StepOut", "Step Out", ["Shift+F8"]),
+    Resume => ("Resume", "Resume Program", ["F9"]),
+    EvaluateExpression => ("EvaluateExpression", "Evaluate Expression…", ["Alt+F8"]),
+    RunToCursor => ("RunToCursor", "Run to Cursor", ["Alt+F9"]),
+    // ----- Git ---------------------------------------------------------------
+    Commit => ("CheckinProject", "Commit…", ["Ctrl+K"]),
+    Push => ("Vcs.Push", "Push…", ["Ctrl+Shift+K"]),
+    UpdateProject => ("Vcs.UpdateProject", "Update Project…", ["Ctrl+T"]),
+    VcsPopup => ("Vcs.QuickListPopupAction", "VCS Operations", ["Alt+Backtick"]),
+    ShowDiff => ("Compare.SameVersion", "Show Diff", []),
+    // ----- Help --------------------------------------------------------------
+    About => ("About", "About", []),
+    HelpTopics => ("HelpTopics", "Help", ["F1"]),
+    KeymapReference => ("Help.KeymapReference", "Keyboard Shortcuts PDF", []),
+}
+
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
+/// A key with modifiers, e.g. `Ctrl+Shift+Z`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    pub key: Key,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+impl KeyChord {
+    pub fn new(key: Key, mods: Modifiers) -> Self {
+        Self { key, ctrl: mods.ctrl || mods.mac_cmd || mods.command, alt: mods.alt, shift: mods.shift }
+    }
+
+    /// Parses `"Ctrl+Shift+Z"`, `"Alt+Num1"`, `"F3"`, `"Ctrl+Slash"`.
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut chord = Self { key: Key::Escape, ctrl: false, alt: false, shift: false };
+        let mut key = None;
+        for part in s.split('+') {
+            match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" | "cmd" | "meta" => chord.ctrl = true,
+                "alt" | "option" => chord.alt = true,
+                "shift" => chord.shift = true,
+                _ => key = Key::from_name(part).or_else(|| Key::from_name(&part.to_ascii_uppercase())),
+            }
+        }
+        chord.key = key?;
+        Some(chord)
+    }
+}
+
+impl fmt::Display for KeyChord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.ctrl {
+            f.write_str("Ctrl+")?;
+        }
+        if self.alt {
+            f.write_str("Alt+")?;
+        }
+        if self.shift {
+            f.write_str("Shift+")?;
+        }
+        let name = self.key.symbol_or_name();
+        f.write_str(match name {
+            "⏎" => "Enter",
+            "⇥" => "Tab",
+            "⌫" => "Backspace",
+            "⌦" => "Delete",
+            "⎋" => "Escape",
+            "⭾" => "Tab",
+            "⏏" => "Eject",
+            "←" => "Left",
+            "→" => "Right",
+            "↑" => "Up",
+            "↓" => "Down",
+            other => other,
+        })
+    }
+}
+
+/// Maps key chords to actions. Later entries override earlier ones.
+#[derive(Clone, Debug, Default)]
+pub struct Keymap {
+    pub name: String,
+    bindings: FxHashMap<KeyChord, Action>,
+    by_action: FxHashMap<Action, Vec<KeyChord>>,
+}
+
+impl Keymap {
+    /// The PyCharm *Default* keymap for Windows/Linux.
+    pub fn default_keymap() -> Keymap {
+        let mut km = Keymap { name: "Default".into(), ..Default::default() };
+        for &action in Action::ALL {
+            for s in action.default_shortcuts() {
+                if let Some(chord) = KeyChord::parse(s) {
+                    km.bind(chord, action);
+                } else if *s != "Shift+Shift" {
+                    log::warn!("unparsable default shortcut {s:?} for {:?}", action);
+                }
+            }
+        }
+        km
+    }
+
+    pub fn bind(&mut self, chord: KeyChord, action: Action) {
+        if let Some(old) = self.bindings.insert(chord, action) {
+            if let Some(list) = self.by_action.get_mut(&old) {
+                list.retain(|c| *c != chord);
+            }
+        }
+        self.by_action.entry(action).or_default().push(chord);
+    }
+
+    pub fn lookup(&self, chord: KeyChord) -> Option<Action> {
+        self.bindings.get(&chord).copied()
+    }
+
+    pub fn shortcuts(&self, action: Action) -> &[KeyChord] {
+        self.by_action.get(&action).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// First shortcut rendered for menus, e.g. `"Ctrl+S"`.
+    pub fn shortcut_text(&self, action: Action) -> String {
+        self.shortcuts(action).first().map(|c| c.to_string()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_displays_chords() {
+        let c = KeyChord::parse("Ctrl+Shift+Z").unwrap();
+        assert_eq!(c, KeyChord { key: Key::Z, ctrl: true, alt: false, shift: true });
+        assert_eq!(c.to_string(), "Ctrl+Shift+Z");
+        assert_eq!(KeyChord::parse("Alt+Num1").unwrap().key, Key::Num1);
+        assert_eq!(KeyChord::parse("Ctrl+Slash").unwrap().key, Key::Slash);
+        assert!(KeyChord::parse("Ctrl+Bogus").is_none());
+    }
+
+    #[test]
+    fn default_keymap_resolves_core_actions() {
+        let km = Keymap::default_keymap();
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+S").unwrap()), Some(Action::Save));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+Z").unwrap()), Some(Action::Redo));
+        assert_eq!(km.lookup(KeyChord::parse("Shift+F10").unwrap()), Some(Action::Run));
+        assert!(km.shortcuts(Action::Redo).len() >= 2);
+        // Every action id must be unique.
+        let mut ids: Vec<_> = Action::ALL.iter().map(|a| a.id()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), Action::ALL.len());
+    }
+}

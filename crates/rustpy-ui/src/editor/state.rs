@@ -1,0 +1,359 @@
+//! Editor state: document + multiple carets + per-editor view flags.
+
+use std::path::{Path, PathBuf};
+
+use rustpy_core::{Position, TextRange, TextSize};
+use rustpy_highlight::Span;
+use rustpy_text::{Document, Edit, EditGroup, Selection};
+
+/// Language of the edited file (drives highlighting and smart keys).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Language {
+    Python,
+    PlainText,
+    Markdown,
+    Json,
+    Toml,
+    Yaml,
+    Ini,
+    Shell,
+    Html,
+    Css,
+    JavaScript,
+    Other,
+}
+
+impl Language {
+    pub fn from_path(path: &Path) -> Language {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+            Some("py" | "pyi" | "pyw" | "pyx" | "pxd") => Language::Python,
+            Some("md" | "markdown") => Language::Markdown,
+            Some("json" | "ipynb") => Language::Json,
+            Some("toml") => Language::Toml,
+            Some("yml" | "yaml") => Language::Yaml,
+            Some("ini" | "cfg" | "flake8" | "editorconfig") => Language::Ini,
+            Some("sh" | "bash" | "zsh") => Language::Shell,
+            Some("html" | "htm" | "xml") => Language::Html,
+            Some("css" | "scss") => Language::Css,
+            Some("js" | "ts" | "jsx" | "tsx" | "mjs") => Language::JavaScript,
+            Some("txt" | "rst" | "log") | None if !name.starts_with("Dockerfile") => Language::PlainText,
+            _ => Language::Other,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Language::Python => "Python",
+            Language::PlainText => "Plain text",
+            Language::Markdown => "Markdown",
+            Language::Json => "JSON",
+            Language::Toml => "TOML",
+            Language::Yaml => "YAML",
+            Language::Ini => "INI",
+            Language::Shell => "Shell Script",
+            Language::Html => "HTML",
+            Language::Css => "CSS",
+            Language::JavaScript => "JavaScript",
+            Language::Other => "Text",
+        }
+    }
+
+    pub fn line_comment(self) -> Option<&'static str> {
+        match self {
+            Language::Python | Language::Toml | Language::Yaml | Language::Shell | Language::Ini => Some("#"),
+            Language::JavaScript => Some("//"),
+            _ => None,
+        }
+    }
+}
+
+/// A caret with an optional "goal" column remembered across vertical moves.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Caret {
+    pub sel: Selection,
+    /// Character column to aim for when moving up/down.
+    pub goal_column: Option<u32>,
+}
+
+impl Caret {
+    pub fn at(offset: TextSize) -> Self {
+        Self { sel: Selection::caret(offset), goal_column: None }
+    }
+    pub fn new(anchor: TextSize, head: TextSize) -> Self {
+        Self { sel: Selection::new(anchor, head), goal_column: None }
+    }
+    pub fn head(&self) -> TextSize {
+        self.sel.head
+    }
+    pub fn range(&self) -> TextRange {
+        self.sel.range()
+    }
+    pub fn has_selection(&self) -> bool {
+        !self.sel.is_empty()
+    }
+}
+
+/// Code-style and smart-key options consulted by editing commands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditOptions {
+    pub tab_size: usize,
+    pub indent_size: usize,
+    pub use_tabs: bool,
+    pub auto_indent: bool,
+    pub auto_close_brackets: bool,
+    pub auto_close_quotes: bool,
+    pub surround_selection: bool,
+    pub smart_home: bool,
+    pub smart_backspace: bool,
+    pub camel_humps: bool,
+    /// Lines visible in the viewport (for page movement).
+    pub page_lines: usize,
+}
+
+impl Default for EditOptions {
+    fn default() -> Self {
+        Self { tab_size: 4, indent_size: 4, use_tabs: false, auto_indent: true, auto_close_brackets: true, auto_close_quotes: true, surround_selection: true, smart_home: true, smart_backspace: true, camel_humps: false, page_lines: 30 }
+    }
+}
+
+/// What the last command did, for undo-group merging.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LastOp {
+    None,
+    Typing,
+    Deleting,
+    Other,
+}
+
+/// A single open editor (one document, many carets).
+#[derive(Debug)]
+pub struct EditorState {
+    pub doc: Document,
+    pub path: Option<PathBuf>,
+    pub language: Language,
+    pub carets: Vec<Caret>,
+    pub overwrite_mode: bool,
+    pub column_mode: bool,
+    /// Set by commands when the view should scroll to the primary caret.
+    pub scroll_to_caret: bool,
+    pub last_op: LastOp,
+    /// Highlight cache: (document version, spans).
+    highlight: Option<(u64, Vec<Span>)>,
+    /// Stack of previous selection sets for *Shrink Selection*.
+    pub selection_history: Vec<Vec<Caret>>,
+    /// Navigation: caret offsets before jumps (for Back/Forward).
+    pub last_edit_offset: Option<TextSize>,
+}
+
+impl EditorState {
+    pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
+        let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, selection_history: Vec::new(), last_edit_offset: None }
+    }
+
+    pub fn from_text(text: &str, language: Language) -> Self {
+        let mut s = Self::new(Document::new(text), None);
+        s.language = language;
+        s
+    }
+
+    pub fn title(&self) -> String {
+        self.path.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_owned).unwrap_or_else(|| "Untitled".into())
+    }
+
+    // ----- carets -------------------------------------------------------------
+
+    pub fn primary(&self) -> Caret {
+        self.carets[0]
+    }
+
+    pub fn primary_position(&self) -> Position {
+        self.doc.offset_to_position(self.primary().head())
+    }
+
+    pub fn selections(&self) -> Vec<Selection> {
+        self.carets.iter().map(|c| c.sel).collect()
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.carets.iter().any(Caret::has_selection)
+    }
+
+    /// Replaces all carets, clamping to the document and merging overlaps.
+    pub fn set_carets(&mut self, carets: Vec<Caret>) {
+        let len = self.doc.len();
+        let mut carets: Vec<Caret> = carets
+            .into_iter()
+            .map(|mut c| {
+                c.sel.anchor = c.sel.anchor.min(len);
+                c.sel.head = c.sel.head.min(len);
+                c
+            })
+            .collect();
+        if carets.is_empty() {
+            carets.push(Caret::at(TextSize::new(0)));
+        }
+        // Keep the primary caret first; sort the rest by position.
+        let primary = carets[0];
+        carets.sort_by_key(|c| (c.range().start(), c.range().end()));
+        let mut merged: Vec<Caret> = Vec::with_capacity(carets.len());
+        for c in carets {
+            if let Some(last) = merged.last_mut() {
+                let overlaps = if last.has_selection() || c.has_selection() { c.range().start() < last.range().end() || (c.range().start() == last.range().end() && (last.has_selection() && c.has_selection())) } else { c.sel.head == last.sel.head };
+                if overlaps {
+                    let start = last.range().start().min(c.range().start());
+                    let end = last.range().end().max(c.range().end());
+                    let forward = c.sel.head >= c.sel.anchor;
+                    last.sel = if forward { Selection::new(start, end) } else { Selection::new(end, start) };
+                    last.goal_column = None;
+                    continue;
+                }
+            }
+            merged.push(c);
+        }
+        if let Some(idx) = merged.iter().position(|c| c.sel == primary.sel) {
+            merged.swap(0, idx);
+        }
+        self.carets = merged;
+        self.scroll_to_caret = true;
+    }
+
+    pub fn set_selections(&mut self, sels: Vec<Selection>) {
+        self.set_carets(sels.into_iter().map(|sel| Caret { sel, goal_column: None }).collect());
+    }
+
+    /// Collapses to the primary caret (Esc).
+    pub fn collapse_to_primary(&mut self) {
+        let mut p = self.primary();
+        p.sel = Selection::caret(p.sel.head);
+        self.carets = vec![p];
+        self.scroll_to_caret = true;
+    }
+
+    pub fn move_primary_to(&mut self, pos: Position) {
+        let off = self.doc.position_to_offset(pos);
+        self.set_carets(vec![Caret::at(off)]);
+        self.last_op = LastOp::Other;
+    }
+
+    // ----- editing primitives ------------------------------------------------
+
+    /// Applies `edits` and sets the given new carets (in post-edit coordinates).
+    pub fn apply(&mut self, edits: Vec<Edit>, new_carets: Vec<Caret>, group: EditGroup, label: Option<&str>) -> bool {
+        let before = self.selections();
+        let after: Vec<Selection> = new_carets.iter().map(|c| c.sel).collect();
+        match self.doc.edit(edits, &before, &after, group, label) {
+            Ok(()) => {
+                self.set_carets(new_carets);
+                self.last_edit_offset = Some(self.primary().head());
+                true
+            }
+            Err(e) => {
+                log::warn!("edit rejected: {e}");
+                false
+            }
+        }
+    }
+
+    /// Undo-group policy for a command of the given kind.
+    pub fn group_for(&mut self, op: LastOp) -> EditGroup {
+        let g = if op == self.last_op && matches!(op, LastOp::Typing | LastOp::Deleting) { EditGroup::Merge } else { EditGroup::Open };
+        self.last_op = op;
+        g
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.last_op = LastOp::Other;
+        match self.doc.undo() {
+            Some(sels) => {
+                self.set_selections(sels);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.last_op = LastOp::Other;
+        match self.doc.redo() {
+            Some(sels) => {
+                self.set_selections(sels);
+                true
+            }
+            None => false,
+        }
+    }
+
+    // ----- highlighting -----------------------------------------------------
+
+    /// Highlight spans for the current document version (cached).
+    pub fn highlight_spans(&mut self) -> &[Span] {
+        let version = self.doc.version();
+        let stale = self.highlight.as_ref().map(|(v, _)| *v != version).unwrap_or(true);
+        if stale {
+            let spans = match self.language {
+                Language::Python => rustpy_highlight::highlight_python(&self.doc.text()),
+                _ => Vec::new(),
+            };
+            self.highlight = Some((version, spans));
+        }
+        &self.highlight.as_ref().unwrap().1
+    }
+
+    // ----- line helpers -----------------------------------------------------
+
+    /// Zero-based line numbers touched by any caret or selection, sorted & deduped.
+    pub fn selected_lines(&self) -> Vec<usize> {
+        let mut lines = Vec::new();
+        for c in &self.carets {
+            let r = c.range();
+            let first = self.doc.line_of(r.start());
+            let mut last = self.doc.line_of(r.end());
+            // A selection ending at column 0 does not include that line.
+            if last > first && r.end() == self.doc.line_range(last).start() && c.has_selection() {
+                last -= 1;
+            }
+            lines.extend(first..=last);
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
+    /// Contiguous runs of selected lines as `(first, last)` inclusive.
+    pub fn selected_line_blocks(&self) -> Vec<(usize, usize)> {
+        let lines = self.selected_lines();
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        for l in lines {
+            match blocks.last_mut() {
+                Some((_, last)) if *last + 1 == l => *last = l,
+                _ => blocks.push((l, l)),
+            }
+        }
+        blocks
+    }
+
+    pub fn file_name(&self) -> String {
+        self.title()
+    }
+}
+
+/// Maps an offset from pre-edit to post-edit coordinates for sorted,
+/// non-overlapping `edits`. Offsets inside a replaced range map to the end of
+/// the replacement when `after` is true, else to its start.
+pub fn map_offset(edits: &[Edit], off: TextSize, after: bool) -> TextSize {
+    let mut delta: i64 = 0;
+    for e in edits {
+        if off < e.range.start() {
+            break;
+        }
+        if off <= e.range.end() && (off < e.range.end() || !e.range.is_empty() || after) {
+            let base = u32::from(e.range.start()) as i64 + delta;
+            let mapped = if after || off == e.range.end() { base + e.text.len() as i64 } else { base };
+            return TextSize::new(mapped.max(0) as u32);
+        }
+        delta += e.text.len() as i64 - u32::from(e.range.len()) as i64;
+    }
+    TextSize::new((u32::from(off) as i64 + delta).max(0) as u32)
+}
