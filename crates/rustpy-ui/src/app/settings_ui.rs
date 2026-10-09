@@ -89,6 +89,10 @@ pub(super) struct SettingsUi {
     pub venv_status: Option<String>,
     pub venv_rx: Option<crossbeam_channel::Receiver<Result<(), String>>>,
     pub message: Option<String>,
+    /// A recorded shortcut already used by another action: (action, chord, current owner).
+    pub keymap_conflict: Option<(Action, KeyChord, Action)>,
+    /// "Find by shortcut": the next pressed chord becomes the filter.
+    pub find_by_shortcut: bool,
 }
 
 /// Builtin scheme or a user scheme saved under `<config>/colors/<name>.json`.
@@ -488,14 +492,55 @@ impl IdeApp {
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
             ui.label("Keymap:");
-            ui.label(egui::RichText::new(format!("{} (PyCharm Windows/Linux)", self.keymap.name)).strong());
+            let current = if self.settings.keymap.is_empty() { "Default".to_string() } else { self.settings.keymap.clone() };
+            let mut pick: Option<&'static str> = None;
+            egui::ComboBox::from_id_salt("keymap_preset").selected_text(&current).show_ui(ui, |ui| {
+                for n in Keymap::preset_names() {
+                    if ui.selectable_label(current == n, n).clicked() {
+                        pick = Some(n);
+                    }
+                }
+            });
+            if let Some(n) = pick {
+                self.settings.keymap = n.to_string();
+                self.keymap = Keymap::preset(n);
+                self.apply_custom_shortcuts();
+                let _ = self.settings.save();
+            }
             ui.add(egui::TextEdit::singleline(&mut self.settings_ui.keymap_filter).hint_text("Filter actions").desired_width(200.0));
-            if ui.button("Reset All").clicked() {
-                self.keymap = Keymap::default_keymap();
+            if ui.selectable_label(self.settings_ui.find_by_shortcut, "Find by shortcut").on_hover_text("Press a shortcut to list the actions bound to it").clicked() {
+                self.settings_ui.find_by_shortcut = !self.settings_ui.find_by_shortcut;
+            }
+            if ui.button("Reset to preset").on_hover_text("Drop your own shortcut changes").clicked() {
+                self.keymap = Keymap::preset(&self.settings.keymap);
                 self.settings.custom_shortcuts.clear();
                 let _ = self.settings.save();
             }
         });
+        if self.settings_ui.find_by_shortcut {
+            ui.colored_label(theme.accent, "Press the shortcut to look up…");
+            let pressed = ui.input(|i| i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } if !matches!(key, egui::Key::Escape) => Some(KeyChord::new(*key, *modifiers)),
+                _ => None,
+            }));
+            if let Some(chord) = pressed {
+                self.settings_ui.keymap_filter = chord.to_string();
+                self.settings_ui.find_by_shortcut = false;
+            }
+        }
+        if let Some((action, chord, owner)) = self.settings_ui.keymap_conflict {
+            ui.horizontal(|ui| {
+                ui.colored_label(theme.warning, format!("{chord} is already assigned to \"{}\".", owner.text()));
+                if ui.button(format!("Move it to \"{}\"", action.text())).clicked() {
+                    self.keymap.bind(chord, action);
+                    self.settings_ui.keymap_conflict = None;
+                    self.store_custom_shortcuts();
+                }
+                if ui.button("Keep both (shortcut stays with the other action)").clicked() {
+                    self.settings_ui.keymap_conflict = None;
+                }
+            });
+        }
         if let Some(rec) = self.settings_ui.recording {
             ui.colored_label(theme.warning, format!("Press the new shortcut for \"{}\" (Esc cancels, Backspace removes)…", rec.text()));
             let mut done = false;
@@ -509,8 +554,13 @@ impl IdeApp {
                             done = true;
                         } else {
                             let chord = KeyChord::new(*key, *modifiers);
-                            self.keymap.clear_action(rec);
-                            self.keymap.bind(chord, rec);
+                            match self.keymap.lookup(chord) {
+                                Some(owner) if owner != rec => self.settings_ui.keymap_conflict = Some((rec, chord, owner)),
+                                _ => {
+                                    self.keymap.clear_action(rec);
+                                    self.keymap.bind(chord, rec);
+                                }
+                            }
                             done = true;
                         }
                     }

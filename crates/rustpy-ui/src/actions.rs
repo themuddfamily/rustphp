@@ -420,7 +420,48 @@ pub struct Keymap {
     by_action: FxHashMap<Action, Vec<KeyChord>>,
 }
 
+/// Keymap presets layered over the Default keymap: `(name, json)` where the
+/// JSON's `bindings` map action ids to their shortcuts in that preset.
+const PRESETS: &[(&str, &str)] = &[
+    ("macOS", include_str!("../assets/keymaps/macos.json")),
+    ("VS Code", include_str!("../assets/keymaps/vscode.json")),
+    ("Eclipse", include_str!("../assets/keymaps/eclipse.json")),
+    ("Sublime Text", include_str!("../assets/keymaps/sublime.json")),
+];
+
 impl Keymap {
+    /// Names offered in Settings › Keymap.
+    pub fn preset_names() -> Vec<&'static str> {
+        std::iter::once("Default").chain(PRESETS.iter().map(|(n, _)| *n)).collect()
+    }
+
+    /// `name`'s preset (Default when unknown or empty).
+    pub fn preset(name: &str) -> Keymap {
+        let mut km = Self::default_keymap();
+        let Some((pname, json)) = PRESETS.iter().find(|(n, _)| *n == name) else { return km };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+            log::warn!("keymap preset {pname} is not valid JSON");
+            return km;
+        };
+        if let Some(map) = v["bindings"].as_object() {
+            for (id, shortcuts) in map {
+                let Some(action) = Self::action_by_id(id) else {
+                    log::warn!("keymap preset {pname}: unknown action id {id}");
+                    continue;
+                };
+                km.clear_action(action);
+                for s in shortcuts.as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
+                    match KeyChord::parse(s) {
+                        Some(chord) => km.bind(chord, action),
+                        None => log::warn!("keymap preset {pname}: cannot parse {s:?}"),
+                    }
+                }
+            }
+        }
+        km.name = pname.to_string();
+        km
+    }
+
     /// The PyCharm *Default* keymap for Windows/Linux.
     pub fn default_keymap() -> Keymap {
         let mut km = Keymap { name: "Default".into(), ..Default::default() };
@@ -495,6 +536,36 @@ mod tests {
         assert_eq!(KeyChord::parse("Alt+Num1").unwrap().key, Key::Num1);
         assert_eq!(KeyChord::parse("Ctrl+Slash").unwrap().key, Key::Slash);
         assert!(KeyChord::parse("Ctrl+Bogus").is_none());
+    }
+
+    #[test]
+    fn presets_parse_and_have_no_internal_conflicts() {
+        for name in Keymap::preset_names().into_iter().skip(1) {
+            let (_, json) = PRESETS.iter().find(|(n, _)| *n == name).unwrap();
+            let v: serde_json::Value = serde_json::from_str(json).expect("valid JSON");
+            let mut seen = std::collections::HashMap::new();
+            for (id, shortcuts) in v["bindings"].as_object().expect("bindings") {
+                assert!(Keymap::action_by_id(id).is_some(), "{name}: unknown action id {id}");
+                for s in shortcuts.as_array().unwrap() {
+                    let chord = KeyChord::parse(s.as_str().unwrap()).unwrap_or_else(|| panic!("{name}: cannot parse {s}"));
+                    if let Some(other) = seen.insert(chord, id.clone()) {
+                        panic!("{name}: {s} is assigned to both {other} and {id}");
+                    }
+                }
+            }
+            let km = Keymap::preset(name);
+            assert_eq!(km.name, name);
+            for (id, shortcuts) in v["bindings"].as_object().unwrap() {
+                let a = Keymap::action_by_id(id).unwrap();
+                for s in shortcuts.as_array().unwrap() {
+                    assert_eq!(km.lookup(KeyChord::parse(s.as_str().unwrap()).unwrap()), Some(a), "{name}: {s} should run {id}");
+                }
+            }
+        }
+        let vs = Keymap::preset("VS Code");
+        assert_eq!(vs.lookup(KeyChord::parse("Ctrl+P").unwrap()), Some(Action::GoToFile));
+        assert_eq!(vs.lookup(KeyChord::parse("F2").unwrap()), Some(Action::Rename));
+        assert_eq!(Keymap::preset("").name, "Default");
     }
 
     #[test]
