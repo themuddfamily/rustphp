@@ -12,6 +12,7 @@ use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
 use crate::debug_panel::{DebugEvent, DebugPanel};
+use crate::test_panel::{TestPanel, TestPanelEvent};
 use crate::git_panel::{GitEvent, GitPanel};
 use rustpy_debug::{Breakpoint, DebugSession};
 use rustpy_templates::{self as templates, ExpandContext, LiveTemplate, TemplateContext};
@@ -133,6 +134,7 @@ enum BottomTool {
     Terminal,
     Run,
     Debug,
+    Tests,
     Problems,
     Todo,
     PythonConsole,
@@ -151,6 +153,7 @@ impl BottomTool {
             BottomTool::Git => "Git",
             BottomTool::Find => "Find",
             BottomTool::Debug => "Debug",
+            BottomTool::Tests => "Tests",
         }
     }
 }
@@ -216,6 +219,7 @@ pub struct IdeApp {
     breakpoints: std::collections::HashMap<PathBuf, std::collections::BTreeSet<usize>>,
     debug: Option<DebugSession>,
     debug_panel: DebugPanel,
+    test_panel: TestPanel,
     /// `(path, 1-based line)` of the current execution point.
     exec_point: Option<(PathBuf, usize)>,
     debug_was_stopped: bool,
@@ -269,7 +273,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -455,7 +459,41 @@ impl IdeApp {
     }
 
     /// Runs a configuration, opening the Run tool window.
+    /// Runs tests through the Test Runner tool window (pytest when available, unittest otherwise).
+    fn run_tests(&mut self, targets: Vec<String>, keywords: &str) {
+        self.save_all();
+        let Some(p) = &self.project else { return };
+        let Some(interp) = p.interpreter.as_ref().map(|i| i.path.clone()) else {
+            self.set_status("No Python interpreter configured");
+            return;
+        };
+        let root = p.root.clone();
+        let framework = rustpy_test::detect_framework(&root, Some(&interp));
+        let mut args = Vec::new();
+        if !keywords.trim().is_empty() {
+            args.push("-k".to_string());
+            args.push(keywords.trim().to_string());
+        }
+        match self.test_panel.start(framework, &interp, &root, targets, args) {
+            Ok(()) => self.bottom = Some(BottomTool::Tests),
+            Err(e) => {
+                self.bottom = Some(BottomTool::Tests);
+                self.set_status(e);
+            }
+        }
+    }
+
     fn run_config(&mut self, cfg: RunConfig) {
+        if let rustpy_run::RunConfigKind::Pytest { target, keywords } = &cfg.kind {
+            let targets = if target.trim().is_empty() { Vec::new() } else { vec![target.clone()] };
+            let keywords = keywords.clone();
+            if let Some(p) = &mut self.project {
+                p.run_configs.upsert(cfg.clone());
+                let _ = p.run_configs.save(&p.root);
+            }
+            self.run_tests(targets, &keywords);
+            return;
+        }
         let Some(p) = &mut self.project else { return };
         p.run_configs.upsert(cfg.clone());
         let _ = p.run_configs.save(&p.root);
@@ -2030,6 +2068,22 @@ impl IdeApp {
                 }
             }
             ToggleFindView => self.toggle_bottom(BottomTool::Find),
+            RunAllTests => self.run_tests(Vec::new(), ""),
+            RunTestsInFile => {
+                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                match path {
+                    Some(p) if p.extension().and_then(|e| e.to_str()) == Some("py") => self.run_tests(vec![p.display().to_string()], ""),
+                    _ => self.set_status("Open a Python test file first"),
+                }
+            }
+            RerunFailedTests => {
+                if let Err(e) = self.test_panel.rerun_failed() {
+                    self.set_status(e);
+                } else {
+                    self.bottom = Some(BottomTool::Tests);
+                }
+            }
+            ToggleTestsView => self.toggle_bottom(BottomTool::Tests),
             SurroundWith => self.open_surround_with(),
             InsertLiveTemplate => self.open_insert_live_template(),
             PasteFromHistory => {
@@ -2074,7 +2128,9 @@ impl IdeApp {
             Debug => self.debug_action(false),
             DebugContext => self.debug_action(true),
             Stop => {
-                if self.debug.as_ref().is_some_and(|d| d.is_active()) {
+                if self.test_panel.is_running() {
+                    self.test_panel.stop();
+                } else if self.debug.as_ref().is_some_and(|d| d.is_active()) {
                     if let Some(d) = &mut self.debug {
                         d.stop();
                     }
@@ -2543,7 +2599,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::Rename);
             });
             ui.menu_button("Run", |ui| {
-                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression] {
+                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -2590,7 +2646,7 @@ impl IdeApp {
                 ui.label(egui::RichText::new(p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).strong());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = self.run_panel.has_running() || self.debug.as_ref().is_some_and(|d| d.is_active());
+                let running = self.run_panel.has_running() || self.debug.as_ref().is_some_and(|d| d.is_active()) || self.test_panel.is_running();
                 if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■").color(if running { theme.error } else { theme.text_disabled }))).on_hover_text("Stop (Ctrl+F2)").clicked() {
                     let ctx2 = ui.ctx().clone();
                     self.handle_action(Action::Stop, &ctx2);
@@ -3321,7 +3377,7 @@ impl IdeApp {
         let Some(current) = self.bottom else { return };
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo] {
+            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -3416,6 +3472,24 @@ impl IdeApp {
                             }
                         }
                         DebugEvent::Status(m) => self.set_status(m),
+                    }
+                }
+            }
+            BottomTool::Tests => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let events = self.test_panel.ui(ui, &theme, mono);
+                for ev in events {
+                    match ev {
+                        TestPanelEvent::Navigate(path, line) => {
+                            if path.is_file() {
+                                self.open_file(&path);
+                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    tab.state.go_to_line(line, None);
+                                }
+                                self.focus_editor = true;
+                            }
+                        }
+                        TestPanelEvent::Status(m) => self.set_status(m),
                     }
                 }
             }
@@ -4171,6 +4245,9 @@ impl eframe::App for IdeApp {
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
         self.poll_debug(&ctx);
+        if self.test_panel.poll() || self.test_panel.is_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
         if let Some(text) = self.pending_copy.take() {
             ctx.copy_text(text);
         }
@@ -4331,6 +4408,7 @@ impl eframe::App for IdeApp {
                 "terminal" => Some(BottomTool::Terminal),
                 "problems" => Some(BottomTool::Problems),
                 "debug" => Some(BottomTool::Debug),
+                "tests" => Some(BottomTool::Tests),
                 "todo" => Some(BottomTool::Todo),
                 "console" => Some(BottomTool::PythonConsole),
                 _ => None,

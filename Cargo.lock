@@ -2803,6 +2803,7 @@ dependencies = [
  "rustpy-syntax",
  "rustpy-templates",
  "rustpy-terminal",
+ "rustpy-test",
  "rustpy-text",
  "rustpy-vcs",
  "serde",
