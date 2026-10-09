@@ -1,0 +1,653 @@
+//! Executing notebook cells on a Python Console session (`rustpy-console`).
+//!
+//! The console's REPL rules do not fit notebook cells (a cell holding only a `def` would wait
+//! for more input, a statement right after an indented block is a syntax error, and result reprs
+//! are flattened to one line). [`CellRunner`] therefore installs a small helper
+//! (`kernel_shim.py`) through the console's startup code and sends each cell as
+//! `__rustpy_nb__.run(count, source)`. The helper compiles the cell as a module the way IPython
+//! does, shows the full repr (plus rich `_repr_*_` formats) of a trailing expression unless the
+//! cell ends with `;`, provides `display()`, captures open matplotlib figures, emulates common
+//! IPython magics (`!command`, `%pip`, `%cd`, `%pwd`, `%env`, `%time`, `%%time`, `%%writefile`,
+//! `%%bash`, `%%sh`, `%%html`/`%%markdown`/`%%latex`/`%%svg`/`%%javascript`; `%matplotlib`,
+//! `%config` and autoreload are accepted as no-ops; others are a `UsageError`), makes
+//! `sys.modules["__main__"]` the user namespace (so cell-defined objects pickle) and reports
+//! errors without its own frames. Results, displays and errors travel back as marker lines on the
+//! console's stdout stream; plain stdout/stderr are routed to the running cell in the order they
+//! arrive.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use rustpy_console::{ConsoleEvent, ConsoleSession};
+use serde::Deserialize;
+
+use crate::model::{random_u64, Cell, CellKind, JsonMap, MimeBundle, Notebook, Output};
+
+/// The helper installed into the console process.
+const KERNEL_SHIM: &str = include_str!("kernel_shim.py");
+
+/// State of the Python process behind a [`CellRunner`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KernelState {
+    /// Launched; the interpreter has not reported in yet.
+    Starting,
+    /// Ready and not executing anything.
+    Idle,
+    /// Executing a cell.
+    Busy,
+    /// The process exited or failed; the next run restarts it.
+    Dead,
+}
+
+/// Execution state of a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellStatus {
+    Idle,
+    /// Waiting for earlier cells to finish.
+    Queued,
+    Running,
+}
+
+struct Queued {
+    id: String,
+    source: String,
+}
+
+struct Running {
+    id: String,
+    request: u64,
+    count: u32,
+    started: Instant,
+    /// The helper reported an error for this cell.
+    failed: bool,
+}
+
+/// A message from the kernel helper (`##rustpy-nb-<token>## {json}` lines on stdout).
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum KernelMessage {
+    ExecuteResult {
+        data: MimeBundle,
+        #[serde(default)]
+        metadata: JsonMap,
+    },
+    DisplayData {
+        data: MimeBundle,
+        #[serde(default)]
+        metadata: JsonMap,
+    },
+    Error {
+        ename: String,
+        evalue: String,
+        traceback: Vec<String>,
+    },
+}
+
+/// Runs the code cells of a notebook, one at a time and in the order they were queued, on a
+/// Python process ("kernel"). Cells are tracked by their id ([`Notebook::ensure_cell_ids`] is
+/// applied when cells are queued), so cells may be edited, inserted, moved or deleted while
+/// others run; the source a cell had when it was queued is what runs.
+///
+/// Like Jupyter, queueing clears a cell's outputs, execution counts restart at 1 with each
+/// kernel, and an error (including an interrupt) cancels the cells still waiting. Nothing blocks
+/// (except [`restart`](Self::restart) / [`shutdown`](Self::shutdown), which give a busy process
+/// up to half a second to exit before killing it): call [`CellRunner::poll`] regularly (e.g.
+/// every frame) to collect output.
+pub struct CellRunner {
+    session: ConsoleSession,
+    /// Prefix of helper messages on stdout (carries a random per-runner token).
+    marker: String,
+    queue: VecDeque<Queued>,
+    current: Option<Running>,
+    counter: u32,
+    ready: bool,
+    dead: bool,
+    version: Option<String>,
+    executable: Option<String>,
+    /// The cell that ran last; output arriving between cells (background threads) goes there.
+    last_cell: Option<String>,
+    durations: HashMap<String, Duration>,
+    /// Ids of cells changed since the last `poll`.
+    changed: Vec<String>,
+    /// Completion/variable/inspection answers and output outside cells, for
+    /// [`CellRunner::take_events`].
+    events: Vec<ConsoleEvent>,
+}
+
+impl CellRunner {
+    /// Starts a kernel: `interpreter` running the console helper in `cwd` with `env` added to the
+    /// environment, after `startup_code` (may be empty) ran silently. Unless `env` or the IDE's
+    /// environment sets `MPLBACKEND`, matplotlib uses the non-interactive Agg backend and figures
+    /// left open by a cell are shown as PNG outputs.
+    pub fn start(interpreter: &Path, cwd: &Path, env: &[(String, String)], startup_code: &str) -> anyhow::Result<CellRunner> {
+        let token = format!("{:016x}", random_u64());
+        let mut env = env.to_vec();
+        if !env.iter().any(|(key, _)| key == "MPLBACKEND") && std::env::var_os("MPLBACKEND").is_none() {
+            env.push(("MPLBACKEND".into(), "Agg".into()));
+        }
+        let session = ConsoleSession::start(interpreter, cwd, &env, &startup(&token, startup_code))?;
+        Ok(CellRunner {
+            session,
+            marker: format!("##rustpy-nb-{token}## "),
+            queue: VecDeque::new(),
+            current: None,
+            counter: 0,
+            ready: false,
+            dead: false,
+            version: None,
+            executable: None,
+            last_cell: None,
+            durations: HashMap::new(),
+            changed: Vec::new(),
+            events: Vec::new(),
+        })
+    }
+
+    /// Queues the code cells among `indices` (in that order) and returns the indices queued.
+    /// Their outputs and execution counts are cleared; empty code cells are cleared but not run,
+    /// and other cell kinds are skipped. A dead kernel is restarted first.
+    pub fn run_cells(&mut self, nb: &mut Notebook, indices: impl IntoIterator<Item = usize>) -> Vec<usize> {
+        if self.dead {
+            self.restart();
+        }
+        nb.ensure_cell_ids();
+        let mut queued = Vec::new();
+        for index in indices {
+            let Some(cell) = nb.cells.get_mut(index) else { continue };
+            let Some(id) = cell.id.clone().filter(|_| cell.is_code()) else { continue };
+            cell.clear_outputs();
+            self.durations.remove(&id);
+            self.changed.push(id.clone());
+            if cell.source.trim().is_empty() {
+                continue; // like Jupyter, empty cells are not sent to the kernel
+            }
+            self.queue.push_back(Queued { id, source: cell.source.clone() });
+            queued.push(index);
+        }
+        self.start_next(nb);
+        queued
+    }
+
+    /// Queues one cell; false when it is not a non-empty code cell.
+    pub fn run_cell(&mut self, nb: &mut Notebook, index: usize) -> bool {
+        !self.run_cells(nb, [index]).is_empty()
+    }
+
+    /// Queues every code cell, top to bottom.
+    pub fn run_all(&mut self, nb: &mut Notebook) -> Vec<usize> {
+        let count = nb.cells.len();
+        self.run_cells(nb, 0..count)
+    }
+
+    /// Queues the code cells above `index` (not including it).
+    pub fn run_above(&mut self, nb: &mut Notebook, index: usize) -> Vec<usize> {
+        let end = index.min(nb.cells.len());
+        self.run_cells(nb, 0..end)
+    }
+
+    /// Queues the code cell at `index` and every code cell below it.
+    pub fn run_below(&mut self, nb: &mut Notebook, index: usize) -> Vec<usize> {
+        let count = nb.cells.len();
+        self.run_cells(nb, index..count)
+    }
+
+    /// Non-blocking: applies everything the kernel produced since the last call to the cells of
+    /// `nb`, starts the next queued cell when one finished, and returns the indices (sorted) of the
+    /// cells whose outputs, execution count or status changed since the last call.
+    pub fn poll(&mut self, nb: &mut Notebook) -> Vec<usize> {
+        // Everything in this batch was produced before the next cell is sent below, so output
+        // arriving after a cell's result (background threads) stays with that cell.
+        for event in self.session.poll() {
+            self.handle(nb, event);
+        }
+        self.start_next(nb);
+        let changed: HashSet<String> = std::mem::take(&mut self.changed).into_iter().collect();
+        if changed.is_empty() {
+            return Vec::new();
+        }
+        nb.cells.iter().enumerate().filter(|(_, c)| c.id.as_ref().is_some_and(|id| changed.contains(id))).map(|(i, _)| i).collect()
+    }
+
+    /// Polls until no cell is running or queued, or `timeout` elapses; returns whether the queue
+    /// drained. Blocks the calling thread — meant for scripts and tests, not for UI threads.
+    pub fn wait_idle(&mut self, nb: &mut Notebook, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.poll(nb);
+            if !self.is_busy() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Interrupts the running cell (`KeyboardInterrupt`; Unix only) and cancels the queued ones.
+    pub fn interrupt(&mut self) {
+        self.cancel_queued();
+        if self.current.is_some() {
+            self.session.interrupt();
+        }
+    }
+
+    /// Cancels the queued cells; the running one continues.
+    pub fn cancel_queued(&mut self) {
+        let cancelled: Vec<String> = self.queue.drain(..).map(|q| q.id).collect();
+        self.changed.extend(cancelled);
+    }
+
+    /// Replaces the kernel with a fresh process: variables are lost, queued cells are cancelled,
+    /// the running cell stops (keeping the output it produced, without an execution count) and
+    /// execution counts start again at 1.
+    pub fn restart(&mut self) {
+        self.cancel_queued();
+        if let Some(run) = self.current.take() {
+            self.changed.push(run.id);
+        }
+        self.session.restart();
+        self.counter = 0;
+        self.ready = false;
+        self.dead = false;
+        self.version = None;
+        self.executable = None;
+        self.last_cell = None;
+        self.events.clear();
+    }
+
+    /// Stops the kernel process (the next run starts a new one).
+    pub fn shutdown(&mut self) {
+        self.cancel_queued();
+        if let Some(run) = self.current.take() {
+            self.changed.push(run.id);
+        }
+        self.session.stop();
+        self.dead = true;
+        self.ready = false;
+    }
+
+    pub fn state(&self) -> KernelState {
+        if self.dead {
+            KernelState::Dead
+        } else if self.current.is_some() {
+            KernelState::Busy
+        } else if !self.ready {
+            KernelState::Starting
+        } else {
+            KernelState::Idle
+        }
+    }
+
+    /// Whether a cell is running or queued.
+    pub fn is_busy(&self) -> bool {
+        self.current.is_some() || !self.queue.is_empty()
+    }
+
+    pub fn cell_status(&self, cell: &Cell) -> CellStatus {
+        let Some(id) = cell.id.as_deref() else { return CellStatus::Idle };
+        if self.current.as_ref().is_some_and(|run| run.id == id) {
+            CellStatus::Running
+        } else if self.queue.iter().any(|q| q.id == id) {
+            CellStatus::Queued
+        } else {
+            CellStatus::Idle
+        }
+    }
+
+    /// Index of the running cell in `nb`.
+    pub fn running_cell(&self, nb: &Notebook) -> Option<usize> {
+        nb.cell_index(&self.current.as_ref()?.id)
+    }
+
+    /// How long the cell has been running, or how long its last run took (this kernel or an earlier one).
+    pub fn cell_duration(&self, cell: &Cell) -> Option<Duration> {
+        let id = cell.id.as_deref()?;
+        match &self.current {
+            Some(run) if run.id == id => Some(run.started.elapsed()),
+            _ => self.durations.get(id).copied(),
+        }
+    }
+
+    /// The last execution count handed out by this kernel (0 before the first cell).
+    pub fn execution_count(&self) -> u32 {
+        self.counter
+    }
+
+    /// Python version reported by the kernel (`None` until it started).
+    pub fn kernel_version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    /// `sys.executable` of the kernel (`None` until it started).
+    pub fn kernel_executable(&self) -> Option<&str> {
+        self.executable.as_deref()
+    }
+
+    /// Requests a snapshot of the kernel's variables (answered by a [`ConsoleEvent::Vars`] in
+    /// [`CellRunner::take_events`] once the running cells finished).
+    pub fn request_vars(&mut self) -> u64 {
+        self.session.request_vars()
+    }
+
+    /// Requests completions at byte `cursor` of `code` ([`ConsoleEvent::Completions`]).
+    pub fn complete(&mut self, code: &str, cursor: usize) -> u64 {
+        self.session.complete(code, cursor)
+    }
+
+    /// Requests the children of the value of `expr` ([`ConsoleEvent::Children`]).
+    pub fn inspect(&mut self, expr: &str) -> u64 {
+        self.session.inspect(expr)
+    }
+
+    /// Answers to [`request_vars`](Self::request_vars), [`complete`](Self::complete) and
+    /// [`inspect`](Self::inspect) received by [`poll`](Self::poll), plus kernel output that
+    /// belongs to no cell ([`ConsoleEvent::Stdout`] / [`ConsoleEvent::Stderr`], e.g. an error in
+    /// the startup code before any cell ran) for a kernel log.
+    pub fn take_events(&mut self) -> Vec<ConsoleEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn start_next(&mut self, nb: &mut Notebook) {
+        while self.current.is_none() {
+            let Some(next) = self.queue.pop_front() else { return };
+            let Some(cell) = nb.cells.iter_mut().find(|c| c.id.as_deref() == Some(next.id.as_str())) else {
+                continue; // deleted while queued
+            };
+            self.changed.push(next.id.clone());
+            if cell.kind != CellKind::Code {
+                continue; // converted to markdown/raw while queued
+            }
+            cell.clear_outputs();
+            self.counter += 1;
+            let request = self.session.exec(&format!("__rustpy_nb__.run({}, {})", self.counter, python_str(&next.source)));
+            self.current = Some(Running { id: next.id, request, count: self.counter, started: Instant::now(), failed: false });
+        }
+    }
+
+    fn handle(&mut self, nb: &mut Notebook, event: ConsoleEvent) {
+        match event {
+            ConsoleEvent::Stdout(text) => self.on_stdout(nb, &text),
+            ConsoleEvent::Stderr(text) => self.route_stream(nb, "stderr", &text),
+            ConsoleEvent::Result { id, error, .. } => {
+                if self.current.as_ref().is_some_and(|run| run.request == id) {
+                    self.finish_current(nb, error);
+                }
+            }
+            ConsoleEvent::Ready { version, executable } => {
+                self.ready = true;
+                self.version = Some(version);
+                self.executable = Some(executable);
+            }
+            ConsoleEvent::Exited(code) => self.kernel_died(nb, &format!("the kernel process exited with code {code}")),
+            ConsoleEvent::Failed(message) => self.kernel_died(nb, &message),
+            event @ (ConsoleEvent::Completions { .. } | ConsoleEvent::Vars { .. } | ConsoleEvent::Children { .. }) => self.events.push(event),
+        }
+    }
+
+    fn on_stdout(&mut self, nb: &mut Notebook, text: &str) {
+        for piece in split_messages(text, &self.marker) {
+            match piece {
+                Piece::Text(text) => self.route_stream(nb, "stdout", text),
+                Piece::Message(json) => self.on_message(nb, json),
+            }
+        }
+    }
+
+    fn on_message(&mut self, nb: &mut Notebook, json: &str) {
+        let message = match serde_json::from_str::<KernelMessage>(json) {
+            Ok(message) => message,
+            Err(e) => {
+                log::warn!("notebook kernel: malformed message ({e}): {json:.200}");
+                return;
+            }
+        };
+        let output = match message {
+            KernelMessage::ExecuteResult { data, metadata } => {
+                let execution_count = self.current.as_ref().map(|run| run.count);
+                Output::ExecuteResult { execution_count, data, metadata, extra: JsonMap::new() }
+            }
+            KernelMessage::DisplayData { data, metadata } => Output::DisplayData { data, metadata, extra: JsonMap::new() },
+            KernelMessage::Error { ename, evalue, traceback } => {
+                if let Some(run) = &mut self.current {
+                    run.failed = true;
+                }
+                Output::error(ename, evalue, traceback)
+            }
+        };
+        if let Some(cell) = self.output_cell(nb) {
+            cell.outputs.push(output);
+        }
+    }
+
+    fn route_stream(&mut self, nb: &mut Notebook, name: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        match self.output_cell(nb) {
+            Some(cell) => cell.append_stream(name, text),
+            None if name == "stderr" => self.events.push(ConsoleEvent::Stderr(text.to_owned())),
+            None => self.events.push(ConsoleEvent::Stdout(text.to_owned())),
+        }
+    }
+
+    /// The cell output goes to (the running cell, else the last one that ran), marked as changed.
+    fn output_cell<'a>(&mut self, nb: &'a mut Notebook) -> Option<&'a mut Cell> {
+        let id = self.current.as_ref().map(|run| run.id.clone()).or_else(|| self.last_cell.clone())?;
+        let cell = nb.cells.iter_mut().find(|c| c.is_code() && c.id.as_deref() == Some(id.as_str()))?;
+        if self.changed.last() != Some(&id) {
+            self.changed.push(id); // (streams arrive in many chunks)
+        }
+        Some(cell)
+    }
+
+    /// The console finished executing the running cell; `error` is set when the exception
+    /// escaped the helper (e.g. an interrupt between two statements of the helper itself).
+    fn finish_current(&mut self, nb: &mut Notebook, error: Option<String>) {
+        let Some(run) = self.current.take() else { return };
+        if let Some(cell) = nb.cells.iter_mut().find(|c| c.is_code() && c.id.as_deref() == Some(run.id.as_str())) {
+            if let Some(error) = &error {
+                // The console also echoed the error on stderr.
+                strip_stderr_echo(cell, error);
+                if !run.failed {
+                    cell.outputs.push(error_from_text(error));
+                }
+            }
+            cell.execution_count = Some(run.count);
+        }
+        if run.failed || error.is_some() {
+            self.cancel_queued();
+        }
+        self.durations.insert(run.id.clone(), run.started.elapsed());
+        self.changed.push(run.id.clone());
+        self.last_cell = Some(run.id);
+    }
+
+    fn kernel_died(&mut self, nb: &mut Notebook, message: &str) {
+        let first = !self.dead;
+        self.dead = true;
+        self.ready = false;
+        if let Some(run) = self.current.take() {
+            if let Some(cell) = nb.cells.iter_mut().find(|c| c.is_code() && c.id.as_deref() == Some(run.id.as_str())) {
+                cell.outputs.push(Output::error("DeadKernelError", message, vec![format!("DeadKernelError: {message}")]));
+                cell.execution_count = Some(run.count);
+            }
+            self.durations.insert(run.id.clone(), run.started.elapsed());
+            self.changed.push(run.id.clone());
+            self.last_cell = Some(run.id);
+        }
+        self.cancel_queued();
+        if first {
+            log::info!("notebook kernel stopped: {message}");
+        }
+    }
+}
+
+/// The console startup code: installs the helper (in its own namespace, so only
+/// `__rustpy_nb__` and the builtin `display` become visible), then runs the user's startup
+/// code. Both run through `exec(compile(...))` so the console's REPL rules do not apply.
+fn startup(token: &str, user_code: &str) -> String {
+    let mut code = format!(
+        "exec(compile({}, '<rustpy-notebook>', 'exec'), {{'__name__': '__rustpy_nb__', '_USER_NS': globals(), '_TOKEN': '{token}'}})\n",
+        python_str(KERNEL_SHIM)
+    );
+    if !user_code.trim().is_empty() {
+        code.push_str(&format!("exec(compile({}, '<startup>', 'exec'), globals())\n", python_str(user_code)));
+    }
+    code
+}
+
+/// A part of the console's stdout text.
+#[derive(Debug, PartialEq)]
+enum Piece<'a> {
+    /// Output of the cell.
+    Text(&'a str),
+    /// The JSON of a helper message.
+    Message(&'a str),
+}
+
+/// Splits helper messages (`marker`, JSON, newline) out of stdout text. The helper writes each
+/// message with a single write after flushing the streams, so a message never spans two chunks,
+/// but output of other threads may precede or follow it within one.
+fn split_messages<'a>(mut text: &'a str, marker: &str) -> Vec<Piece<'a>> {
+    let mut pieces = Vec::new();
+    while let Some(pos) = text.find(marker) {
+        if pos > 0 {
+            pieces.push(Piece::Text(&text[..pos]));
+        }
+        let message = &text[pos + marker.len()..];
+        let (json, rest) = message.split_once('\n').unwrap_or((message, ""));
+        pieces.push(Piece::Message(json));
+        text = rest;
+    }
+    if !text.is_empty() {
+        pieces.push(Piece::Text(text));
+    }
+    pieces
+}
+
+/// A Python string literal for `text` (serde_json's string escapes are valid Python escapes).
+fn python_str(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
+}
+
+/// Removes the console's stderr echo of `error` from the end of the cell's last stderr output.
+fn strip_stderr_echo(cell: &mut Cell, error: &str) {
+    let Some(pos) = cell.outputs.iter().rposition(|o| matches!(o, Output::Stream { name, .. } if name == "stderr")) else { return };
+    let Output::Stream { text, .. } = &mut cell.outputs[pos] else { return };
+    let echo = [format!("{error}\n"), error.to_owned()].into_iter().find(|echo| text.ends_with(echo.as_str()));
+    if let Some(echo) = echo {
+        text.truncate(text.len() - echo.len());
+        if text.is_empty() {
+            cell.outputs.remove(pos);
+        }
+    }
+}
+
+/// An error output from a traceback the console reported as text (`ename` / `evalue` are taken
+/// from the exception line of the last traceback).
+fn error_from_text(text: &str) -> Output {
+    let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let start = lines.iter().rposition(|l| l.starts_with("Traceback (most recent call last)")).map_or(0, |i| i + 1);
+    let exception_line = (start..lines.len()).find(|&i| !lines[i].trim().is_empty() && !lines[i].starts_with([' ', '\t']));
+    let (ename, evalue) = match exception_line {
+        Some(i) => {
+            let line = lines[i].trim_end();
+            let (name, first) = match line.split_once(':') {
+                Some((name, rest)) if is_exception_name(name) => (name, rest.strip_prefix(' ').unwrap_or(rest)),
+                _ if is_exception_name(line) => (line, ""),
+                _ => ("Error", line),
+            };
+            let mut value = first.to_owned();
+            for more in &lines[i + 1..] {
+                value.push('\n');
+                value.push_str(more);
+            }
+            (name.rsplit('.').next().unwrap_or(name).to_owned(), value)
+        }
+        None => ("Error".to_owned(), text.trim().to_owned()),
+    };
+    Output::error(ename, evalue, lines.into_iter().map(str::to_owned).collect())
+}
+
+fn is_exception_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit() || c == '.') && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_literals_round_trip_through_json_escapes() {
+        assert_eq!(python_str("a\"b\\c\nd\té\u{1}"), "\"a\\\"b\\\\c\\nd\\té\\u0001\"");
+    }
+
+    #[test]
+    fn helper_messages_are_split_out_of_stdout() {
+        let marker = "##rustpy-nb-0123## ";
+        assert_eq!(split_messages("plain\n", marker), [Piece::Text("plain\n")]);
+        assert_eq!(split_messages("", marker), []);
+        assert_eq!(split_messages("##rustpy-nb-0123## {\"a\":1}\n", marker), [Piece::Message("{\"a\":1}")]);
+        assert_eq!(
+            split_messages("partial##rustpy-nb-0123## {}\n##rustpy-nb-0123## []\nafter", marker),
+            [Piece::Text("partial"), Piece::Message("{}"), Piece::Message("[]"), Piece::Text("after")]
+        );
+        // Another runner's marker (or user text that looks alike) is ordinary output.
+        assert_eq!(split_messages("##rustpy-nb-9999## {}\n", marker), [Piece::Text("##rustpy-nb-9999## {}\n")]);
+    }
+
+    #[test]
+    fn startup_installs_shim_then_user_code() {
+        let code = startup("abc", "import sys\nif True:\n    X = 1");
+        let lines: Vec<&str> = code.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("exec(compile(\"") && lines[0].ends_with("'_TOKEN': 'abc'})"));
+        assert_eq!(lines[1], "exec(compile(\"import sys\\nif True:\\n    X = 1\", '<startup>', 'exec'), globals())");
+        assert_eq!(startup("abc", "  ").lines().count(), 1);
+    }
+
+    #[test]
+    fn errors_parsed_from_console_tracebacks() {
+        let tb = "Traceback (most recent call last):\n  File \"<console>\", line 1, in <module>\nNameError: name '__rustpy_nb__' is not defined\n";
+        let Output::Error { ename, evalue, traceback, .. } = error_from_text(tb) else { panic!() };
+        assert_eq!(ename, "NameError");
+        assert_eq!(evalue, "name '__rustpy_nb__' is not defined");
+        assert_eq!(traceback.len(), 3);
+
+        let Output::Error { ename, evalue, .. } = error_from_text("KeyboardInterrupt") else { panic!() };
+        assert_eq!((ename.as_str(), evalue.as_str()), ("KeyboardInterrupt", ""));
+        let Output::Error { ename, evalue, .. } = error_from_text("SystemExit: 3") else { panic!() };
+        assert_eq!((ename.as_str(), evalue.as_str()), ("SystemExit", "3"));
+
+        let chained = "Traceback (most recent call last):\n  File \"x.py\", line 1\nKeyError: 'k'\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"x.py\", line 3\njson.decoder.JSONDecodeError: Expecting value: line 1\nsecond line\n";
+        let Output::Error { ename, evalue, .. } = error_from_text(chained) else { panic!() };
+        assert_eq!(ename, "JSONDecodeError");
+        assert_eq!(evalue, "Expecting value: line 1\nsecond line");
+
+        let syntax = "  File \"<console>\", line 1\n    x = = 1\n        ^\nSyntaxError: invalid syntax\n";
+        let Output::Error { ename, evalue, .. } = error_from_text(syntax) else { panic!() };
+        assert_eq!((ename.as_str(), evalue.as_str()), ("SyntaxError", "invalid syntax"));
+    }
+
+    #[test]
+    fn stderr_echo_is_stripped() {
+        let mut cell = Cell::code("");
+        cell.append_stream("stderr", "warning\nKeyboardInterrupt\n");
+        strip_stderr_echo(&mut cell, "KeyboardInterrupt");
+        assert_eq!(cell.outputs, vec![Output::stream("stderr", "warning\n")]);
+
+        let mut cell = Cell::code("");
+        let tb = "Traceback (most recent call last):\nValueError: x\n";
+        cell.append_stream("stderr", tb);
+        cell.append_stream("stdout", "out\n");
+        strip_stderr_echo(&mut cell, tb);
+        assert_eq!(cell.outputs, vec![Output::stream("stdout", "out\n")]);
+
+        let mut cell = Cell::code("");
+        cell.append_stream("stderr", "unrelated\n");
+        strip_stderr_echo(&mut cell, "KeyboardInterrupt");
+        assert_eq!(cell.outputs, vec![Output::stream("stderr", "unrelated\n")]);
+    }
+}

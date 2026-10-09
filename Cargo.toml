@@ -33,6 +33,7 @@ rustpy-grammar = { path = "crates/rustpy-grammar" }
 rustpy-docker = { path = "crates/rustpy-docker" }
 rustpy-ai = { path = "crates/rustpy-ai" }
 rustpy-emmet = { path = "crates/rustpy-emmet" }
+rustpy-notebook = { path = "crates/rustpy-notebook" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"

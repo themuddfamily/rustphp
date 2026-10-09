@@ -3505,6 +3505,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-notebook"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "rustpy-console",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "which",
+]
+
+[[package]]
 name = "rustpy-packages"
 version = "0.1.0"
 dependencies = [
