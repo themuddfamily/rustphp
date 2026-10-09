@@ -9,6 +9,7 @@ pub mod module;
 pub mod scope;
 pub mod typeshed;
 pub mod types;
+pub mod usages;
 
 pub use db::{Analysis, FileInfo};
 pub use infer::{Definition, Inferer};
