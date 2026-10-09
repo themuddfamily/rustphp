@@ -89,6 +89,16 @@ pub struct EditorSettings {
     pub smart_home_end: bool,
     pub smart_backspace: bool,
     pub camel_humps_words: bool,
+    /// Smart Keys › Reformat on paste.
+    pub reformat_on_paste: ReformatOnPaste,
+    /// Smart Keys › Python: insert `self` (or `cls`) when typing `(` of a method.
+    pub insert_self_in_methods: bool,
+    /// Smart Keys: Tab jumps past an auto-inserted closing bracket or quote.
+    pub jump_outside_brackets_with_tab: bool,
+    /// Smart Keys › Python: typing `"""` inserts the closing triple quotes.
+    pub auto_close_triple_quotes: bool,
+    /// Smart Keys › Enter: Enter inside `"""|"""` under a `def` inserts a docstring stub.
+    pub insert_docstring_stub: bool,
     pub show_breadcrumbs: bool,
     pub show_sticky_lines: bool,
     pub sticky_lines_limit: usize,
@@ -110,6 +120,16 @@ pub enum StripTrailing {
     #[default]
     ModifiedLines,
     All,
+}
+
+/// What happens to the indentation of pasted code.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ReformatOnPaste {
+    /// Insert the text unchanged.
+    None,
+    /// Shift the pasted block to the caret's indentation (Python files).
+    #[default]
+    IndentBlock,
 }
 
 impl Default for EditorSettings {
@@ -150,6 +170,11 @@ impl Default for EditorSettings {
             smart_home_end: true,
             smart_backspace: true,
             camel_humps_words: false,
+            reformat_on_paste: ReformatOnPaste::IndentBlock,
+            insert_self_in_methods: true,
+            jump_outside_brackets_with_tab: true,
+            auto_close_triple_quotes: true,
+            insert_docstring_stub: true,
             show_breadcrumbs: true,
             show_sticky_lines: true,
             sticky_lines_limit: 5,

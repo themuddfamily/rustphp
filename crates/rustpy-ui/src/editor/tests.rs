@@ -303,3 +303,226 @@ fn go_to_line_and_clone_caret() {
     e.clone_caret(false); // top reached
     assert_eq!(e.carets.len(), 3);
 }
+
+// ----- smart paste (reformat on paste: indent block) ---------------------------
+
+#[test]
+fn paste_moves_blocks_to_the_caret_indentation() {
+    let o = opts();
+    // Shallow → deep at an indented blank line.
+    let mut e = ed("def f():\n    \n");
+    caret_at(&mut e, 1, 4);
+    e.paste("if x:\n    y()", &o);
+    assert_eq!(e.doc.text(), "def f():\n    if x:\n        y()\n");
+    assert_eq!(e.primary_position(), Position::new(2, 11), "caret after the pasted text");
+    // Deep → shallow on an empty line at column 0.
+    let mut e = ed("x = 1\n");
+    caret_at(&mut e, 1, 0);
+    e.paste("        if a:\n            b()", &o);
+    assert_eq!(e.doc.text(), "x = 1\nif a:\n    b()");
+    // A blank line inside a body takes the body's indentation.
+    let mut e = ed("def f():\n    a = 1\n\n    b = 2\n");
+    caret_at(&mut e, 2, 0);
+    e.paste("for i in x:\n    pass", &o);
+    assert_eq!(e.doc.text(), "def f():\n    a = 1\n    for i in x:\n        pass\n    b = 2\n");
+}
+
+#[test]
+fn paste_whole_lines_after_code_and_inside_strings() {
+    let o = opts();
+    // Whole lines (copied without a selection) go above the caret line at its indentation.
+    let mut e = ed("def f():\n    a = 1\n    b = 2\n");
+    caret_at(&mut e, 2, 6);
+    e.paste("c = 3\nd = 4\n", &o);
+    assert_eq!(e.doc.text(), "def f():\n    a = 1\n    c = 3\n    d = 4\n    b = 2\n");
+    assert_eq!(e.primary_position(), Position::new(4, 6), "caret stays on its line");
+    // After code only the following lines move.
+    let mut e = ed("def f():\n    x = \n");
+    caret_at(&mut e, 1, 8);
+    e.paste("foo(\n    1,\n)", &o);
+    assert_eq!(e.doc.text(), "def f():\n    x = foo(\n        1,\n    )\n");
+    // Inside a string literal nothing is re-indented.
+    let mut e = ed("def f():\n    \"\"\"Doc.\n    \"\"\"\n");
+    caret_at(&mut e, 1, 11);
+    e.paste("one\n        two", &o);
+    assert_eq!(e.doc.text(), "def f():\n    \"\"\"Doc.one\n        two\n    \"\"\"\n");
+    // Disabled, or not Python: verbatim.
+    let off = EditOptions { paste_indent_block: false, ..opts() };
+    let mut e = ed("def f():\n    \n");
+    caret_at(&mut e, 1, 4);
+    e.paste("if x:\n    y()", &off);
+    assert_eq!(e.doc.text(), "def f():\n    if x:\n    y()\n");
+    let mut t = EditorState::from_text("    \n", Language::PlainText);
+    caret_at(&mut t, 0, 4);
+    t.paste("a\n    b", &o);
+    assert_eq!(t.doc.text(), "    a\n    b\n");
+}
+
+#[test]
+fn paste_with_tabs_and_multiple_carets() {
+    let tabs = EditOptions { use_tabs: true, ..opts() };
+    let mut e = ed("if a:\n\t\n");
+    caret_at(&mut e, 1, 1);
+    e.paste("while b:\n    c()", &tabs);
+    assert_eq!(e.doc.text(), "if a:\n\twhile b:\n\t\tc()\n");
+    // Every caret re-indents its own copy (three lines for two carets: no distribution).
+    let o = opts();
+    let mut e = ed("def f():\n    \ndef g():\n        \n");
+    e.set_carets(vec![Caret::at(ts(13)), Caret::at(ts(31))]);
+    e.paste("if x:\n    y()\n    z()", &o);
+    assert_eq!(e.doc.text(), "def f():\n    if x:\n        y()\n        z()\ndef g():\n        if x:\n            y()\n            z()\n");
+    // One line per caret is distributed, each re-indented for its caret.
+    let mut e = ed("def f():\n    \ndef g():\n        \n");
+    e.set_carets(vec![Caret::at(ts(13)), Caret::at(ts(31))]);
+    e.paste("    a()\n    b()", &o);
+    assert_eq!(e.doc.text(), "def f():\n    a()\ndef g():\n        b()\n");
+}
+
+// ----- Enter -------------------------------------------------------------------
+
+#[test]
+fn enter_aligns_with_brackets_and_multi_line_headers() {
+    let o = opts();
+    let mut e = ed("    x = foo(a,");
+    e.move_doc_end(false);
+    e.newline(&o);
+    assert_eq!(e.doc.text(), "    x = foo(a,\n            ", "aligned under the first argument");
+    let mut e = ed("def f(a,\n      b):");
+    e.move_doc_end(false);
+    e.newline(&o);
+    assert_eq!(e.doc.text(), "def f(a,\n      b):\n    ", "body indent after a two-line header");
+    let mut e = ed("if x:\n    y = call(1,\n             2)");
+    e.move_doc_end(false);
+    e.newline(&o);
+    assert_eq!(e.primary_position(), Position::new(3, 4), "statement indent after a closed call");
+    // Hanging bracket with the closer after the caret: the closer gets its own line.
+    let mut e = ed("    d = {}");
+    caret_at(&mut e, 0, 9);
+    e.newline(&o);
+    assert_eq!(e.doc.text(), "    d = {\n        \n    }");
+    // Plain text keeps the line's indentation.
+    let mut t = EditorState::from_text("    note:", Language::PlainText);
+    t.move_doc_end(false);
+    t.newline(&o);
+    assert_eq!(t.doc.text(), "    note:\n    ");
+}
+
+// ----- Tab -------------------------------------------------------------------------
+
+#[test]
+fn tab_jumps_over_auto_inserted_closers_and_indents_selections() {
+    let o = opts();
+    let mut e = ed("");
+    for c in ["f", "(", "\"", "x"] {
+        e.insert_text(c, &o);
+    }
+    assert_eq!(e.doc.text(), "f(\"x\")");
+    e.tab(&o);
+    assert_eq!(e.primary().head(), ts(5), "past the closing quote");
+    e.tab(&o);
+    assert_eq!(e.primary().head(), ts(6), "past the closing paren");
+    e.tab(&o);
+    assert_eq!(e.doc.text(), "f(\"x\")  ", "nothing left to jump over: indent");
+    // A closer typed over or left behind is forgotten.
+    let mut e = ed("");
+    e.insert_text("(", &o);
+    e.insert_text(")", &o);
+    assert!(e.auto_closers.is_empty());
+    // Disabled: Tab inserts spaces.
+    let off = EditOptions { jump_outside_brackets_with_tab: false, ..opts() };
+    let mut e = ed("");
+    e.insert_text("(", &off);
+    e.tab(&off);
+    assert_eq!(e.doc.text(), "(   )", "spaces up to the next tab stop");
+    // A selection inside one line indents that line (like PyCharm).
+    let mut e = ed("ab\ncd");
+    e.set_carets(vec![Caret::new(ts(0), ts(1))]);
+    e.tab(&o);
+    assert_eq!(e.doc.text(), "    ab\ncd");
+    assert_eq!(e.doc.slice(e.primary().range()), "a");
+}
+
+// ----- folding -------------------------------------------------------------------
+
+fn folded_lines(e: &mut EditorState) -> Vec<(usize, usize)> {
+    e.hidden_line_ranges()
+}
+
+#[test]
+fn folds_follow_edits_and_undo() {
+    let mut e = ed("x = 1\ndef f():\n    a = 1\n    b = 2\nz = 3\n");
+    e.toggle_fold_at_line(1);
+    assert_eq!(folded_lines(&mut e), vec![(2, 3)]);
+    // Inserting lines above moves the fold with its function.
+    e.set_carets(vec![Caret::at(ts(0))]);
+    e.paste("import os\nimport sys\n", &opts());
+    assert_eq!(folded_lines(&mut e), vec![(4, 5)]);
+    // Deleting lines above as well.
+    caret_at(&mut e, 0, 0);
+    e.delete_lines();
+    assert_eq!(folded_lines(&mut e), vec![(3, 4)]);
+    assert!(e.undo());
+    assert_eq!(folded_lines(&mut e), vec![(4, 5)], "undo moves it back");
+    // Editing the folded function's header keeps it folded.
+    let def_line = 3;
+    caret_at(&mut e, def_line as u32, 5);
+    e.insert_text("g", &opts());
+    assert_eq!(folded_lines(&mut e), vec![(4, 5)]);
+}
+
+#[test]
+fn collapsing_moves_the_caret_out_and_arrows_skip_folds() {
+    let mut e = ed("x = 1\ndef f():\n    a = 1\n    b = 2\nz = 3\n");
+    caret_at(&mut e, 3, 6);
+    e.collapse_region_at_caret();
+    assert_eq!(folded_lines(&mut e), vec![(2, 3)]);
+    assert_eq!(e.primary_position(), Position::new(1, 8), "caret at the end of the header");
+    e.reveal_offset(e.primary().head());
+    assert_eq!(folded_lines(&mut e), vec![(2, 3)], "the view's caret reveal keeps the fold");
+    e.move_vertical(1, false);
+    assert_eq!(e.primary_position().line, 4, "down skips the folded body");
+    e.move_vertical(-1, false);
+    assert_eq!(e.primary_position().line, 1, "up lands on the header");
+    assert_eq!(folded_lines(&mut e), vec![(2, 3)]);
+    e.expand_region_at_caret();
+    assert!(folded_lines(&mut e).is_empty());
+    // Toggle from inside the body, and collapse all.
+    caret_at(&mut e, 2, 2);
+    e.toggle_fold_at_caret();
+    assert_eq!(folded_lines(&mut e), vec![(2, 3)]);
+    assert_eq!(e.primary_position().line, 1);
+    e.expand_all_folds();
+    caret_at(&mut e, 3, 0);
+    e.collapse_all_folds();
+    assert_eq!(folded_lines(&mut e), vec![(2, 3)]);
+    assert_eq!(e.primary_position().line, 1);
+    // A fold reaching the end of the file: Down stops at the header's end.
+    let mut t = ed("def f():\n    a = 1\n    b = 2");
+    t.toggle_fold_at_line(0);
+    caret_at(&mut t, 0, 0);
+    t.move_vertical(1, false);
+    assert_eq!(t.primary_position(), Position::new(0, 8));
+    assert_eq!(folded_lines(&mut t), vec![(1, 2)]);
+}
+
+#[test]
+fn imports_and_docstrings_collapse_by_default_once() {
+    let src = "import os\nimport sys\n\ndef f():\n    \"\"\"Doc\n    more.\"\"\"\n    return 1\n";
+    let mut e = ed(src);
+    e.apply_default_folds(true, true);
+    assert_eq!(folded_lines(&mut e), vec![(1, 1), (5, 5)]);
+    e.expand_all_folds();
+    e.apply_default_folds(true, true);
+    assert!(folded_lines(&mut e).is_empty(), "only for a newly opened file");
+    let mut e = ed(src);
+    e.apply_default_folds(false, true);
+    assert_eq!(folded_lines(&mut e), vec![(5, 5)]);
+}
+
+#[test]
+fn other_languages_fold_too() {
+    let mut e = EditorState::from_text("{\n  \"a\": [\n    1\n  ]\n}\n", Language::Json);
+    assert_eq!(e.fold_regions().len(), 2);
+    e.toggle_fold_at_line(0);
+    assert_eq!(folded_lines(&mut e), vec![(1, 3)]);
+}

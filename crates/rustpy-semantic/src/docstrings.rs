@@ -922,16 +922,19 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
 /// Generates a docstring stub for the function at `func_offset` in `format`.
 /// Returns the insertion offset (start of the first body statement) and the
 /// text; the caret belongs right after the opening quotes (offset 3 in the
-/// text). `None` when the function already has a docstring or the body is on
-/// the `def` line.
+/// text). An empty docstring (`""""""`, e.g. just typed with auto-closed
+/// quotes) is replaced by the stub instead. `None` when the function already
+/// has a docstring or the body is on the `def` line.
 pub fn generate(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format: DocstringFormat) -> Option<(TextRange, String)> {
     let func_offset = crate::clamp_offset(file, func_offset);
     let _ = db;
     let root = file.parse.syntax_node();
     let f = func_at(&root, func_offset)?;
-    if f.docstring().is_some() {
-        return None;
-    }
+    let empty_doc = match f.docstring() {
+        Some(doc) if doc.value().trim().is_empty() => Some(doc.syntax().text_range()),
+        Some(_) => return None,
+        None => None,
+    };
     let facts = facts_for(file, &f)?;
     let body = f.body()?;
     let first = body.statements().next()?;
@@ -949,6 +952,9 @@ pub fn generate(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, form
             }
         }
         text.push_str(l);
+    }
+    if let Some(range) = empty_doc {
+        return Some((range, text));
     }
     text.push('\n');
     text.push_str(indent);
@@ -1255,6 +1261,19 @@ mod tests {
         assert!(generate(&db2, &f2, at, DocstringFormat::ReStructuredText).is_none());
         let probs = docstring_problems(&db2, &f2);
         assert!(probs.is_empty(), "{probs:?}");
+    }
+
+    #[test]
+    fn fills_an_empty_docstring() {
+        // `"""` + Enter with auto-closed quotes leaves an empty docstring behind.
+        let src = "def f(a):\n    \"\"\"\n    \"\"\"\n";
+        let (db, f) = setup(src);
+        let at = TextSize::new(src.find("\"\"\"").unwrap() as u32 + 3);
+        let (r, t) = generate(&db, &f, at, DocstringFormat::ReStructuredText).unwrap();
+        assert_eq!(&src[r], "\"\"\"\n    \"\"\"", "the empty docstring is replaced");
+        assert_eq!(apply(src, &(r, t)), "def f(a):\n    \"\"\"\n    \n\n    :param a: \n    \"\"\"\n");
+        let (db2, f2) = setup("def f(a):\n    \"\"\"Doc.\"\"\"\n");
+        assert!(generate(&db2, &f2, at, DocstringFormat::ReStructuredText).is_none(), "a real docstring is kept");
     }
 
     #[test]

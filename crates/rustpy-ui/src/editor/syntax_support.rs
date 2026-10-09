@@ -337,6 +337,120 @@ pub fn matching_bracket(parse: &Parse, offset: TextSize) -> Option<(TextRange, T
     None
 }
 
+/// Ranges *Move Caret to Code Block Start/End* (Ctrl+[ / Ctrl+]) steps
+/// through around `offset`, innermost first: the statements of enclosing
+/// blocks (and the module) and the inside of enclosing brackets.
+pub fn code_block_ranges(parse: &Parse, offset: TextSize) -> Vec<TextRange> {
+    let root = parse.syntax_node();
+    let at = root.token_at_offset(offset);
+    let Some(tok) = at.clone().right_biased().or_else(|| at.left_biased()) else { return Vec::new() };
+    let mut out: Vec<TextRange> = Vec::new();
+    for anc in tok.parent_ancestors() {
+        let r = match anc.kind() {
+            SyntaxKind::BLOCK | SyntaxKind::MODULE => {
+                let (s, e) = (trimmed_start(&anc), trimmed_end(&anc));
+                (s <= e).then(|| TextRange::new(s, e))
+            }
+            _ => match (anc.first_token(), anc.last_token()) {
+                (Some(f), Some(l)) if matches!(f.kind(), SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_BRACE) && matches!(l.kind(), SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_BRACE) && f.text_range().end() <= l.text_range().start() => Some(TextRange::new(f.text_range().end(), l.text_range().start())),
+                _ => None,
+            },
+        };
+        if let Some(r) = r.filter(|r| r.contains_inclusive(offset) && !out.contains(r)) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// A statement for *Move Statement Up/Down*: its lines (decorators included)
+/// and the lines of the neighbouring statements of the same block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementUnit {
+    pub lines: (usize, usize),
+    pub prev: Option<(usize, usize)>,
+    pub next: Option<(usize, usize)>,
+    /// Range of the block (or module) holding the statement.
+    pub parent: TextRange,
+}
+
+fn node_lines(node: &SyntaxNode, line_of: &dyn Fn(TextSize) -> usize) -> (usize, usize) {
+    let (s, e) = (trimmed_start(node), trimmed_end(node));
+    (line_of(s), line_of(e.max(s)))
+}
+
+/// The statement whose code starts in `line_range` (a whole line of `text`,
+/// the parsed source). Clause lines (`elif`, `else`, `except`, …) and
+/// one-line bodies (`if x: y`) belong to their compound statement.
+pub fn statement_unit(parse: &Parse, text: &str, line_range: TextRange, line_of: &dyn Fn(TextSize) -> usize) -> Option<StatementUnit> {
+    let root = parse.syntax_node();
+    let mut tok = root.token_at_offset(line_range.start()).right_biased();
+    // First significant token of the line.
+    while let Some(t) = tok.clone() {
+        if t.text_range().start() >= line_range.end() && !line_range.is_empty() {
+            return None;
+        }
+        if !(t.kind().is_trivia() || matches!(t.kind(), SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT)) {
+            break;
+        }
+        tok = t.next_token();
+    }
+    let tok = tok?;
+    if tok.kind() == SyntaxKind::EOF || tok.text_range().start() > line_range.end() {
+        return None;
+    }
+    let line = line_of(line_range.start());
+    for node in tok.parent_ancestors() {
+        let Some(parent) = node.parent() else { break };
+        if !node.kind().is_statement() || !matches!(parent.kind(), SyntaxKind::BLOCK | SyntaxKind::MODULE) {
+            continue;
+        }
+        let lines = node_lines(&node, line_of);
+        // A statement sharing its first line with an enclosing header is not a unit of its own.
+        let s = usize::from(trimmed_start(&node)).min(text.len());
+        let starts_line = text[..s].rsplit('\n').next().is_none_or(|before| before.trim().is_empty());
+        if !starts_line || lines.0 > line || lines.1 < line {
+            continue;
+        }
+        let siblings: Vec<(usize, usize)> = parent.children().filter(|c| c.kind().is_statement()).map(|c| node_lines(&c, line_of)).collect();
+        let prev = siblings.iter().rev().find(|s| s.1 < lines.0).copied();
+        let next = siblings.iter().find(|s| s.0 > lines.1).copied();
+        return Some(StatementUnit { lines, prev, next, parent: parent.text_range() });
+    }
+    None
+}
+
+fn is_list_element(list: SyntaxKind, child: SyntaxKind) -> bool {
+    match list {
+        SyntaxKind::ARG_LIST | SyntaxKind::PARAM_LIST | SyntaxKind::LIST_EXPR | SyntaxKind::TUPLE_EXPR | SyntaxKind::SET_EXPR => true,
+        SyntaxKind::DICT_EXPR => matches!(child, SyntaxKind::DICT_ITEM | SyntaxKind::DICT_UNPACK),
+        SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT => child == SyntaxKind::IMPORT_ALIAS,
+        _ => false,
+    }
+}
+
+/// *Move Element Left/Right*: the range of the list element (argument,
+/// parameter, collection item, imported name) at `offset` and the range of
+/// its neighbour in that direction.
+pub fn element_swap(parse: &Parse, offset: TextSize, right: bool) -> Option<(TextRange, TextRange)> {
+    let root = parse.syntax_node();
+    let at = root.token_at_offset(offset);
+    let usable = |t: &rustpy_syntax::SyntaxToken| !t.kind().is_trivia() && !matches!(t.kind(), SyntaxKind::COMMA | SyntaxKind::NEWLINE) && !is_bracket(t.kind());
+    let tok = at.clone().right_biased().filter(usable).or_else(|| at.left_biased().filter(usable))?;
+    for node in tok.parent_ancestors() {
+        let Some(parent) = node.parent() else { break };
+        if !is_list_element(parent.kind(), node.kind()) {
+            continue;
+        }
+        let elems: Vec<SyntaxNode> = parent.children().filter(|c| is_list_element(parent.kind(), c.kind())).collect();
+        let idx = elems.iter().position(|e| *e == node)?;
+        let other = if right { elems.get(idx + 1) } else { idx.checked_sub(1).and_then(|i| elems.get(i)) }?;
+        let range = |n: &SyntaxNode| TextRange::new(trimmed_start(n), trimmed_end(n));
+        return Some((range(&node), range(other)));
+    }
+    None
+}
+
 fn is_bracket(k: SyntaxKind) -> bool {
     matches!(k, SyntaxKind::L_PAREN | SyntaxKind::R_PAREN | SyntaxKind::L_BRACK | SyntaxKind::R_BRACK | SyntaxKind::L_BRACE | SyntaxKind::R_BRACE)
 }

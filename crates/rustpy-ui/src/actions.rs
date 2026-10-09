@@ -96,6 +96,15 @@ actions! {
     MoveStatementUp => ("MoveStatementUp", "Move Statement Up", ["Ctrl+Shift+ArrowUp"]),
     MoveStatementDown => ("MoveStatementDown", "Move Statement Down", ["Ctrl+Shift+ArrowDown"]),
     CommentLine => ("CommentByLineComment", "Comment with Line Comment", ["Ctrl+Slash"]),
+    CommentBlock => ("CommentByBlockComment", "Comment with Block Comment", ["Ctrl+Shift+Slash"]),
+    MoveElementLeft => ("MoveElementLeft", "Move Element Left", ["Ctrl+Alt+Shift+ArrowLeft"]),
+    MoveElementRight => ("MoveElementRight", "Move Element Right", ["Ctrl+Alt+Shift+ArrowRight"]),
+    SortLines => ("SortLines", "Sort Lines", []),
+    ReverseLines => ("ReverseLines", "Reverse Lines", []),
+    RemoveDuplicateLines => ("RemoveDuplicateLines", "Remove Duplicate Lines", []),
+    TrimTrailingWhitespace => ("StripTrailingSpaces", "Strip Trailing Spaces", []),
+    ConvertIndentsToSpaces => ("ConvertIndentsToSpaces", "Convert Indents to Spaces", []),
+    ConvertIndentsToTabs => ("ConvertIndentsToTabs", "Convert Indents to Tabs", []),
     ToggleCase => ("EditorToggleCase", "Toggle Case", ["Ctrl+Shift+U"]),
     IndentSelection => ("EditorIndentSelection", "Indent Selection", ["Tab"]),
     UnindentSelection => ("EditorUnindentSelection", "Unindent Line or Selection", ["Shift+Tab"]),
@@ -473,6 +482,13 @@ impl Keymap {
         self.bindings.get(&chord).copied()
     }
 
+    /// Looks up a key event by its logical key, then by its physical key, so
+    /// a binding like `Ctrl+Shift+Slash` still matches when the keyboard
+    /// layout reports the shifted symbol (`?`).
+    pub fn lookup_key(&self, key: Key, physical_key: Option<Key>, mods: Modifiers) -> Option<Action> {
+        self.lookup(KeyChord::new(key, mods)).or_else(|| physical_key.filter(|p| *p != key).and_then(|p| self.lookup(KeyChord::new(p, mods))))
+    }
+
     pub fn shortcuts(&self, action: Action) -> &[KeyChord] {
         self.by_action.get(&action).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -510,5 +526,17 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), Action::ALL.len());
+    }
+
+    #[test]
+    fn shifted_symbols_fall_back_to_the_physical_key() {
+        let km = Keymap::default_keymap();
+        let ctrl_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::NONE };
+        // US layout: Ctrl+Shift+/ arrives as `?` with the physical key `/`.
+        assert_eq!(km.lookup_key(Key::Questionmark, Some(Key::Slash), ctrl_shift), Some(Action::CommentBlock));
+        assert_eq!(km.lookup_key(Key::Plus, Some(Key::Equals), ctrl_shift), Some(Action::ExpandAll));
+        // A bound logical chord wins over the physical key.
+        assert_eq!(km.lookup_key(Key::Slash, Some(Key::Num7), Modifiers { ctrl: true, ..Modifiers::NONE }), Some(Action::CommentLine));
+        assert_eq!(km.lookup_key(Key::Questionmark, None, ctrl_shift), None);
     }
 }
