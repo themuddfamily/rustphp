@@ -634,7 +634,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
             let probe_text = state.doc.line_text(probe_line);
             let indent = probe_text.len() - probe_text.trim_start().len();
-            let probe = state.doc.line_range(probe_line).start() + TextSize::new(indent as u32);
+            // One char into the first word so the token belongs to the statement, not the indent.
+            let probe = state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32);
             let crumbs = super::syntax_support::breadcrumbs(state.syntax(), probe);
             let mut header_lines: Vec<usize> = crumbs
                 .iter()
