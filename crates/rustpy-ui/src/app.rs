@@ -1,9 +1,12 @@
 //! The IDE application: window layout, menus, tabs, tool windows, dialogs.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use rustpy_core::TextRange;
+use rustpy_core::{TextRange, TextSize};
+use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo};
+use rustpy_semantic::Analysis;
 use rustpy_highlight::ColorScheme;
 use rustpy_settings::{OpenFileState, Settings, Workspace};
 use rustpy_text::Document;
@@ -23,6 +26,27 @@ pub struct Tab {
 pub struct Project {
     pub root: PathBuf,
     pub tree: ProjectTree,
+    pub analysis: Arc<Analysis>,
+}
+
+/// Code completion popup state.
+#[derive(Default)]
+struct CompletionPopup {
+    visible: bool,
+    items: Vec<CompletionItem>,
+    selected: usize,
+    /// Start offset of the identifier being completed.
+    prefix_start: TextSize,
+    doc_version: u64,
+    explicit: bool,
+}
+
+/// Hover documentation state.
+#[derive(Default)]
+struct HoverState {
+    offset: Option<TextSize>,
+    since: f64,
+    info: Option<HoverInfo>,
 }
 
 #[derive(Default)]
@@ -88,6 +112,12 @@ pub struct IdeApp {
     dialog: Dialog,
     bottom: Option<BottomTool>,
     left_tool: LeftTool,
+    completion: CompletionPopup,
+    hover: HoverState,
+    quick_doc: Option<HoverInfo>,
+    back_stack: Vec<(PathBuf, TextSize)>,
+    forward_stack: Vec<(PathBuf, TextSize)>,
+    last_edit_time: f64,
     status: Option<(String, f64)>,
     focus_editor: bool,
     next_tab_id: u64,
@@ -101,7 +131,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -131,7 +161,8 @@ impl IdeApp {
         self.save_workspace();
         self.tabs.clear();
         self.active = None;
-        self.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()) });
+        let analysis = Arc::new(Analysis::for_project(&root));
+        self.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis });
         self.settings.add_recent_project(&root);
         let _ = self.settings.save();
         let ws = Workspace::load(&root);
@@ -158,6 +189,10 @@ impl IdeApp {
     }
 
     pub fn open_file(&mut self, path: &Path) {
+        if path.starts_with("<typeshed>") {
+            self.open_virtual(path);
+            return;
+        }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
             self.active = Some(i);
@@ -171,6 +206,156 @@ impl IdeApp {
                 self.push_tab(state);
             }
             Err(e) => self.set_status(format!("Cannot open {}: {e}", path.display())),
+        }
+    }
+
+    /// Opens a read-only tab for a bundled stub (`<typeshed>/os/path.pyi`).
+    fn open_virtual(&mut self, path: &Path) {
+        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path)) {
+            self.active = Some(i);
+            self.focus_editor = true;
+            return;
+        }
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        let Some(info) = analysis.file_for_path(path) else {
+            self.set_status(format!("Cannot open {}", path.display()));
+            return;
+        };
+        let mut doc = Document::new(&info.text);
+        doc.set_read_only(true);
+        let mut state = EditorState::new(doc, Some(path.to_path_buf()));
+        state.language = Language::Python;
+        self.push_tab(state);
+    }
+
+    /// Pushes open editor contents to the analysis database and refreshes
+    /// semantic diagnostics for the active tab (debounced after edits).
+    fn sync_analysis(&mut self, now: f64) {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        for tab in &mut self.tabs {
+            let Some(path) = tab.state.path.clone() else { continue };
+            if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
+                continue;
+            }
+            let v = tab.state.doc.version();
+            if tab.state.synced_version != Some(v) {
+                analysis.set_file_text(&path, &tab.state.doc.text());
+                tab.state.synced_version = Some(v);
+                self.last_edit_time = now;
+            }
+        }
+        let Some(i) = self.active else { return };
+        let tab = &mut self.tabs[i];
+        let Some(path) = tab.state.path.clone() else { return };
+        if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
+            return;
+        }
+        let v = tab.state.doc.version();
+        if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
+            if let Some(file) = analysis.file_for_path(&path) {
+                tab.state.extra_diagnostics = features::diagnostics(&analysis, &file);
+                tab.state.semantic_version = Some(v);
+            }
+        }
+    }
+
+    fn analysis_file(&self, i: usize) -> Option<(Arc<Analysis>, Arc<rustpy_semantic::FileInfo>)> {
+        let analysis = self.project.as_ref()?.analysis.clone();
+        let path = self.tabs.get(i)?.state.path.clone()?;
+        let file = analysis.file_for_path(&path)?;
+        Some((analysis, file))
+    }
+
+    /// Records the current position and jumps to `path:range`.
+    fn navigate_to(&mut self, path: &Path, range: TextRange) {
+        if let Some(cur) = self.active.and_then(|i| self.tabs.get(i)) {
+            if let Some(p) = &cur.state.path {
+                self.back_stack.push((p.clone(), cur.state.primary().head()));
+                self.forward_stack.clear();
+                if self.back_stack.len() > 100 {
+                    self.back_stack.remove(0);
+                }
+            }
+        }
+        self.open_file(path);
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            let start = tab.state.doc.clamp(range.start());
+            let end = tab.state.doc.clamp(range.end());
+            tab.state.reveal_offset(start);
+            tab.state.set_carets(vec![crate::editor::Caret::new(start, end)]);
+            tab.state.last_op = crate::editor::state::LastOp::Other;
+        }
+        self.focus_editor = true;
+    }
+
+    fn go_to_declaration(&mut self, offset: TextSize) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let locs = features::definition_at(&analysis, &file, offset);
+        match locs.first() {
+            Some(loc) => {
+                let (path, range) = (loc.path.clone(), loc.range);
+                self.navigate_to(&path, range);
+            }
+            None => self.set_status("Cannot find declaration to go to"),
+        }
+    }
+
+    fn navigate_history(&mut self, back: bool) {
+        let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone().map(|p| (p, t.state.primary().head())));
+        let target = if back { self.back_stack.pop() } else { self.forward_stack.pop() };
+        let Some((path, off)) = target else { return };
+        if let Some(cur) = current {
+            if back {
+                self.forward_stack.push(cur);
+            } else {
+                self.back_stack.push(cur);
+            }
+        }
+        self.open_file(&path);
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            let off = tab.state.doc.clamp(off);
+            tab.state.reveal_offset(off);
+            tab.state.set_carets(vec![crate::editor::Caret::at(off)]);
+        }
+        self.focus_editor = true;
+    }
+
+    fn open_completion(&mut self, explicit: bool) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let tab = &self.tabs[i];
+        let caret = tab.state.primary().head();
+        let text = tab.state.doc.text();
+        let off = usize::from(caret).min(text.len());
+        let before = &text[..off];
+        let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
+        let items = features::complete(&analysis, &file, caret);
+        self.completion = CompletionPopup { visible: !items.is_empty(), items, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), explicit };
+        if explicit && !self.completion.visible {
+            self.set_status("No suggestions");
+        }
+    }
+
+    fn accept_completion(&mut self) {
+        let Some(item) = self.completion.items.get(self.completion.selected).cloned() else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let caret = tab.state.primary().head();
+        let start = self.completion.prefix_start.min(caret);
+        let range = TextRange::new(start, caret);
+        let new_caret = start + TextSize::new(item.caret_offset.unwrap_or(item.insert.len()) as u32);
+        tab.state.apply(vec![rustpy_text::Edit::replace(range, item.insert.clone())], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete"));
+        tab.state.last_op = crate::editor::state::LastOp::Other;
+        self.completion.visible = false;
+    }
+
+    fn quick_documentation(&mut self) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let off = self.tabs[i].state.primary().head();
+        match features::hover_at(&analysis, &file, off) {
+            Some(info) => self.quick_doc = Some(info),
+            None => self.set_status("No documentation found"),
         }
     }
 
@@ -361,6 +546,15 @@ impl IdeApp {
                 self.focus_editor = true;
             }
             FileStructure => self.dialog = Dialog::FileStructure { query: String::new(), selected: 0 },
+            GoToDeclaration => {
+                if let Some(off) = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.primary().head()) {
+                    self.go_to_declaration(off);
+                }
+            }
+            NavigateBack => self.navigate_history(true),
+            NavigateForward => self.navigate_history(false),
+            CodeCompletion => self.open_completion(true),
+            QuickDocumentation => self.quick_documentation(),
             ToggleStructureView => {
                 self.settings.appearance.show_tool_window_bars = true;
                 self.left_tool = if self.left_tool == LeftTool::Structure { LeftTool::Project } else { LeftTool::Structure };
@@ -467,6 +661,31 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if self.completion.visible {
+            let n = self.completion.items.len();
+            let consume = |ui: &mut egui::Ui, key: egui::Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+            if consume(ui, egui::Key::ArrowDown) && n > 0 {
+                self.completion.selected = (self.completion.selected + 1) % n;
+            }
+            if consume(ui, egui::Key::ArrowUp) && n > 0 {
+                self.completion.selected = (self.completion.selected + n - 1) % n;
+            }
+            if consume(ui, egui::Key::PageDown) && n > 0 {
+                self.completion.selected = (self.completion.selected + 8).min(n - 1);
+            }
+            if consume(ui, egui::Key::PageUp) {
+                self.completion.selected = self.completion.selected.saturating_sub(8);
+            }
+            if consume(ui, egui::Key::Enter) || consume(ui, egui::Key::Tab) {
+                self.accept_completion();
+            }
+            if consume(ui, egui::Key::Escape) {
+                self.completion.visible = false;
+            }
+        }
+        if self.quick_doc.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.quick_doc = None;
+        }
         let pressed: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
             i.events
                 .iter()
@@ -880,6 +1099,155 @@ impl IdeApp {
                 ViewEvent::Zoom(d) => self.zoom += d,
             }
         }
+        self.after_editor(ui, i);
+    }
+
+    /// Semantic interactions after the editor was drawn: Ctrl+click navigation,
+    /// completion auto-popup and rendering, hover documentation, quick doc.
+    fn after_editor(&mut self, ui: &mut egui::Ui, i: usize) {
+        let now = ui.input(|inp| inp.time);
+        let (ctrl_click, typed, caret_rect, hovered, focused, version, caret) = {
+            let t = &self.tabs[i];
+            (t.view.ctrl_click, t.view.typed.clone(), t.view.caret_screen_rect, t.view.hovered_offset, t.view.focused, t.state.doc.version(), t.state.primary().head())
+        };
+        if let Some(off) = ctrl_click {
+            self.go_to_declaration(off);
+            return;
+        }
+        if self.tabs[i].state.language != Language::Python || self.project.is_none() {
+            return;
+        }
+        // Completion: auto-popup after `.` or identifier characters; refresh while typing.
+        if !typed.is_empty() {
+            let last = typed.chars().last().unwrap();
+            if last == '.' || rustpy_core::is_ident_continue(last) {
+                self.open_completion(false);
+            } else {
+                self.completion.visible = false;
+            }
+        } else if self.completion.visible && self.completion.doc_version != version {
+            // Backspace or other edits: refresh or close.
+            if caret >= self.completion.prefix_start {
+                let explicit = self.completion.explicit;
+                self.open_completion(explicit);
+            } else {
+                self.completion.visible = false;
+            }
+        }
+        if self.completion.visible && (!focused || caret < self.completion.prefix_start) {
+            self.completion.visible = false;
+        }
+        if self.completion.visible {
+            if let Some(rect) = caret_rect {
+                self.draw_completion(ui, rect);
+            }
+        }
+        // Hover documentation after the pointer rests on an identifier.
+        if hovered != self.hover.offset {
+            self.hover = HoverState { offset: hovered, since: now, info: None };
+        } else if let Some(off) = hovered {
+            if now - self.hover.since > 0.6 {
+                if self.hover.info.is_none() {
+                    if let Some((analysis, file)) = self.analysis_file(i) {
+                        self.hover.info = features::hover_at(&analysis, &file, off);
+                        if self.hover.info.is_none() {
+                            self.hover.info = Some(HoverInfo::default());
+                        }
+                    }
+                }
+                if let Some(info) = self.hover.info.clone().filter(|h| !h.signature.is_empty()) {
+                    let theme = self.theme.clone();
+                    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.id().with("hover_doc"), egui::PopupAnchor::Pointer).show(|ui| {
+                        ui.set_max_width(520.0);
+                        doc_ui(ui, &info, &theme);
+                    });
+                }
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        // Quick documentation popup (Ctrl+Q).
+        if let Some(info) = self.quick_doc.clone() {
+            let theme = self.theme.clone();
+            let anchor = caret_rect.map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(200.0, 200.0));
+            let mut close = false;
+            egui::Area::new(ui.id().with("quick_doc")).order(egui::Order::Foreground).fixed_pos(anchor).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
+                    ui.set_max_width(560.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Documentation").strong().color(theme.text_dim));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("×").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    doc_ui(ui, &info, &theme);
+                });
+            });
+            if close {
+                self.quick_doc = None;
+            }
+        }
+    }
+
+    fn draw_completion(&mut self, ui: &mut egui::Ui, caret: Rect) {
+        let theme = self.theme.clone();
+        let items = &self.completion.items;
+        let selected = self.completion.selected;
+        let row_h = 22.0;
+        let visible_rows = items.len().min(10);
+        let height = visible_rows as f32 * row_h + 8.0;
+        let width = 460.0;
+        let screen = ui.ctx().content_rect();
+        let mut pos = Pos2::new(caret.left() - 24.0, caret.bottom() + 2.0);
+        if pos.y + height > screen.bottom() {
+            pos.y = (caret.top() - height - 2.0).max(screen.top());
+        }
+        pos.x = pos.x.min(screen.right() - width - 4.0).max(screen.left());
+        let mut clicked: Option<usize> = None;
+        let mut hovered_item: Option<usize> = None;
+        egui::Area::new(ui.id().with("completion_popup")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                ui.set_width(width);
+                egui::ScrollArea::vertical().max_height(visible_rows as f32 * row_h).auto_shrink([false, true]).show(ui, |ui| {
+                    for (idx, item) in items.iter().enumerate() {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+                        if idx == selected {
+                            ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
+                            resp.scroll_to_me(None);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
+                        }
+                        let (badge, color) = completion_badge(item.kind);
+                        let icon = Rect::from_center_size(Pos2::new(rect.left() + 12.0, rect.center().y), Vec2::splat(14.0));
+                        ui.painter().rect_filled(icon, 7.0, color);
+                        ui.painter().text(icon.center(), Align2::CENTER_CENTER, badge, egui::FontId::proportional(9.0), Color32::WHITE);
+                        let text_color = if idx == selected { Color32::WHITE } else { theme.text };
+                        ui.painter().text(Pos2::new(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, &item.label, egui::FontId::proportional(13.5), text_color);
+                        if !item.detail.is_empty() {
+                            let mut detail = item.detail.clone();
+                            if detail.len() > 48 {
+                                detail.truncate(45);
+                                detail.push('…');
+                            }
+                            ui.painter().text(Pos2::new(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, detail, egui::FontId::proportional(12.0), if idx == selected { Color32::from_gray(220) } else { theme.text_dim });
+                        }
+                        if resp.clicked() {
+                            clicked = Some(idx);
+                        }
+                        if resp.hovered() {
+                            hovered_item = Some(idx);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(idx) = clicked {
+            self.completion.selected = idx;
+            self.accept_completion();
+            self.focus_editor = true;
+        }
     }
 
     /// Structure tool window: outline of the active file.
@@ -1228,6 +1596,8 @@ impl eframe::App for IdeApp {
         }
 
         self.global_shortcuts(ui);
+        let now = ctx.input(|i| i.time);
+        self.sync_analysis(now);
 
         egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
         if self.settings.appearance.show_status_bar {
@@ -1281,7 +1651,8 @@ impl eframe::App for IdeApp {
         self.frame_count += 1;
         if let Some(path) = self.screenshot_path.clone() {
             ctx.request_repaint();
-            if self.frame_count == 12 {
+            // Capture once the UI has settled (semantic analysis is debounced).
+            if self.frame_count == 60 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
             let shot = ctx.input(|i| {
@@ -1305,7 +1676,7 @@ impl eframe::App for IdeApp {
                 }
                 self.exit_requested = true;
             }
-            if self.frame_count > 240 {
+            if self.frame_count > 600 {
                 log::error!("screenshot timed out");
                 self.exit_requested = true;
             }
@@ -1326,6 +1697,51 @@ impl eframe::App for IdeApp {
         self.save_workspace();
         let _ = self.settings.save();
     }
+}
+
+fn completion_badge(kind: CompletionKind) -> (&'static str, Color32) {
+    match kind {
+        CompletionKind::Keyword => ("k", Color32::from_rgb(0xCC, 0x78, 0x32)),
+        CompletionKind::Variable => ("v", Color32::from_rgb(0x6E, 0x9E, 0xD8)),
+        CompletionKind::Parameter => ("p", Color32::from_rgb(0x8A, 0x6E, 0xC4)),
+        CompletionKind::Function => ("f", Color32::from_rgb(0x59, 0xA8, 0x69)),
+        CompletionKind::Method => ("m", Color32::from_rgb(0x59, 0xA8, 0x69)),
+        CompletionKind::Class => ("C", Color32::from_rgb(0x4A, 0x88, 0xC7)),
+        CompletionKind::Module => ("M", Color32::from_rgb(0x9E, 0x88, 0x0D)),
+        CompletionKind::Attribute => ("a", Color32::from_rgb(0x6E, 0x9E, 0xD8)),
+        CompletionKind::Property => ("P", Color32::from_rgb(0xB0, 0x8A, 0x2E)),
+        CompletionKind::Constant => ("c", Color32::from_rgb(0xB0, 0x8A, 0x2E)),
+    }
+}
+
+/// Renders hover / quick documentation content.
+fn doc_ui(ui: &mut egui::Ui, info: &HoverInfo, theme: &UiTheme) {
+    ui.label(egui::RichText::new(&info.signature).monospace().color(theme.text));
+    if let Some(origin) = &info.origin {
+        ui.label(egui::RichText::new(origin).small().color(theme.text_dim));
+    }
+    if let Some(doc) = &info.docstring {
+        ui.separator();
+        let text = textwrap_docstring(doc);
+        ui.label(egui::RichText::new(text).color(theme.text));
+    }
+}
+
+/// Dedents a docstring and trims blank edges for display.
+fn textwrap_docstring(doc: &str) -> String {
+    let lines: Vec<&str> = doc.lines().collect();
+    let indent = lines.iter().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    let mut out: Vec<String> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if i == 0 {
+            out.push(l.trim().to_string());
+        } else {
+            out.push(l.get(indent.min(l.len())..).unwrap_or("").trim_end().to_string());
+        }
+    }
+    let joined = out.join("\n");
+    let trimmed = joined.trim();
+    if trimmed.len() > 2000 { format!("{}…", &trimmed[..2000]) } else { trimmed.to_string() }
 }
 
 fn structure_badge(kind: crate::editor::syntax_support::StructureKind) -> (&'static str, Color32) {

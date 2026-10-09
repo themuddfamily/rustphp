@@ -22,11 +22,21 @@ pub struct EditorView {
     pub zoom_delta: f32,
     last_click_time: f64,
     click_count: u32,
+    /// Screen rectangle of the primary caret after the last frame.
+    pub caret_screen_rect: Option<Rect>,
+    /// Document offset under the mouse pointer (text area only).
+    pub hovered_offset: Option<TextSize>,
+    /// Set for one frame when the user Ctrl+clicked an offset (go to declaration).
+    pub ctrl_click: Option<TextSize>,
+    /// Whether the editor had keyboard focus in the last frame.
+    pub focused: bool,
+    /// Characters typed in the last frame (for completion auto-popup).
+    pub typed: String,
 }
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0 }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new() }
     }
 }
 
@@ -59,6 +69,9 @@ struct LineLayout {
 /// Lays out and paints the editor; processes input. Returns app-level events.
 pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, cfg: &ViewConfig) -> Vec<ViewEvent> {
     let mut events = Vec::new();
+    view.ctrl_click = None;
+    view.hovered_offset = None;
+    view.typed.clear();
     let font_size = cfg.font_size;
     let font_id = FontId::new(font_size, mono_family(false, false));
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font_id, 'M'), f.row_height(&font_id)));
@@ -113,6 +126,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             resp.request_focus();
         }
         let focused = resp.has_focus();
+        view.focused = focused;
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
@@ -343,6 +357,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         if focused && cfg.settings.caret_blinking {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(cfg.settings.caret_blink_period_ms));
         }
+        view.caret_screen_rect = primary_caret_rect;
         if let Some(rect) = primary_caret_rect {
             if state.scroll_to_caret {
                 ui.scroll_to_rect(rect.expand2(Vec2::new(char_w * 2.0, line_h)), None);
@@ -418,7 +433,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             Position::new(line as u32, col as u32)
         };
 
-        // Hover tooltip for diagnostics.
+        // Hovered offset (for hover documentation) and diagnostic tooltips.
+        if resp.hovered() {
+            if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
+                if pointer.x >= text_origin.x {
+                    let hp = pos_from_pointer(pointer);
+                    let line_len = state.doc.line_text(hp.line as usize).chars().count() as u32;
+                    if hp.column < line_len {
+                        view.hovered_offset = Some(state.doc.position_to_offset(hp));
+                    }
+                }
+            }
+        }
         if resp.hovered() && !diagnostics.is_empty() {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                 if pointer.x >= text_origin.x {
@@ -445,6 +471,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     // Gutter click: select the whole line.
                     let lr = state.doc.line_range_with_newline(pos.line as usize);
                     state.set_carets(vec![Caret::new(lr.start(), lr.end())]);
+                    view.click_count = 0;
+                } else if resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt {
+                    // Ctrl+click: go to declaration.
+                    view.ctrl_click = Some(off);
                     view.click_count = 0;
                 } else if resp.clicked() {
                     if time - view.last_click_time < 0.4 {
@@ -511,6 +541,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     egui::Event::Text(t) => {
                         if !mods.ctrl && !mods.alt {
                             state.insert_text(&t, cfg.opts);
+                            view.typed.push_str(&t);
                             view.blink_anchor = time;
                         }
                     }

@@ -149,6 +149,12 @@ pub struct EditorState {
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
     /// Start lines of currently folded regions.
     pub folded: HashSet<usize>,
+    /// Semantic diagnostics (unresolved references, …) computed by the app.
+    pub extra_diagnostics: Vec<Diagnostic>,
+    /// Document version the semantic diagnostics were computed for.
+    pub semantic_version: Option<u64>,
+    /// Document version last pushed to the analysis database.
+    pub synced_version: Option<u64>,
     /// Stack of previous selection sets for *Shrink Selection*.
     pub selection_history: Vec<Vec<Caret>>,
     /// Navigation: caret offsets before jumps (for Back/Forward).
@@ -158,7 +164,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
@@ -339,8 +345,12 @@ impl EditorState {
         &self.syntax.as_ref().unwrap().2
     }
 
-    /// Syntax diagnostics for the current version.
+    /// Diagnostics for the current version: semantic ones when up to date
+    /// (they include syntax errors), otherwise syntax errors only.
     pub fn diagnostics(&mut self) -> Vec<Diagnostic> {
+        if self.semantic_version == Some(self.doc.version()) {
+            return self.extra_diagnostics.clone();
+        }
         syntax_support::diagnostics(self.syntax())
     }
 
