@@ -1,0 +1,16 @@
+[package]
+name = "rustpy-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: find in files, file finder, fuzzy matching"
+
+[dependencies]
+ignore.workspace = true
+regex.workspace = true
+serde.workspace = true
+rayon = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
