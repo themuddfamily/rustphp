@@ -112,6 +112,7 @@ actions! {
     DeleteToLineEnd => ("EditorDeleteToLineEnd", "Delete to Line End", []),
     ReformatCode => ("ReformatCode", "Reformat Code", ["Ctrl+Alt+L"]),
     CodeCleanup => ("CodeCleanup", "Code Cleanup…", []),
+    CheckRegExp => ("CheckRegExp", "Check RegExp…", []),
     FillParagraph => ("FillParagraph", "Fill Paragraph", []),
     OptimizeImports => ("OptimizeImports", "Optimize Imports", ["Ctrl+Alt+O"]),
     ShowIntentionActions => ("ShowIntentionActions", "Show Context Actions", ["Alt+Enter"]),

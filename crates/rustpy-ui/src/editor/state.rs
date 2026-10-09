@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::collections::HashSet;
 
 use rustpy_core::{Diagnostic, Position, TextRange, TextSize};
-use rustpy_highlight::Span;
+use rustpy_highlight::{HighlightTag, Span};
 use rustpy_syntax::Parse;
 use rustpy_text::{Document, Edit, EditGroup, Selection};
 
@@ -323,7 +323,40 @@ impl EditorState {
         if stale {
             let spans = match self.language {
                 _ if self.is_large_file() => Vec::new(),
-                Language::Python => rustpy_highlight::highlight_python(&self.doc.text()),
+                Language::Python => {
+                    let text = self.doc.text();
+                    let mut spans = rustpy_highlight::highlight_python(&text);
+                    // Language injections: regex patterns inside `re.*` calls.
+                    let parse = rustpy_syntax::parse(&text);
+                    for inj in rustpy_regex::injections(&text, &parse) {
+                        let (vs, ve) = (usize::from(inj.value_range.start()), usize::from(inj.value_range.end()));
+                        if vs >= ve || ve > text.len() {
+                            continue;
+                        }
+                        let raw = &text[vs..ve];
+                        let tokens = rustpy_regex::tokenize(raw, inj.verbose);
+                        let overlay: Vec<Span> = tokens
+                            .iter()
+                            .filter_map(|t| {
+                                use rustpy_regex::RegexTokenKind as K;
+                                let tag = match t.kind {
+                                    K::Escape => HighlightTag::Decorator,
+                                    K::CharClass | K::ClassRange => HighlightTag::Builtin,
+                                    K::Quantifier => HighlightTag::Number,
+                                    K::GroupOpen | K::GroupClose | K::GroupName | K::Alternation | K::Anchor => HighlightTag::Keyword,
+                                    K::Flag | K::Comment => HighlightTag::Comment,
+                                    K::Dot => HighlightTag::Operator,
+                                    K::Literal | K::Error => return None,
+                                };
+                                Some(Span { range: TextRange::new(TextSize::new((vs + usize::from(t.range.start())) as u32), TextSize::new((vs + usize::from(t.range.end())) as u32)), tag })
+                            })
+                            .collect();
+                        if !overlay.is_empty() {
+                            spans = overlay_spans(spans, inj.value_range, overlay);
+                        }
+                    }
+                    spans
+                }
                 _ => Vec::new(),
             };
             self.highlight = Some((version, spans));
@@ -543,4 +576,41 @@ mod map_tests {
         assert_eq!(map_offset(&edits, ts(9), false), ts(9));
         assert_eq!(map_offset(&edits, ts(12), true), ts(12));
     }
+}
+
+
+/// Replaces the parts of `spans` inside `range` with `overlay` (sorted, non-overlapping result).
+fn overlay_spans(spans: Vec<Span>, range: TextRange, overlay: Vec<Span>) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::with_capacity(spans.len() + overlay.len());
+    for s in spans {
+        if s.range.end() <= range.start() || s.range.start() >= range.end() {
+            out.push(s);
+            continue;
+        }
+        if s.range.start() < range.start() {
+            out.push(Span { range: TextRange::new(s.range.start(), range.start()), tag: s.tag });
+        }
+        // Inside the injected range: keep the base tag only for gaps between overlay tokens.
+        let mut cursor = s.range.start().max(range.start());
+        let inner_end = s.range.end().min(range.end());
+        let start_cursor = cursor;
+        for o in overlay.iter().filter(|o| o.range.start() >= start_cursor && o.range.end() <= inner_end) {
+            if o.range.start() < cursor {
+                continue;
+            }
+            if o.range.start() > cursor {
+                out.push(Span { range: TextRange::new(cursor, o.range.start()), tag: s.tag });
+            }
+            out.push(*o);
+            cursor = o.range.end();
+        }
+        if cursor < inner_end {
+            out.push(Span { range: TextRange::new(cursor, inner_end), tag: s.tag });
+        }
+        if s.range.end() > range.end() {
+            out.push(Span { range: TextRange::new(range.end(), s.range.end()), tag: s.tag });
+        }
+    }
+    out.sort_by_key(|s| s.range.start());
+    out
 }

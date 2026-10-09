@@ -248,6 +248,7 @@ enum Dialog {
     KeymapReference,
     HelpTopics,
     ExternalChange(PathBuf),
+    CheckRegex { pattern: String, flags: String, sample: String, result: Option<rustpy_regex::MatchResult>, error: Option<String>, rx: Option<crossbeam_channel::Receiver<anyhow::Result<rustpy_regex::MatchResult>>> },
     Macros { selected: usize, new_name: String },
     Structural(Box<structural_ui::StructuralState>),
     TipOfTheDay(usize),
@@ -858,6 +859,14 @@ impl IdeApp {
                 let problems = inspections::inspect(&analysis, &file, &opts);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
+                // Regex injection errors.
+                let text = tab.state.doc.text();
+                for inj in rustpy_regex::injections(&text, &file.parse) {
+                    for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
+                        let range = if text[usize::from(inj.string_range.start())..].starts_with(['r', 'R']) { TextRange::new(inj.value_range.start() + e.range.start(), (inj.value_range.start() + e.range.end()).min(inj.value_range.end())) } else { inj.value_range };
+                        tab.state.extra_diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Error, message: format!("Regular expression: {}", e.message), code: "PyRegex".into() });
+                    }
+                }
                 let (ph, th) = (self.settings.editor.inlay_parameter_hints, self.settings.editor.inlay_type_hints);
                 tab.state.inlay_hints = if ph || th { features::inlay_hints(&analysis, &file, ph, th) } else { Vec::new() };
                 tab.state.semantic_version = Some(v);
@@ -3029,6 +3038,17 @@ impl IdeApp {
                 self.dialog = Dialog::CloneRepo(Box::new(CloneState { url: String::new(), dir: dir.display().to_string(), rx: None, log: String::new() }));
             }
             CodeCleanup => self.code_cleanup(),
+            CheckRegExp => {
+                let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+                let caret = tab.state.primary().head();
+                let text = tab.state.doc.text();
+                let parse = tab.state.syntax().clone();
+                let inj = rustpy_regex::injections(&text, &parse).into_iter().find(|j| j.string_range.contains_inclusive(caret));
+                match inj {
+                    Some(j) => self.dialog = Dialog::CheckRegex { pattern: j.pattern.clone(), flags: if j.verbose { "VERBOSE".into() } else { String::new() }, sample: String::new(), result: None, error: None, rx: None },
+                    None => self.set_status("Place the caret inside a regular expression string (re.compile(...), re.match(...), …)"),
+                }
+            }
             FillParagraph => self.fill_paragraph(),
             RefactorThis => self.open_refactor_this(),
             ExtractVariable => self.start_extract(ExtractKind::Variable),
@@ -3685,7 +3705,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("Folding", |ui| {
@@ -6031,6 +6051,102 @@ impl IdeApp {
                     self.focus_editor = true;
                 } else if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.dialog = Dialog::Macros { selected, new_name };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::CheckRegex { mut pattern, mut flags, mut sample, mut result, mut error, mut rx } => {
+                let theme = self.theme.clone();
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mut open = true;
+                let mut esc = false;
+                let mut run = false;
+                if let Some(r) = &rx {
+                    match r.try_recv() {
+                        Ok(Ok(m)) => {
+                            error = m.error.clone();
+                            result = Some(m);
+                            rx = None;
+                        }
+                        Ok(Err(e)) => {
+                            error = Some(e.to_string());
+                            rx = None;
+                        }
+                        Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                    }
+                }
+                egui::Window::new("Check RegExp").collapsible(false).resizable(true).default_size([640.0, 420.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label("Pattern:");
+                    ui.add(egui::TextEdit::singleline(&mut pattern).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+                    let errors = rustpy_regex::check(&pattern, flags.contains("VERBOSE") || flags.contains('X'));
+                    if let Some(e) = errors.first() {
+                        ui.colored_label(theme.error, format!("{} (at {})", e.message, usize::from(e.range.start())));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Flags:");
+                        ui.add(egui::TextEdit::singleline(&mut flags).hint_text("IGNORECASE|MULTILINE|VERBOSE").desired_width(260.0));
+                        if ui.button("Test").clicked() {
+                            run = true;
+                        }
+                    });
+                    ui.label("Sample text:");
+                    ui.add(egui::TextEdit::multiline(&mut sample).font(egui::TextStyle::Monospace).desired_rows(5).desired_width(f32::INFINITY));
+                    ui.separator();
+                    if rx.is_some() {
+                        ui.label(egui::RichText::new("Running…").color(theme.text_dim));
+                    }
+                    if let Some(e) = &error {
+                        ui.colored_label(theme.error, e);
+                    }
+                    if let Some(m) = &result {
+                        if m.matched {
+                            ui.label(egui::RichText::new(format!("Matches: {}", m.spans.len())).color(theme.success).strong());
+                            let mut job = egui::text::LayoutJob::default();
+                            let mut pos = 0usize;
+                            for (s, e) in &m.spans {
+                                let (s, e) = ((*s).min(sample.len()), (*e).min(sample.len()));
+                                if s > pos {
+                                    job.append(&sample[pos..s], 0.0, egui::text::TextFormat { font_id: mono.clone(), color: theme.text, ..Default::default() });
+                                }
+                                if e > s {
+                                    job.append(&sample[s..e], 0.0, egui::text::TextFormat { font_id: mono.clone(), color: Color32::BLACK, background: Color32::from_rgb(0xF0, 0xD0, 0x50), ..Default::default() });
+                                }
+                                pos = e.max(pos);
+                            }
+                            if pos < sample.len() {
+                                job.append(&sample[pos..], 0.0, egui::text::TextFormat { font_id: mono.clone(), color: theme.text, ..Default::default() });
+                            }
+                            ui.label(job);
+                            if !m.groups.is_empty() {
+                                egui::Grid::new("regex_groups").striped(true).show(ui, |ui| {
+                                    for (name, value) in &m.groups {
+                                        ui.label(egui::RichText::new(name).color(theme.accent));
+                                        ui.label(egui::RichText::new(value.clone().unwrap_or_else(|| "None".into())).font(mono.clone()));
+                                        ui.end_row();
+                                    }
+                                });
+                            }
+                        } else if error.is_none() {
+                            ui.label(egui::RichText::new("No match").color(theme.warning).strong());
+                        }
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
+                    }
+                });
+                if run {
+                    let interp = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
+                    let (tx, r) = crossbeam_channel::unbounded();
+                    let (p, f, s) = (pattern.clone(), flags.clone(), sample.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(rustpy_regex::test_match(&interp, &p, &f, &s));
+                    });
+                    rx = Some(r);
+                    result = None;
+                    error = None;
+                }
+                if open && !esc {
+                    self.dialog = Dialog::CheckRegex { pattern, flags, sample, result, error, rx };
                 } else {
                     self.focus_editor = true;
                 }

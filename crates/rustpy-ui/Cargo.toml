@@ -24,6 +24,7 @@ rustpy-format.workspace = true
 rustpy-packages.workspace = true
 rustpy-http.workspace = true
 rustpy-db.workspace = true
+rustpy-regex.workspace = true
 dirs.workspace = true
 chrono.workspace = true
 pulldown-cmark.workspace = true
