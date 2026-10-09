@@ -1,0 +1,386 @@
+//! Git tool window: Local Changes (commit), Log, and branch operations
+//! (roadmap §4.1).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use egui::{Color32, Sense, Vec2};
+use rustpy_vcs::{CommitFile, CommitInfo, FileStatus, GitRepo, StatusEntry};
+
+use crate::theme::UiTheme;
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum GitTab {
+    LocalChanges,
+    Log,
+}
+
+pub enum GitEvent {
+    OpenFile(PathBuf),
+    Status(String),
+    /// Files on disk changed (rollback/checkout): reload editors.
+    FilesChanged,
+}
+
+pub struct GitPanel {
+    pub tab: GitTab,
+    pub entries: Vec<StatusEntry>,
+    pub checked: HashSet<PathBuf>,
+    pub message: String,
+    pub amend: bool,
+    pub log: Vec<CommitInfo>,
+    pub selected_commit: Option<String>,
+    commit_files: Vec<CommitFile>,
+    selected_file: Option<PathBuf>,
+    diff_text: String,
+    pub last_refresh: f64,
+    pub focus_message: bool,
+    pub new_branch_name: String,
+    pub branch_popup: bool,
+}
+
+impl Default for GitPanel {
+    fn default() -> Self {
+        Self { tab: GitTab::LocalChanges, entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false }
+    }
+}
+
+/// File status → text color (PyCharm "File Status Colors").
+pub fn status_color(status: FileStatus, theme: &UiTheme) -> Option<Color32> {
+    Some(match status {
+        FileStatus::Unmodified => return None,
+        FileStatus::Untracked => if theme.dark { Color32::from_rgb(0xD1, 0x67, 0x5A) } else { Color32::from_rgb(0xBF, 0x3F, 0x24) },
+        FileStatus::Added => if theme.dark { Color32::from_rgb(0x73, 0xBE, 0x70) } else { Color32::from_rgb(0x0A, 0x7A, 0x0A) },
+        FileStatus::Modified => if theme.dark { Color32::from_rgb(0x6C, 0x9E, 0xE2) } else { Color32::from_rgb(0x00, 0x32, 0xA0) },
+        FileStatus::Deleted => Color32::from_gray(0x80),
+        FileStatus::Renamed => if theme.dark { Color32::from_rgb(0x3A, 0xA7, 0xA3) } else { Color32::from_rgb(0x00, 0x7C, 0x7C) },
+        FileStatus::Conflicted => if theme.dark { Color32::from_rgb(0xD5, 0x75, 0x6C) } else { Color32::from_rgb(0xC0, 0x1F, 0x1F) },
+        FileStatus::Ignored => Color32::from_gray(0x6E),
+    })
+}
+
+impl GitPanel {
+    /// Reloads status and log from the repository.
+    pub fn refresh(&mut self, repo: &GitRepo, now: f64) {
+        self.entries = repo.status().unwrap_or_default();
+        self.entries.sort_by(|a, b| a.path.cmp(&b.path));
+        // Newly appeared files default to checked (like PyCharm's default changelist).
+        let known: HashSet<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
+        self.checked.retain(|p| known.contains(p));
+        for e in &self.entries {
+            if e.status != FileStatus::Untracked && e.status != FileStatus::Ignored {
+                self.checked.insert(e.path.clone());
+            }
+        }
+        self.log = repo.log(200).unwrap_or_default();
+        self.last_refresh = now;
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, repo: Option<&GitRepo>, root: &Path, now: f64) -> Vec<GitEvent> {
+        let mut events = Vec::new();
+        let Some(repo) = repo else {
+            ui.label(egui::RichText::new("This project is not under Git version control.").color(theme.text_dim));
+            if ui.button("Create Git Repository").clicked() {
+                match GitRepo::init(root) {
+                    Ok(_) => events.push(GitEvent::Status("Git repository created".into())),
+                    Err(e) => events.push(GitEvent::Status(format!("Cannot create repository: {e}"))),
+                }
+            }
+            return events;
+        };
+        if now - self.last_refresh > 2.0 {
+            self.refresh(repo, now);
+        }
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.tab == GitTab::LocalChanges, format!("Local Changes ({})", self.entries.len())).clicked() {
+                self.tab = GitTab::LocalChanges;
+            }
+            if ui.selectable_label(self.tab == GitTab::Log, "Log").clicked() {
+                self.tab = GitTab::Log;
+            }
+            if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
+                self.refresh(repo, now);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Fetch").clicked() {
+                    events.push(GitEvent::Status(match repo.run_git(&["fetch", "--all", "--prune"]) {
+                        Ok(_) => "Fetched".into(),
+                        Err(e) => format!("{e}"),
+                    }));
+                }
+                if ui.button("Pull").clicked() {
+                    events.push(GitEvent::Status(match repo.run_git(&["pull", "--ff-only"]) {
+                        Ok(o) => format!("Pull: {}", o.lines().last().unwrap_or("done")),
+                        Err(e) => format!("{e}"),
+                    }));
+                    events.push(GitEvent::FilesChanged);
+                }
+                if ui.button("Push").clicked() {
+                    events.push(GitEvent::Status(match repo.run_git(&["push"]) {
+                        Ok(o) => format!("Push: {}", o.lines().last().unwrap_or("done")),
+                        Err(e) => format!("{e}"),
+                    }));
+                }
+            });
+        });
+        ui.separator();
+        match self.tab {
+            GitTab::LocalChanges => self.local_changes(ui, theme, repo, now, &mut events),
+            GitTab::Log => self.log_ui(ui, theme, repo, &mut events),
+        }
+        events
+    }
+
+    fn local_changes(&mut self, ui: &mut egui::Ui, theme: &UiTheme, repo: &GitRepo, now: f64, events: &mut Vec<GitEvent>) {
+        let root = repo.root().to_path_buf();
+        egui::Panel::right("git_commit_pane").resizable(true).default_size(380.0).show(ui, |ui| {
+            ui.label(egui::RichText::new("Commit Message").strong());
+            let resp = ui.add(egui::TextEdit::multiline(&mut self.message).desired_rows(5).desired_width(f32::INFINITY).hint_text("Commit message"));
+            if self.focus_message {
+                resp.request_focus();
+                self.focus_message = false;
+            }
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut self.amend, "Amend").changed() && self.amend && self.message.trim().is_empty() {
+                    self.message = repo.head_message().unwrap_or_default();
+                }
+                let n = self.checked.len();
+                let can = (!self.message.trim().is_empty() && n > 0) || self.amend;
+                if ui.add_enabled(can, egui::Button::new(format!("Commit ({n})"))).clicked() {
+                    let paths: Vec<PathBuf> = self.checked.iter().cloned().collect();
+                    match repo.commit(&paths, self.message.trim(), self.amend) {
+                        Ok(id) => {
+                            events.push(GitEvent::Status(format!("Committed {} file(s) as {}", paths.len(), &id[..7])));
+                            self.message.clear();
+                            self.amend = false;
+                            self.refresh(repo, now);
+                        }
+                        Err(e) => events.push(GitEvent::Status(format!("Commit failed: {e}"))),
+                    }
+                }
+                if ui.add_enabled(!self.message.trim().is_empty() && !self.checked.is_empty(), egui::Button::new("Commit and Push…")).clicked() {
+                    let paths: Vec<PathBuf> = self.checked.iter().cloned().collect();
+                    match repo.commit(&paths, self.message.trim(), false) {
+                        Ok(_) => {
+                            self.message.clear();
+                            self.refresh(repo, now);
+                            events.push(GitEvent::Status(match repo.run_git(&["push"]) {
+                                Ok(o) => format!("Pushed: {}", o.lines().last().unwrap_or("done")),
+                                Err(e) => format!("{e}"),
+                            }));
+                        }
+                        Err(e) => events.push(GitEvent::Status(format!("Commit failed: {e}"))),
+                    }
+                }
+            });
+            ui.separator();
+            // Diff preview of the selected file.
+            if let Some(sel) = self.selected_file.clone() {
+                ui.label(egui::RichText::new(sel.strip_prefix(&root).unwrap_or(&sel).display().to_string()).color(theme.text_dim).small());
+                egui::ScrollArea::both().id_salt("git_local_diff").auto_shrink([false, false]).show(ui, |ui| {
+                    diff_text_ui(ui, theme, &self.diff_text);
+                });
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("git_changes").auto_shrink([false, false]).show(ui, |ui| {
+            let mut toggle: Option<PathBuf> = None;
+            let groups: [(&str, Vec<usize>); 2] = [
+                ("Changes", self.entries.iter().enumerate().filter(|(_, e)| e.status != FileStatus::Untracked).map(|(i, _)| i).collect()),
+                ("Unversioned Files", self.entries.iter().enumerate().filter(|(_, e)| e.status == FileStatus::Untracked).map(|(i, _)| i).collect()),
+            ];
+            let mut rollback: Option<PathBuf> = None;
+            let mut select: Option<PathBuf> = None;
+            let mut open: Option<PathBuf> = None;
+            for (title, idxs) in groups {
+                if idxs.is_empty() {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    let all = idxs.iter().all(|i| self.checked.contains(&self.entries[*i].path));
+                    let mut v = all;
+                    if ui.checkbox(&mut v, "").changed() {
+                        for i in &idxs {
+                            let p = self.entries[*i].path.clone();
+                            if v {
+                                self.checked.insert(p);
+                            } else {
+                                self.checked.remove(&p);
+                            }
+                        }
+                    }
+                    ui.label(egui::RichText::new(format!("{title} ({})", idxs.len())).strong());
+                });
+                for i in idxs {
+                    let e = &self.entries[i];
+                    let rel = e.path.strip_prefix(&root).unwrap_or(&e.path).display().to_string();
+                    let color = status_color(e.status, theme).unwrap_or(theme.text);
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        let mut c = self.checked.contains(&e.path);
+                        if ui.checkbox(&mut c, "").changed() {
+                            toggle = Some(e.path.clone());
+                        }
+                        let label = ui.add(egui::Label::new(egui::RichText::new(&rel).color(color)).sense(Sense::click()));
+                        if label.clicked() {
+                            select = Some(e.path.clone());
+                        }
+                        if label.double_clicked() {
+                            open = Some(e.path.clone());
+                        }
+                        label.context_menu(|ui| {
+                            if ui.button("Show Diff").clicked() {
+                                select = Some(e.path.clone());
+                                ui.close();
+                            }
+                            if ui.button("Open in Editor").clicked() {
+                                open = Some(e.path.clone());
+                                ui.close();
+                            }
+                            if ui.button("Rollback…").clicked() {
+                                rollback = Some(e.path.clone());
+                                ui.close();
+                            }
+                        });
+                        ui.label(egui::RichText::new(e.status.label()).color(theme.text_dim).small());
+                    });
+                }
+            }
+            if let Some(p) = toggle {
+                if !self.checked.remove(&p) {
+                    self.checked.insert(p);
+                }
+            }
+            if let Some(p) = select {
+                let current = std::fs::read_to_string(&p).unwrap_or_default();
+                let old = repo.head_text(&p).unwrap_or_default();
+                self.diff_text = unified_diff(&old, &current, &p.strip_prefix(&root).unwrap_or(&p).display().to_string());
+                self.selected_file = Some(p);
+            }
+            if let Some(p) = open {
+                events.push(GitEvent::OpenFile(p));
+            }
+            if let Some(p) = rollback {
+                match repo.rollback(&p) {
+                    Ok(()) => {
+                        events.push(GitEvent::Status(format!("Rolled back {}", p.display())));
+                        events.push(GitEvent::FilesChanged);
+                        self.refresh(repo, now);
+                    }
+                    Err(e) => events.push(GitEvent::Status(format!("Rollback failed: {e}"))),
+                }
+            }
+            if self.entries.is_empty() {
+                ui.label(egui::RichText::new("No changes").color(theme.text_dim));
+            }
+        });
+    }
+
+    fn log_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, repo: &GitRepo, events: &mut Vec<GitEvent>) {
+        let root = repo.root().to_path_buf();
+        egui::Panel::right("git_log_details").resizable(true).default_size(420.0).show(ui, |ui| {
+            let Some(id) = self.selected_commit.clone() else {
+                ui.label(egui::RichText::new("Select a commit to see details").color(theme.text_dim));
+                return;
+            };
+            let Some(c) = self.log.iter().find(|c| c.id == id).cloned() else { return };
+            ui.label(egui::RichText::new(&c.message).color(theme.text));
+            ui.label(egui::RichText::new(format!("{} <{}> · {} · {}", c.author, c.email, c.date_string(), c.short_id)).color(theme.text_dim).small());
+            ui.separator();
+            let mut pick: Option<PathBuf> = None;
+            for f in &self.commit_files {
+                let rel = f.path.strip_prefix(&root).unwrap_or(&f.path).display().to_string();
+                let color = status_color(f.status, theme).unwrap_or(theme.text);
+                let resp = ui.add(egui::Label::new(egui::RichText::new(format!("{rel}   +{} −{}", f.additions, f.deletions)).color(color)).sense(Sense::click()));
+                if resp.clicked() {
+                    pick = Some(f.path.clone());
+                }
+            }
+            if let Some(p) = pick {
+                self.diff_text = repo.commit_file_diff(&id, &p).unwrap_or_default();
+                self.selected_file = Some(p);
+            }
+            if self.selected_file.is_some() && !self.diff_text.is_empty() {
+                ui.separator();
+                egui::ScrollArea::both().id_salt("git_commit_diff").auto_shrink([false, false]).show(ui, |ui| {
+                    diff_text_ui(ui, theme, &self.diff_text);
+                });
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("git_log").auto_shrink([false, false]).show(ui, |ui| {
+            let mut pick: Option<String> = None;
+            for c in &self.log {
+                let selected = self.selected_commit.as_deref() == Some(c.id.as_str());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+                if selected {
+                    ui.painter().rect_filled(rect, 2.0, theme.selection_inactive_bg);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+                }
+                let mut x = rect.left() + 6.0;
+                let y = rect.center().y;
+                for r in &c.refs {
+                    let bg = if r.starts_with("origin/") || r.contains('/') { Color32::from_rgb(0x4A, 0x6F, 0x4A) } else { Color32::from_rgb(0x4A, 0x88, 0xC7) };
+                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(r.clone(), egui::FontId::proportional(11.0), Color32::WHITE));
+                    let w = galley.size().x + 8.0;
+                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::Pos2::new(x, y - 8.0), Vec2::new(w, 16.0)), 3.0, bg);
+                    ui.painter().galley(egui::Pos2::new(x + 4.0, y - galley.size().y / 2.0), galley, Color32::WHITE);
+                    x += w + 4.0;
+                }
+                let summary_w = rect.width() - (x - rect.left()) - 320.0;
+                let mut summary = c.summary.clone();
+                let max_chars = (summary_w / 7.0).max(10.0) as usize;
+                if summary.chars().count() > max_chars {
+                    summary = summary.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…";
+                }
+                ui.painter().text(egui::Pos2::new(x, y), egui::Align2::LEFT_CENTER, summary, egui::FontId::proportional(13.0), theme.text);
+                ui.painter().text(egui::Pos2::new(rect.right() - 230.0, y), egui::Align2::LEFT_CENTER, &c.author, egui::FontId::proportional(12.0), theme.text_dim);
+                ui.painter().text(egui::Pos2::new(rect.right() - 110.0, y), egui::Align2::LEFT_CENTER, c.date_string(), egui::FontId::proportional(12.0), theme.text_dim);
+                ui.painter().text(egui::Pos2::new(rect.right() - 6.0, y), egui::Align2::RIGHT_CENTER, &c.short_id, egui::FontId::monospace(12.0), theme.text_dim);
+                if resp.clicked() {
+                    pick = Some(c.id.clone());
+                }
+            }
+            if let Some(id) = pick {
+                self.commit_files = repo.commit_files(&id).unwrap_or_default();
+                self.selected_commit = Some(id);
+                self.selected_file = None;
+                self.diff_text.clear();
+            }
+            if self.log.is_empty() {
+                ui.label(egui::RichText::new("No commits yet").color(theme.text_dim));
+            }
+        });
+        let _ = events;
+    }
+}
+
+/// Renders unified diff text with +/- coloring.
+pub fn diff_text_ui(ui: &mut egui::Ui, theme: &UiTheme, text: &str) {
+    let mono = egui::FontId::monospace(12.0);
+    for line in text.lines() {
+        let (color, bg) = if line.starts_with('+') && !line.starts_with("+++") {
+            (theme.success, Some(if theme.dark { Color32::from_rgb(0x29, 0x44, 0x36) } else { Color32::from_rgb(0xDD, 0xFF, 0xDD) }))
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            (theme.error, Some(if theme.dark { Color32::from_rgb(0x4B, 0x2B, 0x2B) } else { Color32::from_rgb(0xFF, 0xDD, 0xDD) }))
+        } else if line.starts_with("@@") {
+            (theme.accent, None)
+        } else {
+            (theme.text_dim, None)
+        };
+        let mut rt = egui::RichText::new(line).font(mono.clone()).color(color);
+        if let Some(bg) = bg {
+            rt = rt.background_color(bg);
+        }
+        ui.label(rt);
+    }
+}
+
+/// Builds a unified diff for display.
+pub fn unified_diff(old: &str, new: &str, name: &str) -> String {
+    use similar::TextDiff;
+    let diff = TextDiff::from_lines(old, new);
+    diff.unified_diff().context_radius(3).header(&format!("a/{name}"), &format!("b/{name}")).to_string()
+}
+
+/// Map used by the project tree for file colors.
+pub type StatusMap = HashMap<PathBuf, FileStatus>;

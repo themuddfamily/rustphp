@@ -9,8 +9,10 @@ use rustpy_run::{Interpreter, RunConfig, RunConfigKind, RunConfigStore, RunSessi
 use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo};
 use rustpy_semantic::Analysis;
 
+use crate::git_panel::{GitEvent, GitPanel};
 use crate::run_panel::{RunPanel, RunPanelEvent};
 use crate::terminal_panel::TerminalPanel;
+use rustpy_vcs::GitRepo;
 use rustpy_highlight::ColorScheme;
 use rustpy_settings::{OpenFileState, Settings, Workspace};
 use rustpy_text::Document;
@@ -35,6 +37,10 @@ pub struct Project {
     pub interpreters: Vec<Interpreter>,
     pub interpreter: Option<Interpreter>,
     interpreter_rx: Option<crossbeam_channel::Receiver<Vec<Interpreter>>>,
+    pub git: Option<GitRepo>,
+    /// Last VCS status refresh time and the branch name shown in the status bar.
+    pub git_refreshed: f64,
+    pub git_branch: Option<String>,
 }
 
 /// Code completion popup state.
@@ -76,6 +82,7 @@ enum BottomTool {
     Problems,
     Todo,
     PythonConsole,
+    Git,
 }
 
 impl BottomTool {
@@ -86,6 +93,7 @@ impl BottomTool {
             BottomTool::Problems => "Problems",
             BottomTool::Todo => "TODO",
             BottomTool::PythonConsole => "Python Console",
+            BottomTool::Git => "Git",
         }
     }
 }
@@ -102,6 +110,7 @@ enum Dialog {
     FileStructure { query: String, selected: usize },
     RunConfigurations,
     InterpreterPicker,
+    Branches,
     ConfirmClose { tab: usize, then_exit: bool },
     NewFile(String),
     About,
@@ -127,6 +136,9 @@ pub struct IdeApp {
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
+    git_panel: GitPanel,
+    /// Gutter change markers for the active tab: (path, doc version, changes).
+    line_changes: Option<(PathBuf, u64, Vec<rustpy_vcs::LineChange>)>,
     next_session_id: u64,
     back_stack: Vec<(PathBuf, TextSize)>,
     forward_stack: Vec<(PathBuf, TextSize)>,
@@ -141,6 +153,8 @@ pub struct IdeApp {
     pub run_on_start: bool,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
+    /// Smoke test: open this bottom tool window on start ("git", "run", …).
+    pub tool_on_start: Option<String>,
     frame_count: u64,
 }
 
@@ -148,7 +162,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -187,7 +201,8 @@ impl IdeApp {
             let found = rustpy_run::discover_interpreters(Some(&root_for_thread));
             let _ = tx.send(found);
         });
-        self.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis, run_configs, interpreters: Vec::new(), interpreter: None, interpreter_rx: Some(rx) });
+        let git = GitRepo::discover(&root);
+        self.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis, run_configs, interpreters: Vec::new(), interpreter: None, interpreter_rx: Some(rx), git, git_refreshed: -100.0, git_branch: None });
         self.settings.add_recent_project(&root);
         let _ = self.settings.save();
         let ws = Workspace::load(&root);
@@ -231,6 +246,52 @@ impl IdeApp {
                 self.push_tab(state);
             }
             Err(e) => self.set_status(format!("Cannot open {}: {e}", path.display())),
+        }
+    }
+
+    /// Periodically refreshes VCS status for the project tree and gutter.
+    fn refresh_git(&mut self, now: f64) {
+        let Some(p) = &mut self.project else { return };
+        let Some(git) = &p.git else { return };
+        if now - p.git_refreshed > 2.0 {
+            p.tree.vcs_status = git.status_map();
+            p.git_branch = git.current_branch();
+            p.git_refreshed = now;
+            self.line_changes = None;
+        }
+        // Gutter markers for the active tab.
+        if let Some(i) = self.active {
+            let tab = &self.tabs[i];
+            if let Some(path) = &tab.state.path {
+                let version = tab.state.doc.version();
+                let stale = self.line_changes.as_ref().map(|(p, v, _)| p != path || *v != version).unwrap_or(true);
+                if stale {
+                    let changes = git.line_changes(path, &tab.state.doc.text());
+                    self.line_changes = Some((path.clone(), version, changes));
+                }
+            }
+        }
+    }
+
+    /// Reloads editors whose files changed on disk (after rollback/pull/checkout).
+    fn reload_changed_files(&mut self) {
+        for tab in &mut self.tabs {
+            let Some(path) = &tab.state.path else { continue };
+            if path.starts_with("<typeshed>") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(path) {
+                let on_disk = Document::from_bytes(&bytes).text();
+                if on_disk != tab.state.doc.text() && !tab.state.doc.is_modified() {
+                    let carets = tab.state.carets.clone();
+                    tab.state.doc.reset(&on_disk);
+                    tab.state.set_carets(carets);
+                }
+            }
+        }
+        if let Some(p) = &mut self.project {
+            p.git_refreshed = -100.0;
+            p.tree.invalidate_all();
         }
     }
 
@@ -533,6 +594,9 @@ impl IdeApp {
             Ok(()) => {
                 tab.state.doc.mark_saved();
                 self.set_status(format!("Saved {}", path.display()));
+                if let Some(p) = &mut self.project {
+                    p.git_refreshed = -100.0;
+                }
                 true
             }
             Err(e) => {
@@ -702,6 +766,37 @@ impl IdeApp {
             RunContext => self.run_action(true),
             Stop => self.stop_action(),
             ChooseRunConfiguration | EditRunConfigurations => self.dialog = Dialog::RunConfigurations,
+            ToggleGitView | VcsPopup => self.toggle_bottom(BottomTool::Git),
+            Commit => {
+                self.save_all();
+                self.bottom = Some(BottomTool::Git);
+                self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
+                self.git_panel.focus_message = true;
+                if let Some(p) = &self.project {
+                    if let Some(g) = &p.git {
+                        self.git_panel.refresh(g, 0.0);
+                    }
+                }
+            }
+            Push => {
+                let msg = self.project.as_ref().and_then(|p| p.git.as_ref()).map(|g| match g.run_git(&["push"]) {
+                    Ok(o) => format!("Pushed: {}", o.lines().last().unwrap_or("done")),
+                    Err(e) => e.to_string(),
+                });
+                if let Some(m) = msg {
+                    self.set_status(m);
+                }
+            }
+            UpdateProject => {
+                let msg = self.project.as_ref().and_then(|p| p.git.as_ref()).map(|g| match g.run_git(&["pull", "--ff-only"]) {
+                    Ok(o) => format!("Updated: {}", o.lines().last().unwrap_or("done")),
+                    Err(e) => e.to_string(),
+                });
+                if let Some(m) = msg {
+                    self.set_status(m);
+                    self.reload_changed_files();
+                }
+            }
             ToggleRunView => self.toggle_bottom(BottomTool::Run),
             ToggleStructureView => {
                 self.settings.appearance.show_tool_window_bars = true;
@@ -1098,6 +1193,12 @@ impl IdeApp {
                         ui.label(egui::RichText::new("OVR").color(theme.warning));
                     }
                 }
+                if let Some(branch) = self.project.as_ref().and_then(|p| p.git_branch.clone()) {
+                    let resp = ui.add(egui::Label::new(egui::RichText::new(format!("Git: {branch}")).color(theme.text)).sense(Sense::click())).on_hover_text("Git branch — click for branch operations (Alt+`)");
+                    if resp.clicked() {
+                        self.dialog = Dialog::Branches;
+                    }
+                }
                 let label = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.label()).unwrap_or_else(|| "No interpreter".to_string());
                 if ui.add(egui::Label::new(egui::RichText::new(label).color(theme.text)).sense(Sense::click())).on_hover_text("Python interpreter — click to change").clicked() {
                     self.dialog = Dialog::InterpreterPicker;
@@ -1290,7 +1391,8 @@ impl IdeApp {
             let settings = &self.settings.editor;
             let search_highlights = if self.find.visible { self.find.matches.clone() } else { Vec::new() };
             let tab = &mut self.tabs[i];
-            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines };
+            let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
+            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
         let ctx = ui.ctx().clone();
@@ -1507,7 +1609,7 @@ impl IdeApp {
         let Some(current) = self.bottom else { return };
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Problems, BottomTool::Todo] {
+            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Git, BottomTool::Problems, BottomTool::Todo] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -1554,6 +1656,36 @@ impl IdeApp {
                                 }
                             }
                         }
+                    }
+                }
+            }
+            BottomTool::Git => {
+                let now = ui.input(|i| i.time);
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let events = {
+                    let git = self.project.as_ref().and_then(|p| p.git.as_ref());
+                    self.git_panel.ui(ui, &theme, git, &root, now)
+                };
+                let mut refresh = false;
+                for ev in events {
+                    match ev {
+                        GitEvent::OpenFile(p) => self.open_file(&p),
+                        GitEvent::Status(m) => {
+                            self.set_status(m);
+                            refresh = true;
+                        }
+                        GitEvent::FilesChanged => {
+                            self.reload_changed_files();
+                            refresh = true;
+                        }
+                    }
+                }
+                if refresh {
+                    if let Some(p) = &mut self.project {
+                        if p.git.is_none() {
+                            p.git = GitRepo::discover(&p.root);
+                        }
+                        p.git_refreshed = -100.0;
                     }
                 }
             }
@@ -1819,6 +1951,67 @@ impl IdeApp {
                     self.dialog = Dialog::RunConfigurations;
                 }
             }
+            Dialog::Branches => {
+                let mut open = true;
+                let theme = self.theme.clone();
+                let mut msg: Option<String> = None;
+                let mut files_changed = false;
+                egui::Window::new("Git Branches").collapsible(false).resizable(true).default_width(360.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
+                        ui.label("Not a Git repository");
+                        return;
+                    };
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.git_panel.new_branch_name).hint_text("New branch name").desired_width(220.0));
+                        if ui.add_enabled(!self.git_panel.new_branch_name.trim().is_empty(), egui::Button::new("Create & Checkout")).clicked() {
+                            let name = self.git_panel.new_branch_name.trim().to_string();
+                            msg = Some(match git.create_branch(&name, true) {
+                                Ok(()) => format!("Switched to new branch '{name}'"),
+                                Err(e) => e.to_string(),
+                            });
+                            self.git_panel.new_branch_name.clear();
+                        }
+                    });
+                    ui.separator();
+                    let branches = git.branches();
+                    let (local, remote): (Vec<_>, Vec<_>) = branches.into_iter().partition(|b| !b.is_remote);
+                    ui.label(egui::RichText::new("Local Branches").strong().color(theme.text_dim));
+                    for b in &local {
+                        let text = if b.is_current { format!("● {}", b.name) } else { format!("   {}", b.name) };
+                        let resp = ui.selectable_label(b.is_current, egui::RichText::new(text).color(theme.text));
+                        if resp.clicked() && !b.is_current {
+                            msg = Some(match git.checkout_branch(&b.name) {
+                                Ok(()) => format!("Checked out '{}'", b.name),
+                                Err(e) => e.to_string(),
+                            });
+                            files_changed = true;
+                        }
+                    }
+                    if !remote.is_empty() {
+                        ui.label(egui::RichText::new("Remote Branches").strong().color(theme.text_dim));
+                        for b in &remote {
+                            if ui.selectable_label(false, egui::RichText::new(format!("   {}", b.name)).color(theme.text_dim)).clicked() {
+                                msg = Some(match git.checkout_branch(&b.name) {
+                                    Ok(()) => format!("Checked out '{}' (detached)", b.name),
+                                    Err(e) => e.to_string(),
+                                });
+                                files_changed = true;
+                            }
+                        }
+                    }
+                });
+                if let Some(m) = msg {
+                    self.set_status(m);
+                    if let Some(p) = &mut self.project {
+                        p.git_refreshed = -100.0;
+                    }
+                    if files_changed {
+                        self.reload_changed_files();
+                    }
+                } else if open {
+                    self.dialog = Dialog::Branches;
+                }
+            }
             Dialog::InterpreterPicker => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -2036,6 +2229,7 @@ impl eframe::App for IdeApp {
         self.global_shortcuts(ui);
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
+        self.refresh_git(now);
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -2102,6 +2296,15 @@ impl eframe::App for IdeApp {
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
             self.run_action(true);
+        }
+        if let Some(tool) = self.tool_on_start.take() {
+            self.bottom = match tool.as_str() {
+                "git" => Some(BottomTool::Git),
+                "run" => Some(BottomTool::Run),
+                "terminal" => Some(BottomTool::Terminal),
+                "problems" => Some(BottomTool::Problems),
+                _ => None,
+            };
         }
         if let Some(cmd) = self.terminal_on_start.clone() {
             if self.frame_count == 3 {

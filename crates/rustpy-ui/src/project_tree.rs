@@ -27,13 +27,15 @@ pub struct ProjectTree {
     cache: HashMap<PathBuf, Vec<Entry>>,
     /// Path to reveal & select on next render (autoscroll from source).
     reveal: Option<PathBuf>,
+    /// VCS status per path (files and propagated directories).
+    pub vcs_status: HashMap<PathBuf, rustpy_vcs::FileStatus>,
 }
 
 const HIDDEN_DIRS: &[&str] = &[".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "node_modules", ".rustpy"];
 
 impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
-        let mut t = Self { root: root.clone(), expanded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None };
+        let mut t = Self { root: root.clone(), expanded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None, vcs_status: HashMap::new() };
         t.expanded.insert(root);
         t
     }
@@ -122,7 +124,12 @@ impl ProjectTree {
         let icon_rect = Rect::from_center_size(Pos2::new(x + 7.0, cy), Vec2::splat(13.0));
         paint_icon(ui.painter(), icon_rect, entry, is_root, theme);
         x += 20.0;
-        let color = if selected && !theme.dark { Color32::BLACK } else { theme.text };
+        let mut color = if selected && !theme.dark { Color32::BLACK } else { theme.text };
+        if let Some(st) = self.vcs_status.get(&entry.path) {
+            if let Some(c) = crate::git_panel::status_color(*st, theme) {
+                color = c;
+            }
+        }
         ui.painter().text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, &entry.name, egui::FontId::proportional(13.0), color);
 
         if resp.clicked() {

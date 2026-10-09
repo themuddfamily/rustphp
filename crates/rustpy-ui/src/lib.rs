@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod app;
 pub mod editor;
+pub mod git_panel;
 pub mod project_tree;
 pub mod run_panel;
 pub mod terminal_panel;
@@ -17,6 +18,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut open_file: Option<PathBuf> = None;
     let mut run_on_start = false;
     let mut terminal_cmd: Option<String> = None;
+    let mut tool: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -24,6 +26,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             "--open-file" => open_file = it.next().map(PathBuf::from),
             "--run" => run_on_start = true,
             "--terminal" => terminal_cmd = it.next().cloned(),
+            "--tool" => tool = it.next().cloned(),
             _ if !a.starts_with('-') => open_path = Some(PathBuf::from(a)),
             _ => {}
         }
@@ -45,6 +48,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             app.screenshot_path = screenshot;
             app.run_on_start = run_on_start;
             app.terminal_on_start = terminal_cmd;
+            app.tool_on_start = tool;
             Ok(Box::new(app))
         }),
     )

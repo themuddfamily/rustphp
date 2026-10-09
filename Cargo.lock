@@ -2729,8 +2729,10 @@ dependencies = [
  "rustpy-syntax",
  "rustpy-terminal",
  "rustpy-text",
+ "rustpy-vcs",
  "serde",
  "serde_json",
+ "similar 3.2.0",
 ]
 
 [[package]]

@@ -51,6 +51,8 @@ pub struct ViewConfig<'a> {
     pub request_focus: bool,
     /// Lines that get a ▶ run marker in the gutter.
     pub run_lines: &'a [usize],
+    /// VCS change markers (gutter bars).
+    pub line_changes: &'a [rustpy_vcs::LineChange],
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -376,6 +378,28 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let gutter_rect = Rect::from_min_max(Pos2::new(clip.left(), clip.top()), Pos2::new(clip.left() + gutter_w - 6.0, clip.bottom()));
         painter.rect_filled(gutter_rect, 0.0, rgb(cfg.scheme.editor.gutter_background));
         painter.line_segment([Pos2::new(gutter_rect.right(), clip.top()), Pos2::new(gutter_rect.right(), clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)));
+        // VCS change markers along the gutter's right edge.
+        for ch in cfg.line_changes {
+            let x0 = gutter_rect.right() - 4.0;
+            match ch.kind {
+                rustpy_vcs::ChangeKind::Deleted => {
+                    if let Some(row) = line_row(ch.start.min(line_count.saturating_sub(1))) {
+                        let y = row_y(row);
+                        let tri = [Pos2::new(x0 - 3.0, y - 4.0), Pos2::new(x0 + 3.0, y), Pos2::new(x0 - 3.0, y + 4.0)];
+                        painter.add(egui::Shape::convex_polygon(tri.to_vec(), rgb(cfg.scheme.editor.deleted_line), Stroke::NONE));
+                    }
+                }
+                kind => {
+                    let color = if kind == rustpy_vcs::ChangeKind::Added { rgb(cfg.scheme.editor.added_line) } else { rgb(cfg.scheme.editor.modified_line) };
+                    for l in ch.start..ch.start + ch.count {
+                        if let Some(row) = line_row(l) {
+                            let y = row_y(row);
+                            painter.rect_filled(Rect::from_min_max(Pos2::new(x0 - 1.5, y), Pos2::new(x0 + 1.5, y + line_h)), 0.0, color);
+                        }
+                    }
+                }
+            }
+        }
         let num_font = FontId::new(font_size * 0.95, mono_family(false, false));
         let mut fold_clicks: Vec<usize> = Vec::new();
         let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
