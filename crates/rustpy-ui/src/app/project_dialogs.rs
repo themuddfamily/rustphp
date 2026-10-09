@@ -63,7 +63,7 @@ impl FileBrowser {
                 self.go(dirs_home());
             }
             let r = ui.add(egui::TextEdit::singleline(&mut self.path_input).desired_width(ui.available_width() - 120.0));
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let p = PathBuf::from(self.path_input.trim());
                 if p.is_dir() {
                     self.go(p);

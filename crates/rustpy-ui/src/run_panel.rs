@@ -287,7 +287,7 @@ impl RunPanel {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("›").color(theme.text_dim));
             let resp = ui.add_enabled(running, egui::TextEdit::singleline(&mut self.input).desired_width(f32::INFINITY).hint_text("Type input and press Enter to send to the process"));
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && running {
+            if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) && running {
                 input_submit = Some(std::mem::take(&mut self.input));
                 resp.request_focus();
             }

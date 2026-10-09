@@ -164,7 +164,7 @@ impl DebugPanel {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Watches").strong());
                 let resp = ui.add(egui::TextEdit::singleline(&mut self.watch_input).hint_text("Add watch expression…").desired_width(220.0));
-                if (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || ui.small_button("+").clicked()) && !self.watch_input.trim().is_empty() {
+                if ((resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) || ui.small_button("+").clicked()) && !self.watch_input.trim().is_empty() {
                     let expr = self.watch_input.trim().to_string();
                     session.add_watch(&expr);
                     self.watch_input.clear();
@@ -275,7 +275,7 @@ impl DebugPanel {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(">>>").color(theme.accent).font(mono.clone()));
             let resp = ui.add_enabled(session.is_stopped(), egui::TextEdit::singleline(&mut self.repl_input).desired_width(f32::INFINITY).font(mono.clone()).hint_text("Evaluate expression in the current frame (program must be suspended)"));
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.repl_input.trim().is_empty() {
+            if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.repl_input.trim().is_empty() {
                 let expr = std::mem::take(&mut self.repl_input);
                 session.evaluate_repl(expr.trim());
                 resp.request_focus();

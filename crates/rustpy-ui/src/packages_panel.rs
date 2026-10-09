@@ -239,7 +239,7 @@ impl PackagesPanel {
         }
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search installed or type a PyPI package name…").desired_width(300.0));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter = (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Look up on PyPI").clicked() || enter) && !self.filter.trim().is_empty() {
                 let q = self.filter.trim().to_string();
                 self.lookup_pypi(&q);

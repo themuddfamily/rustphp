@@ -6778,7 +6778,7 @@ impl IdeApp {
                     ui.label("[Line] [:column]");
                     let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
                     r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = true;
                     }
                     ui.horizontal(|ui| {
@@ -6879,7 +6879,7 @@ impl IdeApp {
                 egui::Window::new("Evaluate Expression").collapsible(false).resizable(true).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut expr).desired_width(f32::INFINITY).hint_text("Expression"));
                     r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         evaluate = true;
                     }
                     let stopped = self.debug.as_ref().is_some_and(|d| d.is_stopped());
@@ -7004,7 +7004,7 @@ impl IdeApp {
                     if let Some(e) = &error {
                         ui.colored_label(theme.error, e);
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = true;
                     }
                     ui.horizontal(|ui| {
@@ -7170,7 +7170,7 @@ impl IdeApp {
                     if is_new && !text.is_empty() {
                         done = true;
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         done = true;
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -7204,7 +7204,7 @@ impl IdeApp {
                     ui.label("Rename symbol and its usages to:");
                     let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(280.0));
                     r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         do_rename = true;
                     }
                     if let Some(e) = &error {
@@ -7573,7 +7573,7 @@ impl IdeApp {
                     ui.label("Name (relative to the selected directory):");
                     let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0).hint_text("main.py"));
                     r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         create = true;
                     }
                     ui.horizontal(|ui| {
@@ -7621,7 +7621,7 @@ impl IdeApp {
                     ui.label(egui::RichText::new(format!("in {}", dir.display())).color(theme.text_dim).small());
                     let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
                     r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         create = true;
                     }
                     ui.horizontal(|ui| {
@@ -7689,7 +7689,7 @@ impl IdeApp {
                     ui.label(format!("Rename {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
                     let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
                     r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = true;
                     }
                     ui.horizontal(|ui| {
@@ -8094,7 +8094,7 @@ impl IdeApp {
                     ui.label(format!("Rename {} and update imports across the project", path.display()));
                     let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
                     r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = true;
                     }
                     ui.horizontal(|ui| {
@@ -8396,7 +8396,7 @@ impl IdeApp {
                     ui.label("Task (e.g. runserver, migrate, makemigrations, shell, test):");
                     let r = ui.add(egui::TextEdit::singleline(&mut task).desired_width(360.0).hint_text("runserver 0.0.0.0:8000"));
                     r.request_focus();
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = true;
                     }
                     ui.horizontal(|ui| {
