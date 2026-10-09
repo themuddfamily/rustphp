@@ -2430,8 +2430,7 @@ impl IdeApp {
             KeymapReference => self.dialog = Dialog::KeymapReference,
             SearchStructurally => self.dialog = Dialog::Structural(Box::default()),
             ReplaceStructurally => {
-                let mut st = structural_ui::StructuralState::default();
-                st.replace_mode = true;
+                let st = structural_ui::StructuralState { replace_mode: true, ..Default::default() };
                 self.dialog = Dialog::Structural(Box::new(st));
             }
             HelpTopics => self.dialog = Dialog::HelpTopics,
