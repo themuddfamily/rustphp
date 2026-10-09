@@ -17,6 +17,10 @@ pub enum GitTab {
 
 pub enum GitEvent {
     OpenFile(PathBuf),
+    /// Open the conflict resolver for a path.
+    ResolveConflict(PathBuf),
+    /// Navigate to a commit in the log (e.g. from annotations).
+    ShowCommit(String),
     Status(String),
     /// Files on disk changed (rollback/checkout): reload editors.
     FilesChanged,
@@ -24,6 +28,17 @@ pub enum GitEvent {
 
 pub struct GitPanel {
     pub tab: GitTab,
+    /// Lane layout for the log (parallel to `log` when not filtered).
+    pub graph: Vec<rustpy_vcs::GraphCommit>,
+    pub all_branches: bool,
+    /// Log restricted to one file's history.
+    pub log_filter: Option<PathBuf>,
+    pub conflicts: Vec<PathBuf>,
+    pub operation: Option<String>,
+    pub stashes: Vec<rustpy_vcs::StashEntry>,
+    pub stash_message: String,
+    pub stash_untracked: bool,
+    pub merge_message: String,
     pub entries: Vec<StatusEntry>,
     pub checked: HashSet<PathBuf>,
     pub message: String,
@@ -41,7 +56,7 @@ pub struct GitPanel {
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false }
     }
 }
 
@@ -72,8 +87,32 @@ impl GitPanel {
                 self.checked.insert(e.path.clone());
             }
         }
-        self.log = repo.log(200).unwrap_or_default();
+        self.reload_log(repo);
+        self.conflicts = repo.conflicts().unwrap_or_default();
+        self.operation = repo.current_operation();
+        self.stashes = repo.stash_list().unwrap_or_default();
         self.last_refresh = now;
+    }
+
+    fn reload_log(&mut self, repo: &GitRepo) {
+        match &self.log_filter {
+            Some(path) => {
+                self.log = repo.file_history(path, 300).unwrap_or_default();
+                self.graph.clear();
+            }
+            None => {
+                self.graph = repo.log_graph(300, self.all_branches).unwrap_or_default();
+                self.log = repo.log(300).unwrap_or_default();
+            }
+        }
+    }
+
+    /// Shows the history of one file in the Log tab.
+    pub fn show_file_history(&mut self, repo: &GitRepo, path: &Path) {
+        self.log_filter = Some(path.to_path_buf());
+        self.tab = GitTab::Log;
+        self.selected_commit = None;
+        self.reload_log(repo);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, repo: Option<&GitRepo>, root: &Path, now: f64) -> Vec<GitEvent> {
@@ -183,6 +222,62 @@ impl GitPanel {
             }
         });
         egui::ScrollArea::vertical().id_salt("git_changes").auto_shrink([false, false]).show(ui, |ui| {
+            // Merge / rebase in progress and conflicts.
+            if let Some(op) = self.operation.clone() {
+                egui::Frame::new().fill(theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(3).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("{} in progress", capitalize(&op))).strong().color(theme.warning));
+                        if self.conflicts.is_empty() && op == "merge" {
+                            ui.add(egui::TextEdit::singleline(&mut self.merge_message).hint_text("Merge commit message").desired_width(220.0));
+                            if ui.button("Finish merge").clicked() {
+                                let msg = if self.merge_message.trim().is_empty() { "Merge".to_string() } else { self.merge_message.trim().to_string() };
+                                events.push(GitEvent::Status(match repo.finish_merge(&msg) {
+                                    Ok(id) => format!("Merge committed as {}", &id[..7.min(id.len())]),
+                                    Err(e) => e.to_string(),
+                                }));
+                                self.refresh(repo, now);
+                            }
+                        }
+                        if ui.button(egui::RichText::new("Abort").color(theme.error)).clicked() {
+                            events.push(GitEvent::Status(match repo.abort_operation() {
+                                Ok(()) => format!("{} aborted", capitalize(&op)),
+                                Err(e) => e.to_string(),
+                            }));
+                            events.push(GitEvent::FilesChanged);
+                            self.refresh(repo, now);
+                        }
+                    });
+                });
+            }
+            if !self.conflicts.is_empty() {
+                ui.label(egui::RichText::new(format!("Merge Conflicts ({})", self.conflicts.len())).strong().color(theme.error));
+                let conflicts = self.conflicts.clone();
+                for p in conflicts {
+                    let rel = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
+                    ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+                        ui.label(egui::RichText::new(&rel).color(theme.error));
+                        if ui.small_button("Resolve…").clicked() {
+                            events.push(GitEvent::ResolveConflict(p.clone()));
+                        }
+                        if ui.small_button("Accept Yours").clicked() {
+                            match repo.conflict_sides(&p).and_then(|(_, ours, _)| repo.resolve_conflict(&p, &ours)) {
+                                Ok(()) => events.push(GitEvent::FilesChanged),
+                                Err(e) => events.push(GitEvent::Status(e.to_string())),
+                            }
+                            self.refresh(repo, now);
+                        }
+                        if ui.small_button("Accept Theirs").clicked() {
+                            match repo.conflict_sides(&p).and_then(|(_, _, theirs)| repo.resolve_conflict(&p, &theirs)) {
+                                Ok(()) => events.push(GitEvent::FilesChanged),
+                                Err(e) => events.push(GitEvent::Status(e.to_string())),
+                            }
+                            self.refresh(repo, now);
+                        }
+                    });
+                }
+                ui.separator();
+            }
             let mut toggle: Option<PathBuf> = None;
             let groups: [(&str, Vec<usize>); 2] = [
                 ("Changes", self.entries.iter().enumerate().filter(|(_, e)| e.status != FileStatus::Untracked).map(|(i, _)| i).collect()),
@@ -277,6 +372,53 @@ impl GitPanel {
 
     fn log_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, repo: &GitRepo, events: &mut Vec<GitEvent>) {
         let root = repo.root().to_path_buf();
+        ui.horizontal(|ui| {
+            if let Some(f) = self.log_filter.clone() {
+                ui.label(egui::RichText::new(format!("History: {}", f.strip_prefix(&root).unwrap_or(&f).display())).strong());
+                if ui.small_button("Show all commits").clicked() {
+                    self.log_filter = None;
+                    self.reload_log(repo);
+                }
+            } else if ui.checkbox(&mut self.all_branches, "All branches").changed() {
+                self.reload_log(repo);
+            }
+            ui.separator();
+            ui.label(egui::RichText::new(format!("Stashes ({})", self.stashes.len())).color(theme.text_dim));
+            ui.add(egui::TextEdit::singleline(&mut self.stash_message).hint_text("Stash message").desired_width(160.0));
+            ui.checkbox(&mut self.stash_untracked, "untracked");
+            if ui.small_button("Stash changes").clicked() {
+                let msg = self.stash_message.trim().to_string();
+                events.push(GitEvent::Status(match repo.stash_push(Some(msg.as_str()).filter(|m| !m.is_empty()), self.stash_untracked) {
+                    Ok(()) => "Changes stashed".into(),
+                    Err(e) => e.to_string(),
+                }));
+                self.stash_message.clear();
+                events.push(GitEvent::FilesChanged);
+                self.stashes = repo.stash_list().unwrap_or_default();
+            }
+            let stashes = self.stashes.clone();
+            for st in stashes.iter().take(5) {
+                ui.menu_button(format!("stash@{{{}}}: {}", st.index, truncate(&st.message, 28)), |ui| {
+                    if ui.button("Pop").clicked() {
+                        events.push(GitEvent::Status(match repo.stash_pop(st.index) { Ok(()) => "Stash popped".into(), Err(e) => e.to_string() }));
+                        events.push(GitEvent::FilesChanged);
+                        self.stashes = repo.stash_list().unwrap_or_default();
+                        ui.close();
+                    }
+                    if ui.button("Apply").clicked() {
+                        events.push(GitEvent::Status(match repo.stash_apply(st.index) { Ok(()) => "Stash applied".into(), Err(e) => e.to_string() }));
+                        events.push(GitEvent::FilesChanged);
+                        ui.close();
+                    }
+                    if ui.button("Drop").clicked() {
+                        events.push(GitEvent::Status(match repo.stash_drop(st.index) { Ok(()) => "Stash dropped".into(), Err(e) => e.to_string() }));
+                        self.stashes = repo.stash_list().unwrap_or_default();
+                        ui.close();
+                    }
+                });
+            }
+        });
+        ui.separator();
         egui::Panel::right("git_log_details").resizable(true).default_size(420.0).show(ui, |ui| {
             let Some(id) = self.selected_commit.clone() else {
                 ui.label(egui::RichText::new("Select a commit to see details").color(theme.text_dim));
@@ -308,6 +450,11 @@ impl GitPanel {
         });
         egui::ScrollArea::vertical().id_salt("git_log").auto_shrink([false, false]).show(ui, |ui| {
             let mut pick: Option<String> = None;
+            let mut op: Option<(String, LogOp)> = None;
+            let lane_w = 14.0;
+            let graph_w = if self.graph.is_empty() { 0.0 } else { (self.graph.iter().map(|g| g.lane_count).max().unwrap_or(1) as f32 * lane_w + 8.0).min(140.0) };
+            let lane_colors = [Color32::from_rgb(0x4A, 0x88, 0xC7), Color32::from_rgb(0x59, 0xA8, 0x69), Color32::from_rgb(0xC7, 0x7C, 0x3A), Color32::from_rgb(0xB0, 0x6A, 0xC9), Color32::from_rgb(0xC9, 0x5A, 0x5A), Color32::from_rgb(0x3A, 0xB0, 0xB0)];
+            let graph_by_id: std::collections::HashMap<&str, &rustpy_vcs::GraphCommit> = self.graph.iter().map(|g| (g.id.as_str(), g)).collect();
             for c in &self.log {
                 let selected = self.selected_commit.as_deref() == Some(c.id.as_str());
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
@@ -318,6 +465,48 @@ impl GitPanel {
                 }
                 let mut x = rect.left() + 6.0;
                 let y = rect.center().y;
+                if let Some(g) = graph_by_id.get(c.id.as_str()) {
+                    let lane_x = |lane: usize| rect.left() + 8.0 + lane as f32 * lane_w;
+                    for (from, to) in &g.lanes_in {
+                        let color = lane_colors[*to % lane_colors.len()];
+                        ui.painter().line_segment([egui::Pos2::new(lane_x(*from), y), egui::Pos2::new(lane_x(*to), rect.bottom() + 11.0)], egui::Stroke::new(1.5, color));
+                    }
+                    // Continue lanes that pass through this row from the previous row.
+                    let color = lane_colors[g.lane % lane_colors.len()];
+                    ui.painter().line_segment([egui::Pos2::new(lane_x(g.lane), rect.top() - 11.0), egui::Pos2::new(lane_x(g.lane), y)], egui::Stroke::new(1.5, color));
+                    ui.painter().circle_filled(egui::Pos2::new(lane_x(g.lane), y), 4.0, color);
+                    x += graph_w;
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("Checkout Revision").clicked() {
+                        op = Some((c.id.clone(), LogOp::Checkout));
+                        ui.close();
+                    }
+                    if ui.button("Cherry-pick").clicked() {
+                        op = Some((c.id.clone(), LogOp::CherryPick));
+                        ui.close();
+                    }
+                    if ui.button("Revert Commit").clicked() {
+                        op = Some((c.id.clone(), LogOp::Revert));
+                        ui.close();
+                    }
+                    ui.menu_button("Reset Current Branch to Here", |ui| {
+                        for (label, mode) in [("Soft (keep changes staged)", rustpy_vcs::ResetMode::Soft), ("Mixed (keep changes)", rustpy_vcs::ResetMode::Mixed), ("Hard (discard changes)", rustpy_vcs::ResetMode::Hard)] {
+                            if ui.button(label).clicked() {
+                                op = Some((c.id.clone(), LogOp::Reset(mode)));
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui.button("Create Tag…").clicked() {
+                        op = Some((c.id.clone(), LogOp::Tag));
+                        ui.close();
+                    }
+                    if ui.button("Copy Revision Number").clicked() {
+                        ui.ctx().copy_text(c.id.clone());
+                        ui.close();
+                    }
+                });
                 for r in &c.refs {
                     let bg = if r.starts_with("origin/") || r.contains('/') { Color32::from_rgb(0x4A, 0x6F, 0x4A) } else { Color32::from_rgb(0x4A, 0x88, 0xC7) };
                     let galley = ui.fonts_mut(|f| f.layout_no_wrap(r.clone(), egui::FontId::proportional(11.0), Color32::WHITE));
@@ -346,11 +535,51 @@ impl GitPanel {
                 self.selected_file = None;
                 self.diff_text.clear();
             }
+            if let Some((id, op)) = op {
+                let short = id[..7.min(id.len())].to_string();
+                let result = match op {
+                    LogOp::Checkout => repo.checkout_commit(&id).map(|_| format!("Checked out {short} (detached HEAD)")),
+                    LogOp::CherryPick => repo.cherry_pick(&id).map(|c| if c.is_empty() { format!("Cherry-picked {short}") } else { format!("Cherry-pick of {short} has {} conflict(s)", c.len()) }),
+                    LogOp::Revert => repo.revert_commit(&id).map(|c| if c.is_empty() { format!("Reverted {short}") } else { format!("Revert of {short} has {} conflict(s)", c.len()) }),
+                    LogOp::Reset(mode) => repo.reset(&id, mode).map(|_| format!("Reset to {short}")),
+                    LogOp::Tag => {
+                        let name = format!("tag-{short}");
+                        repo.create_tag(&name, None).map(|_| format!("Created tag {name} (rename it in the Branches dialog)"))
+                    }
+                };
+                events.push(GitEvent::Status(match result { Ok(m) => m, Err(e) => e.to_string() }));
+                events.push(GitEvent::FilesChanged);
+                self.refresh(repo, 0.0);
+            }
             if self.log.is_empty() {
                 ui.label(egui::RichText::new("No commits yet").color(theme.text_dim));
             }
         });
-        let _ = events;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LogOp {
+    Checkout,
+    CherryPick,
+    Revert,
+    Reset(rustpy_vcs::ResetMode),
+    Tag,
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    if s.chars().count() > n {
+        s.chars().take(n.saturating_sub(1)).collect::<String>() + "…"
+    } else {
+        s.to_string()
     }
 }
 

@@ -61,6 +61,8 @@ pub struct ViewConfig<'a> {
     pub exec_line: Option<usize>,
     /// Lines (0-based) with bookmarks and their mnemonic.
     pub bookmarks: &'a [(usize, Option<char>)],
+    /// Git blame annotations per line (0-based): `(text, color band, tooltip)`.
+    pub annotations: Option<&'a [(String, u8, String)]>,
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -98,7 +100,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let line_h = (row_h * cfg.settings.line_spacing).max(font_size + 2.0);
     let line_count = state.doc.line_count();
     let digits = line_count.max(1).to_string().len().max(2);
-    let gutter_w = if cfg.settings.show_line_numbers { digits as f32 * char_w + 34.0 } else { 24.0 };
+    let annotation_w = if cfg.annotations.is_some() { 190.0 } else { 0.0 };
+    let gutter_w = (if cfg.settings.show_line_numbers { digits as f32 * char_w + 34.0 } else { 24.0 }) + annotation_w;
     let tab_size = cfg.opts.tab_size;
     // Folding: make sure the primary caret is not inside a hidden region.
     let caret_head = state.primary().head();
@@ -520,6 +523,27 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let num_font = FontId::new(font_size * 0.95, mono_family(false, false));
         let mut fold_clicks: Vec<usize> = Vec::new();
         let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
+        if let Some(ann) = cfg.annotations {
+            let band_colors = [Color32::from_rgb(0x4A, 0x88, 0xC7), Color32::from_rgb(0x59, 0xA8, 0x69), Color32::from_rgb(0xC7, 0x7C, 0x3A), Color32::from_rgb(0xB0, 0x6A, 0xC9), Color32::from_rgb(0xC9, 0x5A, 0x5A), Color32::from_rgb(0x3A, 0xB0, 0xB0)];
+            let ann_font = FontId::new(font_size * 0.85, mono_family(false, false));
+            for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
+                if row_sub[row] != 0 {
+                    continue;
+                }
+                let Some((text, band, tip)) = ann.get(line) else { continue };
+                let y0 = row_y(row);
+                let r = Rect::from_min_size(Pos2::new(gutter_rect.left(), y0), Vec2::new(annotation_w - 4.0, line_h));
+                painter.rect_filled(Rect::from_min_size(r.min, Vec2::new(3.0, line_h)), 0.0, band_colors[*band as usize % band_colors.len()]);
+                let clip_p = painter.with_clip_rect(r);
+                clip_p.text(Pos2::new(r.left() + 8.0, y0 + line_h / 2.0), Align2::LEFT_CENTER, text, ann_font.clone(), rgb(cfg.scheme.editor.line_number));
+                if !tip.is_empty() && ui.rect_contains_pointer(r) {
+                    egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.id().with(("blame", line)), egui::PopupAnchor::Pointer).show(|ui| {
+                        ui.label(tip);
+                    });
+                }
+            }
+            painter.line_segment([Pos2::new(gutter_rect.left() + annotation_w - 4.0, clip.top()), Pos2::new(gutter_rect.left() + annotation_w - 4.0, clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)));
+        }
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
             if row_sub[row] != 0 {
                 continue;
@@ -532,7 +556,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 painter.text(Pos2::new(gutter_rect.right() - 18.0, y), Align2::RIGHT_CENTER, n.to_string(), num_font.clone(), color);
             }
             if cfg.breakpoints.contains(&line) {
-                painter.circle_filled(Pos2::new(gutter_rect.left() + 9.0, y), 5.5, Color32::from_rgb(0xDB, 0x5C, 0x5C));
+                painter.circle_filled(Pos2::new(gutter_rect.left() + annotation_w + 9.0, y), 5.5, Color32::from_rgb(0xDB, 0x5C, 0x5C));
             }
             if let Some((_, mnemonic)) = cfg.bookmarks.iter().find(|(l, _)| *l == line) {
                 let r = Rect::from_center_size(Pos2::new(gutter_rect.right() - 8.0, y), Vec2::new(11.0, 13.0));
@@ -546,13 +570,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
             }
             if cfg.exec_line == Some(line) {
-                let x = gutter_rect.left() + 23.0;
+                let x = gutter_rect.left() + annotation_w + 23.0;
                 let tri = [Pos2::new(x - 4.0, y - 5.0), Pos2::new(x + 4.0, y), Pos2::new(x - 4.0, y + 5.0)];
                 painter.add(egui::Shape::convex_polygon(tri.to_vec(), Color32::from_rgb(0xF0, 0xD0, 0x50), Stroke::NONE));
             }
             if cfg.run_lines.contains(&line) {
                 let has_bp = cfg.breakpoints.contains(&line);
-                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
+                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
                 let r = ui.interact(icon, view.id.with(("run", line)), Sense::click());
                 let c = if r.hovered() { Color32::from_rgb(0x6C, 0xC6, 0x6C) } else { Color32::from_rgb(0x59, 0xA8, 0x69) };
                 let tri = [Pos2::new(icon.left() + 2.0, icon.top() + 1.0), Pos2::new(icon.right() - 1.0, icon.center().y), Pos2::new(icon.left() + 2.0, icon.bottom() - 1.0)];

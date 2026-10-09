@@ -227,6 +227,8 @@ enum Dialog {
     CloneRepo(Box<CloneState>),
     LocalHistory(Box<LocalHistoryState>),
     Diff(Box<DiffDialog>),
+    ResolveConflict { path: PathBuf, ours: String, theirs: String, base: String, diff: crate::diff_view::SideBySide },
+    CompareBranch { branch: String, diffs: Vec<rustpy_vcs::FileDiff>, selected: usize },
     CompareFilePick(Box<FileBrowser>),
 }
 
@@ -295,6 +297,11 @@ pub struct IdeApp {
     /// Expression candidates for the extract popup.
     extract_candidates: Vec<TextRange>,
     location_choices: Vec<features::Location>,
+    /// Dialog to open after the current one closes (set from inside a dialog closure).
+    pending_dialog: Option<Dialog>,
+    /// Blame annotations for the active tab: `(path, doc version, lines)`.
+    blame: Option<(PathBuf, u64, Vec<(String, u8, String)>)>,
+    annotate_enabled: bool,
     /// Action to run on the next frame (from popups that cannot call `handle_action`).
     pending_action: Option<Action>,
     markdown_mode: MarkdownMode,
@@ -335,7 +342,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -795,6 +802,38 @@ impl IdeApp {
                 };
             }
         }
+    }
+
+    /// Recomputes blame annotations for the active tab when enabled and stale.
+    fn update_blame(&mut self, i: usize) {
+        if !self.annotate_enabled {
+            self.blame = None;
+            return;
+        }
+        let Some(tab) = self.tabs.get(i) else { return };
+        let Some(path) = tab.state.path.clone() else { return };
+        let version = tab.state.doc.version();
+        if self.blame.as_ref().is_some_and(|(p, v, _)| *p == path && *v == version) {
+            return;
+        }
+        let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else { return };
+        let lines = git.blame(&path).unwrap_or_default();
+        let mut bands: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+        let mut out: Vec<(String, u8, String)> = Vec::new();
+        for l in lines {
+            let band = if l.is_uncommitted { 0 } else {
+                let n = bands.len() as u8;
+                *bands.entry(l.commit.clone()).or_insert(n % 6)
+            };
+            let date = chrono::DateTime::from_timestamp(l.time, 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+            let text = if l.is_uncommitted { "(uncommitted)".to_string() } else { format!("{date}  {}", l.author) };
+            let tip = if l.is_uncommitted { String::new() } else { format!("{} {}\n{}", l.commit, l.author, l.summary) };
+            while out.len() + 1 < l.line {
+                out.push((String::new(), 0, String::new()));
+            }
+            out.push((text, band, tip));
+        }
+        self.blame = Some((path, version, out));
     }
 
     fn project_files(&self) -> Vec<PathBuf> {
@@ -2464,6 +2503,43 @@ impl IdeApp {
                 self.reformat_code();
             }
             LocalHistory => self.open_local_history(),
+            Annotate => {
+                self.annotate_enabled = !self.annotate_enabled;
+                self.blame = None;
+                if self.annotate_enabled && self.project.as_ref().is_some_and(|p| p.git.is_none()) {
+                    self.set_status("Not a Git repository");
+                    self.annotate_enabled = false;
+                }
+            }
+            ShowFileHistory => {
+                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                match (path, self.project.as_ref().and_then(|p| p.git.as_ref())) {
+                    (Some(p), Some(git)) => {
+                        self.git_panel.show_file_history(git, &p);
+                        self.bottom = Some(BottomTool::Git);
+                    }
+                    _ => self.set_status("Show History needs a file in a Git repository"),
+                }
+            }
+            StashChanges => {
+                self.git_panel.tab = crate::git_panel::GitTab::Log;
+                self.bottom = Some(BottomTool::Git);
+                self.set_status("Use the Stash controls at the top of the Git Log tab");
+            }
+            AddToGitignore => {
+                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                if let (Some(p), Some(root)) = (path, self.project.as_ref().map(|p| p.root.clone())) {
+                    let rel = p.strip_prefix(&root).unwrap_or(&p).display().to_string();
+                    match rustpy_vcs::add_to_gitignore(&root, &rel) {
+                        Ok(()) => self.set_status(format!("Added '{rel}' to .gitignore")),
+                        Err(e) => self.set_status(e.to_string()),
+                    }
+                    if let Some(pr) = &mut self.project {
+                        pr.git_refreshed = -100.0;
+                    }
+                }
+            }
+            GitBranches => self.dialog = Dialog::Branches,
             CompareWithClipboard => self.compare_with_clipboard(ctx),
             CompareFiles => {
                 let start = self.project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
@@ -3131,7 +3207,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Git", |ui| {
-                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::ShowDiff, Action::ToggleGitView] {
+                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::ShowDiff, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -3500,7 +3576,7 @@ impl IdeApp {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines };
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: None };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
             }
@@ -3546,6 +3622,8 @@ impl IdeApp {
         let tab_path = self.tabs[i].state.path.clone();
         let bp_lines = self.breakpoint_lines(tab_path.as_deref());
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
+        self.update_blame(i);
+        let annotations: Option<Vec<(String, u8, String)>> = self.blame.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, l)| l.clone());
         let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
         let events;
         {
@@ -3556,7 +3634,7 @@ impl IdeApp {
             let tab = &mut self.tabs[i];
             let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
             let bp_lines = bp_lines.clone();
-            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines };
+            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: annotations.as_deref() };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
         let ctx = ui.ctx().clone();
@@ -4080,6 +4158,21 @@ impl IdeApp {
                 for ev in events {
                     match ev {
                         GitEvent::OpenFile(p) => self.open_file(&p),
+                        GitEvent::ShowCommit(id) => {
+                            self.git_panel.tab = crate::git_panel::GitTab::Log;
+                            self.git_panel.selected_commit = Some(id);
+                        }
+                        GitEvent::ResolveConflict(p) => {
+                            if let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                                match git.conflict_sides(&p) {
+                                    Ok((base, ours, theirs)) => {
+                                        let diff = crate::diff_view::SideBySide::new(&ours, &theirs);
+                                        self.dialog = Dialog::ResolveConflict { path: p, ours, theirs, base, diff };
+                                    }
+                                    Err(e) => self.set_status(e.to_string()),
+                                }
+                            }
+                        }
                         GitEvent::Status(m) => {
                             self.set_status(m);
                             refresh = true;
@@ -4795,6 +4888,7 @@ impl IdeApp {
                     let branches = git.branches();
                     let (local, remote): (Vec<_>, Vec<_>) = branches.into_iter().partition(|b| !b.is_remote);
                     ui.label(egui::RichText::new("Local Branches").strong().color(theme.text_dim));
+                    let mut compare: Option<(String, Vec<rustpy_vcs::FileDiff>)> = None;
                     for b in &local {
                         let text = if b.is_current { format!("● {}", b.name) } else { format!("   {}", b.name) };
                         let resp = ui.selectable_label(b.is_current, egui::RichText::new(text).color(theme.text));
@@ -4805,6 +4899,61 @@ impl IdeApp {
                             });
                             files_changed = true;
                         }
+                        resp.context_menu(|ui| {
+                            if !b.is_current {
+                                if ui.button(format!("Merge '{}' into current", b.name)).clicked() {
+                                    msg = Some(match git.merge_branch(&b.name) {
+                                        Ok(o) if o.up_to_date => "Already up to date".into(),
+                                        Ok(o) if !o.conflicts.is_empty() => format!("Merge has {} conflict(s): resolve them in the Git tool window", o.conflicts.len()),
+                                        Ok(o) if o.fast_forward => format!("Fast-forwarded to '{}'", b.name),
+                                        Ok(_) => format!("Merged '{}'", b.name),
+                                        Err(e) => e.to_string(),
+                                    });
+                                    files_changed = true;
+                                    ui.close();
+                                }
+                                if ui.button("Compare with current").clicked() {
+                                    compare = Some((b.name.clone(), git.compare_with_branch(&b.name).unwrap_or_default()));
+                                    ui.close();
+                                }
+                                if ui.button("Delete").clicked() {
+                                    msg = Some(match git.delete_branch(&b.name, false) {
+                                        Ok(()) => format!("Deleted branch '{}'", b.name),
+                                        Err(e) => e.to_string(),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("Rename to the name typed above").clicked() {
+                                let new = self.git_panel.new_branch_name.trim().to_string();
+                                if new.is_empty() {
+                                    msg = Some("Type the new name in the field above first".into());
+                                } else {
+                                    msg = Some(match git.rename_branch(&b.name, &new) {
+                                        Ok(()) => format!("Renamed '{}' to '{new}'", b.name),
+                                        Err(e) => e.to_string(),
+                                    });
+                                    self.git_panel.new_branch_name.clear();
+                                }
+                                ui.close();
+                            }
+                        });
+                    }
+                    let tags = git.tags().unwrap_or_default();
+                    if !tags.is_empty() {
+                        ui.label(egui::RichText::new("Tags").strong().color(theme.text_dim));
+                        for (name, target) in &tags {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("   {name}")).color(theme.text));
+                                ui.label(egui::RichText::new(target).color(theme.text_dim).small());
+                                if ui.small_button("×").on_hover_text("Delete tag").clicked() {
+                                    msg = Some(match git.delete_tag(name) { Ok(()) => format!("Deleted tag {name}"), Err(e) => e.to_string() });
+                                }
+                            });
+                        }
+                    }
+                    if let Some((branch, diffs)) = compare {
+                        self.pending_dialog = Some(Dialog::CompareBranch { branch, diffs, selected: 0 });
                     }
                     if !remote.is_empty() {
                         ui.label(egui::RichText::new("Remote Branches").strong().color(theme.text_dim));
@@ -4819,11 +4968,14 @@ impl IdeApp {
                         }
                     }
                 });
-                if let Some(m) = msg {
+                if let Some(d) = self.pending_dialog.take() {
+                    self.dialog = d;
+                } else if let Some(m) = msg {
                     self.set_status(m);
                     if let Some(p) = &mut self.project {
                         p.git_refreshed = -100.0;
                     }
+                    self.git_panel.last_refresh = -100.0;
                     if files_changed {
                         self.reload_changed_files();
                     }
@@ -4957,6 +5109,89 @@ impl IdeApp {
             }
             Dialog::OpenPath(b) => self.open_path_dialog(ctx, b),
             Dialog::LocalHistory(st) => self.local_history_dialog(ctx, st),
+            Dialog::ResolveConflict { path, ours, theirs, base, diff } => {
+                let theme = self.theme.clone();
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mut open = true;
+                let mut resolve: Option<String> = None;
+                let mut esc = false;
+                let title = format!("Resolve Conflict — {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                egui::Window::new(title).collapsible(false).resizable(true).default_size([1000.0, 620.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Accept Yours (left)").clicked() {
+                            resolve = Some(ours.clone());
+                        }
+                        if ui.button("Accept Theirs (right)").clicked() {
+                            resolve = Some(theirs.clone());
+                        }
+                        if ui.button("Accept Base").clicked() {
+                            resolve = Some(base.clone());
+                        }
+                        if ui.button("Keep file with markers and edit").clicked() {
+                            resolve = Some(std::fs::read_to_string(&path).unwrap_or_default());
+                        }
+                        ui.label(egui::RichText::new(format!("{} changed line(s) between yours and theirs", diff.changes)).color(theme.text_dim));
+                    });
+                    ui.separator();
+                    diff.ui(ui, &theme, mono.clone(), "Yours (HEAD)", "Theirs (incoming)");
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
+                    }
+                });
+                if let Some(content) = resolve {
+                    if let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                        match git.resolve_conflict(&path, &content) {
+                            Ok(()) => self.set_status(format!("Resolved {}", path.display())),
+                            Err(e) => self.set_status(e.to_string()),
+                        }
+                    }
+                    self.reload_changed_files();
+                    if let Some(p) = &mut self.project {
+                        p.git_refreshed = -100.0;
+                    }
+                    self.git_panel.last_refresh = -100.0;
+                    self.focus_editor = true;
+                } else if open && !esc {
+                    self.dialog = Dialog::ResolveConflict { path, ours, theirs, base, diff };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::CompareBranch { branch, diffs, mut selected } => {
+                let theme = self.theme.clone();
+                let mut open = true;
+                let mut esc = false;
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                egui::Window::new(format!("Compare with Branch '{branch}'")).collapsible(false).resizable(true).default_size([1000.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    egui::Panel::left("cmp_branch_files").resizable(true).default_size(320.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("cmp_branch_list").auto_shrink([false, false]).show(ui, |ui| {
+                            if diffs.is_empty() {
+                                ui.label(egui::RichText::new("No differences").color(theme.text_dim));
+                            }
+                            for (i, d) in diffs.iter().enumerate() {
+                                let rel = d.path.strip_prefix(&root).unwrap_or(&d.path).display().to_string();
+                                let color = crate::git_panel::status_color(d.status, &theme).unwrap_or(theme.text);
+                                if ui.selectable_label(i == selected, egui::RichText::new(format!("{rel}  +{} −{}", d.additions, d.deletions)).color(color)).clicked() {
+                                    selected = i;
+                                }
+                            }
+                        });
+                    });
+                    egui::ScrollArea::both().id_salt("cmp_branch_patch").auto_shrink([false, false]).show(ui, |ui| {
+                        if let Some(d) = diffs.get(selected) {
+                            crate::git_panel::diff_text_ui(ui, &theme, &d.patch);
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
+                    }
+                });
+                if open && !esc {
+                    self.dialog = Dialog::CompareBranch { branch, diffs, selected };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::Diff(st) => self.diff_dialog(ctx, st),
             Dialog::CompareFilePick(mut b) => {
                 let theme = self.theme.clone();
@@ -5221,6 +5456,10 @@ impl eframe::App for IdeApp {
                 "tests" => Some(BottomTool::Tests),
                 "packages" => Some(BottomTool::Packages),
                 "hierarchy" => Some(BottomTool::Hierarchy),
+                "gitlog" => {
+                    self.git_panel.tab = crate::git_panel::GitTab::Log;
+                    Some(BottomTool::Git)
+                }
                 "todo" => Some(BottomTool::Todo),
                 "console" => Some(BottomTool::PythonConsole),
                 _ => None,
