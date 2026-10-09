@@ -3451,6 +3451,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-deploy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rustpy-docker"
 version = "0.1.0"
 dependencies = [

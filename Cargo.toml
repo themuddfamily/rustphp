@@ -34,6 +34,7 @@ rustpy-docker = { path = "crates/rustpy-docker" }
 rustpy-ai = { path = "crates/rustpy-ai" }
 rustpy-emmet = { path = "crates/rustpy-emmet" }
 rustpy-notebook = { path = "crates/rustpy-notebook" }
+rustpy-deploy = { path = "crates/rustpy-deploy" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"
