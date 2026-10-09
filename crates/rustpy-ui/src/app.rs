@@ -8,6 +8,8 @@ use rustpy_core::{TextRange, TextSize};
 use rustpy_run::{Interpreter, RunConfig, RunConfigKind, RunConfigStore, RunSession};
 use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
 use rustpy_semantic::inspections::{self, InspectionOptions, QuickFix};
+use rustpy_semantic::refactor::{self, Refactoring};
+use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
@@ -94,6 +96,17 @@ enum ChoiceKind {
     RecentLocations,
     Bookmarks,
     Generate,
+    /// Choose the expression to extract.
+    Extract(ExtractKind),
+    RefactorThis,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ExtractKind {
+    Variable,
+    Constant,
+    Field,
+    Parameter,
 }
 
 impl ChoiceKind {
@@ -185,6 +198,8 @@ enum Dialog {
     EvaluateExpression(String),
     Breakpoints,
     QuickDefinition { title: String, path: PathBuf, line: usize, text: String },
+    ExtractMethod { range: TextRange, name: String, error: Option<String> },
+    ChangeSignature { func_name: String, line: usize, params: Vec<String>, new_name: String, new_default: String, error: Option<String> },
     BookmarkDescription { index: usize, text: String },
     RunConfigurations,
     InterpreterPicker,
@@ -255,6 +270,10 @@ pub struct IdeApp {
     /// Alt+/ hippie completion: (prefix start, candidates, next index, doc version).
     hippie: Option<(TextSize, Vec<String>, usize, u64)>,
     context_info: Option<(String, f64)>,
+    /// Expression candidates for the extract popup.
+    extract_candidates: Vec<TextRange>,
+    /// Action to run on the next frame (from popups that cannot call `handle_action`).
+    pending_action: Option<Action>,
     todo_items: Vec<(PathBuf, usize, String)>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
@@ -290,7 +309,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), pending_action: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -747,6 +766,17 @@ impl IdeApp {
         }
     }
 
+    /// Pushes the active document's text into the analysis immediately (for chained refactorings).
+    fn sync_analysis_now(&mut self) {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(path) = tab.state.path.clone() else { return };
+        if tab.state.language == Language::Python && !path.starts_with("<typeshed>") {
+            analysis.set_file_text(&path, &tab.state.doc.text());
+            tab.state.synced_version = Some(tab.state.doc.version());
+        }
+    }
+
     fn analysis_file(&self, i: usize) -> Option<(Arc<Analysis>, Arc<rustpy_semantic::FileInfo>)> {
         let analysis = self.project.as_ref()?.analysis.clone();
         let path = self.tabs.get(i)?.state.path.clone()?;
@@ -933,6 +963,133 @@ impl IdeApp {
             tab.state.apply(vec![rustpy_text::Edit::replace(r.edit_range, r.text.clone())], vec![crate::editor::Caret::at(caret)], rustpy_text::EditGroup::Separate, Some("Postfix completion"));
             tab.state.last_op = crate::editor::state::LastOp::Other;
         }
+    }
+
+    /// Applies a refactoring result: edits, then an in-place rename session on the new name.
+    fn apply_refactoring(&mut self, r: Result<Refactoring, String>) {
+        match r {
+            Ok(r) => {
+                let title = r.title.clone();
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                    tab.state.apply_text_edits(r.edits.clone(), &title);
+                    if !r.rename_ranges.is_empty() {
+                        let carets: Vec<crate::editor::Caret> = r.rename_ranges.iter().map(|rr| crate::editor::Caret::new(rr.start(), rr.end())).collect();
+                        tab.state.set_carets(carets);
+                        tab.state.last_op = crate::editor::state::LastOp::Other;
+                        self.set_status(format!("{title}: type to rename `{}` (Esc to finish)", r.name));
+                    } else {
+                        self.set_status(title);
+                    }
+                }
+                self.focus_editor = true;
+            }
+            Err(e) => self.set_status(format!("Cannot refactor: {e}")),
+        }
+    }
+
+    fn run_extract(&mut self, kind: ExtractKind, range: TextRange) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let r = match kind {
+            ExtractKind::Variable => refactor::extract_variable(&analysis, &file, range, true),
+            ExtractKind::Constant => refactor::introduce_constant(&file, range, true),
+            ExtractKind::Field => refactor::introduce_field(&analysis, &file, range),
+            ExtractKind::Parameter => refactor::introduce_parameter(&analysis, &file, range),
+        };
+        self.apply_refactoring(r);
+    }
+
+    /// Extract Variable/Constant/Field/Parameter: uses the selection, or offers the expressions around the caret.
+    fn start_extract(&mut self, kind: ExtractKind) {
+        let Some(i) = self.active else { return };
+        let Some((_, file)) = self.analysis_file(i) else {
+            self.set_status("Refactorings are available for Python files in a project");
+            return;
+        };
+        let k = self.tabs[i].state.primary();
+        if k.has_selection() {
+            self.run_extract(kind, k.range());
+            return;
+        }
+        let cands = refactor::expression_candidates(&file, k.head());
+        match cands.len() {
+            0 => self.set_status("Cannot find an expression to extract at the caret"),
+            1 => self.run_extract(kind, cands[0]),
+            _ => {
+                let text = self.tabs[i].state.doc.text();
+                let items: Vec<(String, String)> = cands.iter().enumerate().map(|(n, r)| {
+                    let mut t = text[usize::from(r.start())..usize::from(r.end())].replace('\n', " ");
+                    if t.len() > 70 {
+                        t.truncate(67);
+                        t.push('…');
+                    }
+                    (format!("{}", n + 1), t)
+                }).collect();
+                self.extract_candidates = cands;
+                self.choice = Some(ChoicePopup { kind: ChoiceKind::Extract(kind), title: "Select the expression to extract".into(), items, selected: 0 });
+            }
+        }
+    }
+
+    fn open_refactor_this(&mut self) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return };
+        let has_sel = tab.state.primary().has_selection();
+        let mut items: Vec<(String, String)> = vec![("Rename…".into(), "Shift+F6".into()), ("Extract Variable…".into(), "Ctrl+Alt+V".into()), ("Extract Constant…".into(), "Ctrl+Alt+C".into()), ("Extract Field…".into(), "Ctrl+Alt+F".into()), ("Extract Parameter…".into(), "Ctrl+Alt+P".into())];
+        if has_sel {
+            items.push(("Extract Method…".into(), "Ctrl+Alt+M".into()));
+        }
+        items.push(("Inline…".into(), "Ctrl+Alt+N".into()));
+        items.push(("Change Signature…".into(), "Ctrl+F6".into()));
+        items.push(("Move to top level".into(), "F6".into()));
+        items.push(("Safe Delete…".into(), "Alt+Delete".into()));
+        self.choice = Some(ChoicePopup { kind: ChoiceKind::RefactorThis, title: "Refactor This".into(), items, selected: 0 });
+    }
+
+    /// Finds the `def` named `name` closest to `line` (1-based) in the active file.
+    fn find_def_offset(&mut self, name: &str, line: usize) -> Option<TextSize> {
+        use rustpy_syntax::SyntaxKind;
+        let tab = self.active.and_then(|i| self.tabs.get_mut(i))?;
+        let root = tab.state.syntax().syntax_node();
+        let mut best: Option<(usize, TextSize)> = None;
+        for n in root.descendants().filter(|n| n.kind() == SyntaxKind::FUNC_DEF) {
+            let Some(f) = rustpy_syntax::ast::FuncDef::cast(n.clone()) else { continue };
+            if f.name_text() != name {
+                continue;
+            }
+            let off = n.text_range().start();
+            let l = tab.state.doc.line_of(off) + 1;
+            let dist = l.abs_diff(line);
+            if best.is_none_or(|(d, _)| dist < d) {
+                best = Some((dist, off));
+            }
+        }
+        best.map(|(_, o)| o)
+    }
+
+    fn signature_params(&mut self, name: &str, line: usize) -> Vec<String> {
+        use rustpy_syntax::SyntaxKind;
+        let Some(off) = self.find_def_offset(name, line) else { return Vec::new() };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return Vec::new() };
+        let root = tab.state.syntax().syntax_node();
+        let Some(def) = root.token_at_offset(off).right_biased().and_then(|t| t.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF)) else { return Vec::new() };
+        let Some(params) = def.children().find(|n| n.kind() == SyntaxKind::PARAM_LIST) else { return Vec::new() };
+        params.children().filter(|n| matches!(n.kind(), SyntaxKind::PARAM)).map(|n| n.text().to_string().trim().to_string()).collect()
+    }
+
+    fn open_change_signature(&mut self) {
+        use rustpy_syntax::SyntaxKind;
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let caret = tab.state.primary().head();
+        let root = tab.state.syntax().syntax_node();
+        let Some(def) = root.token_at_offset(caret).left_biased().or_else(|| root.token_at_offset(caret).right_biased()).and_then(|t| t.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF)) else {
+            self.set_status("Place the caret inside a function to change its signature");
+            return;
+        };
+        let Some(f) = rustpy_syntax::ast::FuncDef::cast(def.clone()) else { return };
+        let name = f.name_text();
+        let line = tab.state.doc.line_of(def.text_range().start()) + 1;
+        let params = self.signature_params(&name, line);
+        self.dialog = Dialog::ChangeSignature { func_name: name, line, params, new_name: String::new(), new_default: String::new(), error: None };
     }
 
     /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.
@@ -1131,6 +1288,26 @@ impl IdeApp {
                 }
             }
             ChoiceKind::Generate => self.generate_member(key.clone()),
+            ChoiceKind::Extract(kind) => {
+                if let Some(r) = self.extract_candidates.get(idx).copied() {
+                    self.run_extract(kind, r);
+                }
+            }
+            ChoiceKind::RefactorThis => {
+                let action = match key.as_str() {
+                    "Rename…" => Action::Rename,
+                    "Extract Variable…" => Action::ExtractVariable,
+                    "Extract Constant…" => Action::ExtractConstant,
+                    "Extract Field…" => Action::ExtractField,
+                    "Extract Parameter…" => Action::ExtractParameter,
+                    "Extract Method…" => Action::ExtractMethod,
+                    "Inline…" => Action::Inline,
+                    "Change Signature…" => Action::ChangeSignature,
+                    "Move to top level" => Action::MoveRefactoring,
+                    _ => Action::SafeDelete,
+                };
+                self.pending_action = Some(action);
+            }
         }
         self.focus_editor = true;
     }
@@ -1700,7 +1877,12 @@ impl IdeApp {
                 }
             }
         }
-        if let Some((_, file)) = self.analysis_file(i) {
+        if let Some((analysis, file)) = self.analysis_file(i) {
+            for it in rustpy_semantic::intentions::intentions_at(&analysis, &file, caret) {
+                if !fixes.iter().any(|f| f.title == it.title) {
+                    fixes.push(QuickFix { title: it.title, edits: it.edits });
+                }
+            }
             let edits = inspections::optimize_imports(&file);
             if !edits.is_empty() && !fixes.iter().any(|f| f.title == "Optimize imports") {
                 fixes.push(QuickFix { title: "Optimize imports".into(), edits });
@@ -2155,6 +2337,43 @@ impl IdeApp {
                 }
             }
             ReformatCode => self.reformat_code(),
+            RefactorThis => self.open_refactor_this(),
+            ExtractVariable => self.start_extract(ExtractKind::Variable),
+            ExtractConstant => self.start_extract(ExtractKind::Constant),
+            ExtractField => self.start_extract(ExtractKind::Field),
+            ExtractParameter => self.start_extract(ExtractKind::Parameter),
+            ExtractMethod => {
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
+                    let k = tab.state.primary();
+                    if k.has_selection() {
+                        self.dialog = Dialog::ExtractMethod { range: k.range(), name: "extracted".into(), error: None };
+                    } else {
+                        self.set_status("Select the statements to extract into a method");
+                    }
+                }
+            }
+            Inline => {
+                let Some(i) = self.active else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let r = refactor::inline_variable(&analysis, &file, caret);
+                self.apply_refactoring(r);
+            }
+            SafeDelete => {
+                let Some(i) = self.active else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let r = refactor::safe_delete(&analysis, &file, caret);
+                self.apply_refactoring(r);
+            }
+            MoveRefactoring => {
+                let Some(i) = self.active else { return };
+                let Some((_, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let r = refactor::move_to_top_level(&file, caret);
+                self.apply_refactoring(r);
+            }
+            ChangeSignature => self.open_change_signature(),
             RunAllTests => self.run_tests(Vec::new(), ""),
             RunTestsInFile => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
@@ -2704,7 +2923,14 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Refactor", |ui| {
-                item(ui, &mut pending, Action::Rename);
+                for a in [Action::RefactorThis, Action::Rename, Action::ChangeSignature, Action::MoveRefactoring, Action::SafeDelete, Action::Inline] {
+                    item(ui, &mut pending, a);
+                }
+                ui.menu_button("Extract", |ui| {
+                    for a in [Action::ExtractVariable, Action::ExtractConstant, Action::ExtractField, Action::ExtractParameter, Action::ExtractMethod] {
+                        item(ui, &mut pending, a);
+                    }
+                });
             });
             ui.menu_button("Run", |ui| {
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests] {
@@ -3963,6 +4189,148 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            Dialog::ExtractMethod { range, mut name, error } => {
+                let mut open = true;
+                let mut go = false;
+                let mut esc = false;
+                let theme = self.theme.clone();
+                egui::Window::new("Extract Method").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label("Name:");
+                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
+                    r.request_focus();
+                    if let Some(e) = &error {
+                        ui.colored_label(theme.error, e);
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Refactor").clicked() {
+                            go = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            esc = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
+                    }
+                });
+                if esc {
+                    open = false;
+                }
+                if go && open {
+                    let Some(i) = self.active else { return };
+                    match self.analysis_file(i) {
+                        Some((analysis, file)) => match refactor::extract_method(&analysis, &file, range, name.trim()) {
+                            Ok(r) => {
+                                self.apply_refactoring(Ok(r));
+                                open = false;
+                            }
+                            Err(e) => self.dialog = Dialog::ExtractMethod { range, name, error: Some(e) },
+                        },
+                        None => open = false,
+                    }
+                    if !open {
+                        self.focus_editor = true;
+                    }
+                    return;
+                }
+                if open {
+                    self.dialog = Dialog::ExtractMethod { range, name, error };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::ChangeSignature { func_name, line, mut params, mut new_name, mut new_default, error } => {
+                let mut open = true;
+                let mut esc = false;
+                let theme = self.theme.clone();
+                enum Op {
+                    Add,
+                    Remove(usize),
+                    Up(usize),
+                    Down(usize),
+                }
+                let mut op: Option<Op> = None;
+                egui::Window::new(format!("Change Signature — {func_name}")).collapsible(false).resizable(true).default_width(480.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label(egui::RichText::new("Parameters").strong());
+                    egui::Grid::new("sig_grid").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                        for (i, p) in params.iter().enumerate() {
+                            ui.label(egui::RichText::new(p).monospace());
+                            ui.horizontal(|ui| {
+                                if ui.small_button("↑").clicked() && i > 0 {
+                                    op = Some(Op::Up(i));
+                                }
+                                if ui.small_button("↓").clicked() && i + 1 < params.len() {
+                                    op = Some(Op::Down(i));
+                                }
+                                if ui.small_button("Remove").clicked() {
+                                    op = Some(Op::Remove(i));
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("Add parameter:");
+                        ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("name").desired_width(120.0));
+                        ui.add(egui::TextEdit::singleline(&mut new_default).hint_text("default (optional)").desired_width(140.0));
+                        if ui.button("Add").clicked() && !new_name.trim().is_empty() {
+                            op = Some(Op::Add);
+                        }
+                    });
+                    if let Some(e) = &error {
+                        ui.colored_label(theme.error, e);
+                    }
+                    ui.label(egui::RichText::new("Every change is applied immediately to the definition and the call sites in this file.").color(theme.text_dim).small());
+                    if ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
+                    }
+                });
+                if esc {
+                    open = false;
+                }
+                let mut error = error;
+                if let Some(op) = op {
+                    let Some(i) = self.active else { return };
+                    if let (Some((analysis, file)), Some(off)) = (self.analysis_file(i), self.find_def_offset(&func_name, line)) {
+                        let res = match op {
+                            Op::Add => refactor::add_parameter(&analysis, &file, off, new_name.trim(), Some(new_default.trim()).filter(|d| !d.is_empty())),
+                            Op::Remove(idx) => refactor::remove_parameter(&analysis, &file, off, idx),
+                            Op::Up(idx) => {
+                                let mut order: Vec<usize> = (0..params.len()).collect();
+                                order.swap(idx, idx - 1);
+                                refactor::reorder_parameters(&analysis, &file, off, &order)
+                            }
+                            Op::Down(idx) => {
+                                let mut order: Vec<usize> = (0..params.len()).collect();
+                                order.swap(idx, idx + 1);
+                                refactor::reorder_parameters(&analysis, &file, off, &order)
+                            }
+                        };
+                        match res {
+                            Ok(r) => {
+                                if let Some(tab) = self.tabs.get_mut(i) {
+                                    tab.state.apply_text_edits(r.edits.clone(), &r.title);
+                                }
+                                self.sync_analysis_now();
+                                params = self.signature_params(&func_name, line);
+                                new_name.clear();
+                                new_default.clear();
+                                error = None;
+                            }
+                            Err(e) => error = Some(e),
+                        }
+                    }
+                }
+                if open {
+                    self.dialog = Dialog::ChangeSignature { func_name, line, params, new_name, new_default, error };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::BookmarkDescription { index, mut text } => {
                 let mut open = true;
                 let mut done = false;
@@ -4424,6 +4792,9 @@ impl eframe::App for IdeApp {
         }
         if let Some(text) = self.pending_copy.take() {
             ctx.copy_text(text);
+        }
+        if let Some(a) = self.pending_action.take() {
+            self.handle_action(a, &ctx);
         }
         if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             let v = tab.state.doc.version();
