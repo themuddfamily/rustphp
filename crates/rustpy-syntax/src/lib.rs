@@ -1,1 +1,8 @@
-//! RustPy IDE — `rustpy-syntax` crate.
+//! RustPy IDE — Python lexer, parser and lossless syntax tree (roadmap §2.1).
+
+pub mod lexer;
+pub mod syntax_kind;
+
+pub use lexer::{tokenize, Token};
+pub use rustpy_core::{TextRange, TextSize};
+pub use syntax_kind::{PythonLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
