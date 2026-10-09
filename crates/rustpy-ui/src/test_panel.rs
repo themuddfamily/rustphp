@@ -30,6 +30,9 @@ impl Node {
     }
 }
 
+/// `(framework, interpreter, project root, targets, extra args)` of the last run.
+type LastRun = (Framework, PathBuf, PathBuf, Vec<String>, Vec<String>);
+
 #[derive(Default)]
 pub struct TestPanel {
     run: Option<TestRun>,
@@ -43,7 +46,7 @@ pub struct TestPanel {
     hide_passed: bool,
     show_output: bool,
     collapsed: HashSet<String>,
-    last: Option<(Framework, PathBuf, PathBuf, Vec<String>, Vec<String>)>,
+    last: Option<LastRun>,
     pub next_id: u64,
     total_planned: usize,
 }
@@ -371,8 +374,7 @@ impl TestPanel {
         }
         ui.painter().text(egui::Pos2::new(x + 14.0, y), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(13.0), color);
         let name_color = if selected { Color32::WHITE } else if node.kind == TestKind::Module { theme.text_dim } else { theme.text };
-        let font = if node.kind == TestKind::Function { egui::FontId::proportional(13.0) } else { egui::FontId::proportional(13.0) };
-        let galley = ui.fonts_mut(|f| f.layout_no_wrap(node.name.clone(), font, name_color));
+        let galley = ui.fonts_mut(|f| f.layout_no_wrap(node.name.clone(), egui::FontId::proportional(13.0), name_color));
         ui.painter().galley(egui::Pos2::new(x + 32.0, y - galley.size().y / 2.0), galley.clone(), name_color);
         if node.children.is_empty() {
             if let Some(r) = self.results.get(&node.id) {
