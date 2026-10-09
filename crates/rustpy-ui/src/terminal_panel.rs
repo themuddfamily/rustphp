@@ -174,7 +174,7 @@ impl TerminalPanel {
                         if text.is_empty() {
                             run.push(' ');
                         } else {
-                            run.push_str(&text);
+                            run.push_str(text);
                         }
                         if cc.is_wide() {
                             run.push(' ');
