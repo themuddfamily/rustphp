@@ -16,6 +16,7 @@ rustpy-syntax = { path = "crates/rustpy-syntax" }
 rustpy-highlight = { path = "crates/rustpy-highlight" }
 rustpy-settings = { path = "crates/rustpy-settings" }
 rustpy-semantic = { path = "crates/rustpy-semantic" }
+rustpy-run = { path = "crates/rustpy-run" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"
@@ -41,6 +42,7 @@ dirs = "6"
 notify = "8"
 ignore = "0.4"
 walkdir = "2"
+which = "8"
 egui = "0.36"
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"] }
 egui_extras = { version = "0.36", features = ["syntect"] }
