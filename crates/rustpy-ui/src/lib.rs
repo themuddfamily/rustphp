@@ -20,6 +20,8 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut run_on_start = false;
     let mut terminal_cmd: Option<String> = None;
     let mut tool: Option<String> = None;
+    let mut goto: Option<(usize, usize)> = None;
+    let mut actions: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -28,6 +30,19 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             "--run" => run_on_start = true,
             "--terminal" => terminal_cmd = it.next().cloned(),
             "--tool" => tool = it.next().cloned(),
+            "--goto" => {
+                if let Some(v) = it.next() {
+                    let mut parts = v.split(':');
+                    let line = parts.next().and_then(|l| l.parse().ok()).unwrap_or(1);
+                    let col = parts.next().and_then(|c| c.parse().ok()).unwrap_or(1);
+                    goto = Some((line, col));
+                }
+            }
+            "--action" => {
+                if let Some(a) = it.next() {
+                    actions.push(a.clone());
+                }
+            }
             _ if !a.starts_with('-') => open_path = Some(PathBuf::from(a)),
             _ => {}
         }
@@ -50,6 +65,8 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             app.run_on_start = run_on_start;
             app.terminal_on_start = terminal_cmd;
             app.tool_on_start = tool;
+            app.goto_on_start = goto;
+            app.actions_on_start = actions;
             Ok(Box::new(app))
         }),
     )

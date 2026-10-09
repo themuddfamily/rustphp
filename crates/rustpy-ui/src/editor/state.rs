@@ -151,6 +151,12 @@ pub struct EditorState {
     pub folded: HashSet<usize>,
     /// Semantic diagnostics (unresolved references, …) computed by the app.
     pub extra_diagnostics: Vec<Diagnostic>,
+    /// Quick fixes per diagnostic range (parallel to `extra_diagnostics` entries that have fixes).
+    pub quick_fixes: Vec<(TextRange, Vec<rustpy_semantic::inspections::QuickFix>)>,
+    /// Usages of the symbol under the caret: `(range, is_write)`.
+    pub usage_highlights: Vec<(TextRange, bool)>,
+    /// Caret offset the usage highlights were computed for.
+    pub usage_highlight_caret: Option<(u64, TextSize)>,
     /// Document version the semantic diagnostics were computed for.
     pub semantic_version: Option<u64>,
     /// Document version last pushed to the analysis database.
@@ -164,7 +170,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
@@ -420,6 +426,19 @@ impl EditorState {
             }
         }
         merged
+    }
+
+    /// Applies quick-fix style edits `(range, text)` as one undo step.
+    pub fn apply_text_edits(&mut self, edits: Vec<(TextRange, String)>, label: &str) -> bool {
+        if edits.is_empty() {
+            return false;
+        }
+        let edits: Vec<Edit> = edits.into_iter().map(|(r, t)| Edit::replace(self.doc.clamp_range(r), t)).collect();
+        let carets: Vec<Caret> = self.carets.iter().map(|k| Caret::new(map_offset(&edits, k.sel.anchor, false), map_offset(&edits, k.sel.head, false))).collect();
+        let mut sorted = edits;
+        sorted.sort_by_key(|e| e.range.start());
+        self.last_op = LastOp::Other;
+        self.apply(sorted, carets, EditGroup::Separate, Some(label))
     }
 
     // ----- line helpers -----------------------------------------------------

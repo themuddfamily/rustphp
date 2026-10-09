@@ -6,7 +6,9 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_core::{TextRange, TextSize};
 use rustpy_run::{Interpreter, RunConfig, RunConfigKind, RunConfigStore, RunSession};
-use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo};
+use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
+use rustpy_semantic::inspections::{self, InspectionOptions, QuickFix};
+use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
 use crate::git_panel::{GitEvent, GitPanel};
@@ -84,6 +86,7 @@ enum BottomTool {
     Todo,
     PythonConsole,
     Git,
+    Find,
 }
 
 impl BottomTool {
@@ -95,6 +98,7 @@ impl BottomTool {
             BottomTool::Todo => "TODO",
             BottomTool::PythonConsole => "Python Console",
             BottomTool::Git => "Git",
+            BottomTool::Find => "Find",
         }
     }
 }
@@ -109,6 +113,7 @@ enum Dialog {
     None,
     GoToLine(String),
     FileStructure { query: String, selected: usize },
+    Rename { name: String, error: Option<String> },
     RunConfigurations,
     InterpreterPicker,
     Branches,
@@ -142,6 +147,14 @@ pub struct IdeApp {
     find_in_files: FindInFiles,
     everywhere: SearchEverywhere,
     last_shift_press: f64,
+    /// Alt+Enter popup: fixes for the caret position.
+    intentions: Option<(Vec<QuickFix>, usize)>,
+    /// Ctrl+P parameter info popup.
+    param_info: Option<SignatureHelp>,
+    param_info_auto: bool,
+    /// Find Usages results shown in the Find tool window.
+    usages: Vec<Usage>,
+    usages_title: String,
     todo_items: Vec<(PathBuf, usize, String)>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
@@ -162,6 +175,14 @@ pub struct IdeApp {
     pub terminal_on_start: Option<String>,
     /// Smoke test: open this bottom tool window on start ("git", "run", …).
     pub tool_on_start: Option<String>,
+    /// Smoke test: move the caret to `line:col` (1-based) on start.
+    pub goto_on_start: Option<(usize, usize)>,
+    /// Smoke test: run these action ids (in order, one per frame) on start.
+    pub actions_on_start: Vec<String>,
+    /// Wall-clock time of the first frame (smoke-test scheduling).
+    start_time: Option<f64>,
+    last_smoke_action: f64,
+    screenshot_requested: bool,
     frame_count: u64,
 }
 
@@ -169,7 +190,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -464,8 +485,24 @@ impl IdeApp {
         let v = tab.state.doc.version();
         if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
             if let Some(file) = analysis.file_for_path(&path) {
-                tab.state.extra_diagnostics = features::diagnostics(&analysis, &file);
+                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect(), ..Default::default() };
+                let problems = inspections::inspect(&analysis, &file, &opts);
+                tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
+                tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
                 tab.state.semantic_version = Some(v);
+            }
+        }
+        // Highlight usages of the identifier under the caret (debounced by caret change).
+        if self.settings.editor.highlight_usages_on_caret_move {
+            let caret = tab.state.primary().head();
+            let key = (v, caret);
+            if tab.state.usage_highlight_caret != Some(key) && now - self.last_edit_time > 0.2 {
+                tab.state.usage_highlight_caret = Some(key);
+                tab.state.usage_highlights = if tab.state.has_selection() {
+                    Vec::new()
+                } else {
+                    analysis.file_for_path(&path).map(|file| usages::usages_in_file(&analysis, &file, caret).into_iter().map(|u| (u.range, u.is_write)).collect()).unwrap_or_default()
+                };
             }
         }
     }
@@ -558,6 +595,116 @@ impl IdeApp {
         tab.state.apply(vec![rustpy_text::Edit::replace(range, item.insert.clone())], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete"));
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.completion.visible = false;
+    }
+
+    /// Alt+Enter: collect quick fixes for problems at the caret (or on its line).
+    fn open_intentions(&mut self) {
+        let Some(i) = self.active else { return };
+        let tab = &self.tabs[i];
+        let caret = tab.state.primary().head();
+        let line = tab.state.doc.line_of(caret);
+        let mut fixes: Vec<QuickFix> = Vec::new();
+        for (range, fx) in &tab.state.quick_fixes {
+            let same_line = tab.state.doc.line_of(range.start()) == line;
+            if range.contains_inclusive(caret) || same_line {
+                for f in fx {
+                    if !fixes.iter().any(|x| x.title == f.title) {
+                        fixes.push(f.clone());
+                    }
+                }
+            }
+        }
+        if let Some((_, file)) = self.analysis_file(i) {
+            let edits = inspections::optimize_imports(&file);
+            if !edits.is_empty() && !fixes.iter().any(|f| f.title == "Optimize imports") {
+                fixes.push(QuickFix { title: "Optimize imports".into(), edits });
+            }
+        }
+        if fixes.is_empty() {
+            self.set_status("No context actions available at this location");
+        } else {
+            self.intentions = Some((fixes, 0));
+        }
+    }
+
+    fn apply_intention(&mut self, idx: usize) {
+        let Some((fixes, _)) = self.intentions.take() else { return };
+        let Some(fix) = fixes.get(idx) else { return };
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            tab.state.apply_text_edits(fix.edits.clone(), &fix.title);
+        }
+        self.set_status(fix.title.clone());
+        self.focus_editor = true;
+    }
+
+    /// Ctrl+P / auto: parameter info for the call around the caret.
+    fn update_param_info(&mut self, explicit: bool) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let caret = self.tabs[i].state.primary().head();
+        match features::signature_help(&analysis, &file, caret) {
+            Some(h) => self.param_info = Some(h),
+            None => {
+                self.param_info = None;
+                if explicit {
+                    self.set_status("No parameter info available");
+                }
+            }
+        }
+    }
+
+    /// Alt+F7: Find Usages into the Find tool window.
+    fn find_usages(&mut self) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let caret = self.tabs[i].state.primary().head();
+        let name = self.tabs[i].state.doc.word_range_at(caret).map(|r| self.tabs[i].state.doc.slice(r)).unwrap_or_default();
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let files = rustpy_search::project_files(&root);
+        let found = usages::find_usages(&analysis, &file, caret, &files);
+        if found.is_empty() {
+            self.set_status(format!("No usages found for '{name}'"));
+            return;
+        }
+        self.usages_title = format!("Usages of '{name}' ({})", found.len());
+        self.usages = found;
+        self.bottom = Some(BottomTool::Find);
+    }
+
+    /// Applies rename edits across open tabs and files on disk.
+    fn apply_rename(&mut self, new_name: &str) -> Result<usize, String> {
+        let Some(i) = self.active else { return Err("No editor".into()) };
+        let Some((analysis, file)) = self.analysis_file(i) else { return Err("No analysis".into()) };
+        let caret = self.tabs[i].state.primary().head();
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let files = rustpy_search::project_files(&root);
+        let by_file = usages::rename(&analysis, &file, caret, new_name, &files)?;
+        let mut count = 0;
+        for (path, edits) in by_file {
+            count += edits.len();
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                tab.state.apply_text_edits(edits, "Rename");
+                continue;
+            }
+            // Closed file: edit on disk.
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let mut out = text.clone();
+                let mut sorted = edits;
+                sorted.sort_by_key(|(r, _)| std::cmp::Reverse(r.start()));
+                for (r, rep) in sorted {
+                    let (a, b) = (usize::from(r.start()), usize::from(r.end()));
+                    if b <= out.len() {
+                        out.replace_range(a..b, &rep);
+                    }
+                }
+                let _ = std::fs::write(&path, out);
+                analysis.close_file(&path);
+            }
+        }
+        if let Some(p) = &mut self.project {
+            p.git_refreshed = -100.0;
+        }
+        Ok(count)
     }
 
     fn selected_text_seed(&self) -> Option<String> {
@@ -846,6 +993,38 @@ impl IdeApp {
             NavigateForward => self.navigate_history(false),
             CodeCompletion => self.open_completion(true),
             QuickDocumentation => self.quick_documentation(),
+            ShowIntentionActions => self.open_intentions(),
+            ParameterInfo => {
+                self.param_info_auto = false;
+                self.update_param_info(true);
+            }
+            FindUsages => self.find_usages(),
+            HighlightUsagesInFile => {
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                    tab.state.usage_highlight_caret = None;
+                }
+            }
+            Rename => {
+                let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.doc.word_range_at(t.state.primary().head()).map(|r| t.state.doc.slice(r)));
+                match current {
+                    Some(name) => self.dialog = Dialog::Rename { name, error: None },
+                    None => self.set_status("Place the caret on a symbol to rename"),
+                }
+            }
+            OptimizeImports => {
+                if let Some(i) = self.active {
+                    if let Some((_, file)) = self.analysis_file(i) {
+                        let edits = inspections::optimize_imports(&file);
+                        if edits.is_empty() {
+                            self.set_status("Imports are already optimized");
+                        } else {
+                            self.tabs[i].state.apply_text_edits(edits, "Optimize Imports");
+                            self.set_status("Imports optimized");
+                        }
+                    }
+                }
+            }
+            ToggleFindView => self.toggle_bottom(BottomTool::Find),
             Run => self.run_action(false),
             RunContext => self.run_action(true),
             Stop => self.stop_action(),
@@ -1039,6 +1218,30 @@ impl IdeApp {
         }
         if self.quick_doc.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.quick_doc = None;
+        }
+        if self.intentions.is_some() {
+            for key in [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Enter, egui::Key::Escape] {
+                // Peek without consuming: the popup reads key_pressed itself, but keep the editor from acting.
+                if ui.input(|i| i.key_pressed(key)) {
+                    ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key)));
+                    let _ = match key {
+                        egui::Key::ArrowUp => self.intentions.as_mut().map(|(_, s)| *s = s.saturating_sub(1)),
+                        egui::Key::ArrowDown => self.intentions.as_mut().map(|(f, s)| *s = (*s + 1).min(f.len().saturating_sub(1))),
+                        egui::Key::Enter => {
+                            let s = self.intentions.as_ref().map(|(_, s)| *s).unwrap_or(0);
+                            self.apply_intention(s);
+                            Some(())
+                        }
+                        _ => {
+                            self.intentions = None;
+                            Some(())
+                        }
+                    };
+                }
+            }
+        }
+        if self.param_info.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.param_info = None;
         }
         if self.everywhere.visible || self.find_in_files.visible {
             // Let the popup's text field keep focus; the editor must not see these keys.
@@ -1574,6 +1777,23 @@ impl IdeApp {
                 self.draw_completion(ui, rect);
             }
         }
+        // Parameter info: auto-show after typing '(' or ','; hide when leaving the call.
+        if typed.ends_with('(') || typed.ends_with(',') {
+            self.param_info_auto = true;
+            self.update_param_info(false);
+        } else if self.param_info.is_some() && (!typed.is_empty() || version != self.completion.doc_version) && self.param_info_auto {
+            self.update_param_info(false);
+        }
+        if let Some(h) = self.param_info.clone() {
+            if let Some(rect) = caret_rect {
+                self.draw_param_info(ui, rect, &h);
+            }
+        }
+        if let Some((fixes, selected)) = self.intentions.clone() {
+            if let Some(rect) = caret_rect {
+                self.draw_intentions(ui, rect, &fixes, selected);
+            }
+        }
         // Hover documentation after the pointer rests on an identifier.
         if hovered != self.hover.offset {
             self.hover = HoverState { offset: hovered, since: now, info: None };
@@ -1620,6 +1840,83 @@ impl IdeApp {
             if close {
                 self.quick_doc = None;
             }
+        }
+    }
+
+    fn draw_param_info(&mut self, ui: &mut egui::Ui, caret: Rect, h: &SignatureHelp) {
+        let theme = self.theme.clone();
+        let pos = Pos2::new(caret.left() - 8.0, caret.top() - 30.0);
+        egui::Area::new(ui.id().with("param_info")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+                let mut job = egui::text::LayoutJob::default();
+                let font = egui::FontId::new(13.0, crate::theme::mono_family(false, false));
+                let bold = egui::FontId::new(13.0, crate::theme::mono_family(true, false));
+                let mut pos = 0usize;
+                let active = h.active.and_then(|a| h.params.get(a).copied());
+                if let Some((s, e)) = active {
+                    job.append(&h.label[..s], 0.0, egui::text::TextFormat { font_id: font.clone(), color: theme.text, ..Default::default() });
+                    job.append(&h.label[s..e], 0.0, egui::text::TextFormat { font_id: bold, color: theme.accent, background: theme.hover_bg, ..Default::default() });
+                    pos = e;
+                }
+                job.append(&h.label[pos..], 0.0, egui::text::TextFormat { font_id: font, color: theme.text, ..Default::default() });
+                ui.label(job);
+                if let Some(d) = &h.docstring {
+                    ui.label(egui::RichText::new(d).color(theme.text_dim).small());
+                }
+                if h.overloads > 1 {
+                    ui.label(egui::RichText::new(format!("+{} overloads", h.overloads - 1)).color(theme.text_dim).small());
+                }
+            });
+        });
+    }
+
+    fn draw_intentions(&mut self, ui: &mut egui::Ui, caret: Rect, fixes: &[QuickFix], selected: usize) {
+        let theme = self.theme.clone();
+        let pos = Pos2::new(caret.left(), caret.bottom() + 2.0);
+        let mut clicked: Option<usize> = None;
+        let mut close = false;
+        egui::Area::new(ui.id().with("intentions")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                ui.set_min_width(260.0);
+                for (i, f) in fixes.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(260.0), 22.0), Sense::click());
+                    if i == selected {
+                        ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
+                    }
+                    ui.painter().text(Pos2::new(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, "💡", egui::FontId::proportional(12.0), theme.warning);
+                    ui.painter().text(Pos2::new(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, &f.title, egui::FontId::proportional(13.0), if i == selected { Color32::WHITE } else { theme.text });
+                    if resp.clicked() {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        });
+        let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if let Some(i) = clicked {
+            self.apply_intention(i);
+            return;
+        }
+        if let Some((_, sel)) = &mut self.intentions {
+            if down && *sel + 1 < fixes.len() {
+                *sel += 1;
+            }
+            if up && *sel > 0 {
+                *sel -= 1;
+            }
+            if enter {
+                let s = *sel;
+                self.apply_intention(s);
+                return;
+            }
+            if esc {
+                close = true;
+            }
+        }
+        if close {
+            self.intentions = None;
+            self.focus_editor = true;
         }
     }
 
@@ -1717,6 +2014,41 @@ impl IdeApp {
         }
     }
 
+    /// Find tool window: usages results.
+    fn usages_view(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        if self.usages.is_empty() {
+            ui.label(egui::RichText::new("No usages searched yet. Use Find Usages (Alt+F7) on a symbol.").color(theme.text_dim));
+            return;
+        }
+        ui.label(egui::RichText::new(&self.usages_title).strong());
+        ui.separator();
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let mut open: Option<(PathBuf, TextRange)> = None;
+        egui::ScrollArea::vertical().id_salt("usages").auto_shrink([false, false]).show(ui, |ui| {
+            let mut last: Option<&Path> = None;
+            for u in &self.usages {
+                if last != Some(u.path.as_path()) {
+                    ui.label(egui::RichText::new(u.path.strip_prefix(&root).unwrap_or(&u.path).display().to_string()).strong().color(theme.text));
+                    last = Some(u.path.as_path());
+                }
+                let kind = if u.is_definition { "def " } else if u.is_write { "write " } else { "read " };
+                let resp = ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.label(egui::RichText::new(format!("{:>4}", u.line + 1)).monospace().color(theme.text_dim));
+                    ui.label(egui::RichText::new(kind).color(if u.is_write { theme.warning } else { theme.text_dim }).small());
+                    ui.add(egui::Label::new(egui::RichText::new(u.line_text.trim()).monospace().color(theme.text)).sense(Sense::click()))
+                });
+                if resp.inner.clicked() {
+                    open = Some((u.path.clone(), u.range));
+                }
+            }
+        });
+        if let Some((p, r)) = open {
+            self.navigate_to(&p, r);
+        }
+    }
+
     /// Problems tool window: diagnostics of the current file.
     fn problems_view(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
@@ -1808,7 +2140,7 @@ impl IdeApp {
         let Some(current) = self.bottom else { return };
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Git, BottomTool::Problems, BottomTool::Todo] {
+            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -1888,6 +2220,7 @@ impl IdeApp {
                     }
                 }
             }
+            BottomTool::Find => self.usages_view(ui),
             BottomTool::Problems => self.problems_view(ui),
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::PythonConsole => {
@@ -2011,6 +2344,44 @@ impl IdeApp {
                     self.focus_editor = true;
                 } else if open && !close {
                     self.dialog = Dialog::FileStructure { query, selected };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::Rename { mut name, error } => {
+                let mut open = true;
+                let mut do_rename = false;
+                let mut cancel = false;
+                let theme = self.theme.clone();
+                egui::Window::new("Rename").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label("Rename symbol and its usages to:");
+                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(280.0));
+                    r.request_focus();
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        do_rename = true;
+                    }
+                    if let Some(e) = &error {
+                        ui.label(egui::RichText::new(e).color(theme.error));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Refactor").clicked() {
+                            do_rename = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                if do_rename {
+                    match self.apply_rename(name.trim()) {
+                        Ok(n) => {
+                            self.set_status(format!("Renamed {n} occurrence(s) to '{}'", name.trim()));
+                            self.focus_editor = true;
+                        }
+                        Err(e) => self.dialog = Dialog::Rename { name, error: Some(e) },
+                    }
+                } else if open && !cancel {
+                    self.dialog = Dialog::Rename { name, error };
                 } else {
                     self.focus_editor = true;
                 }
@@ -2515,6 +2886,31 @@ impl eframe::App for IdeApp {
             self.run_on_start = false;
             self.run_action(true);
         }
+        if let Some((line, col)) = self.goto_on_start.take() {
+            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                tab.state.go_to_line(line, Some(col));
+            }
+        }
+        let elapsed = {
+            let start = *self.start_time.get_or_insert(now);
+            now - start
+        };
+        if !self.actions_on_start.is_empty() && elapsed > 1.2 && now - self.last_smoke_action > 0.25 {
+            self.last_smoke_action = now;
+            let id = self.actions_on_start.remove(0);
+            if let Some(a) = Action::ALL.iter().find(|a| a.id() == id).copied() {
+                if view::is_editor_action(a) {
+                    let opts = self.edit_options();
+                    if let Some(i) = self.active {
+                        view::handle_editor_action(a, &mut self.tabs[i].state, &opts);
+                    }
+                } else {
+                    self.handle_action(a, &ctx);
+                }
+            } else {
+                log::error!("smoke: unknown action id {id}");
+            }
+        }
         if let Some(tool) = self.tool_on_start.take() {
             if let Some(q) = tool.strip_prefix("find:") {
                 self.find_in_files.open(false, Some(q.to_string()));
@@ -2539,7 +2935,7 @@ impl eframe::App for IdeApp {
                 let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                 let _ = self.terminal_panel.open(&cwd, &[]);
             }
-            if self.frame_count == 40 {
+            if elapsed > 1.0 {
                 let panel = if console { &mut self.console_panel } else { &mut self.terminal_panel };
                 if let Some(t) = panel.tabs.first_mut() {
                     t.terminal.write(format!("{cmd}\n").as_bytes());
@@ -2550,7 +2946,8 @@ impl eframe::App for IdeApp {
         if let Some(path) = self.screenshot_path.clone() {
             ctx.request_repaint();
             // Capture once the UI has settled (semantic analysis is debounced).
-            if self.frame_count == 60 {
+            if elapsed > 2.5 && self.actions_on_start.is_empty() && self.frame_count % 7 == 0 && !self.screenshot_requested {
+                self.screenshot_requested = true;
                 if self.find_in_files.visible {
                     log::info!("smoke: find query = {:?} ({} matches)", self.find_in_files.query, self.find_in_files.results.matches.len());
                 }
@@ -2577,7 +2974,7 @@ impl eframe::App for IdeApp {
                 }
                 self.exit_requested = true;
             }
-            if self.frame_count > 600 {
+            if elapsed > 20.0 {
                 log::error!("screenshot timed out");
                 self.exit_requested = true;
             }

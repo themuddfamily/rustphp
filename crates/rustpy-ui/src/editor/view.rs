@@ -226,6 +226,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
+        // ---- usage highlights (identifier under caret) -----------------------
+        for (r, is_write) in &state.usage_highlights {
+            let s = state.doc.offset_to_position(r.start());
+            let e = state.doc.offset_to_position(r.end());
+            if s.line != e.line {
+                continue;
+            }
+            if let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) {
+                let text = state.doc.line_text(s.line as usize);
+                let x0 = x_of_col(ll, &text, s.column as usize, tab_size);
+                let x1 = x_of_col(ll, &text, e.column as usize, tab_size);
+                let color = if *is_write { rgb(cfg.scheme.editor.identifier_under_caret_write_bg) } else { rgb(cfg.scheme.editor.identifier_under_caret_bg) };
+                painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + x0, ll.origin.y), Pos2::new(ll.origin.x + x1, ll.origin.y + line_h)), 2.0, color);
+            }
+        }
+
         // ---- search highlights -------------------------------------------
         for r in cfg.search_highlights {
             let s = state.doc.offset_to_position(r.start());
