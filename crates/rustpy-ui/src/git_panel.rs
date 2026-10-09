@@ -7,7 +7,78 @@ use std::path::{Path, PathBuf};
 use egui::{Color32, Sense, Vec2};
 use rustpy_vcs::{CommitFile, CommitInfo, FileStatus, GitRepo, StatusEntry};
 
+use crate::history_store;
 use crate::theme::UiTheme;
+
+/// A destructive operation waiting for the user's confirmation.
+#[derive(Clone, Debug, PartialEq)]
+enum Confirm {
+    /// Rollback of one file. `deletes`: the file is not in HEAD, so a rollback
+    /// deletes it; then only `delete_local` (off by default) allows that, otherwise
+    /// the file is just unstaged.
+    Rollback { path: PathBuf, deletes: bool, delete_local: bool },
+    /// Delete an unversioned file.
+    DeleteUnversioned(PathBuf),
+    /// Reset Current Branch to Here › Hard.
+    ResetHard(String),
+    DropStash { index: usize, message: String },
+    /// Abort the merge / rebase / cherry-pick in progress.
+    Abort(String),
+}
+
+impl Confirm {
+    fn title(&self) -> &'static str {
+        match self {
+            Confirm::Rollback { .. } => "Rollback Changes",
+            Confirm::DeleteUnversioned(_) => "Delete Unversioned File",
+            Confirm::ResetHard(_) => "Reset --hard",
+            Confirm::DropStash { .. } => "Drop Stash",
+            Confirm::Abort(_) => "Abort Operation",
+        }
+    }
+
+    fn button(&self) -> &'static str {
+        match self {
+            Confirm::Rollback { deletes: true, delete_local: false, .. } => "Unstage",
+            Confirm::Rollback { .. } => "Rollback",
+            Confirm::DeleteUnversioned(_) => "Delete",
+            Confirm::ResetHard(_) => "Reset",
+            Confirm::DropStash { .. } => "Drop",
+            Confirm::Abort(_) => "Abort",
+        }
+    }
+
+    fn message(&self, root: &Path) -> String {
+        let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        match self {
+            Confirm::Rollback { path, deletes: false, .. } => format!("Discard the changes to {} and restore the committed version?", rel(path)),
+            Confirm::Rollback { path, deletes: true, .. } => format!("{} is not in the last commit: rolling it back removes it from Git. The local file is kept unless you delete it below.", rel(path)),
+            Confirm::DeleteUnversioned(path) => format!("Delete the unversioned file {}?", rel(path)),
+            Confirm::ResetHard(id) => format!("Reset the current branch to {} and discard all uncommitted changes in tracked files?", &id[..7.min(id.len())]),
+            Confirm::DropStash { index, message } => format!("Drop stash@{{{index}}} ({message})? Its changes cannot be recovered."),
+            Confirm::Abort(op) => format!("Abort the {op} in progress? Conflict resolutions and other changes made during it are discarded."),
+        }
+    }
+
+    /// Whether the working tree content is copied to Local History first.
+    fn keeps_history(&self) -> bool {
+        !matches!(self, Confirm::DropStash { .. } | Confirm::Rollback { deletes: true, delete_local: false, .. })
+    }
+}
+
+/// Copies the files Git reports as changed (and, with `untracked`, unversioned
+/// files) to Local History before an operation rewrites the working tree.
+pub fn snapshot_working_tree(repo: &GitRepo, root: &Path, label: &str, untracked: bool) -> usize {
+    snapshot_working_tree_in(&history_store::base_dir(), repo, root, label, untracked)
+}
+
+fn snapshot_working_tree_in(base: &Path, repo: &GitRepo, root: &Path, label: &str, untracked: bool) -> usize {
+    let paths: Vec<PathBuf> = repo.status().unwrap_or_default().into_iter().filter(|e| untracked || e.status != FileStatus::Untracked).map(|e| e.path).collect();
+    if paths.is_empty() {
+        return 0;
+    }
+    history_store::snapshot_paths(base, Some(root), &paths, label, false)
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum GitTab {
@@ -58,11 +129,15 @@ pub struct GitPanel {
     pub focus_message: bool,
     pub new_branch_name: String,
     pub branch_popup: bool,
+    /// Destructive operation waiting for confirmation.
+    confirm: Option<Confirm>,
+    /// Project root (Local History is kept per project).
+    root: PathBuf,
 }
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, confirm: None, root: PathBuf::new() }
     }
 }
 
@@ -123,6 +198,10 @@ impl GitPanel {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, repo: Option<&GitRepo>, root: &Path, now: f64) -> Vec<GitEvent> {
         let mut events = Vec::new();
+        if self.root != root {
+            self.root = root.to_path_buf();
+            self.confirm = None;
+        }
         let Some(repo) = repo else {
             ui.label(egui::RichText::new("This project is not under Git version control.").color(theme.text_dim));
             if ui.button("Create Git Repository").clicked() {
@@ -154,6 +233,7 @@ impl GitPanel {
                     }));
                 }
                 if ui.button("Pull").clicked() {
+                    snapshot_working_tree(repo, &self.root, "Before update", false);
                     events.push(GitEvent::Status(match repo.run_git(&["pull", "--ff-only"]) {
                         Ok(o) => format!("Pull: {}", o.lines().last().unwrap_or("done")),
                         Err(e) => format!("{e}"),
@@ -170,7 +250,75 @@ impl GitPanel {
             GitTab::LocalChanges => self.local_changes(ui, theme, repo, now, &mut events),
             GitTab::Log => self.log_ui(ui, theme, repo, &mut events),
         }
+        self.confirm_window(ui.ctx(), theme, repo, now, &mut events);
         events
+    }
+
+    /// The pending confirmation, as a small window; runs the operation on OK.
+    fn confirm_window(&mut self, ctx: &egui::Context, theme: &UiTheme, repo: &GitRepo, now: f64, events: &mut Vec<GitEvent>) {
+        let Some(mut c) = self.confirm.take() else { return };
+        let mut decided: Option<bool> = None;
+        egui::Window::new(c.title()).id(egui::Id::new("git_confirm")).collapsible(false).resizable(false).default_width(460.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
+            ui.label(c.message(&self.root));
+            if let Confirm::Rollback { deletes: true, delete_local, .. } = &mut c {
+                ui.checkbox(delete_local, "Delete the local copy too");
+            }
+            if c.keeps_history() {
+                ui.label(egui::RichText::new("The current content is copied to Local History first.").color(theme.text_dim).small());
+            }
+            ui.horizontal(|ui| {
+                if ui.button(egui::RichText::new(c.button()).color(theme.error)).clicked() {
+                    decided = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    decided = Some(false);
+                }
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                decided = Some(false);
+            }
+        });
+        match decided {
+            Some(true) => self.run_confirmed(c, repo, now, events),
+            Some(false) => {}
+            None => self.confirm = Some(c),
+        }
+    }
+
+    fn run_confirmed(&mut self, c: Confirm, repo: &GitRepo, now: f64, events: &mut Vec<GitEvent>) {
+        let root = self.root.clone();
+        let base = history_store::base_dir();
+        let rel = |p: &Path| p.strip_prefix(&root).unwrap_or(p).display().to_string();
+        let msg = match &c {
+            Confirm::Rollback { path, deletes: true, delete_local: false } => repo.unstage(path).map(|_| format!("Unstaged {} (the file was kept)", rel(path))),
+            Confirm::Rollback { path, deletes, .. } => {
+                history_store::snapshot_paths(&base, Some(&root), std::slice::from_ref(path), "Before rollback", *deletes);
+                repo.rollback(path).map(|_| format!("Rolled back {}", rel(path)))
+            }
+            Confirm::DeleteUnversioned(path) => {
+                history_store::snapshot_paths(&base, Some(&root), std::slice::from_ref(path), "Before delete", true);
+                std::fs::remove_file(path).map(|_| format!("Deleted {}", rel(path))).map_err(anyhow::Error::from)
+            }
+            Confirm::ResetHard(id) => {
+                snapshot_working_tree(repo, &root, "Before reset --hard", false);
+                repo.reset(id, rustpy_vcs::ResetMode::Hard).map(|_| format!("Reset to {}", &id[..7.min(id.len())]))
+            }
+            Confirm::DropStash { index, .. } => {
+                let r = repo.stash_drop(*index).map(|_| "Stash dropped".to_string());
+                self.stashes = repo.stash_list().unwrap_or_default();
+                r
+            }
+            Confirm::Abort(op) => {
+                snapshot_working_tree(repo, &root, &format!("Before {op} abort"), false);
+                repo.abort_operation().map(|_| format!("{} aborted", capitalize(op)))
+            }
+        };
+        events.push(GitEvent::Status(match msg {
+            Ok(m) => m,
+            Err(e) => format!("{} failed: {e}", c.title()),
+        }));
+        events.push(GitEvent::FilesChanged);
+        self.refresh(repo, now);
     }
 
     fn local_changes(&mut self, ui: &mut egui::Ui, theme: &UiTheme, repo: &GitRepo, now: f64, events: &mut Vec<GitEvent>) {
@@ -261,13 +409,8 @@ impl GitPanel {
                                 self.refresh(repo, now);
                             }
                         }
-                        if ui.button(egui::RichText::new("Abort").color(theme.error)).clicked() {
-                            events.push(GitEvent::Status(match repo.abort_operation() {
-                                Ok(()) => format!("{} aborted", capitalize(&op)),
-                                Err(e) => e.to_string(),
-                            }));
-                            events.push(GitEvent::FilesChanged);
-                            self.refresh(repo, now);
+                        if ui.button(egui::RichText::new("Abort…").color(theme.error)).clicked() {
+                            self.confirm = Some(Confirm::Abort(op.clone()));
                         }
                     });
                 });
@@ -284,6 +427,7 @@ impl GitPanel {
                             events.push(GitEvent::ResolveConflict(p.clone()));
                         }
                         if ui.small_button("Accept Yours").clicked() {
+                            history_store::snapshot_paths(&history_store::base_dir(), Some(&self.root), std::slice::from_ref(&p), "Before resolve", false);
                             match repo.conflict_sides(&p).and_then(|(_, ours, _)| repo.resolve_conflict(&p, &ours)) {
                                 Ok(()) => events.push(GitEvent::FilesChanged),
                                 Err(e) => events.push(GitEvent::Status(e.to_string())),
@@ -291,6 +435,7 @@ impl GitPanel {
                             self.refresh(repo, now);
                         }
                         if ui.small_button("Accept Theirs").clicked() {
+                            history_store::snapshot_paths(&history_store::base_dir(), Some(&self.root), std::slice::from_ref(&p), "Before resolve", false);
                             match repo.conflict_sides(&p).and_then(|(_, _, theirs)| repo.resolve_conflict(&p, &theirs)) {
                                 Ok(()) => events.push(GitEvent::FilesChanged),
                                 Err(e) => events.push(GitEvent::Status(e.to_string())),
@@ -307,6 +452,7 @@ impl GitPanel {
                 ("Unversioned Files", self.entries.iter().enumerate().filter(|(_, e)| e.status == FileStatus::Untracked).map(|(i, _)| i).collect()),
             ];
             let mut rollback: Option<PathBuf> = None;
+            let mut delete: Option<PathBuf> = None;
             let mut select: Option<PathBuf> = None;
             let mut open: Option<PathBuf> = None;
             for (title, idxs) in groups {
@@ -354,7 +500,12 @@ impl GitPanel {
                                 open = Some(e.path.clone());
                                 ui.close();
                             }
-                            if ui.button("Rollback…").clicked() {
+                            if e.status == FileStatus::Untracked {
+                                if ui.button("Delete…").clicked() {
+                                    delete = Some(e.path.clone());
+                                    ui.close();
+                                }
+                            } else if ui.button("Rollback…").clicked() {
                                 rollback = Some(e.path.clone());
                                 ui.close();
                             }
@@ -378,14 +529,10 @@ impl GitPanel {
                 events.push(GitEvent::OpenFile(p));
             }
             if let Some(p) = rollback {
-                match repo.rollback(&p) {
-                    Ok(()) => {
-                        events.push(GitEvent::Status(format!("Rolled back {}", p.display())));
-                        events.push(GitEvent::FilesChanged);
-                        self.refresh(repo, now);
-                    }
-                    Err(e) => events.push(GitEvent::Status(format!("Rollback failed: {e}"))),
-                }
+                self.confirm = Some(Confirm::Rollback { deletes: repo.head_text(&p).is_none(), delete_local: false, path: p });
+            }
+            if let Some(p) = delete {
+                self.confirm = Some(Confirm::DeleteUnversioned(p));
             }
             if self.entries.is_empty() {
                 ui.label(egui::RichText::new("No changes").color(theme.text_dim));
@@ -411,6 +558,7 @@ impl GitPanel {
             ui.checkbox(&mut self.stash_untracked, "untracked");
             if ui.small_button("Stash changes").clicked() {
                 let msg = self.stash_message.trim().to_string();
+                snapshot_working_tree(repo, &self.root, "Before stash", self.stash_untracked);
                 events.push(GitEvent::Status(match repo.stash_push(Some(msg.as_str()).filter(|m| !m.is_empty()), self.stash_untracked) {
                     Ok(()) => "Changes stashed".into(),
                     Err(e) => e.to_string(),
@@ -423,19 +571,20 @@ impl GitPanel {
             for st in stashes.iter().take(5) {
                 ui.menu_button(format!("stash@{{{}}}: {}", st.index, truncate(&st.message, 28)), |ui| {
                     if ui.button("Pop").clicked() {
+                        snapshot_working_tree(repo, &self.root, "Before unstash", false);
                         events.push(GitEvent::Status(match repo.stash_pop(st.index) { Ok(()) => "Stash popped".into(), Err(e) => e.to_string() }));
                         events.push(GitEvent::FilesChanged);
                         self.stashes = repo.stash_list().unwrap_or_default();
                         ui.close();
                     }
                     if ui.button("Apply").clicked() {
+                        snapshot_working_tree(repo, &self.root, "Before unstash", false);
                         events.push(GitEvent::Status(match repo.stash_apply(st.index) { Ok(()) => "Stash applied".into(), Err(e) => e.to_string() }));
                         events.push(GitEvent::FilesChanged);
                         ui.close();
                     }
-                    if ui.button("Drop").clicked() {
-                        events.push(GitEvent::Status(match repo.stash_drop(st.index) { Ok(()) => "Stash dropped".into(), Err(e) => e.to_string() }));
-                        self.stashes = repo.stash_list().unwrap_or_default();
+                    if ui.button("Drop…").clicked() {
+                        self.confirm = Some(Confirm::DropStash { index: st.index, message: truncate(&st.message, 60) });
                         ui.close();
                     }
                 });
@@ -514,7 +663,7 @@ impl GitPanel {
                         ui.close();
                     }
                     ui.menu_button("Reset Current Branch to Here", |ui| {
-                        for (label, mode) in [("Soft (keep changes staged)", rustpy_vcs::ResetMode::Soft), ("Mixed (keep changes)", rustpy_vcs::ResetMode::Mixed), ("Hard (discard changes)", rustpy_vcs::ResetMode::Hard)] {
+                        for (label, mode) in [("Soft (keep changes staged)", rustpy_vcs::ResetMode::Soft), ("Mixed (keep changes)", rustpy_vcs::ResetMode::Mixed), ("Hard (discard changes)…", rustpy_vcs::ResetMode::Hard)] {
                             if ui.button(label).clicked() {
                                 op = Some((c.id.clone(), LogOp::Reset(mode)));
                                 ui.close();
@@ -558,8 +707,21 @@ impl GitPanel {
                 self.selected_file = None;
                 self.diff_text.clear();
             }
+            if let Some((id, LogOp::Reset(rustpy_vcs::ResetMode::Hard))) = &op {
+                self.confirm = Some(Confirm::ResetHard(id.clone()));
+                op = None;
+            }
             if let Some((id, op)) = op {
                 let short = id[..7.min(id.len())].to_string();
+                let label = match op {
+                    LogOp::Checkout => "Before checkout",
+                    LogOp::CherryPick => "Before cherry-pick",
+                    LogOp::Revert => "Before revert commit",
+                    LogOp::Reset(_) | LogOp::Tag => "",
+                };
+                if !label.is_empty() {
+                    snapshot_working_tree(repo, &self.root, label, false);
+                }
                 let result = match op {
                     LogOp::Checkout => repo.checkout_commit(&id).map(|_| format!("Checked out {short} (detached HEAD)")),
                     LogOp::CherryPick => repo.cherry_pick(&id).map(|c| if c.is_empty() { format!("Cherry-picked {short}") } else { format!("Cherry-pick of {short} has {} conflict(s)", c.len()) }),
@@ -636,3 +798,46 @@ pub fn unified_diff(old: &str, new: &str, name: &str) -> String {
 
 /// Map used by the project tree for file colors.
 pub type StatusMap = HashMap<PathBuf, FileStatus>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmations_describe_what_happens() {
+        let root = Path::new("/p");
+        let added = Confirm::Rollback { path: root.join("new.py"), deletes: true, delete_local: false };
+        assert_eq!(added.button(), "Unstage", "an added file is kept unless the box is ticked");
+        assert!(!added.keeps_history());
+        assert!(added.message(root).contains("new.py"));
+        let delete = Confirm::Rollback { path: root.join("new.py"), deletes: true, delete_local: true };
+        assert_eq!(delete.button(), "Rollback");
+        assert!(delete.keeps_history());
+        let modified = Confirm::Rollback { path: root.join("a.py"), deletes: false, delete_local: false };
+        assert!(modified.message(root).starts_with("Discard the changes to a.py"));
+        assert!(Confirm::ResetHard("0123456789abcdef".into()).message(root).contains("0123456"));
+        assert!(!Confirm::DropStash { index: 0, message: "wip".into() }.keeps_history());
+        assert!(Confirm::Abort("merge".into()).keeps_history());
+    }
+
+    #[test]
+    fn working_tree_snapshot_covers_changed_files() {
+        let dir = std::env::temp_dir().join(format!("rustpy-gitpanel-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("repo");
+        std::fs::create_dir_all(&work).unwrap();
+        let repo = GitRepo::init(&work).unwrap();
+        let root = repo.root().to_path_buf();
+        std::fs::write(root.join("a.py"), "a = 1\n").unwrap();
+        repo.commit(&[root.join("a.py")], "init", false).unwrap();
+        std::fs::write(root.join("a.py"), "a = 2\n").unwrap();
+        std::fs::write(root.join("scratch.py"), "tmp\n").unwrap();
+        let base = dir.join("history");
+        assert_eq!(snapshot_working_tree_in(&base, &repo, &root, "Before reset --hard", false), 1, "tracked changes only");
+        assert_eq!(snapshot_working_tree_in(&base, &repo, &root, "Before stash", true), 1, "a.py is unchanged since; scratch.py is new");
+        let entries = history_store::list_entries(&history_store::file_dir(&base, Some(&root), &root.join("a.py")));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(std::fs::read_to_string(&entries[0].file).unwrap(), "a = 2\n");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

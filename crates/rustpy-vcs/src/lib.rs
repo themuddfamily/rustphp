@@ -399,6 +399,21 @@ impl GitRepo {
         }
     }
 
+    /// Removes `path` from the index and keeps the working-tree file: rolls back a
+    /// staged addition without deleting the local copy.
+    pub fn unstage(&self, path: &Path) -> anyhow::Result<()> {
+        let rel = self.rel(path).ok_or_else(|| anyhow::anyhow!("{} is outside the repository", path.display()))?;
+        match self.repo.head().ok().and_then(|h| h.peel_to_commit().ok()) {
+            Some(head) => self.repo.reset_default(Some(head.as_object()), [rel.as_path()])?,
+            None => {
+                let mut index = self.repo.index()?;
+                index.remove_path(&rel)?;
+                index.write()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Last commit message (for the commit dialog's history / amend).
     pub fn head_message(&self) -> Option<String> {
         self.repo.head().ok()?.peel_to_commit().ok()?.message().ok().map(str::to_owned)
@@ -545,6 +560,21 @@ mod tests {
         r.rollback(&dir.path().join("sub/c.py")).unwrap();
         assert!(!dir.path().join("sub/c.py").exists());
         assert!(r.head_message().unwrap().starts_with("second"));
+    }
+
+    #[test]
+    fn unstage_keeps_the_local_copy() {
+        let (dir, r) = repo();
+        let f = dir.path().join("new.py");
+        std::fs::write(&f, "x = 1\n").unwrap();
+        let mut index = r.repo.index().unwrap();
+        index.add_path(Path::new("new.py")).unwrap();
+        index.write().unwrap();
+        let status_of = |r: &GitRepo| r.status().unwrap().into_iter().find(|e| e.path.ends_with("new.py")).map(|e| e.status);
+        assert_eq!(status_of(&r), Some(FileStatus::Added));
+        r.unstage(&r.root().join("new.py")).unwrap();
+        assert!(f.exists(), "the file is kept");
+        assert_eq!(status_of(&r), Some(FileStatus::Untracked));
     }
 
     #[test]
