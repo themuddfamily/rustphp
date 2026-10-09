@@ -2980,6 +2980,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-emmet"
+version = "0.1.0"
+
+[[package]]
 name = "rustpy-format"
 version = "0.1.0"
 dependencies = [
