@@ -68,6 +68,13 @@ fn detects_pep668_refusal_without_override() {
     if !rustpy_packages::pip_available(&py) || !rustpy_packages::is_externally_managed(&py) {
         return;
     }
+    // Some environments (e.g. CI images) switch the protection off via
+    // PIP_BREAK_SYSTEM_PACKAGES or pip.conf; pip then never refuses.
+    let pip_config = std::process::Command::new(&py).args(["-m", "pip", "config", "list"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase()).unwrap_or_default();
+    if std::env::var_os("PIP_BREAK_SYSTEM_PACKAGES").is_some() || pip_config.contains("break-system-packages") {
+        eprintln!("skipping: PEP 668 protection is overridden in this environment");
+        return;
+    }
     let mut task = rustpy_packages::uninstall(&py, "definitely-not-installed-xyz-123").expect("spawn");
     let mut lines = Vec::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
