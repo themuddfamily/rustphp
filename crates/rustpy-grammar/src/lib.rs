@@ -122,17 +122,10 @@ pub fn check_prose(text: &str) -> Vec<Issue> {
             out.push(Issue { range: w.start..w.end, rule: "lowercase-i", message: "The pronoun 'I' is capitalized".into(), replacements: vec![fixed] });
         }
         // single-word mistakes
+        // Plain misspellings are left to the spell checker; these are usage mistakes.
         let fix = match lower.as_str() {
             "alot" => Some("a lot"),
             "irregardless" => Some("regardless"),
-            "seperate" => Some("separate"),
-            "definately" => Some("definitely"),
-            "occured" => Some("occurred"),
-            "untill" => Some("until"),
-            "wich" => Some("which"),
-            "thier" => Some("their"),
-            "recieve" => Some("receive"),
-            "accross" => Some("across"),
             _ => None,
         };
         if let Some(f) = fix {

@@ -181,11 +181,13 @@ pub struct InspectionSettings {
     pub missing_docstrings: bool,
     /// Grammar checks in comments, docstrings, Markdown and commit messages.
     pub grammar: bool,
+    /// Spelling (typos in identifiers, comments, strings, Markdown, plain text).
+    pub spelling: bool,
 }
 
 impl Default for InspectionSettings {
     fn default() -> Self {
-        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, grammar: true }
+        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, grammar: true, spelling: true }
     }
 }
 

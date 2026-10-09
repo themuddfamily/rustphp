@@ -1064,6 +1064,7 @@ impl IdeApp {
         }
         let Some(i) = self.active else { return };
         let grammar_on = self.settings.inspections.grammar;
+        let spelling_on = self.settings.inspections.spelling;
         if self.tabs[i].state.language == Language::Gherkin {
             let v = self.tabs[i].state.doc.version();
             if self.tabs[i].state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
@@ -1079,7 +1080,13 @@ impl IdeApp {
             if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
                 let text = tab.state.doc.text();
                 let issues = if !grammar_on { Vec::new() } else if tab.state.language == Language::Markdown { rustpy_grammar::check_markdown(&text) } else { rustpy_grammar::check_prose(&text) };
-                let (diags, fixes) = grammar_diagnostics(&issues);
+                let (mut diags, mut fixes) = grammar_diagnostics(&issues);
+                if spelling_on {
+                    let typos = rustpy_spell::check_plain_text(&text, &spell_dictionary());
+                    let (d, f) = spelling_diagnostics(&typos);
+                    diags.extend(d);
+                    fixes.extend(f);
+                }
                 tab.state.extra_diagnostics = diags;
                 tab.state.quick_fixes = fixes;
                 tab.state.semantic_version = Some(v);
@@ -1098,6 +1105,12 @@ impl IdeApp {
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
                 if grammar_on {
                     let (diags, fixes) = grammar_diagnostics(&rustpy_grammar::check_python(&tab.state.doc.text()));
+                    tab.state.extra_diagnostics.extend(diags);
+                    tab.state.quick_fixes.extend(fixes);
+                }
+                if spelling_on {
+                    let typos = rustpy_spell::check_text(&tab.state.doc.text(), &spell_dictionary(), rustpy_spell::CheckOptions::default());
+                    let (diags, fixes) = spelling_diagnostics(&typos);
                     tab.state.extra_diagnostics.extend(diags);
                     tab.state.quick_fixes.extend(fixes);
                 }
@@ -3455,6 +3468,22 @@ impl IdeApp {
     fn apply_intention(&mut self, idx: usize) {
         let Some((fixes, _)) = self.intentions.take() else { return };
         let Some(fix) = fixes.get(idx) else { return };
+        if let Some(word) = fix.title.strip_prefix("Save '").and_then(|r| r.strip_suffix("' to dictionary")) {
+            let word = word.to_string();
+            match rustpy_spell::add_user_word(user_dictionary_path(), &word) {
+                Ok(_) => {
+                    // Rebuild the dictionary with the new word and re-check open files.
+                    static_reset_dictionary();
+                    for t in &mut self.tabs {
+                        t.state.semantic_version = None;
+                    }
+                    self.set_status(format!("'{word}' added to the dictionary"));
+                }
+                Err(e) => self.set_status(format!("Cannot update the dictionary: {e}")),
+            }
+            self.focus_editor = true;
+            return;
+        }
         if let Some(step) = fix.title.strip_prefix("Create step definition: ") {
             let step = step.to_string();
             self.create_step_definition(&step);
@@ -9397,6 +9426,51 @@ fn save_completion_stats(stats: &std::collections::HashMap<String, u32>) {
     if let Ok(t) = serde_json::to_string(&map) {
         let _ = std::fs::write(completion_stats_path(), t);
     }
+}
+
+/// The spelling dictionary: bundled words plus `<config>/dictionary.txt` (loaded once).
+fn spell_dictionary() -> std::sync::Arc<rustpy_spell::Dictionary> {
+    static DICT: std::sync::OnceLock<std::sync::RwLock<Option<std::sync::Arc<rustpy_spell::Dictionary>>>> = std::sync::OnceLock::new();
+    let cell = DICT.get_or_init(Default::default);
+    if !reload_marker().load(std::sync::atomic::Ordering::Relaxed) {
+        if let Some(d) = cell.read().ok().and_then(|g| g.clone()) {
+            return d;
+        }
+    }
+    let words = rustpy_spell::load_user_words(user_dictionary_path()).unwrap_or_default();
+    let d = std::sync::Arc::new(rustpy_spell::Dictionary::bundled().with_user_words(&words));
+    if let Ok(mut g) = cell.write() {
+        *g = Some(d.clone());
+    }
+    reload_marker().store(false, std::sync::atomic::Ordering::Relaxed);
+    d
+}
+
+/// Drops the cached dictionary so the next check reloads the user words.
+fn static_reset_dictionary() {
+    reload_marker().store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn reload_marker() -> &'static std::sync::atomic::AtomicBool {
+    static M: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    &M
+}
+
+fn user_dictionary_path() -> PathBuf {
+    Settings::config_dir().join("dictionary.txt")
+}
+
+/// Typos as diagnostics with "Change to …" and "Save '…' to dictionary" fixes.
+fn spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+    let mut diags = Vec::new();
+    let mut fixes = Vec::new();
+    for t in typos {
+        diags.push(rustpy_core::Diagnostic { range: t.range, severity: rustpy_core::Severity::Typo, message: format!("Typo: In word '{}'", t.word), code: "SpellCheckingInspection".into() });
+        let mut fx: Vec<rustpy_semantic::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_semantic::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
+        fx.push(rustpy_semantic::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
+        fixes.push((t.range, fx));
+    }
+    (diags, fixes)
 }
 
 /// Grammar issues as typo-style diagnostics plus "Replace with" quick fixes.

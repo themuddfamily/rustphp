@@ -3742,6 +3742,7 @@ dependencies = [
  "rustpy-search",
  "rustpy-semantic",
  "rustpy-settings",
+ "rustpy-spell",
  "rustpy-syntax",
  "rustpy-templates",
  "rustpy-terminal",
