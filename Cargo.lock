@@ -2631,6 +2631,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-format"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "rustpy-core",
+ "rustpy-syntax",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rustpy-highlight"
 version = "0.1.0"
 dependencies = [
