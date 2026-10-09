@@ -884,12 +884,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let off = state.doc.position_to_offset(pos);
                 view.blink_anchor = time;
                 if pointer.x < text_origin.x - 6.0 && resp.clicked() {
-                    // Gutter click: toggle a breakpoint (left part) or select the line (numbers).
-                    if pointer.x < gutter_rect.right() - 40.0 {
+                    // Gutter click (line numbers and the breakpoint strip) toggles a
+                    // breakpoint, as in PyCharm; the fold-marker column is separate.
+                    if pointer.x < gutter_rect.right() - 14.0 {
                         events.push(ViewEvent::GutterClick(pos.line as usize));
-                    } else {
-                        let lr = state.doc.line_range_with_newline(pos.line as usize);
-                        state.set_carets(vec![Caret::new(lr.start(), lr.end())]);
                     }
                     view.click_count = 0;
                 } else if resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt {
