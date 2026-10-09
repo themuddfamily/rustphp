@@ -2894,6 +2894,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-regex"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rustpy-core",
+ "rustpy-syntax",
+ "serde",
+ "serde_json",
+ "which",
+]
+
+[[package]]
 name = "rustpy-run"
 version = "0.1.0"
 dependencies = [

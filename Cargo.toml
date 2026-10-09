@@ -25,6 +25,7 @@ rustpy-templates = { path = "crates/rustpy-templates" }
 rustpy-test = { path = "crates/rustpy-test" }
 rustpy-format = { path = "crates/rustpy-format" }
 rustpy-packages = { path = "crates/rustpy-packages" }
+rustpy-regex = { path = "crates/rustpy-regex" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"
