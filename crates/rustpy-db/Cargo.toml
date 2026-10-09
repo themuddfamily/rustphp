@@ -1,0 +1,18 @@
+[package]
+name = "rustpy-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: database tools backend (SQLite data sources, schema introspection, queries, table editing, SQL helpers)"
+
+[dependencies]
+rustpy-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile.workspace = true
