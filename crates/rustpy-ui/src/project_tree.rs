@@ -16,6 +16,8 @@ pub struct Entry {
 
 pub enum TreeAction {
     OpenFile(PathBuf),
+    /// Double-click: open as a regular (non-preview) tab.
+    OpenFileDoubleClick(PathBuf),
     SelectDir(PathBuf),
     /// New file in a directory with a template kind.
     NewFile(PathBuf, &'static str),
@@ -157,7 +159,7 @@ impl ProjectTree {
             }
         }
         if resp.double_clicked() && !entry.is_dir {
-            *action = Some(TreeAction::OpenFile(entry.path.clone()));
+            *action = Some(TreeAction::OpenFileDoubleClick(entry.path.clone()));
         }
         let dir_for_new = if entry.is_dir { entry.path.clone() } else { entry.path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone()) };
         resp.context_menu(|ui| {
