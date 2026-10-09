@@ -277,6 +277,18 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                     out.push(usage_at(file, r.range, r.is_write, false));
                 }
             }
+            // `module.name` through an import of the defining module.
+            if target.binding().scope == target.file.scopes.module_scope() && target.binding().name.as_str() == name {
+                for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::ATTRIBUTE_EXPR) {
+                    let Some(attr) = ast::AttributeExpr::cast(node.clone()) else { continue };
+                    let Some(tok) = attr.attr().filter(|t| t.text() == name) else { continue };
+                    let Some(obj) = attr.object() else { continue };
+                    if matches!(inf.type_of_expr(file, &obj), Type::Module(m) if m == target.file.id) {
+                        let is_write = node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT) && p.children().next().as_ref() == Some(&node));
+                        out.push(usage_at(file, tok.text_range(), is_write, false));
+                    }
+                }
+            }
             // Imports of the symbol in this file (`from m import name [as alias]`).
             for (i, b) in file.scopes.bindings.iter().enumerate() {
                 if let BindingKind::Import(info) = &b.kind {
@@ -579,6 +591,16 @@ mod tests {
         let r = rename(&db, &o, at_import, "assist", &paths).unwrap();
         assert_eq!(apply(main, edits_for(&r, "main.py")), "def assist():\n    return 1\n");
         assert_eq!(apply(other, edits_for(&r, "other.py")), "from main import assist as h\nfrom main import assist\n\nh()\nassist()\n");
+    }
+
+    #[test]
+    fn module_attribute_usages_are_found_from_the_definition() {
+        let main = "def helper():\n    return 1\n";
+        let other = "import main\nimport main as m\n\nmain.helper()\nm.helper()\nobj.helper()\n";
+        let (db, paths) = setup(&[("main.py", main), ("other.py", other)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let r = rename(&db, &f, TextSize::new(4), "assist", &paths).unwrap();
+        assert_eq!(apply(other, edits_for(&r, "other.py")), "import main\nimport main as m\n\nmain.assist()\nm.assist()\nobj.helper()\n");
     }
 
     #[test]

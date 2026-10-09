@@ -588,6 +588,16 @@ mod tests {
     }
 
     #[test]
+    fn calls_through_a_module_import_are_updated() {
+        let p = Project::new(&[("lib.py", LIB), ("app.py", "import lib\n\n\nlib.connect('x', port=1)\n")]);
+        let mut m = p.model("lib.py", "def connect");
+        m.params[1].name = "number".into();
+        let (out, summary) = p.apply("lib.py", &m).unwrap();
+        assert_eq!(get(&out, "app.py"), "import lib\n\n\nlib.connect('x', number=1)\n");
+        assert!(summary.skipped.is_empty(), "{summary:?}");
+    }
+
+    #[test]
     fn remove_reorder_and_rename() {
         let p = Project::new(&[("lib.py", "def connect(host, port, timeout=5):\n    return host, port\n\n\nconnect('a', 1)\n"), ("user.py", USER)]);
         // Remove `timeout` (unused in the body).

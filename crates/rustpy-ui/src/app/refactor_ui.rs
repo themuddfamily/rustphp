@@ -80,22 +80,35 @@ impl IdeApp {
 
     /// Tells the analysis that `paths` (files or directories) changed on
     /// disk. Python files open in an editor keep their editor text.
-    pub(super) fn invalidate_analysis_paths(&self, paths: &[PathBuf]) {
+    pub(super) fn invalidate_analysis_paths(&mut self, paths: &[PathBuf]) {
         let Some(analysis) = self.analysis_handle() else { return };
+        let mut any = false;
         for p in paths {
             let other_file = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e != "py" && e != "pyi") && !p.is_dir();
             let in_editor = self.tabs.iter().any(|t| t.state.language == Language::Python && t.state.path.as_deref() == Some(p.as_path()));
             if !other_file && !in_editor {
                 analysis.invalidate_path(p);
+                any = true;
             }
+        }
+        if any {
+            self.reinspect_open_tabs();
         }
     }
 
     /// Re-reads everything the analysis loaded from disk (after Replace in
     /// Files, VCS operations, File › Synchronize).
-    pub(super) fn reload_analysis_from_disk(&self) {
+    pub(super) fn reload_analysis_from_disk(&mut self) {
         if let Some(a) = self.analysis_handle() {
             a.invalidate_disk_files();
+            self.reinspect_open_tabs();
+        }
+    }
+
+    /// Open editors re-run inspections (an import may resolve now, or no longer).
+    fn reinspect_open_tabs(&mut self) {
+        for t in &mut self.tabs {
+            t.state.semantic_version = None;
         }
     }
 
