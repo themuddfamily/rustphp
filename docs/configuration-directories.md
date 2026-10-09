@@ -48,19 +48,32 @@ Files and subdirectories are created when they are first written:
 
 All IDE-level settings, written by `Settings::save()` as pretty-printed JSON. The file is
 written to `settings.json.tmp` first and then renamed over the old one. RustPy saves it
-when you change settings or shortcuts, open or trust a project, every 30 seconds while it
-runs (eframe's auto-save) and on exit. **Edit it by hand only while RustPy
-is closed**; otherwise the running IDE overwrites your edits.
+when you press *Apply* or *OK* in the Settings dialog, when you open or trust a project,
+every 30 seconds while it runs (eframe's auto-save) and on exit. Changes in the Settings
+dialog take effect while you edit (pages with unapplied changes are marked with a dot);
+*Cancel* or closing the dialog puts everything back, and the auto-save writes the state
+from before the dialog's unapplied changes.
+
+Several RustPy windows (processes) can share the file. Each save merges with what is on
+disk: a value this process changed since it loaded or last saved the file wins; every other
+value keeps the file's version (written by another window or by hand), and
+`recent_projects`, `trusted_projects` and `trusted_locations` are combined. A hand edit
+therefore survives unless the running IDE changes the same value afterwards. Two saves at
+the very same moment can still race.
 
 Every section has defaults and unknown keys are ignored, so an old or partial file still
 loads and new settings appear with their default values. A file that is not valid JSON, or
-has a value of the wrong type, is skipped with a warning in the log. RustPy then starts with
-the defaults and replaces the file at its next save, so keep a copy before experimenting.
+has a value of the wrong type, is first copied to `settings.json.invalid-<unix time>` next to
+it; RustPy then starts with the defaults, says so in a dialog ("Settings Not Loaded"), and
+replaces the file at its next save. A file broken while RustPy runs is copied the same way
+before it is overwritten.
 
 Top-level keys:
 
-- `appearance`: theme, UI font size, tool window bars, status bar, navigation bar, toolbar,
-  compact mode, memory indicator;
+- `appearance`: theme, UI font size, tool window bars, status bar, toolbar, the editor
+  schemes last used with the dark and the light theme (`dark_scheme`, `light_scheme`, used
+  by Quick Switch Scheme), and the not yet supported navigation bar, compact mode and memory
+  indicator switches;
 - `editor`: font, color scheme name, tab and indent sizes, line numbers, whitespace, indent
   guides, right margin and visual guides, soft wrap, inlay hints, caret, folding and
   save-time cleanup;
@@ -72,7 +85,13 @@ Top-level keys:
   `semantic_highlighting`;
 - `external_tools`, `file_watchers` and `browser`;
 - `recent_projects` (newest first, at most 25), `reopen_last_project`, `confirm_exit`,
-  `show_tips_on_startup` and `trusted_projects`.
+  `show_tips_on_startup`, and `open_project_in` (`ask`, `current` or `new`: where File ›
+  Open, Recent Projects, Get from VCS and a dropped folder open a project while another one
+  is open; *New Window* starts another RustPy process);
+- `trusted_projects` (project roots trusted with Trust Project) and `trusted_locations`
+  (*Settings › Build, Execution, Deployment › Trusted Locations*: every project below one
+  of these absolute directories is trusted). Trust is stored only here: nothing inside a
+  project, such as `.rustpy/workspace.json`, can mark it trusted.
 
 ### `live_templates.json`
 
@@ -100,19 +119,29 @@ only log. Smoke runs add lines such as `screenshot saved to …`, `smoke: unknow
 ### `local_history/`
 
 Snapshots of files, taken when a file is saved, before Reformat Code, Code Cleanup,
-refactorings and structural replace, before reverting to a snapshot, and before reloading a
-file changed on disk. The layout is:
+refactorings (also of files that are not open) and structural replace, before reverting to a
+snapshot, and before reloading a file changed on disk. Snapshots are also taken from disk
+before operations that rewrite or remove files: Git Rollback, Delete of an unversioned file,
+Reset --hard, Stash, Unstash, Pull / Update Project, branch and revision checkout, merge,
+cherry-pick, revert, merge-conflict resolution and Abort, and before deleting files or
+folders (Project view Delete, refactorings). Folders are copied recursively, skipping
+`.git`, virtualenvs, `site-packages`, caches and `node_modules`, binary files and files over
+2 MB, and at most 5000 files or 64 MB per operation. The layout is:
 
 ```
 local_history/<project-hash>/<file-hash>/<unix-time-ms>_<label>.txt
+local_history/<project-hash>/<file-hash>/meta.json      {"path": …, "deleted": …}
 ```
 
 Both hashes are 16 hex digits: a 64-bit hash of the absolute project root (`no-project` for
 files opened without a project) and of the file path. They come from Rust's default hasher,
-so a RustPy built with another Rust version may not find older snapshots. In `<label>`, every
-character other than a letter or digit becomes `-` (`Before-Reformat`). A snapshot identical
-to the newest one is skipped, and only the newest 100 snapshots per file are kept. Browse and
-revert them with *Show Local History*. The directory is safe to delete.
+so a RustPy built with another Rust version may not find older snapshots. `meta.json`
+records the file's path, so *Local History › Show History* on a folder in the Project view
+lists every file below it with snapshots, including deleted ones, and restores them
+(snapshots from before `meta.json` existed only show in the file's own history). In
+`<label>`, every character other than a letter or digit becomes `-` (`Before-Reformat`). A
+snapshot identical to the newest one is skipped, and only the newest 100 snapshots per file
+are kept. Browse and revert them with *Show Local History*. The directory is safe to delete.
 
 ### `tools/`
 
@@ -148,7 +177,7 @@ directory.
 
 | File | Written by | Contents |
 |---|---|---|
-| `workspace.json` | the IDE, when another project is opened, every 30 seconds and on exit (`rustpy_settings::Workspace`) | open files (caret line and column, scroll line, pinned), the active file, expanded folders in the Project tree, tool window layout (Project, Structure and bottom panel visibility and sizes, the bottom tab), the project interpreter, line breakpoints, watches, bookmarks (line, mnemonic, description), recent files, Sources Roots, excluded directories, startup tasks and the `trusted` flag |
+| `workspace.json` | the IDE, when another project is opened, every 30 seconds and on exit (`rustpy_settings::Workspace`) | open files (caret line and column, scroll line, pinned), the active file, expanded folders in the Project tree, tool window layout (Project, Structure and bottom panel visibility and sizes, the bottom tab), the project interpreter, line breakpoints, watches, bookmarks (line, mnemonic, description), recent files, Sources Roots, excluded directories and startup tasks. A `trusted` key written by older versions is ignored: trust lives in `settings.json`. In safe mode the recorded interpreter is kept as it is, because the project's own virtual environments are not probed until the project is trusted |
 | `runConfigurations.json` | Run/Debug Configurations (`rustpy_run::RunConfigStore`) | `configs` and the `selected` configuration name; temporary configurations are not saved |
 | `dataSources.json` | Database tool window (`rustpy_db`) | an array of data sources: `{"name": …, "kind": {"type": "sqlite", "path": …}}` |
 | `http-history.log` | HTTP Client (`rustpy_http::history`) | one JSON object per executed request: `time` (Unix seconds), `name`, `method`, `url`, `status`, `elapsed_ms`, `size` and `error`. Requests marked `# @no-log` are not recorded; the tool window shows the newest 50 |
@@ -173,7 +202,8 @@ Notes:
 | Variable | Effect |
 |---|---|
 | `RUSTPY_CONFIG_DIR` | the configuration directory (see above) |
-| `RUSTPY_TRUST_ALL` | any value: treat every project as trusted, with no trust prompt and no safe mode. `scripts/smoke.sh` sets it |
+| `RUSTPY_TRUST_ALL` | any value: treat every project as trusted, with no trust prompt and no safe mode. `scripts/smoke.sh` sets it unless `RUSTPY_SMOKE_UNTRUSTED` is set |
+| `RUSTPY_SMOKE_UNTRUSTED` | `scripts/smoke.sh` only: any non-empty value leaves `RUSTPY_TRUST_ALL` unset, to test the trust dialog and safe mode |
 | `RUSTPY_SMOKE_DELAY` | seconds to wait before the `--screenshot` capture (default 2.5) |
 | `RUSTPY_DAP_TRACE` | any value: print the Debug Adapter Protocol traffic to stderr (not to the log file) |
 | `RUST_LOG` | the `env_logger` filter (default `info`) |
@@ -189,7 +219,7 @@ window ever appears on your desktop, and exits after taking a screenshot. It nee
 - unsets `WAYLAND_DISPLAY` and sets `WINIT_UNIX_BACKEND=x11` and `LIBGL_ALWAYS_SOFTWARE=1`
   (software OpenGL);
 - sets `RUSTPY_CONFIG_DIR` to `/tmp/rustpy-smoke-config` unless it is already set, and sets
-  `RUSTPY_TRUST_ALL=1`;
+  `RUSTPY_TRUST_ALL=1` (unless `RUSTPY_SMOKE_UNTRUSTED` is set);
 - runs `xvfb-run -a -s "-screen 0 1400x900x24" timeout 120 ./target/debug/rustpy "$@"`: a
   1400×900 virtual screen, and the IDE is killed after 120 seconds.
 

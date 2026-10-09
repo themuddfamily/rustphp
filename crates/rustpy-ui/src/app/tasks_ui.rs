@@ -146,7 +146,14 @@ impl IdeApp {
             branch = Some(tasks::branch_name_for(&task_id, &summary));
         }
         if let Some(b) = branch.clone() {
-            let result = self.project.as_ref().and_then(|p| p.git.as_ref()).map(|g| if g.branches().iter().any(|x| x.name == b && !x.is_remote) { g.checkout_branch(&b) } else { g.create_branch(&b, true) });
+            let result = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))).map(|(g, root)| {
+                crate::git_panel::snapshot_working_tree(g, root, "Before checkout", false);
+                if g.branches().iter().any(|x| x.name == b && !x.is_remote) {
+                    g.checkout_branch(&b)
+                } else {
+                    g.create_branch(&b, true)
+                }
+            });
             match result {
                 Some(Ok(())) => {
                     if let Some(t) = self.task_store().and_then(|s| s.active_task_mut()) {

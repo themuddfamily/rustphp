@@ -15,6 +15,8 @@ use rustpy_semantic::Analysis;
 
 mod local_history;
 mod project_dialogs;
+mod project_open;
+mod project_setup;
 mod settings_ui;
 mod structural_ui;
 mod tasks_ui;
@@ -300,7 +302,15 @@ enum Dialog {
     OpenPath(Box<FileBrowser>),
     NewProject(Box<NewProjectState>),
     CloneRepo(Box<CloneState>),
+    /// "This Window / New Window" or "discard unsaved changes" before a project opens.
+    OpenProject(Box<project_open::OpenProjectState>),
+    /// A message with OK; `then` is the dialog it interrupted.
+    Notice { title: String, text: String, then: Option<Box<Dialog>> },
+    /// Quick Switch Scheme (Ctrl+`): theme and editor color scheme.
+    QuickSwitch(Box<settings_ui::QuickSwitchState>),
     LocalHistory(Box<LocalHistoryState>),
+    /// Local History of a folder, including deleted files.
+    FolderHistory(Box<local_history::FolderHistoryState>),
     Diff(Box<DiffDialog>),
     ResolveConflict { path: PathBuf, ours: String, theirs: String, base: String, diff: crate::diff_view::SideBySide },
     CompareBranch { branch: String, diffs: Vec<rustpy_vcs::FileDiff>, selected: usize },
@@ -431,8 +441,8 @@ pub struct IdeApp {
     /// Action to run on the next frame (from popups that cannot call `handle_action`).
     pending_action: Option<Action>,
     markdown_mode: MarkdownMode,
-    /// Virtualenv creation in progress for a freshly created project.
-    pending_venv: Option<(PathBuf, crossbeam_channel::Receiver<Result<(), String>>)>,
+    /// New Project setup in progress (environment, requirements, Django project).
+    pending_venv: Option<Box<project_setup::ProjectSetup>>,
     todo_items: Vec<(PathBuf, usize, String)>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
@@ -495,16 +505,22 @@ impl IdeApp {
 
     pub fn open_project(&mut self, root: &Path) {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        // Unsaved edits are saved first; edits that cannot be saved stop the switch.
+        if !self.save_before_switching(&root) {
+            return;
+        }
         self.save_workspace();
         self.tabs.clear();
         self.active = None;
         let analysis = Arc::new(Analysis::for_project(&root));
         let run_configs = RunConfigStore::load(&root);
-        // Discover interpreters in the background.
+        // Trust lives in the IDE settings only and is decided before anything runs:
+        // discovery probes (executes) the project's own venvs only once it is trusted.
+        let trusted = rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
         let (tx, rx) = crossbeam_channel::unbounded();
         let root_for_thread = root.clone();
         std::thread::spawn(move || {
-            let found = rustpy_run::discover_interpreters(Some(&root_for_thread));
+            let found = rustpy_run::discover_interpreters_with(Some(&root_for_thread), trusted);
             let _ = tx.send(found);
         });
         let git = GitRepo::discover(&root);
@@ -527,7 +543,6 @@ impl IdeApp {
         }
         self.recent_files = ws.recent_files.clone();
         self.tasks = Some(rustpy_settings::tasks::TaskStore::load(&root));
-        let trusted = ws.trusted || std::env::var("RUSTPY_TRUST_ALL").is_ok() || self.settings.trusted_projects.iter().any(|t| t == &root);
         self.safe_mode = !trusted;
         self.startup_tasks_done = false;
         if !trusted {
@@ -725,11 +740,13 @@ impl IdeApp {
     }
 
     fn select_interpreter(&mut self, i: Interpreter) {
+        let path = i.path.clone();
         if let Some(p) = &mut self.project {
             p.interpreter = Some(i);
         }
         self.apply_interpreter_paths();
         self.save_workspace();
+        self.record_interpreter_choice(&path);
     }
 
     /// Runs a configuration, opening the Run tool window.
@@ -1780,6 +1797,7 @@ impl IdeApp {
                         self.snapshot(i, &format!("Before {title}"));
                         self.tabs[i].state.apply_text_edits(edits, title);
                     } else if let Ok(text) = std::fs::read_to_string(&path) {
+                        crate::history_store::snapshot_text(&crate::history_store::base_dir(), self.project.as_ref().map(|p| p.root.as_path()), &path, &text, &format!("Before {title}"));
                         let new_text = rustpy_semantic::refactor::apply_edits(&text, &edits);
                         let _ = std::fs::write(&path, new_text);
                     }
@@ -1806,6 +1824,7 @@ impl IdeApp {
                     }
                 }
                 FileOp::Delete(path) => {
+                    self.snapshot_before_delete(std::slice::from_ref(&path));
                     let idxs: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.state.path.as_deref() == Some(path.as_path())).map(|(i, _)| i).collect();
                     for i in idxs.into_iter().rev() {
                         self.close_tab(i);
@@ -3540,6 +3559,7 @@ impl IdeApp {
 
     fn save_workspace(&self) {
         let Some(p) = &self.project else { return };
+        let on_disk = Workspace::load(&p.root);
         let ws = Workspace {
             open_files: self
                 .tabs
@@ -3552,14 +3572,15 @@ impl IdeApp {
             active_file: self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()),
             expanded_dirs: p.tree.expanded.iter().cloned().collect(),
             tool_windows: Default::default(),
-            interpreter: p.interpreter.as_ref().map(|i| i.path.clone()),
+            // Keep the recorded choice while discovery runs and in safe mode (which
+            // skips the project's own venvs); explicit picks go through select_interpreter.
+            interpreter: if self.safe_mode || p.interpreter_rx.is_some() { on_disk.interpreter } else { p.interpreter.as_ref().map(|i| i.path.clone()) },
             breakpoints: self.breakpoints.iter().filter(|(_, l)| !l.is_empty()).map(|(p, l)| (p.clone(), l.iter().copied().collect())).collect(),
             watches: self.debug.as_ref().map(|d| d.watches.iter().map(|w| w.expression.clone()).collect()).unwrap_or_default(),
             bookmarks: self.bookmarks.iter().map(|b| rustpy_settings::BookmarkState { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect(),
             source_roots: p.tree.source_roots.iter().cloned().collect(),
             excluded_dirs: p.tree.excluded.iter().cloned().collect(),
-            startup_tasks: Workspace::load(&p.root).startup_tasks,
-            trusted: !self.safe_mode,
+            startup_tasks: on_disk.startup_tasks,
             recent_files: self.recent_files.clone(),
         };
         if let Err(e) = ws.save(&p.root) {
@@ -4004,17 +4025,7 @@ impl IdeApp {
                     self.choice = Some(ChoicePopup { kind: ChoiceKind::QuickList, title: "Quick List".into(), items, selected: 0 });
                 }
             }
-            TrustProject => {
-                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-                    if !self.settings.trusted_projects.contains(&root) {
-                        self.settings.trusted_projects.push(root.clone());
-                        let _ = self.settings.save();
-                    }
-                    self.safe_mode = false;
-                    self.save_workspace();
-                    self.set_status("Project trusted");
-                }
-            }
+            TrustProject => self.trust_current_project(),
             ToggleSemanticHighlighting => {
                 self.settings.semantic_highlighting = !self.settings.semantic_highlighting;
                 let _ = self.settings.save();
@@ -4465,9 +4476,12 @@ impl IdeApp {
                 }
             }
             UpdateProject => {
-                let msg = self.project.as_ref().and_then(|p| p.git.as_ref()).map(|g| match g.run_git(&["pull", "--ff-only"]) {
-                    Ok(o) => format!("Updated: {}", o.lines().last().unwrap_or("done")),
-                    Err(e) => e.to_string(),
+                let msg = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))).map(|(g, root)| {
+                    crate::git_panel::snapshot_working_tree(g, root, "Before update", false);
+                    match g.run_git(&["pull", "--ff-only"]) {
+                        Ok(o) => format!("Updated: {}", o.lines().last().unwrap_or("done")),
+                        Err(e) => e.to_string(),
+                    }
                 });
                 if let Some(m) = msg {
                     self.set_status(m);
@@ -4529,7 +4543,7 @@ impl IdeApp {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
-            QuickSwitchScheme => self.toggle_theme(ctx),
+            QuickSwitchScheme => self.dialog = Dialog::QuickSwitch(Box::default()),
             Escape => {
                 if self.find.visible {
                     self.find.visible = false;
@@ -4559,16 +4573,6 @@ impl IdeApp {
         self.keymap = Keymap::default_keymap();
         self.shortcuts_applied = false;
         self.templates = load_templates();
-    }
-
-    fn toggle_theme(&mut self, ctx: &egui::Context) {
-        let dark = !self.theme.dark;
-        self.theme = if dark { UiTheme::dark() } else { UiTheme::light() };
-        self.scheme = if dark { ColorScheme::darcula() } else { ColorScheme::intellij_light() };
-        self.settings.appearance.theme = if dark { "Dark" } else { "Light" }.into();
-        self.settings.editor.color_scheme = self.scheme.name.clone();
-        self.theme.apply(ctx);
-        let _ = self.settings.save();
     }
 
     fn toggle_bottom(&mut self, tool: BottomTool) {
@@ -4811,7 +4815,7 @@ impl IdeApp {
                     }
                     for p in recents {
                         if ui.button(p.display().to_string()).clicked() {
-                            self.open_project(&p);
+                            self.request_open_project(&p);
                             ui.close();
                         }
                     }
@@ -4870,7 +4874,7 @@ impl IdeApp {
                 ui.menu_button("Appearance", |ui| {
                     ui.checkbox(&mut self.settings.appearance.show_tool_window_bars, "Tool Window Bars");
                     ui.checkbox(&mut self.settings.appearance.show_status_bar, "Status Bar");
-                    ui.checkbox(&mut self.settings.appearance.show_navigation_bar, "Navigation Bar");
+                    ui.add_enabled(false, egui::Checkbox::new(&mut self.settings.appearance.show_navigation_bar, "Navigation Bar")).on_disabled_hover_text("Not supported yet");
                     ui.separator();
                     for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode] {
                         item(ui, &mut pending, a);
@@ -7031,6 +7035,9 @@ impl IdeApp {
                 let theme = self.theme.clone();
                 let mut msg: Option<String> = None;
                 let mut files_changed = false;
+                // Checkout and merge rewrite files: copy the changed ones to Local History first.
+                let hist_root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let before = |git: &GitRepo, label: &str| crate::git_panel::snapshot_working_tree(git, &hist_root, label, false);
                 egui::Window::new("Git Branches").collapsible(false).resizable(true).default_width(360.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
                         ui.label("Not a Git repository");
@@ -7056,6 +7063,7 @@ impl IdeApp {
                         let text = if b.is_current { format!("● {}", b.name) } else { format!("   {}", b.name) };
                         let resp = ui.selectable_label(b.is_current, egui::RichText::new(text).color(theme.text));
                         if resp.clicked() && !b.is_current {
+                            before(git, "Before checkout");
                             msg = Some(match git.checkout_branch(&b.name) {
                                 Ok(()) => format!("Checked out '{}'", b.name),
                                 Err(e) => e.to_string(),
@@ -7065,6 +7073,7 @@ impl IdeApp {
                         resp.context_menu(|ui| {
                             if !b.is_current {
                                 if ui.button(format!("Merge '{}' into current", b.name)).clicked() {
+                                    before(git, "Before merge");
                                     msg = Some(match git.merge_branch(&b.name) {
                                         Ok(o) if o.up_to_date => "Already up to date".into(),
                                         Ok(o) if !o.conflicts.is_empty() => format!("Merge has {} conflict(s): resolve them in the Git tool window", o.conflicts.len()),
@@ -7122,6 +7131,7 @@ impl IdeApp {
                         ui.label(egui::RichText::new("Remote Branches").strong().color(theme.text_dim));
                         for b in &remote {
                             if ui.selectable_label(false, egui::RichText::new(format!("   {}", b.name)).color(theme.text_dim)).clicked() {
+                                before(git, "Before checkout");
                                 msg = Some(match git.checkout_branch(&b.name) {
                                     Ok(()) => format!("Checked out '{}' (detached)", b.name),
                                     Err(e) => e.to_string(),
@@ -7381,6 +7391,7 @@ impl IdeApp {
                 let mut cancel = false;
                 egui::Window::new("Delete").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     ui.label(format!("Delete {}?", path.display()));
+                    ui.label(egui::RichText::new("A copy of its text files is kept in Local History (Local History › Show History on the parent folder).").small());
                     ui.horizontal(|ui| {
                         if ui.button("Delete").clicked() {
                             go = true;
@@ -7394,6 +7405,7 @@ impl IdeApp {
                     }
                 });
                 if go {
+                    self.snapshot_before_delete(std::slice::from_ref(&path));
                     let res = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
                     match res {
                         Ok(()) => {
@@ -8010,17 +8022,14 @@ impl IdeApp {
             Dialog::TrustProject(root) => {
                 let mut open = true;
                 let mut decided = false;
+                let mut trust = false;
                 let theme = self.theme.clone();
                 egui::Window::new("Trust and Open Project?").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     ui.label(format!("{}", root.display()));
-                    ui.label(egui::RichText::new("Opening a project executes nothing by itself, but running configurations, tests, the console, file watchers and external tools can run code from the project. Trust the project if you know its source.").color(theme.text_dim));
+                    ui.label(egui::RichText::new("Safe mode runs nothing from the project: no run configurations, tests, console, startup tasks, file watchers or external tools, and not the Python of its own virtual environment. Trust the project if you know its source.").color(theme.text_dim));
                     ui.horizontal(|ui| {
                         if ui.button("Trust Project").clicked() {
-                            if !self.settings.trusted_projects.contains(&root) {
-                                self.settings.trusted_projects.push(root.clone());
-                                let _ = self.settings.save();
-                            }
-                            self.safe_mode = false;
+                            trust = true;
                             decided = true;
                         }
                         if ui.button("Preview in Safe Mode").clicked() {
@@ -8029,7 +8038,10 @@ impl IdeApp {
                         }
                     });
                 });
-                if decided || !open {
+                if trust {
+                    self.trust_project_at(&root);
+                    self.focus_editor = true;
+                } else if decided || !open {
                     self.save_workspace();
                     self.focus_editor = true;
                 } else {
@@ -8147,6 +8159,7 @@ impl IdeApp {
             }
             Dialog::OpenPath(b) => self.open_path_dialog(ctx, b),
             Dialog::LocalHistory(st) => self.local_history_dialog(ctx, st),
+            Dialog::FolderHistory(st) => self.folder_history_dialog(ctx, st),
             Dialog::Structural(st) => self.structural_dialog(ctx, st),
             Dialog::ResolveConflict { path, ours, theirs, base, diff } => {
                 let theme = self.theme.clone();
@@ -8178,7 +8191,8 @@ impl IdeApp {
                     }
                 });
                 if let Some(content) = resolve {
-                    if let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                    if let Some((git, root)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))) {
+                        crate::history_store::snapshot_paths(&crate::history_store::base_dir(), Some(root), std::slice::from_ref(&path), "Before resolve", false);
                         match git.resolve_conflict(&path, &content) {
                             Ok(()) => self.set_status(format!("Resolved {}", path.display())),
                             Err(e) => self.set_status(e.to_string()),
@@ -8263,6 +8277,9 @@ impl IdeApp {
             }
             Dialog::NewProject(st) => self.new_project_dialog(ctx, st),
             Dialog::CloneRepo(st) => self.clone_dialog(ctx, st),
+            Dialog::OpenProject(st) => self.open_project_dialog(ctx, st),
+            Dialog::Notice { title, text, then } => self.notice_dialog(ctx, title, text, then),
+            Dialog::QuickSwitch(st) => self.quick_switch_dialog(ctx, st),
         }
     }
 }
@@ -8304,6 +8321,7 @@ impl eframe::App for IdeApp {
             self.apply_custom_shortcuts();
             self.apply_ui_font_size(ui.ctx());
             self.terminal_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
+            self.startup_notices();
         }
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -8323,7 +8341,7 @@ impl eframe::App for IdeApp {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for p in dropped {
             if p.is_dir() {
-                self.open_project(&p);
+                self.request_open_project(&p);
             } else {
                 self.open_file(&p);
             }
@@ -8625,6 +8643,7 @@ impl eframe::App for IdeApp {
                         self.dialog = Dialog::RenamePath { path, name };
                     }
                     Some(TreeAction::Delete(path)) => self.dialog = Dialog::ConfirmDelete(path),
+                    Some(TreeAction::LocalHistory(path)) => self.open_path_history(&path),
                     Some(TreeAction::CopyPath(path)) => {
                         self.pending_copy = Some(path.display().to_string());
                         self.set_status(format!("Copied {}", path.display()));
@@ -8892,19 +8911,19 @@ impl eframe::App for IdeApp {
         }
         if self.exit_requested {
             self.save_workspace();
-            let _ = self.settings.save();
+            let _ = self.settings_to_persist().save();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
         self.save_workspace();
-        let _ = self.settings.save();
+        let _ = self.settings_to_persist().save();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_workspace();
-        let _ = self.settings.save();
+        let _ = self.settings_to_persist().save();
     }
 }
 

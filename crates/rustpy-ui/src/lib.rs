@@ -21,6 +21,7 @@ pub mod services_panel;
 pub mod test_panel;
 pub mod editor;
 pub mod git_panel;
+pub mod history_store;
 pub mod project_tree;
 pub mod run_panel;
 pub mod search_ui;

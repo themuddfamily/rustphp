@@ -3,20 +3,13 @@
 
 use super::*;
 use crate::diff_view::SideBySide;
-
-#[derive(Clone, Debug)]
-pub(super) struct HistoryEntry {
-    pub file: PathBuf,
-    pub label: String,
-    pub time: i64,
-}
+use crate::history_store::{self, HistoryEntry, HistoryFile};
 
 pub(super) struct LocalHistoryState {
     pub path: PathBuf,
     pub entries: Vec<HistoryEntry>,
     pub selected: usize,
     pub diff: Option<SideBySide>,
-    pub snapshot_text: String,
 }
 
 pub(super) struct DiffDialog {
@@ -34,31 +27,15 @@ pub(super) enum MarkdownMode {
     PreviewOnly,
 }
 
-fn hash_path(p: &Path) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    p.hash(&mut h);
-    format!("{:016x}", h.finish())
-}
-
-fn history_dir(root: Option<&Path>, path: &Path) -> PathBuf {
-    let project = root.map(hash_path).unwrap_or_else(|| "no-project".into());
-    Settings::config_dir().join("local_history").join(project).join(hash_path(path))
-}
-
-pub(super) fn list_entries(dir: &Path) -> Vec<HistoryEntry> {
-    let mut out = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
-            let Some((ts, label)) = stem.split_once('_') else { continue };
-            let Ok(time) = ts.parse::<i64>() else { continue };
-            out.push(HistoryEntry { file: p.clone(), label: label.replace('-', " "), time });
-        }
-    }
-    out.sort_by_key(|e| std::cmp::Reverse(e.time));
-    out
+/// Local History of a folder: every file below it with snapshots, deleted ones too.
+pub(super) struct FolderHistoryState {
+    pub dir: PathBuf,
+    pub files: Vec<HistoryFile>,
+    pub selected_file: Option<usize>,
+    pub entries: Vec<HistoryEntry>,
+    pub selected_entry: usize,
+    pub diff: Option<SideBySide>,
+    pub deleted_only: bool,
 }
 
 fn format_time(ms: i64) -> String {
@@ -67,6 +44,10 @@ fn format_time(ms: i64) -> String {
 }
 
 impl IdeApp {
+    fn history_root(&self) -> Option<PathBuf> {
+        self.project.as_ref().map(|p| p.root.clone())
+    }
+
     /// Stores the current text of tab `i` as a Local History snapshot (deduplicated against the newest one).
     pub(super) fn snapshot(&mut self, i: usize, label: &str) {
         let Some(tab) = self.tabs.get(i) else { return };
@@ -75,24 +56,23 @@ impl IdeApp {
             return;
         }
         let text = tab.state.doc.text();
-        let root = self.project.as_ref().map(|p| p.root.clone());
-        let dir = history_dir(root.as_deref(), &path);
-        let entries = list_entries(&dir);
-        if let Some(newest) = entries.first() {
-            if std::fs::read_to_string(&newest.file).map(|t| t == text).unwrap_or(false) {
-                return;
+        let root = self.history_root();
+        history_store::snapshot_text(&history_store::base_dir(), root.as_deref(), &path, &text, label);
+    }
+
+    /// Snapshots `paths` (folders recursively) before they are deleted: open
+    /// editors with unsaved changes contribute their text, other files their disk content.
+    pub(super) fn snapshot_before_delete(&mut self, paths: &[PathBuf]) -> usize {
+        let root = self.history_root();
+        let base = history_store::base_dir();
+        let mut n = history_store::snapshot_paths(&base, root.as_deref(), paths, "Before delete", true);
+        for tab in &self.tabs {
+            let Some(p) = &tab.state.path else { continue };
+            if tab.state.doc.is_modified() && paths.iter().any(|d| p.starts_with(d)) && history_store::snapshot_text(&base, root.as_deref(), p, &tab.state.doc.text(), "Unsaved before delete") {
+                n += 1;
             }
         }
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        let ts = chrono::Local::now().timestamp_millis();
-        let safe_label: String = label.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-        let _ = std::fs::write(dir.join(format!("{ts}_{safe_label}.txt")), &text);
-        // Keep the newest 100 snapshots.
-        for old in entries.iter().skip(99) {
-            let _ = std::fs::remove_file(&old.file);
-        }
+        n
     }
 
     pub(super) fn open_local_history(&mut self) {
@@ -101,12 +81,31 @@ impl IdeApp {
             self.set_status("Local History is available for files on disk");
             return;
         };
-        let root = self.project.as_ref().map(|p| p.root.clone());
-        let dir = history_dir(root.as_deref(), &path);
-        let entries = list_entries(&dir);
-        let mut st = LocalHistoryState { path, entries, selected: 0, diff: None, snapshot_text: String::new() };
+        self.open_path_history(&path);
+    }
+
+    /// Local History › Show History for a file or (with deleted files) a folder.
+    pub(super) fn open_path_history(&mut self, path: &Path) {
+        let root = self.history_root();
+        let base = history_store::base_dir();
+        if path.is_dir() {
+            let files = history_store::files_under(&base, root.as_deref(), path);
+            let mut st = FolderHistoryState { dir: path.to_path_buf(), files, selected_file: None, entries: Vec::new(), selected_entry: 0, diff: None, deleted_only: false };
+            if !st.files.is_empty() {
+                self.select_folder_file(&mut st, 0);
+            }
+            self.dialog = Dialog::FolderHistory(Box::new(st));
+            return;
+        }
+        let entries = history_store::list_entries(&history_store::file_dir(&base, root.as_deref(), path));
+        let mut st = LocalHistoryState { path: path.to_path_buf(), entries, selected: 0, diff: None };
         self.select_history_entry(&mut st, 0);
         self.dialog = Dialog::LocalHistory(Box::new(st));
+    }
+
+    /// Text of `path` now: the editor's when it is open, else the file on disk.
+    fn current_text(&self, path: &Path) -> String {
+        self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)).map(|t| t.state.doc.text()).unwrap_or_else(|| std::fs::read_to_string(path).unwrap_or_default())
     }
 
     fn select_history_entry(&self, st: &mut LocalHistoryState, idx: usize) {
@@ -116,9 +115,139 @@ impl IdeApp {
             return;
         };
         let old = std::fs::read_to_string(&e.file).unwrap_or_default();
-        let current = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(st.path.as_path())).map(|t| t.state.doc.text()).unwrap_or_default();
+        let current = self.current_text(&st.path);
         st.diff = Some(SideBySide::new(&old, &current));
-        st.snapshot_text = old;
+    }
+
+    fn select_folder_file(&self, st: &mut FolderHistoryState, idx: usize) {
+        st.selected_file = Some(idx);
+        st.entries = st.files.get(idx).map(|f| history_store::list_entries(&f.dir)).unwrap_or_default();
+        self.select_folder_entry(st, 0);
+    }
+
+    fn select_folder_entry(&self, st: &mut FolderHistoryState, idx: usize) {
+        st.selected_entry = idx;
+        let (Some(f), Some(e)) = (st.selected_file.and_then(|i| st.files.get(i)), st.entries.get(idx)) else {
+            st.diff = None;
+            return;
+        };
+        let old = std::fs::read_to_string(&e.file).unwrap_or_default();
+        let current = if f.path.is_file() { self.current_text(&f.path) } else { String::new() };
+        st.diff = Some(SideBySide::new(&old, &current));
+    }
+
+    pub(super) fn folder_history_dialog(&mut self, ctx: &egui::Context, mut st: Box<FolderHistoryState>) {
+        let theme = self.theme.clone();
+        let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+        let mut open = true;
+        let mut pick_file: Option<usize> = None;
+        let mut pick_entry: Option<usize> = None;
+        let mut restore = false;
+        let mut open_file = false;
+        let mut esc = false;
+        let title = format!("Local History — {}", st.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| st.dir.display().to_string()));
+        egui::Window::new(title).collapsible(false).resizable(true).default_size([1100.0, 620.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+            egui::Panel::left("fh_files").resizable(true).default_size(300.0).show(ui, |ui| {
+                ui.checkbox(&mut st.deleted_only, "Deleted files only");
+                egui::ScrollArea::vertical().id_salt("fh_files_list").auto_shrink([false, false]).show(ui, |ui| {
+                    if st.files.is_empty() {
+                        ui.label(egui::RichText::new("No Local History below this folder.").color(theme.text_dim));
+                    }
+                    for (i, f) in st.files.iter().enumerate() {
+                        if st.deleted_only && f.exists {
+                            continue;
+                        }
+                        let rel = f.path.strip_prefix(&st.dir).unwrap_or(&f.path).display().to_string();
+                        let text = if f.exists { egui::RichText::new(rel) } else { egui::RichText::new(format!("{rel}  (deleted)")).color(theme.error) };
+                        if ui.selectable_label(st.selected_file == Some(i), text).clicked() {
+                            pick_file = Some(i);
+                        }
+                    }
+                });
+            });
+            egui::Panel::left("fh_entries").resizable(true).default_size(220.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("fh_entries_list").auto_shrink([false, false]).show(ui, |ui| {
+                    for (i, e) in st.entries.iter().enumerate() {
+                        if ui.selectable_label(i == st.selected_entry, format!("{}\n{}", format_time(e.time), e.label)).clicked() {
+                            pick_entry = Some(i);
+                        }
+                    }
+                });
+            });
+            let file = st.selected_file.and_then(|i| st.files.get(i));
+            ui.horizontal(|ui| {
+                let label = if file.is_some_and(|f| !f.exists) { "Restore deleted file" } else { "Revert to this snapshot" };
+                if ui.add_enabled(st.diff.is_some(), egui::Button::new(label)).clicked() {
+                    restore = true;
+                }
+                if ui.add_enabled(file.is_some_and(|f| f.path.is_file()), egui::Button::new("Open")).clicked() {
+                    open_file = true;
+                }
+                if let Some(d) = &st.diff {
+                    ui.label(egui::RichText::new(format!("{} changed line(s)", d.changes)).color(theme.text_dim));
+                }
+            });
+            ui.separator();
+            if let (Some(d), Some(f)) = (&st.diff, file) {
+                let left = st.entries.get(st.selected_entry).map(|e| format!("Snapshot {} ({})", format_time(e.time), e.label)).unwrap_or_default();
+                d.ui(ui, &theme, mono.clone(), &left, if f.exists { "Current" } else { "Deleted" });
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                esc = true;
+            }
+        });
+        if esc {
+            open = false;
+        }
+        if let Some(i) = pick_file {
+            self.select_folder_file(&mut st, i);
+        }
+        if let Some(i) = pick_entry {
+            self.select_folder_entry(&mut st, i);
+        }
+        let file = st.selected_file.and_then(|i| st.files.get(i)).cloned();
+        if restore {
+            if let (Some(f), Some(e)) = (&file, st.entries.get(st.selected_entry).cloned()) {
+                self.restore_from_history(&f.path, &e);
+                st.files = history_store::files_under(&history_store::base_dir(), self.history_root().as_deref(), &st.dir);
+                if let Some(i) = st.files.iter().position(|x| x.path == f.path) {
+                    self.select_folder_file(&mut st, i);
+                }
+            }
+        }
+        if open_file {
+            if let Some(f) = &file {
+                self.open_file(&f.path);
+                open = false;
+            }
+        }
+        if open {
+            self.dialog = Dialog::FolderHistory(st);
+        } else {
+            self.focus_editor = true;
+        }
+    }
+
+    /// Puts snapshot `e` back as the content of `path`: through the editor when the
+    /// file is open (undoable), else on disk (re-creating a deleted file).
+    fn restore_from_history(&mut self, path: &Path, e: &HistoryEntry) {
+        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path)) {
+            let Ok(text) = std::fs::read_to_string(&e.file) else { return };
+            self.snapshot(i, "Before revert");
+            let tab = &mut self.tabs[i];
+            let whole = TextRange::new(TextSize::new(0), tab.state.doc.len());
+            tab.state.apply(vec![rustpy_text::Edit::replace(whole, text)], vec![crate::editor::Caret::at(TextSize::new(0))], rustpy_text::EditGroup::Separate, Some("Revert from Local History"));
+            self.set_status("Reverted from Local History (save to write it to disk)");
+            return;
+        }
+        let root = self.history_root();
+        match history_store::restore(&history_store::base_dir(), root.as_deref(), path, e) {
+            Ok(()) => {
+                self.reload_changed_files();
+                self.set_status(format!("Restored {} from Local History", path.display()));
+            }
+            Err(err) => self.set_status(format!("Cannot restore {}: {err}", path.display())),
+        }
     }
 
     pub(super) fn local_history_dialog(&mut self, ctx: &egui::Context, mut st: Box<LocalHistoryState>) {
@@ -164,13 +293,12 @@ impl IdeApp {
             self.select_history_entry(&mut st, i);
         }
         if revert {
-            if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(st.path.as_path())) {
-                self.snapshot(i, "Before revert");
-                let tab = &mut self.tabs[i];
-                let whole = TextRange::new(TextSize::new(0), tab.state.doc.len());
-                tab.state.apply(vec![rustpy_text::Edit::replace(whole, st.snapshot_text.clone())], vec![crate::editor::Caret::at(TextSize::new(0))], rustpy_text::EditGroup::Separate, Some("Revert from Local History"));
-                self.set_status("Reverted from Local History");
-                let sel = st.selected;
+            if let Some(e) = st.entries.get(st.selected).cloned() {
+                let path = st.path.clone();
+                self.restore_from_history(&path, &e);
+                let root = self.history_root();
+                st.entries = history_store::list_entries(&history_store::file_dir(&history_store::base_dir(), root.as_deref(), &path));
+                let sel = st.entries.iter().position(|x| x.file == e.file).unwrap_or(0);
                 self.select_history_entry(&mut st, sel);
             }
         }

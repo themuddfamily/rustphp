@@ -6,10 +6,13 @@
 pub mod editorconfig;
 pub mod tasks;
 pub mod bundle;
+pub mod persist;
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+pub use persist::LoadError;
 
 pub const APP_DIR_NAME: &str = "rustpy";
 pub const PROJECT_DIR_NAME: &str = ".rustpy";
@@ -27,11 +30,15 @@ pub struct AppearanceSettings {
     pub show_main_toolbar: bool,
     pub compact_mode: bool,
     pub show_memory_indicator: bool,
+    /// Editor color schemes last used with a dark and with a light theme, so a theme
+    /// switch (Quick Switch Scheme) brings a custom scheme back (empty = builtin).
+    pub dark_scheme: String,
+    pub light_scheme: String,
 }
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
-        Self { theme: "Dark".into(), ui_font_size: 13.0, show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false }
+        Self { theme: "Dark".into(), ui_font_size: 13.0, show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false, dark_scheme: String::new(), light_scheme: String::new() }
     }
 }
 
@@ -339,7 +346,22 @@ pub struct Settings {
     pub reopen_last_project: bool,
     pub confirm_exit: bool,
     pub show_tips_on_startup: bool,
+    /// Project roots the user trusted (Trust Project). Trust is stored only here,
+    /// never inside the project, so a repository cannot mark itself trusted.
     pub trusted_projects: Vec<PathBuf>,
+    /// Trusted Locations: every project under one of these directories is trusted.
+    pub trusted_locations: Vec<PathBuf>,
+    /// Where File › Open, Recent Projects, Get from VCS and dropped folders open a
+    /// project while another one is open: "ask" (also when empty), "current" or "new".
+    pub open_project_in: String,
+}
+
+/// Value of `Settings::open_project_in`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OpenProjectIn {
+    Ask,
+    CurrentWindow,
+    NewWindow,
 }
 
 impl Settings {
@@ -355,34 +377,28 @@ impl Settings {
     }
 
     /// Loads settings, falling back to defaults (merging unknown/missing fields).
+    ///
+    /// A file that cannot be parsed is first copied to `settings.json.invalid-<time>`;
+    /// [`Settings::take_load_error`] then reports it so the UI can tell the user.
     pub fn load() -> Settings {
-        let path = Self::settings_path();
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Settings>(&text) {
-                Ok(s) => s,
-                Err(e) => {
-                    log::warn!("invalid settings file {}: {e}; using defaults", path.display());
-                    Settings::default_with_flags()
-                }
-            },
-            Err(_) => Settings::default_with_flags(),
-        }
+        persist::load_global(&Self::settings_path())
     }
 
-    fn default_with_flags() -> Settings {
+    /// The problem found by the last [`Settings::load`], once (`None` when the file was fine).
+    pub fn take_load_error() -> Option<LoadError> {
+        persist::take_load_error()
+    }
+
+    pub(crate) fn default_with_flags() -> Settings {
         Settings { keymap: "Default".into(), reopen_last_project: true, confirm_exit: true, show_tips_on_startup: false, ..Default::default() }
     }
 
+    /// Writes `settings.json` atomically. When another RustPy process changed the
+    /// file since this one loaded or saved it, the two are merged: values this
+    /// process changed win, every other value keeps the file's version, and the
+    /// recent and trusted project lists are combined (see [`persist`]).
     pub fn save(&self) -> anyhow::Result<()> {
-        let path = Self::settings_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let text = serde_json::to_string_pretty(self)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        persist::save_global(&Self::settings_path(), self)
     }
 
     pub fn add_recent_project(&mut self, path: &Path) {
@@ -391,6 +407,50 @@ impl Settings {
         self.recent_projects.insert(0, path);
         self.recent_projects.truncate(25);
     }
+
+    /// Whether the project at `root` is trusted: listed in `trusted_projects`, or
+    /// inside one of the absolute `trusted_locations`. Nothing stored in the
+    /// project itself counts.
+    pub fn is_project_trusted(&self, root: &Path) -> bool {
+        if self.trusted_projects.iter().any(|t| t == root) {
+            return true;
+        }
+        self.trusted_locations.iter().filter(|l| l.is_absolute()).any(|l| {
+            let canonical = l.canonicalize().unwrap_or_else(|_| l.clone());
+            root.starts_with(l) || root.starts_with(&canonical)
+        })
+    }
+
+    /// Records `root` as trusted; returns false when it already was listed.
+    pub fn trust_project(&mut self, root: &Path) -> bool {
+        if self.trusted_projects.iter().any(|t| t == root) {
+            return false;
+        }
+        self.trusted_projects.push(root.to_path_buf());
+        true
+    }
+
+    pub fn open_project_in(&self) -> OpenProjectIn {
+        match self.open_project_in.as_str() {
+            "current" => OpenProjectIn::CurrentWindow,
+            "new" => OpenProjectIn::NewWindow,
+            _ => OpenProjectIn::Ask,
+        }
+    }
+
+    pub fn set_open_project_in(&mut self, v: OpenProjectIn) {
+        self.open_project_in = match v {
+            OpenProjectIn::Ask => "ask",
+            OpenProjectIn::CurrentWindow => "current",
+            OpenProjectIn::NewWindow => "new",
+        }
+        .into();
+    }
+}
+
+/// `RUSTPY_TRUST_ALL` (any value) trusts every project, as headless smoke tests need.
+pub fn trust_all_from_env() -> bool {
+    std::env::var_os("RUSTPY_TRUST_ALL").is_some()
 }
 
 /// Per-project workspace state (`.rustpy/workspace.json`).
@@ -411,9 +471,10 @@ pub struct Workspace {
     pub source_roots: Vec<PathBuf>,
     /// Directories excluded from the project view, search and analysis.
     pub excluded_dirs: Vec<PathBuf>,
-    /// Run configurations started when the project opens (Startup Tasks).
+    /// Run configurations started when the project opens (Startup Tasks); they
+    /// only start once the project is trusted. Older files also have a `trusted`
+    /// flag here: it is ignored, because trust lives in the IDE settings.
     pub startup_tasks: Vec<String>,
-    pub trusted: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -489,6 +550,42 @@ mod tests {
         assert_eq!(loaded.editor.tab_size, 2);
         assert_eq!(loaded.recent_projects, vec![PathBuf::from("/tmp/p")]);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn workspace_cannot_mark_a_project_trusted() {
+        // Older workspace.json files (or a hostile repository) may carry `trusted: true`.
+        let ws: Workspace = serde_json::from_str(r#"{"trusted": true, "startup_tasks": ["serve"]}"#).unwrap();
+        assert_eq!(ws.startup_tasks, vec!["serve".to_string()]);
+        let written = serde_json::to_string(&ws).unwrap();
+        assert!(!written.contains("trusted"), "trust is never written into the project: {written}");
+        let s = Settings::default();
+        assert!(!s.is_project_trusted(Path::new("/work/repo")));
+    }
+
+    #[test]
+    fn trusted_projects_and_locations() {
+        let mut s = Settings::default();
+        assert!(s.trust_project(Path::new("/work/repo")));
+        assert!(!s.trust_project(Path::new("/work/repo")), "listed once");
+        assert!(s.is_project_trusted(Path::new("/work/repo")));
+        assert!(!s.is_project_trusted(Path::new("/work/repo/sub")), "a trusted project does not trust other roots");
+        s.trusted_locations = vec![PathBuf::from("/home/u/dev"), PathBuf::new(), PathBuf::from("relative")];
+        assert!(s.is_project_trusted(Path::new("/home/u/dev/proj")));
+        assert!(s.is_project_trusted(Path::new("/home/u/dev")));
+        assert!(!s.is_project_trusted(Path::new("/home/u/devil/proj")), "component-wise prefix");
+        assert!(!s.is_project_trusted(Path::new("/tmp/proj")), "empty and relative locations are ignored");
+    }
+
+    #[test]
+    fn open_project_in_setting() {
+        let mut s = Settings::default();
+        assert_eq!(s.open_project_in(), OpenProjectIn::Ask);
+        s.set_open_project_in(OpenProjectIn::NewWindow);
+        assert_eq!(s.open_project_in, "new");
+        assert_eq!(s.open_project_in(), OpenProjectIn::NewWindow);
+        s.set_open_project_in(OpenProjectIn::CurrentWindow);
+        assert_eq!(s.open_project_in(), OpenProjectIn::CurrentWindow);
     }
 
     #[test]
