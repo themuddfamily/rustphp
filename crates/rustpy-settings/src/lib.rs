@@ -1,1 +1,290 @@
-//! RustPy IDE — `rustpy-settings` crate.
+//! RustPy IDE — settings schema and persistence (roadmap §5, §0.3).
+//!
+//! IDE-level settings live in the user's config directory; per-project state
+//! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const APP_DIR_NAME: &str = "rustpy";
+pub const PROJECT_DIR_NAME: &str = ".rustpy";
+
+/// Appearance & Behavior → Appearance.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    /// UI theme name: "Dark", "Light", "High Contrast".
+    pub theme: String,
+    pub ui_font_size: f32,
+    pub show_tool_window_bars: bool,
+    pub show_status_bar: bool,
+    pub show_navigation_bar: bool,
+    pub show_main_toolbar: bool,
+    pub compact_mode: bool,
+    pub show_memory_indicator: bool,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self { theme: "Dark".into(), ui_font_size: 13.0, show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false }
+    }
+}
+
+/// Editor → General / Appearance / Font / Code Style basics.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorSettings {
+    pub font_family: String,
+    pub font_size: f32,
+    pub line_spacing: f32,
+    pub enable_ligatures: bool,
+    pub color_scheme: String,
+    pub tab_size: usize,
+    pub indent_size: usize,
+    pub use_tab_character: bool,
+    pub show_line_numbers: bool,
+    pub relative_line_numbers: bool,
+    pub show_whitespaces: bool,
+    pub show_indent_guides: bool,
+    pub highlight_current_line: bool,
+    pub right_margin: usize,
+    pub show_right_margin: bool,
+    pub visual_guides: Vec<usize>,
+    pub soft_wrap: bool,
+    pub caret_blinking: bool,
+    pub caret_blink_period_ms: u64,
+    pub block_caret: bool,
+    pub smooth_scrolling: bool,
+    pub scroll_beyond_end: bool,
+    pub highlight_matching_brace: bool,
+    pub highlight_usages_on_caret_move: bool,
+    pub strip_trailing_spaces_on_save: StripTrailing,
+    pub ensure_newline_at_eof: bool,
+    pub auto_indent: bool,
+    pub auto_close_brackets: bool,
+    pub auto_close_quotes: bool,
+    pub surround_selection_on_typing: bool,
+    pub smart_home_end: bool,
+    pub smart_backspace: bool,
+    pub camel_humps_words: bool,
+    pub show_breadcrumbs: bool,
+    pub show_sticky_lines: bool,
+    pub sticky_lines_limit: usize,
+    pub show_inlay_hints: bool,
+    pub code_folding: bool,
+    pub fold_imports_by_default: bool,
+    pub fold_docstrings_by_default: bool,
+    pub mouse_wheel_zoom: bool,
+    pub tab_limit: usize,
+    pub mark_modified_tabs_with_asterisk: bool,
+    pub open_in_preview_tab: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum StripTrailing {
+    None,
+    #[default]
+    ModifiedLines,
+    All,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            font_family: "rustphp Mono".into(),
+            font_size: 13.0,
+            line_spacing: 1.2,
+            enable_ligatures: false,
+            color_scheme: "Darcula".into(),
+            tab_size: 4,
+            indent_size: 4,
+            use_tab_character: false,
+            show_line_numbers: true,
+            relative_line_numbers: false,
+            show_whitespaces: false,
+            show_indent_guides: true,
+            highlight_current_line: true,
+            right_margin: 120,
+            show_right_margin: true,
+            visual_guides: Vec::new(),
+            soft_wrap: false,
+            caret_blinking: true,
+            caret_blink_period_ms: 500,
+            block_caret: false,
+            smooth_scrolling: true,
+            scroll_beyond_end: true,
+            highlight_matching_brace: true,
+            highlight_usages_on_caret_move: true,
+            strip_trailing_spaces_on_save: StripTrailing::ModifiedLines,
+            ensure_newline_at_eof: true,
+            auto_indent: true,
+            auto_close_brackets: true,
+            auto_close_quotes: true,
+            surround_selection_on_typing: true,
+            smart_home_end: true,
+            smart_backspace: true,
+            camel_humps_words: false,
+            show_breadcrumbs: true,
+            show_sticky_lines: true,
+            sticky_lines_limit: 5,
+            show_inlay_hints: true,
+            code_folding: true,
+            fold_imports_by_default: false,
+            fold_docstrings_by_default: false,
+            mouse_wheel_zoom: true,
+            tab_limit: 10,
+            mark_modified_tabs_with_asterisk: true,
+            open_in_preview_tab: false,
+        }
+    }
+}
+
+/// Top-level IDE settings (stored once per user).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub appearance: AppearanceSettings,
+    pub editor: EditorSettings,
+    pub keymap: String,
+    pub recent_projects: Vec<PathBuf>,
+    pub reopen_last_project: bool,
+    pub confirm_exit: bool,
+    pub show_tips_on_startup: bool,
+    pub trusted_projects: Vec<PathBuf>,
+}
+
+impl Settings {
+    pub fn config_dir() -> PathBuf {
+        if let Ok(dir) = std::env::var("RUSTPY_CONFIG_DIR") {
+            return PathBuf::from(dir);
+        }
+        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join(APP_DIR_NAME)
+    }
+
+    pub fn settings_path() -> PathBuf {
+        Self::config_dir().join("settings.json")
+    }
+
+    /// Loads settings, falling back to defaults (merging unknown/missing fields).
+    pub fn load() -> Settings {
+        let path = Self::settings_path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<Settings>(&text) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!("invalid settings file {}: {e}; using defaults", path.display());
+                    Settings::default_with_flags()
+                }
+            },
+            Err(_) => Settings::default_with_flags(),
+        }
+    }
+
+    fn default_with_flags() -> Settings {
+        Settings { keymap: "Default".into(), reopen_last_project: true, confirm_exit: true, show_tips_on_startup: false, ..Default::default() }
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        let path = Self::settings_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(self)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    pub fn add_recent_project(&mut self, path: &Path) {
+        let path = path.to_path_buf();
+        self.recent_projects.retain(|p| p != &path);
+        self.recent_projects.insert(0, path);
+        self.recent_projects.truncate(25);
+    }
+}
+
+/// Per-project workspace state (`.rustpy/workspace.json`).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workspace {
+    pub open_files: Vec<OpenFileState>,
+    pub active_file: Option<PathBuf>,
+    pub expanded_dirs: Vec<PathBuf>,
+    pub tool_windows: ToolWindowLayout,
+    pub interpreter: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenFileState {
+    pub path: PathBuf,
+    pub caret_line: u32,
+    pub caret_column: u32,
+    pub scroll_line: u32,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolWindowLayout {
+    pub project_visible: bool,
+    pub project_width: f32,
+    pub structure_visible: bool,
+    pub bottom_visible: bool,
+    pub bottom_height: f32,
+    pub bottom_tab: String,
+}
+
+impl Default for ToolWindowLayout {
+    fn default() -> Self {
+        Self { project_visible: true, project_width: 260.0, structure_visible: false, bottom_visible: false, bottom_height: 220.0, bottom_tab: "Terminal".into() }
+    }
+}
+
+impl Workspace {
+    pub fn path_for(project: &Path) -> PathBuf {
+        project.join(PROJECT_DIR_NAME).join("workspace.json")
+    }
+
+    pub fn load(project: &Path) -> Workspace {
+        std::fs::read_to_string(Self::path_for(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, project: &Path) -> anyhow::Result<()> {
+        let path = Self::path_for(project);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("rustpy-settings-test-{}", std::process::id()));
+        std::env::set_var("RUSTPY_CONFIG_DIR", &dir);
+        let mut s = Settings::load();
+        assert_eq!(s.editor.tab_size, 4);
+        s.editor.tab_size = 2;
+        s.add_recent_project(Path::new("/tmp/p"));
+        s.save().unwrap();
+        let loaded = Settings::load();
+        assert_eq!(loaded.editor.tab_size, 2);
+        assert_eq!(loaded.recent_projects, vec![PathBuf::from("/tmp/p")]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_and_missing_defaulted() {
+        let s: Settings = serde_json::from_str(r#"{"editor": {"font_size": 15, "bogus": 1}, "future": true}"#).unwrap();
+        assert_eq!(s.editor.font_size, 15.0);
+        assert_eq!(s.editor.tab_size, 4);
+    }
+}
