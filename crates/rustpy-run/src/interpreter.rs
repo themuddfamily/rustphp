@@ -82,23 +82,154 @@ fn run_with_timeout(path: &Path, args: &[&str], timeout: Duration) -> Option<Vec
 
 /// Candidate interpreter paths with their origin kind, without probing.
 pub fn candidate_paths(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut out = project_tool_envs(project_root);
+    for c in candidate_paths_in(project_root, &home, &|k| std::env::var(k).ok()) {
+        if !out.iter().any(|(p, _)| p == &c.0) {
+            out.push(c);
+        }
+    }
+    dedup_candidates(out)
+}
+
+fn bin_exe() -> (&'static str, &'static str) {
+    if cfg!(windows) {
+        ("Scripts", "python.exe")
+    } else {
+        ("bin", "python")
+    }
+}
+
+/// `pyproject.toml` / `Pipfile` based environments of the project itself,
+/// asked from the tools (`poetry env info --path`, `pipenv --venv`, `hatch env find`).
+fn project_tool_envs(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let Some(root) = project_root else { return out };
+    let (bin, exe) = bin_exe();
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    let ask = |tool: &str, args: &[&str]| -> Option<PathBuf> {
+        let prog = which::which(tool).ok()?;
+        let mut cmd_args: Vec<&str> = Vec::new();
+        cmd_args.extend_from_slice(args);
+        let out = run_in_dir_with_timeout(&prog, &cmd_args, root, Duration::from_secs(5))?;
+        let text = String::from_utf8_lossy(&out);
+        let line = text.lines().map(str::trim).rfind(|l| !l.is_empty())?.to_string();
+        Some(PathBuf::from(line))
+    };
+    if pyproject.contains("[tool.poetry") {
+        if let Some(env) = ask("poetry", &["env", "info", "--path"]) {
+            out.push((env.join(bin).join(exe), "poetry venv".to_string()));
+        }
+    }
+    if root.join("Pipfile").is_file() {
+        if let Some(env) = ask("pipenv", &["--venv"]) {
+            out.push((env.join(bin).join(exe), "pipenv venv".to_string()));
+        }
+    }
+    if pyproject.contains("[tool.hatch") {
+        if let Some(env) = ask("hatch", &["env", "find"]) {
+            out.push((env.join(bin).join(exe), "hatch venv".to_string()));
+        }
+    }
+    out.retain(|(p, _)| p.is_file());
+    out
+}
+
+fn run_in_dir_with_timeout(path: &Path, args: &[&str], dir: &Path, timeout: Duration) -> Option<Vec<u8>> {
+    let mut child = Command::new(path).args(args).current_dir(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let mut out = Vec::new();
+                use std::io::Read;
+                child.stdout.take()?.read_to_end(&mut out).ok()?;
+                return Some(out);
+            }
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Normalized project name as Poetry/Pipenv put it in env directory names.
+fn env_name_prefix(project_root: &Path) -> String {
+    let name = project_root.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// Pure part of the discovery (testable with a fake home and environment).
+pub fn candidate_paths_in(project_root: Option<&Path>, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Vec<(PathBuf, String)> {
     let mut out: Vec<(PathBuf, String)> = Vec::new();
     let mut push = |p: PathBuf, kind: &str| {
         if p.is_file() && !out.iter().any(|(q, _)| q == &p) {
             out.push((p, kind.to_string()));
         }
     };
-    let bin = if cfg!(windows) { "Scripts" } else { "bin" };
-    let exe = if cfg!(windows) { "python.exe" } else { "python" };
+    let (bin, exe) = bin_exe();
+    let prefix = project_root.map(env_name_prefix).unwrap_or_default();
     if let Some(root) = project_root {
         for venv in [".venv", "venv", "env", ".env"] {
             push(root.join(venv).join(bin).join(exe), "project venv");
         }
     }
-    if let Ok(v) = std::env::var("VIRTUAL_ENV") {
+    // Tool-managed environment stores; envs named after this project come first.
+    let xdg_cache = env("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cache"));
+    let xdg_data = env("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
+    let mut stores: Vec<(PathBuf, &str)> = vec![
+        (xdg_cache.join("pypoetry/virtualenvs"), "poetry"),
+        (home.join("Library/Caches/pypoetry/virtualenvs"), "poetry"),
+        (env("WORKON_HOME").map(PathBuf::from).unwrap_or_else(|| xdg_data.join("virtualenvs")), "pipenv"),
+        (home.join(".virtualenvs"), "virtualenv"),
+    ];
+    if let Some(local) = env("LOCALAPPDATA") {
+        stores.push((PathBuf::from(local).join("pypoetry/Cache/virtualenvs"), "poetry"));
+    }
+    let mut others: Vec<(PathBuf, String)> = Vec::new();
+    for (dir, kind) in &stores {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for e in entries {
+            let py = e.join(bin).join(exe);
+            let name = e.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !prefix.is_empty() && name.starts_with(&format!("{prefix}-")) {
+                push(py, &format!("{kind} venv"));
+            } else {
+                others.push((py, kind.to_string()));
+            }
+        }
+    }
+    // Hatch: <data>/hatch/env/virtual/<project>/<hash>/<env>.
+    let hatch = xdg_data.join("hatch/env/virtual");
+    if let Ok(projects) = std::fs::read_dir(&hatch) {
+        for p in projects.flatten() {
+            let mine = p.file_name().to_string_lossy().to_lowercase().replace('_', "-") == prefix;
+            for h in std::fs::read_dir(p.path()).into_iter().flatten().flatten() {
+                for e in std::fs::read_dir(h.path()).into_iter().flatten().flatten() {
+                    let py = e.path().join(bin).join(exe);
+                    if mine {
+                        push(py, "hatch venv");
+                    } else {
+                        others.push((py, "hatch".to_string()));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(v) = env("VIRTUAL_ENV") {
         push(PathBuf::from(v).join(bin).join(exe), "venv");
     }
-    if let Ok(c) = std::env::var("CONDA_PREFIX") {
+    if let Some(c) = env("CONDA_PREFIX") {
         push(PathBuf::from(c).join(bin).join(exe), "conda");
     }
     for name in ["python3", "python"] {
@@ -110,42 +241,59 @@ pub fn candidate_paths(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
         push(PathBuf::from(format!("/usr/bin/python{v}")), "system");
         push(PathBuf::from(format!("/usr/local/bin/python{v}")), "system");
     }
-    if let Some(home) = dirs::home_dir() {
-        for conda in [".miniconda3", "miniconda3", "anaconda3", ".anaconda3", "miniforge3", "mambaforge"] {
-            let base = home.join(conda);
-            push(base.join(bin).join(exe), "conda");
-            if let Ok(rd) = std::fs::read_dir(base.join("envs")) {
+    if cfg!(windows) {
+        if let Some(local) = env("LOCALAPPDATA") {
+            if let Ok(rd) = std::fs::read_dir(PathBuf::from(local).join("Programs/Python")) {
                 for e in rd.flatten() {
-                    push(e.path().join(bin).join(exe), "conda");
+                    push(e.path().join("python.exe"), "system");
                 }
-            }
-        }
-        if let Ok(rd) = std::fs::read_dir(home.join(".pyenv").join("versions")) {
-            for e in rd.flatten() {
-                push(e.path().join("bin").join("python"), "pyenv");
-            }
-        }
-        for uv in [home.join(".local/share/uv/python")] {
-            if let Ok(rd) = std::fs::read_dir(uv) {
-                for e in rd.flatten() {
-                    push(e.path().join("bin").join("python3"), "uv");
-                }
-            }
-        }
-        if let Ok(rd) = std::fs::read_dir(home.join(".virtualenvs")) {
-            for e in rd.flatten() {
-                push(e.path().join(bin).join(exe), "virtualenv");
             }
         }
     }
-    // Resolve symlinks so duplicates collapse.
+    let conda_bin = if cfg!(windows) { "" } else { "bin" };
+    let conda_exe = if cfg!(windows) { "python.exe" } else { "python" };
+    for conda in [".miniconda3", "miniconda3", "anaconda3", ".anaconda3", "miniforge3", "mambaforge"] {
+        let base = home.join(conda);
+        push(base.join(conda_bin).join(conda_exe), "conda");
+        if let Ok(rd) = std::fs::read_dir(base.join("envs")) {
+            for e in rd.flatten() {
+                push(e.path().join(conda_bin).join(conda_exe), "conda");
+            }
+        }
+    }
+    // Every environment conda knows about.
+    if let Ok(list) = std::fs::read_to_string(home.join(".conda/environments.txt")) {
+        for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            push(PathBuf::from(line).join(conda_bin).join(conda_exe), "conda");
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(home.join(".pyenv").join("versions")) {
+        for e in rd.flatten() {
+            push(e.path().join("bin").join("python"), "pyenv");
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(xdg_data.join("uv/python")) {
+        for e in rd.flatten() {
+            push(e.path().join("bin").join("python3"), "uv");
+        }
+    }
+    for (p, kind) in others {
+        push(p, &kind);
+    }
+    out
+}
+
+/// Collapses symlinked duplicates of base interpreters, but never merges two
+/// virtual environments (their `python` links to the same base interpreter).
+fn dedup_candidates(mut out: Vec<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
     let mut seen: Vec<PathBuf> = Vec::new();
     out.retain(|(p, _)| {
-        let real = p.canonicalize().unwrap_or_else(|_| p.clone());
-        if seen.contains(&real) {
+        let in_venv = p.parent().and_then(Path::parent).is_some_and(|env| env.join("pyvenv.cfg").is_file());
+        let key = if in_venv { p.clone() } else { p.canonicalize().unwrap_or_else(|_| p.clone()) };
+        if seen.contains(&key) {
             false
         } else {
-            seen.push(real);
+            seen.push(key);
             true
         }
     });
@@ -178,5 +326,46 @@ mod tests {
         assert!(i.label().starts_with("Python 3."));
         let found = discover_interpreters(None);
         assert!(!found.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_tool_managed_envs_and_keeps_distinct_venvs() {
+        let root = std::env::temp_dir().join(format!("rustpy-interp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let project = root.join("work/My_Shop");
+        std::fs::create_dir_all(&project).unwrap();
+        let mk_venv = |dir: PathBuf| {
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            std::fs::write(dir.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+            let py = dir.join("bin/python");
+            std::os::unix::fs::symlink("/usr/bin/python3", &py).unwrap();
+            py
+        };
+        let mine = mk_venv(home.join(".cache/pypoetry/virtualenvs/my-shop-AbCd1234-py3.12"));
+        let other = mk_venv(home.join(".cache/pypoetry/virtualenvs/other-XyZ-py3.12"));
+        let pipenv = mk_venv(home.join(".local/share/virtualenvs/my-shop-Q1w2E3r4"));
+        let hatch = mk_venv(home.join(".local/share/hatch/env/virtual/my-shop/aB12/default"));
+        let conda_env = root.join("opt/conda-envs/ml");
+        std::fs::create_dir_all(conda_env.join("bin")).unwrap();
+        std::fs::write(conda_env.join("bin/python"), "").unwrap();
+        std::fs::create_dir_all(home.join(".conda")).unwrap();
+        std::fs::write(home.join(".conda/environments.txt"), format!("{}\n", conda_env.display())).unwrap();
+
+        let c = dedup_candidates(candidate_paths_in(Some(&project), &home, &|_| None));
+        let kind_of = |p: &Path| c.iter().find(|(q, _)| q == p).map(|(_, k)| k.clone());
+        assert_eq!(kind_of(&mine).as_deref(), Some("poetry venv"));
+        assert_eq!(kind_of(&pipenv).as_deref(), Some("pipenv venv"));
+        assert_eq!(kind_of(&hatch).as_deref(), Some("hatch venv"));
+        assert_eq!(kind_of(&other).as_deref(), Some("poetry"), "other projects' envs are listed but not preferred");
+        assert_eq!(kind_of(&conda_env.join("bin/python")).as_deref(), Some("conda"));
+        // Project envs come before system interpreters and other projects' envs.
+        let pos = |p: &Path| c.iter().position(|(q, _)| q == p).unwrap();
+        assert!(pos(&mine) < pos(&other));
+        if let Some(sys) = c.iter().position(|(_, k)| k == "system") {
+            assert!(pos(&mine) < sys);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
