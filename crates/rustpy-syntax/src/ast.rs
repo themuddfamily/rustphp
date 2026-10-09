@@ -1334,7 +1334,7 @@ mod tests {
 
     #[test]
     fn string_decoding() {
-        assert_eq!(decode_string_literal(r#""a\n\x41é\101""#), "a\nAé A");
+        assert_eq!(decode_string_literal(r#""a\n\x41\u00e9\101""#), "a\nAéA");
         assert_eq!(decode_string_literal(r#"r'\n'"#), "\\n");
         assert_eq!(decode_string_literal("'''x'''"), "x");
         assert_eq!(decode_string_literal("b'\\t'"), "\t");
