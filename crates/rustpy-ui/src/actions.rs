@@ -112,6 +112,10 @@ actions! {
     QuickDocumentation => ("QuickJavaDoc", "Quick Documentation", ["Ctrl+Q"]),
     SurroundWith => ("SurroundWith", "Surround With…", ["Ctrl+Alt+T"]),
     RunAllTests => ("RunAllTests", "Run All Tests", []),
+    RunWithCoverage => ("Coverage", "Run with Coverage", []),
+    ProfileRun => ("Profile", "Profile", []),
+    ToggleCoverageView => ("ActivateCoverageToolWindow", "Coverage", []),
+    ToggleProfilerView => ("ActivateProfilerToolWindow", "Profiler", []),
     InstallRequirements => ("InstallRequirements", "Install Requirements", []),
     RunTestsInFile => ("RunTestsInFile", "Run Tests in Current File", []),
     RerunFailedTests => ("RerunFailedTests", "Rerun Failed Tests", []),
@@ -274,6 +278,7 @@ actions! {
     // ----- Help --------------------------------------------------------------
     About => ("About", "About", []),
     HelpTopics => ("HelpTopics", "Help", ["F1"]),
+    TipOfTheDay => ("ShowTips", "Tip of the Day", []),
     KeymapReference => ("Help.KeymapReference", "Keyboard Shortcuts PDF", []),
 }
 

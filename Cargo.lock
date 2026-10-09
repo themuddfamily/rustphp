@@ -2950,6 +2950,7 @@ dependencies = [
  "rustpy-core",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

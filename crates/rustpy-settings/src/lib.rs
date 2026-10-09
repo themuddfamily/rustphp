@@ -3,6 +3,8 @@
 //! IDE-level settings live in the user's config directory; per-project state
 //! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent).
 
+pub mod editorconfig;
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

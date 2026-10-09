@@ -65,6 +65,8 @@ pub struct ViewConfig<'a> {
     pub bookmarks: &'a [(usize, Option<char>)],
     /// Git blame annotations per line (0-based): `(text, color band, tooltip)`.
     pub annotations: Option<&'a [(String, u8, String)]>,
+    /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded.
+    pub coverage: &'a [(usize, u8)],
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -526,6 +528,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let num_font = FontId::new(font_size * 0.95, mono_family(false, false));
         let mut fold_clicks: Vec<usize> = Vec::new();
         let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
+        if !cfg.coverage.is_empty() {
+            let x0 = gutter_rect.left() + annotation_w + 1.0;
+            for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
+                if row_sub[row] != 0 {
+                    continue;
+                }
+                let Ok(idx) = cfg.coverage.binary_search_by_key(&line, |(l, _)| *l) else { continue };
+                let color = match cfg.coverage[idx].1 {
+                    0 => Color32::from_rgb(0x4C, 0xA6, 0x4C),
+                    1 => Color32::from_rgb(0xD0, 0x50, 0x50),
+                    _ => Color32::from_rgb(0x80, 0x80, 0x80),
+                };
+                let y = row_y(row);
+                painter.rect_filled(Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x0 + 3.0, y + line_h)), 0.0, color);
+            }
+        }
         if let Some(ann) = cfg.annotations {
             let band_colors = [Color32::from_rgb(0x4A, 0x88, 0xC7), Color32::from_rgb(0x59, 0xA8, 0x69), Color32::from_rgb(0xC7, 0x7C, 0x3A), Color32::from_rgb(0xB0, 0x6A, 0xC9), Color32::from_rgb(0xC9, 0x5A, 0x5A), Color32::from_rgb(0x3A, 0xB0, 0xB0)];
             let ann_font = FontId::new(font_size * 0.85, mono_family(false, false));

@@ -23,6 +23,8 @@ use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 use crate::debug_panel::{DebugEvent, DebugPanel};
 use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
 use crate::packages_panel::{PackagesEvent, PackagesPanel};
+use crate::coverage_panel::{CoverageEvent, CoveragePanel};
+use crate::profiler_panel::{ProfilerEvent, ProfilerPanel};
 use crate::services_panel::{ProcessRow, ServicesEvent, ServicesInput, ServicesPanel};
 use rustpy_semantic::hierarchy;
 use crate::test_panel::{TestPanel, TestPanelEvent};
@@ -177,6 +179,8 @@ enum BottomTool {
     Packages,
     Hierarchy,
     Services,
+    Coverage,
+    Profiler,
     Problems,
     Todo,
     PythonConsole,
@@ -199,6 +203,8 @@ impl BottomTool {
             BottomTool::Packages => "Python Packages",
             BottomTool::Hierarchy => "Hierarchy",
             BottomTool::Services => "Services",
+            BottomTool::Coverage => "Coverage",
+            BottomTool::Profiler => "Profiler",
         }
     }
 }
@@ -226,6 +232,13 @@ enum Dialog {
     Branches,
     ConfirmClose { tab: usize, then_exit: bool },
     NewFile(String),
+    /// New file with a template kind in a directory.
+    NewFileKind { dir: PathBuf, kind: &'static str, name: String },
+    RenamePath { path: PathBuf, name: String },
+    ConfirmDelete(PathBuf),
+    KeymapReference,
+    HelpTopics,
+    TipOfTheDay(usize),
     About,
     Settings,
     OpenPath(Box<FileBrowser>),
@@ -278,6 +291,8 @@ pub struct IdeApp {
     packages_panel: PackagesPanel,
     hierarchy_panel: HierarchyPanel,
     services_panel: ServicesPanel,
+    coverage_panel: CoveragePanel,
+    profiler_panel: ProfilerPanel,
     split: Option<SplitDir>,
     settings_ui: settings_ui::SettingsUi,
     shortcuts_applied: bool,
@@ -349,7 +364,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -2339,6 +2354,23 @@ impl IdeApp {
     }
 
     fn edit_options(&self) -> EditOptions {
+        let mut opts = self.base_edit_options();
+        if let Some(path) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
+            let ec = rustpy_settings::editorconfig::resolve(&path);
+            if let Some(style) = &ec.indent_style {
+                opts.use_tabs = style.eq_ignore_ascii_case("tab");
+            }
+            if let Some(n) = ec.indent_size {
+                opts.indent_size = n.clamp(1, 16);
+            }
+            if let Some(n) = ec.tab_width {
+                opts.tab_size = n.clamp(1, 16);
+            }
+        }
+        opts
+    }
+
+    fn base_edit_options(&self) -> EditOptions {
         let e = &self.settings.editor;
         EditOptions { tab_size: e.tab_size, indent_size: e.indent_size, use_tabs: e.use_tab_character, auto_indent: e.auto_indent, auto_close_brackets: e.auto_close_brackets, auto_close_quotes: e.auto_close_quotes, surround_selection: e.surround_selection_on_typing, smart_home: e.smart_home_end, smart_backspace: e.smart_backspace, camel_humps: e.camel_humps_words, page_lines: 30 }
     }
@@ -2393,6 +2425,9 @@ impl IdeApp {
             Exit => self.exit_requested = true,
             Settings => self.dialog = Dialog::Settings,
             About => self.dialog = Dialog::About,
+            KeymapReference => self.dialog = Dialog::KeymapReference,
+            HelpTopics => self.dialog = Dialog::HelpTopics,
+            TipOfTheDay => self.dialog = Dialog::TipOfTheDay(0),
             Find => {
                 self.find.visible = true;
                 self.find.replace_mode = false;
@@ -2633,6 +2668,39 @@ impl IdeApp {
             TogglePythonPackages => self.toggle_bottom(BottomTool::Packages),
             ToggleHierarchyView => self.toggle_bottom(BottomTool::Hierarchy),
             ToggleServicesView => self.toggle_bottom(BottomTool::Services),
+            ToggleCoverageView => self.toggle_bottom(BottomTool::Coverage),
+            ToggleProfilerView => self.toggle_bottom(BottomTool::Profiler),
+            RunWithCoverage | ProfileRun => {
+                let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"));
+                let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
+                let Some(cfg) = selected.or_else(|| current.map(|p| RunConfig::for_script(&p))) else {
+                    self.set_status("Nothing to run: open a Python file or create a run configuration");
+                    return;
+                };
+                self.save_all();
+                let Some(p) = &self.project else { return };
+                let root = p.root.clone();
+                let interp = p.interpreter.clone();
+                let id = self.next_session_id;
+                self.next_session_id += 1;
+                if action == RunWithCoverage {
+                    match rustpy_run::run_with_coverage(id, &cfg, interp.as_ref(), &root) {
+                        Ok(run) => {
+                            self.coverage_panel.start(run);
+                            self.bottom = Some(BottomTool::Coverage);
+                        }
+                        Err(e) => self.set_status(format!("Cannot run with coverage: {e}")),
+                    }
+                } else {
+                    match rustpy_run::run_with_profiler(id, &cfg, interp.as_ref(), &root) {
+                        Ok(run) => {
+                            self.profiler_panel.start(run);
+                            self.bottom = Some(BottomTool::Profiler);
+                        }
+                        Err(e) => self.set_status(format!("Cannot profile: {e}")),
+                    }
+                }
+            }
             TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
             MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
@@ -3210,7 +3278,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Run", |ui| {
-                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests] {
+                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunWithCoverage, Action::ProfileRun] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -3230,7 +3298,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Help", |ui| {
-                for a in [Action::HelpTopics, Action::KeymapReference, Action::About] {
+                for a in [Action::HelpTopics, Action::KeymapReference, Action::TipOfTheDay, Action::About] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -3589,7 +3657,7 @@ impl IdeApp {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: None };
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: None, coverage: &[] };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
             }
@@ -3637,6 +3705,7 @@ impl IdeApp {
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
         self.update_blame(i);
         let annotations: Option<Vec<(String, u8, String)>> = self.blame.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, l)| l.clone());
+        let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2 })).collect();
         let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
         let events;
         {
@@ -3647,7 +3716,7 @@ impl IdeApp {
             let tab = &mut self.tabs[i];
             let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
             let bp_lines = bp_lines.clone();
-            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: annotations.as_deref() };
+            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: annotations.as_deref(), coverage: &coverage };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
         let ctx = ui.ctx().clone();
@@ -4220,6 +4289,35 @@ impl IdeApp {
                             }
                         }
                         DebugEvent::Status(m) => self.set_status(m),
+                    }
+                }
+            }
+            BottomTool::Coverage => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let events = self.coverage_panel.ui(ui, &theme, mono, &root);
+                for ev in events {
+                    match ev {
+                        CoverageEvent::OpenFile(p) => self.open_file(&p),
+                        CoverageEvent::Status(m) => self.set_status(m),
+                    }
+                }
+            }
+            BottomTool::Profiler => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let events = self.profiler_panel.ui(ui, &theme, mono, &root);
+                for ev in events {
+                    match ev {
+                        ProfilerEvent::Navigate(path, line) => {
+                            if path.is_file() {
+                                self.open_file(&path);
+                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    tab.state.go_to_line(line, None);
+                                }
+                                self.focus_editor = true;
+                            }
+                        }
                     }
                 }
             }
@@ -5155,6 +5253,218 @@ impl IdeApp {
                     self.dialog = Dialog::NewFile(name);
                 }
             }
+            Dialog::NewFileKind { dir, kind, mut name } => {
+                let mut open = true;
+                let mut create = false;
+                let mut cancel = false;
+                let theme = self.theme.clone();
+                let title = match kind {
+                    "directory" => "New Directory",
+                    "package" => "New Python Package",
+                    _ => "New File",
+                };
+                egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label(egui::RichText::new(format!("in {}", dir.display())).color(theme.text_dim).small());
+                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
+                    r.request_focus();
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        create = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("OK").clicked() {
+                            create = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if create && !name.trim().is_empty() {
+                    let name = name.trim().to_string();
+                    let result = match kind {
+                        "directory" => std::fs::create_dir_all(dir.join(&name)).map(|_| None),
+                        "package" => {
+                            let p = dir.join(&name);
+                            std::fs::create_dir_all(&p).and_then(|_| std::fs::write(p.join("__init__.py"), "")).map(|_| Some(p.join("__init__.py")))
+                        }
+                        _ => {
+                            let file_name = ensure_extension(&name, kind);
+                            let path = dir.join(&file_name);
+                            if path.exists() {
+                                Ok(Some(path))
+                            } else {
+                                std::fs::write(&path, file_template(kind, &file_name)).map(|_| Some(path))
+                            }
+                        }
+                    };
+                    match result {
+                        Ok(open_path) => {
+                            if let Some(p) = &mut self.project {
+                                p.tree.invalidate_all();
+                                p.tree.expanded.insert(dir.clone());
+                            }
+                            if let Some(p) = open_path {
+                                self.open_file(&p);
+                            }
+                        }
+                        Err(e) => self.set_status(format!("Cannot create: {e}")),
+                    }
+                    self.focus_editor = true;
+                } else if open && !cancel {
+                    self.dialog = Dialog::NewFileKind { dir, kind, name };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::RenamePath { path, mut name } => {
+                let mut open = true;
+                let mut go = false;
+                let mut cancel = false;
+                egui::Window::new("Rename").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label(format!("Rename {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
+                    r.request_focus();
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Rename").clicked() {
+                            go = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if go && !name.trim().is_empty() {
+                    let new_path = path.with_file_name(name.trim());
+                    match std::fs::rename(&path, &new_path) {
+                        Ok(()) => {
+                            for t in &mut self.tabs {
+                                if t.state.path.as_deref() == Some(path.as_path()) {
+                                    t.state.path = Some(new_path.clone());
+                                }
+                            }
+                            if let Some(p) = &mut self.project {
+                                p.tree.invalidate_all();
+                            }
+                            self.set_status(format!("Renamed to {}", new_path.display()));
+                        }
+                        Err(e) => self.set_status(format!("Cannot rename: {e}")),
+                    }
+                    self.focus_editor = true;
+                } else if open && !cancel {
+                    self.dialog = Dialog::RenamePath { path, name };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::ConfirmDelete(path) => {
+                let mut open = true;
+                let mut go = false;
+                let mut cancel = false;
+                egui::Window::new("Delete").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label(format!("Delete {}?", path.display()));
+                    ui.horizontal(|ui| {
+                        if ui.button("Delete").clicked() {
+                            go = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if go {
+                    let res = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                    match res {
+                        Ok(()) => {
+                            let idxs: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.state.path.as_ref().is_some_and(|p| p.starts_with(&path))).map(|(i, _)| i).collect();
+                            for i in idxs.into_iter().rev() {
+                                self.close_tab(i);
+                            }
+                            if let Some(p) = &mut self.project {
+                                p.tree.invalidate_all();
+                            }
+                            self.set_status(format!("Deleted {}", path.display()));
+                        }
+                        Err(e) => self.set_status(format!("Cannot delete: {e}")),
+                    }
+                    self.focus_editor = true;
+                } else if open && !cancel {
+                    self.dialog = Dialog::ConfirmDelete(path);
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::KeymapReference => {
+                let mut open = true;
+                let theme = self.theme.clone();
+                egui::Window::new("Keyboard Shortcuts").collapsible(false).resizable(true).default_size([720.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        egui::Grid::new("keymap_ref").num_columns(2).striped(true).spacing([24.0, 4.0]).show(ui, |ui| {
+                            for &a in Action::ALL {
+                                let sc = self.keymap.shortcut_text(a);
+                                if sc.is_empty() {
+                                    continue;
+                                }
+                                ui.label(egui::RichText::new(sc).monospace().color(theme.accent));
+                                ui.label(a.text());
+                                ui.end_row();
+                            }
+                        });
+                    });
+                });
+                if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.dialog = Dialog::KeymapReference;
+                }
+            }
+            Dialog::HelpTopics => {
+                let mut open = true;
+                let theme = self.theme.clone();
+                egui::Window::new("Help").collapsible(false).resizable(true).default_size([760.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        crate::markdown_view::render_markdown(ui, &theme, HELP_TEXT, 14.0);
+                    });
+                });
+                if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.dialog = Dialog::HelpTopics;
+                }
+            }
+            Dialog::TipOfTheDay(mut idx) => {
+                let mut open = true;
+                let theme = self.theme.clone();
+                let tips = TIPS;
+                idx %= tips.len();
+                egui::Window::new("Tip of the Day").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    crate::markdown_view::render_markdown(ui, &theme, tips[idx], 14.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.settings.show_tips_on_startup, "Show tips on startup");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Next Tip").clicked() {
+                                idx = (idx + 1) % tips.len();
+                            }
+                            if ui.button("Previous Tip").clicked() {
+                                idx = (idx + tips.len() - 1) % tips.len();
+                            }
+                        });
+                    });
+                });
+                if open && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.dialog = Dialog::TipOfTheDay(idx);
+                } else {
+                    let _ = self.settings.save();
+                }
+            }
             Dialog::About => {
                 let mut open = true;
                 egui::Window::new("About RustPy").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
@@ -5337,6 +5647,9 @@ impl eframe::App for IdeApp {
         if self.packages_panel.poll() {
             ctx.request_repaint();
         }
+        if self.coverage_panel.poll() || self.profiler_panel.poll() || self.coverage_panel.is_running() || self.profiler_panel.is_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
         if self.test_panel.poll() || self.test_panel.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
@@ -5426,6 +5739,46 @@ impl eframe::App for IdeApp {
                 }
                 match action {
                     Some(TreeAction::OpenFile(path)) => self.open_file(&path),
+                    Some(TreeAction::NewFile(dir, kind)) => self.dialog = Dialog::NewFileKind { dir, kind, name: default_name_for(kind).into() },
+                    Some(TreeAction::NewDirectory(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "directory", name: "new_dir".into() },
+                    Some(TreeAction::NewPackage(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "package", name: "new_package".into() },
+                    Some(TreeAction::Rename(path)) => {
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        self.dialog = Dialog::RenamePath { path, name };
+                    }
+                    Some(TreeAction::Delete(path)) => self.dialog = Dialog::ConfirmDelete(path),
+                    Some(TreeAction::CopyPath(path)) => {
+                        self.pending_copy = Some(path.display().to_string());
+                        self.set_status(format!("Copied {}", path.display()));
+                    }
+                    Some(TreeAction::Run(path)) => self.run_config(RunConfig::for_script(&path)),
+                    Some(TreeAction::OpenInTerminal(dir)) => {
+                        self.bottom = Some(BottomTool::Terminal);
+                        let env = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).filter(|i| i.is_venv).map(|i| vec![("VIRTUAL_ENV".to_string(), i.prefix.display().to_string()), ("PATH".to_string(), format!("{}:{}", i.path.parent().map(|d| d.display().to_string()).unwrap_or_default(), std::env::var("PATH").unwrap_or_default()))]).unwrap_or_default();
+                        if let Err(e) = self.terminal_panel.open(&dir, &env) {
+                            self.set_status(format!("Cannot open terminal: {e}"));
+                        }
+                    }
+                    Some(TreeAction::AddToGitignore(path)) => {
+                        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                            let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+                            match rustpy_vcs::add_to_gitignore(&root, &rel) {
+                                Ok(()) => self.set_status(format!("Added '{rel}' to .gitignore")),
+                                Err(e) => self.set_status(e.to_string()),
+                            }
+                            if let Some(p) = &mut self.project {
+                                p.git_refreshed = -100.0;
+                            }
+                        }
+                    }
+                    Some(TreeAction::RevealInFiles(path)) => {
+                        let dir = if path.is_dir() { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or(path.clone()) };
+                        let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+                        match std::process::Command::new(opener).arg(&dir).spawn() {
+                            Ok(_) => self.set_status(format!("Opened {}", dir.display())),
+                            Err(e) => self.set_status(format!("Cannot open file manager: {e}")),
+                        }
+                    }
                     Some(TreeAction::SelectDir(_)) | None => {}
                 }
             });
@@ -5520,6 +5873,8 @@ impl eframe::App for IdeApp {
                 "packages" => Some(BottomTool::Packages),
                 "hierarchy" => Some(BottomTool::Hierarchy),
                 "services" => Some(BottomTool::Services),
+                "coverage" => Some(BottomTool::Coverage),
+                "profiler" => Some(BottomTool::Profiler),
                 "gitlog" => {
                     self.git_panel.tab = crate::git_panel::GitTab::Log;
                     Some(BottomTool::Git)
@@ -5632,6 +5987,91 @@ fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
     out.sort();
     out
 }
+
+fn default_name_for(kind: &str) -> &'static str {
+    match kind {
+        "python" => "script.py",
+        "unittest" => "test_something.py",
+        "pytest" => "test_something.py",
+        "stub" => "module.pyi",
+        "markdown" => "README.md",
+        "json" => "data.json",
+        "requirements" => "requirements.txt",
+        _ => "file.txt",
+    }
+}
+
+fn ensure_extension(name: &str, kind: &str) -> String {
+    let ext = match kind {
+        "python" | "unittest" | "pytest" => ".py",
+        "stub" => ".pyi",
+        "markdown" => ".md",
+        "json" => ".json",
+        _ => "",
+    };
+    if ext.is_empty() || name.contains('.') {
+        name.to_string()
+    } else {
+        format!("{name}{ext}")
+    }
+}
+
+/// File and Code Templates (Settings › Editor › File and Code Templates equivalent).
+fn file_template(kind: &str, file_name: &str) -> String {
+    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let class_name: String = stem.split(['_', '-']).map(|p| { let mut c = p.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect();
+    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    match kind {
+        "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
+        "unittest" => format!("import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"),
+        "pytest" => "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string(),
+        "stub" => "from typing import Any\n\ndef function(arg: Any) -> Any: ...\n".to_string(),
+        "markdown" => format!("# {stem}\n\n"),
+        "json" => "{\n}\n".to_string(),
+        "requirements" => "# Project dependencies (pip install -r requirements.txt)\n".to_string(),
+        _ => String::new(),
+    }
+}
+
+const HELP_TEXT: &str = r#"# RustPy Help
+
+RustPy is a PyCharm-style IDE written in Rust. The workspace is organized as in PyCharm:
+
+- **Project tool window** (left): files, Structure, Bookmarks. Right-click a file or folder for New / Run / Rename / Delete.
+- **Editor** (center): syntax highlighting, completion (`Ctrl+Space`), parameter info (`Ctrl+P`), quick documentation (`Ctrl+Q`), intentions and quick fixes (`Alt+Enter`), refactorings (`Ctrl+Alt+Shift+T`), live templates (`Tab`), inlay hints, sticky lines, soft wrap, splits.
+- **Tool windows** (bottom): Terminal, Python Console, Run, Debug, Tests, Python Packages, Services, Git, Find, Problems, TODO, Hierarchy.
+
+## Running and debugging
+
+- `Shift+F10` runs the selected configuration, `Shift+F9` debugs it; `Ctrl+Shift+F10` runs the current file.
+- Click the gutter to toggle a breakpoint (`Ctrl+F8`). Step with `F7`/`F8`/`Shift+F8`, resume with `F9`, evaluate with `Alt+F8`.
+- Tests: Run → Run All Tests, or the gutter ▶ next to a test.
+
+## Navigation
+
+- `Shift Shift` Search Everywhere, `Ctrl+Shift+N` Go to File, `Ctrl+N` Go to Class, `Ctrl+Alt+Shift+N` Go to Symbol.
+- `Ctrl+B` Go to Declaration, `Ctrl+Alt+B` Implementations, `Ctrl+U` Super Method, `Ctrl+H` Type Hierarchy, `Ctrl+Alt+H` Call Hierarchy.
+- `Ctrl+E` Recent Files, `Ctrl+Shift+E` Recent Locations, `F11` Bookmarks.
+
+## Settings
+
+`Ctrl+Alt+S` opens Settings: Appearance, Keymap, Editor (General, Font, Color Scheme, Code Style, Inlay Hints, Inspections, Live Templates), Python Interpreter, Terminal, Git, Plugins.
+
+See `roadmap.md` in the repository for the complete feature list and status.
+"#;
+
+const TIPS: &[&str] = &[
+    "**Search Everywhere**: press `Shift` twice to find files, classes, symbols, actions and settings from one popup.",
+    "**Alt+Enter** shows intentions and quick fixes for the problem at the caret — including *Create function*, *Add import* and *Convert to f-string*.",
+    "**Live templates**: type `main` or `iter` and press `Tab`. Surround a selection with `Ctrl+Alt+T`.",
+    "**Postfix completion**: type `expr.if`, `expr.return`, `expr.not` or `expr.for` and press `Tab` or `Enter`.",
+    "**Extract Variable** (`Ctrl+Alt+V`) replaces an expression with a variable and lets you rename it in place.",
+    "**Annotate with Git Blame** from the Git menu shows who changed each line, with color bands per commit.",
+    "**Local History** keeps snapshots of every save, reformat and refactoring — Edit → Show Local History to revert.",
+    "**Split the editor** from the Window menu, then move tabs between groups and navigate with *Goto Next Splitter*.",
+    "**Run with Coverage / Profile**: use the Run menu to see line coverage in the gutter or a cProfile table.",
+    "**Inlay hints** show parameter names and inferred variable types; toggle them in View → Inlay Hints.",
+];
 
 fn preview_line(t: &str) -> String {
     let first = t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();

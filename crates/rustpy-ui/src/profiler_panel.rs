@@ -1,0 +1,174 @@
+//! Profiler tool window: cProfile statistics with callers / callees.
+
+use std::path::{Path, PathBuf};
+
+use egui::Sense;
+use rustpy_run::{ProfileReport, ProfileRun};
+
+use crate::theme::UiTheme;
+
+pub enum ProfilerEvent {
+    Navigate(PathBuf, usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    TotTime,
+    CumTime,
+    Calls,
+}
+
+pub struct ProfilerPanel {
+    pub run: Option<ProfileRun>,
+    pub report: Option<ProfileReport>,
+    pub log: Vec<(String, bool)>,
+    pub sort: SortBy,
+    pub project_only: bool,
+    pub selected: Option<usize>,
+    pub filter: String,
+    pub show_log: bool,
+}
+
+impl Default for ProfilerPanel {
+    fn default() -> Self {
+        Self { run: None, report: None, log: Vec::new(), sort: SortBy::TotTime, project_only: true, selected: None, filter: String::new(), show_log: false }
+    }
+}
+
+impl ProfilerPanel {
+    pub fn is_running(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.is_running())
+    }
+
+    pub fn start(&mut self, run: ProfileRun) {
+        self.log.clear();
+        self.log.push((format!("$ {}", run.command_line), false));
+        self.report = None;
+        self.selected = None;
+        self.show_log = true;
+        self.run = Some(run);
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let Some(run) = &mut self.run else { return false };
+        let lines = run.poll();
+        let mut changed = !lines.is_empty();
+        self.log.extend(lines);
+        if !run.is_running() {
+            if let Some(r) = run.report() {
+                self.report = Some(r.clone());
+                self.show_log = false;
+            } else if let Some(e) = run.error() {
+                self.log.push((e.to_string(), true));
+            }
+            self.run = None;
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId, root: &Path) -> Vec<ProfilerEvent> {
+        let mut events = Vec::new();
+        ui.horizontal(|ui| {
+            if self.is_running() {
+                ui.label(egui::RichText::new("Profiling…").color(theme.warning));
+                if ui.button(egui::RichText::new("■ Stop").color(theme.error)).clicked() {
+                    if let Some(r) = &mut self.run {
+                        r.stop();
+                    }
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+            } else if let Some(r) = &self.report {
+                ui.label(egui::RichText::new(format!("{} function(s), {} call(s), {:.3}s", r.functions.len(), r.total_calls, r.total_time)).strong());
+            } else {
+                ui.label(egui::RichText::new("Run → Profile to collect cProfile statistics.").color(theme.text_dim));
+            }
+            ui.separator();
+            for (label, s) in [("Own time", SortBy::TotTime), ("Total time", SortBy::CumTime), ("Calls", SortBy::Calls)] {
+                if ui.selectable_label(self.sort == s, label).clicked() {
+                    self.sort = s;
+                }
+            }
+            ui.checkbox(&mut self.project_only, "Project code only");
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter").desired_width(140.0));
+            ui.toggle_value(&mut self.show_log, "Output");
+        });
+        ui.separator();
+        if self.show_log || self.report.is_none() {
+            egui::ScrollArea::vertical().id_salt("profile_log").auto_shrink([false, false]).stick_to_bottom(true).max_height(if self.report.is_some() { 100.0 } else { f32::INFINITY }).show(ui, |ui| {
+                for (line, err) in &self.log {
+                    ui.label(egui::RichText::new(line).font(mono.clone()).color(if *err { theme.error } else { theme.text }));
+                }
+            });
+            if self.report.is_some() {
+                ui.separator();
+            }
+        }
+        let Some(r) = self.report.clone() else { return events };
+        let mut order: Vec<usize> = match self.sort {
+            SortBy::TotTime => r.sorted_by_tottime(),
+            SortBy::CumTime => r.sorted_by_cumtime(),
+            SortBy::Calls => {
+                let mut v: Vec<usize> = (0..r.functions.len()).collect();
+                v.sort_by(|a, b| r.functions[*b].ncalls.cmp(&r.functions[*a].ncalls));
+                v
+            }
+        };
+        if self.project_only {
+            let proj = r.project_functions(root);
+            order.retain(|i| proj.contains(i));
+        }
+        let filter = self.filter.trim().to_lowercase();
+        if !filter.is_empty() {
+            order.retain(|i| r.functions[*i].display_name().to_lowercase().contains(&filter));
+        }
+        // Callers / callees of the selection in a bottom pane.
+        if let Some(sel) = self.selected.filter(|s| *s < r.functions.len()) {
+            egui::Panel::bottom("profile_calls").resizable(true).default_size(140.0).show(ui, |ui| {
+                let f = &r.functions[sel];
+                ui.label(egui::RichText::new(format!("{}  — callers / callees", f.display_name())).strong());
+                ui.columns(2, |cols| {
+                    for (col, (title, list)) in [("Callers", r.callers_of(sel)), ("Callees", r.callees_of(sel))].into_iter().enumerate() {
+                        let ui = &mut cols[col];
+                        ui.label(egui::RichText::new(title).color(theme.text_dim));
+                        egui::ScrollArea::vertical().id_salt(("profile_calls", col)).max_height(100.0).show(ui, |ui| {
+                            for (idx, calls) in list {
+                                let g = &r.functions[idx];
+                                if ui.add(egui::Label::new(egui::RichText::new(format!("{} ×{}", g.display_name(), calls)).color(theme.text)).sense(Sense::click())).clicked() {
+                                    self.selected = Some(idx);
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        egui::ScrollArea::both().id_salt("profile_table").auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("profile_grid").num_columns(6).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
+                for h in ["Function", "Calls", "Own time", "Own/call", "Total time", "Total/call"] {
+                    ui.label(egui::RichText::new(h).strong());
+                }
+                ui.end_row();
+                for i in order.into_iter().take(500) {
+                    let f = &r.functions[i];
+                    let selected = self.selected == Some(i);
+                    let name = egui::RichText::new(f.display_name()).color(if selected { theme.accent } else { theme.text });
+                    let resp = ui.add(egui::Label::new(name).sense(Sense::click()));
+                    if resp.clicked() {
+                        self.selected = Some(i);
+                    }
+                    if resp.double_clicked() && !f.is_builtin() {
+                        events.push(ProfilerEvent::Navigate(PathBuf::from(&f.file), f.line));
+                    }
+                    ui.label(if f.ncalls == f.primitive_calls { f.ncalls.to_string() } else { format!("{}/{}", f.ncalls, f.primitive_calls) });
+                    ui.label(format!("{:.4}", f.tottime));
+                    ui.label(format!("{:.6}", f.per_call()));
+                    ui.label(format!("{:.4}", f.cumtime));
+                    ui.label(format!("{:.6}", f.cum_per_call()));
+                    ui.end_row();
+                }
+            });
+        });
+        events
+    }
+}

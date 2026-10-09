@@ -17,6 +17,17 @@ pub struct Entry {
 pub enum TreeAction {
     OpenFile(PathBuf),
     SelectDir(PathBuf),
+    /// New file in a directory with a template kind.
+    NewFile(PathBuf, &'static str),
+    NewDirectory(PathBuf),
+    NewPackage(PathBuf),
+    Rename(PathBuf),
+    Delete(PathBuf),
+    CopyPath(PathBuf),
+    Run(PathBuf),
+    OpenInTerminal(PathBuf),
+    AddToGitignore(PathBuf),
+    RevealInFiles(PathBuf),
 }
 
 pub struct ProjectTree {
@@ -148,6 +159,58 @@ impl ProjectTree {
         if resp.double_clicked() && !entry.is_dir {
             *action = Some(TreeAction::OpenFile(entry.path.clone()));
         }
+        let dir_for_new = if entry.is_dir { entry.path.clone() } else { entry.path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone()) };
+        resp.context_menu(|ui| {
+            self.selected = Some(entry.path.clone());
+            ui.menu_button("New", |ui| {
+                for (label, kind) in [("Python File", "python"), ("Python Unit Test", "unittest"), ("Python pytest", "pytest"), ("Python Stub (.pyi)", "stub"), ("File", "file"), ("Markdown File", "markdown"), ("JSON File", "json"), ("requirements.txt", "requirements")] {
+                    if ui.button(label).clicked() {
+                        *action = Some(TreeAction::NewFile(dir_for_new.clone(), kind));
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Python Package").clicked() {
+                    *action = Some(TreeAction::NewPackage(dir_for_new.clone()));
+                    ui.close();
+                }
+                if ui.button("Directory").clicked() {
+                    *action = Some(TreeAction::NewDirectory(dir_for_new.clone()));
+                    ui.close();
+                }
+            });
+            if !entry.is_dir && entry.name.ends_with(".py") && ui.button("Run").clicked() {
+                *action = Some(TreeAction::Run(entry.path.clone()));
+                ui.close();
+            }
+            if ui.button("Open in Terminal").clicked() {
+                *action = Some(TreeAction::OpenInTerminal(dir_for_new.clone()));
+                ui.close();
+            }
+            ui.separator();
+            if !is_root {
+                if ui.button("Rename…").clicked() {
+                    *action = Some(TreeAction::Rename(entry.path.clone()));
+                    ui.close();
+                }
+                if ui.button("Delete…").clicked() {
+                    *action = Some(TreeAction::Delete(entry.path.clone()));
+                    ui.close();
+                }
+                if ui.button("Add to .gitignore").clicked() {
+                    *action = Some(TreeAction::AddToGitignore(entry.path.clone()));
+                    ui.close();
+                }
+            }
+            if ui.button("Copy Path").clicked() {
+                *action = Some(TreeAction::CopyPath(entry.path.clone()));
+                ui.close();
+            }
+            if ui.button("Reveal in File Manager").clicked() {
+                *action = Some(TreeAction::RevealInFiles(entry.path.clone()));
+                ui.close();
+            }
+        });
         resp.on_hover_text(entry.path.display().to_string());
 
         if entry.is_dir && expanded {

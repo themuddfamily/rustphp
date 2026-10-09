@@ -2,7 +2,9 @@
 
 pub mod actions;
 pub mod app;
+pub mod coverage_panel;
 pub mod debug_panel;
+pub mod profiler_panel;
 pub mod diff_view;
 pub mod hierarchy_panel;
 pub mod markdown_view;
