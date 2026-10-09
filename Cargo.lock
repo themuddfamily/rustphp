@@ -2925,6 +2925,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-ai"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossbeam-channel",
+ "log",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "rustpy-console"
 version = "0.1.0"
 dependencies = [
