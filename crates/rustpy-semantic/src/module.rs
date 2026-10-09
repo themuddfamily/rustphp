@@ -51,12 +51,27 @@ pub struct ModuleResolver {
     /// Interpreter search paths (site-packages, …).
     pub search_paths: Vec<PathBuf>,
     pub python_version: typeshed::PyVersion,
+    /// `sys.platform` of the target interpreter (the host's by default).
+    pub platform: String,
     cache: RwLock<FxHashMap<String, Option<ModuleSource>>>,
 }
 
 impl ModuleResolver {
     pub fn new(roots: Vec<PathBuf>, search_paths: Vec<PathBuf>, python_version: typeshed::PyVersion) -> Self {
-        Self { roots, search_paths, python_version, cache: RwLock::new(FxHashMap::default()) }
+        Self { roots, search_paths, python_version, platform: crate::static_cond::host_platform().to_string(), cache: RwLock::new(FxHashMap::default()) }
+    }
+
+    /// Targets the interpreter's `sys.platform` (an empty value keeps the host's).
+    pub fn with_platform(mut self, platform: &str) -> Self {
+        if !platform.is_empty() {
+            self.platform = platform.to_string();
+        }
+        self
+    }
+
+    /// The environment version/platform branches of stubs are evaluated in.
+    pub fn static_env(&self) -> crate::static_cond::StaticEnv {
+        crate::static_cond::StaticEnv::new(self.python_version, &self.platform)
     }
 
     pub fn invalidate(&self) {
@@ -78,22 +93,42 @@ impl ModuleResolver {
 
     fn resolve_uncached(&self, name: &str) -> Option<ModuleSource> {
         let parts: Vec<&str> = name.split('.').collect();
-        // Local files shadow the stdlib (like sys.path[0]), except for `builtins`/`typing` core modules.
+        // Project files shadow the stdlib (like sys.path[0]), except for `builtins`/`typing` core modules.
         let protected = matches!(parts[0], "builtins" | "typing" | "typing_extensions" | "_typeshed" | "collections" | "abc");
         if !protected {
-            for root in self.roots.iter().chain(self.search_paths.iter()) {
+            for root in &self.roots {
                 if let Some(src) = Self::resolve_in_dir(root, &parts) {
                     return Some(src);
                 }
             }
         }
+        // The typed stdlib stubs win over the interpreter's untyped sources
+        // (its sys.path includes the stdlib directory itself).
         if typeshed::stub_for_module(name).is_some() && typeshed::module_available(name, self.python_version) {
             return Some(ModuleSource::Stub(name.to_string()));
         }
-        if protected {
-            for root in self.roots.iter().chain(self.search_paths.iter()) {
-                if let Some(src) = Self::resolve_in_dir(root, &parts) {
-                    return Some(src);
+        let dirs: Vec<&PathBuf> = if protected { self.roots.iter().chain(self.search_paths.iter()).collect() } else { self.search_paths.iter().collect() };
+        for root in dirs {
+            if let Some(src) = Self::resolve_in_dir(root, &parts) {
+                return Some(src);
+            }
+        }
+        None
+    }
+
+    /// The Python source of `name` in the interpreter's search paths only
+    /// (bypassing stubs), e.g. for documentation that stubs do not carry.
+    pub fn resolve_source(&self, name: &str) -> Option<PathBuf> {
+        let parts: Vec<&str> = name.split('.').collect();
+        for root in &self.search_paths {
+            if let Some(ModuleSource::File { path, .. }) = Self::resolve_in_dir(root, &parts) {
+                if path.extension().and_then(|e| e.to_str()) == Some("py") {
+                    return Some(path);
+                }
+                // A `.pyi` beside the source: use the source.
+                let py = path.with_extension("py");
+                if py.is_file() {
+                    return Some(py);
                 }
             }
         }

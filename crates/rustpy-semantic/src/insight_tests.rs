@@ -337,3 +337,129 @@ fn cached_functions_expose_cache_helpers() {
     assert!(labels.contains(&"cache_clear") && labels.contains(&"cache_info"), "{labels:?}");
     assert_eq!(param_info(&format!("{src}fib(")), "fib(n: int) -> int");
 }
+
+// ---------------------------------------------------------------------------
+// Typeshed precedence and version / platform branches
+// ---------------------------------------------------------------------------
+
+/// A project plus a fake interpreter whose sys.path holds an untyped stdlib
+/// (`re.py`, `signal.py`) and a third-party package.
+struct Interp {
+    _dir: tempdir::TempDir,
+    root: std::path::PathBuf,
+    lib: std::path::PathBuf,
+}
+
+fn interpreter() -> Interp {
+    let dir = tempdir::TempDir::new("rustpy-insight").unwrap();
+    let root = dir.path().join("proj");
+    let lib = dir.path().join("lib");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(lib.join("requests")).unwrap();
+    std::fs::write(lib.join("re.py"), "\"\"\"Support for regular expressions (RE).\"\"\"\n\ndef compile(pattern, flags=0):\n    \"Compile a regular expression pattern, returning a Pattern object.\"\n    return _compile(pattern, flags)\n\nclass RegexFlag:\n    \"\"\"Flags.\"\"\"\n").unwrap();
+    std::fs::write(lib.join("signal.py"), "import _signal\nfrom _signal import *\n_IntEnum._convert_('Signals', __name__, lambda name: name.startswith('SIG'))\n").unwrap();
+    std::fs::write(lib.join("requests/__init__.py"), "def get(url, params=None, **kwargs):\n    \"\"\"Sends a GET request.\"\"\"\n").unwrap();
+    Interp { _dir: dir, root, lib }
+}
+
+fn analysis_for(interp: &Interp, version: (u32, u32), platform: &str) -> Analysis {
+    Analysis::new(crate::module::ModuleResolver::new(vec![interp.root.clone()], vec![interp.lib.clone()], version).with_platform(platform))
+}
+
+fn open(db: &Analysis, interp: &Interp, src: &str) -> Arc<FileInfo> {
+    let id = db.set_file_text(&interp.root.join("main.py"), src);
+    db.file(id).unwrap()
+}
+
+#[test]
+fn typeshed_stubs_win_over_interpreter_stdlib_sources() {
+    let interp = interpreter();
+    let db = analysis_for(&interp, (3, 12), "linux");
+    let f = open(&db, &interp, "import re\nre.compile('a+')\n");
+    assert_eq!(infer_last(&db, &f), "Pattern[str]");
+    assert!(db.module("re").unwrap().path.starts_with("<typeshed>"));
+    // Third-party packages still come from the search paths.
+    assert_eq!(db.module("requests").unwrap().path, interp.lib.join("requests/__init__.py"));
+    // `signal.SIGINT` exists in the stub (the source creates it at run time).
+    let f = open(&db, &interp, "import signal\nsignal.SIGINT\n");
+    assert!(messages(&db, &f).is_empty(), "{:?}", messages(&db, &f));
+    // Windows-only names are not offered on Linux, but are on Windows…
+    let members = |db: &Analysis| -> Vec<String> {
+        let src = "import os\nimport signal\nos.st\nsignal.CT\n";
+        let f = open(db, &interp, src);
+        let mut labels: Vec<String> = features::complete(db, &f, at(src, "os.st", 5)).into_iter().map(|i| i.label.to_string()).collect();
+        labels.extend(features::complete(db, &f, at(src, "signal.CT", 9)).into_iter().map(|i| i.label.to_string()));
+        labels
+    };
+    let linux = members(&db);
+    assert!(linux.contains(&"stat".to_string()) && !linux.contains(&"startfile".to_string()) && !linux.contains(&"CTRL_C_EVENT".to_string()), "{linux:?}");
+    let win = analysis_for(&interp, (3, 12), "win32");
+    let windows = members(&win);
+    assert!(windows.contains(&"startfile".to_string()) && windows.contains(&"CTRL_C_EVENT".to_string()), "{windows:?}");
+    // …and code written for another platform is not reported.
+    let src = "import os\nimport signal\nfrom os import startfile\nsignal.CTRL_C_EVENT\nos.startfile('x')\nos.not_a_function()\n";
+    let f = open(&db, &interp, src);
+    assert_eq!(messages(&db, &f), vec!["Cannot find reference 'not_a_function' in 'os'".to_string()]);
+}
+
+#[test]
+fn statically_dead_user_code_is_not_checked() {
+    let interp = interpreter();
+    let db = analysis_for(&interp, (3, 11), "linux");
+    let src = "import sys\nimport asyncio\n\nasync def main() -> None:\n    pass\n\nif sys.version_info >= (3, 12):\n    from asyncio import TaskGroup\n    asyncio.run(main(), loop_factory=None)\nelse:\n    asyncio.run(main())\nif sys.version_info < (3, 8):\n    import importlib_metadata\n    asyncio.not_there\n";
+    let f = open(&db, &interp, src);
+    assert!(messages(&db, &f).is_empty(), "{:?}", messages(&db, &f));
+    let opts = crate::inspections::InspectionOptions { pep8: false, unused_imports: false, unused_variables: false, code_smells: false, naming: false, security: false, compatibility: false, ..Default::default() };
+    let problems: Vec<String> = crate::inspections::inspect(&db, &f, &opts).into_iter().map(|p| p.diagnostic.message).collect();
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn stub_definitions_show_the_source_docstring() {
+    let interp = interpreter();
+    let db = analysis_for(&interp, (3, 12), "linux");
+    let src = "import re\nre.compile('a')\nre.RegexFlag\n";
+    let f = open(&db, &interp, src);
+    let h = features::hover_at(&db, &f, at(src, "compile", 1)).unwrap();
+    assert!(h.signature.starts_with("def compile("), "{}", h.signature);
+    assert_eq!(h.docstring.as_deref(), Some("Compile a regular expression pattern, returning a Pattern object."));
+    let h = features::hover_at(&db, &f, at(src, "RegexFlag", 1)).unwrap();
+    assert_eq!(h.docstring.as_deref(), Some("Flags."));
+    let h = features::hover_at(&db, &f, at(src, "re.compile", 0)).unwrap();
+    assert_eq!(h.docstring.as_deref(), Some("Support for regular expressions (RE)."));
+    let src2 = "import re\nre.compile(";
+    let f = open(&db, &interp, src2);
+    let help = features::signature_help(&db, &f, TextSize::new(src2.len() as u32)).unwrap();
+    assert_eq!(help.docstring.as_deref(), Some("Compile a regular expression pattern, returning a Pattern object."));
+}
+
+#[test]
+fn version_branches_follow_the_interpreter() {
+    let interp = interpreter();
+    let src = "import asyncio\n\nasync def main() -> None:\n    pass\n\nasyncio.run(main(), loop_factory=None)\n";
+    let check = |version: (u32, u32)| -> Vec<String> {
+        let db = analysis_for(&interp, version, "linux");
+        let f = open(&db, &interp, src);
+        let opts = crate::inspections::InspectionOptions { pep8: false, unused_imports: false, unused_variables: false, code_smells: false, naming: false, security: false, compatibility: false, ..Default::default() };
+        crate::inspections::inspect(&db, &f, &opts).into_iter().filter(|p| p.diagnostic.code == "PyArgumentList").map(|p| p.diagnostic.message).collect()
+    };
+    assert!(check((3, 12)).is_empty(), "{:?}", check((3, 12)));
+    assert_eq!(check((3, 11)), vec!["Unexpected argument 'loop_factory'".to_string()]);
+    // Overloads come from the live branch only.
+    let db = analysis_for(&interp, (3, 12), "linux");
+    let src = "import subprocess\nsubprocess.run(";
+    let f = open(&db, &interp, src);
+    assert_eq!(features::signature_help(&db, &f, TextSize::new(src.len() as u32)).unwrap().overloads, 6);
+    // Methods declared in version branches of a class body.
+    let src = "import asyncio\nasyncio.Runner().run(";
+    let f = open(&db, &interp, src);
+    let help = features::signature_help(&db, &f, TextSize::new(src.len() as u32)).unwrap();
+    assert_eq!(help.overloads, 1);
+    assert!(help.label.starts_with("run(coro: Coroutine["), "{}", help.label);
+    // Names re-exported only on newer versions.
+    let old = analysis_for(&interp, (3, 10), "linux");
+    let f = open(&old, &interp, "import asyncio\nasyncio.TaskGroup\nasyncio.run\n");
+    assert_eq!(messages(&old, &f), vec!["Cannot find reference 'TaskGroup' in 'asyncio'".to_string()]);
+    let f = open(&db, &interp, "import asyncio\nasyncio.TaskGroup\n");
+    assert!(messages(&db, &f).is_empty());
+}

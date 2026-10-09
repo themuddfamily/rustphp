@@ -185,8 +185,15 @@ impl ScopeModel {
 
 /// Builds the scope model of a parsed module.
 pub fn build(parse: &Parse) -> ScopeModel {
+    build_with(parse, None)
+}
+
+/// Builds the scope model, skipping `if` branches that `env` rules out
+/// (`sys.version_info` / `sys.platform` guards in stubs): their statements
+/// create no bindings.
+pub fn build_with(parse: &Parse, env: Option<&crate::static_cond::StaticEnv>) -> ScopeModel {
     let root = parse.syntax_node();
-    let mut b = Builder { model: ScopeModel::default(), deferred: Vec::new() };
+    let mut b = Builder { model: ScopeModel::default(), deferred: Vec::new(), env: env.cloned() };
     let module_scope = b.push_scope(ScopeKind::Module, None, root.text_range(), None, false);
     if let Some(module) = ast::Module::cast(root) {
         for stmt in module.statements() {
@@ -205,6 +212,7 @@ pub fn build(parse: &Parse) -> ScopeModel {
 struct Builder {
     model: ScopeModel,
     deferred: Vec<(ScopeId, DeferredBody)>,
+    env: Option<crate::static_cond::StaticEnv>,
 }
 
 enum DeferredBody {
@@ -347,17 +355,26 @@ impl Builder {
                 }
             }
             ast::Stmt::If(i) => {
+                let live = crate::static_cond::live_branches(i, self.env.as_ref());
+                let is_live = |b: &Option<ast::Block>| b.as_ref().is_some_and(|b| live.iter().any(|l| l.syntax() == b.syntax()));
                 if let Some(c) = i.condition() {
                     self.expr(&c, scope);
                 }
-                self.block(i.body(), scope);
+                if is_live(&i.body()) {
+                    self.block(i.body(), scope);
+                }
                 for e in i.elif_clauses() {
                     if let Some(c) = e.condition() {
                         self.expr(&c, scope);
                     }
-                    self.block(e.body(), scope);
+                    if is_live(&e.body()) {
+                        self.block(e.body(), scope);
+                    }
                 }
-                self.block(i.else_clause().and_then(|e| e.body()), scope);
+                let else_body = i.else_clause().and_then(|e| e.body());
+                if is_live(&else_body) {
+                    self.block(else_body, scope);
+                }
             }
             ast::Stmt::While(w) => {
                 if let Some(c) = w.condition() {

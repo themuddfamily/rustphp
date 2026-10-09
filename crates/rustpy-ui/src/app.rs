@@ -712,7 +712,8 @@ impl IdeApp {
         let paths = i.search_paths();
         let mut roots = vec![p.root.clone()];
         roots.extend(p.tree.source_roots.iter().cloned());
-        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(roots, paths, i.major_minor()));
+        // Stub `sys.version_info` / `sys.platform` branches follow the interpreter.
+        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(roots, paths, i.major_minor()).with_platform(&i.platform));
         // Re-sync open files into the new database.
         let analysis = Arc::new(analysis);
         for tab in &mut self.tabs {

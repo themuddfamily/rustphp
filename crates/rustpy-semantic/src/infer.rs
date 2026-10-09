@@ -18,6 +18,9 @@ use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signat
 mod synth;
 pub use synth::{SynthKind, SynthSpec};
 
+/// Classes of an MRO (or a tail of one) with their type arguments.
+pub type MroWithArgs = Vec<(ClassRef, Vec<Type>)>;
+
 /// Where a resolved name lives.
 #[derive(Clone, Debug)]
 pub struct Definition {
@@ -1279,7 +1282,7 @@ impl<'a> Inferer<'a> {
     /// The classes a `super()` proxy searches (the receiver's MRO after
     /// `after`, or `after`'s own bases when the receiver does not derive
     /// from it) and whether the receiver is an instance.
-    pub fn super_mro(&self, after: &ClassRef, receiver: &Type) -> Option<(Vec<(ClassRef, Vec<Type>)>, bool)> {
+    pub fn super_mro(&self, after: &ClassRef, receiver: &Type) -> Option<(MroWithArgs, bool)> {
         let (c, args, is_instance) = match receiver {
             Type::Instance(c, a) => (c, a.as_slice(), true),
             Type::SelfType(c) => (c, &[][..], true),
@@ -1429,25 +1432,15 @@ impl<'a> Inferer<'a> {
         let root = file.parse.syntax_node();
         let Some(class) = node_with_range(&root, cls.range, |n| n.kind() == SyntaxKind::CLASS_DEF).and_then(ast::ClassDef::cast) else { return Vec::new() };
         let mut out: Vec<ast::FuncDef> = Vec::new();
-        for stmt in class.body().into_iter().flat_map(|b| b.statements()) {
-            match stmt {
-                ast::Stmt::FuncDef(f) if f.name_text() == name => {
-                    // Property setters/deleters don't define the value type.
-                    if f.decorators().any(|d| d.name_text().is_some_and(|n| n.ends_with(".setter") || n.ends_with(".deleter"))) {
-                        continue;
-                    }
-                    out.push(f);
+        // Version/platform branches: in stubs only the live ones (see `static_cond`).
+        let stmts = class.body().map(|b| crate::static_cond::flatten_live(&b, file.static_env.as_ref())).unwrap_or_default();
+        for stmt in stmts {
+            if let ast::Stmt::FuncDef(f) = stmt {
+                // Property setters/deleters don't define the value type.
+                if f.name_text() != name || f.decorators().any(|d| d.name_text().is_some_and(|n| n.ends_with(".setter") || n.ends_with(".deleter"))) {
+                    continue;
                 }
-                ast::Stmt::If(i) => {
-                    for s in i.body().into_iter().flat_map(|b| b.statements()).chain(i.else_clause().and_then(|e| e.body()).into_iter().flat_map(|b| b.statements())) {
-                        if let ast::Stmt::FuncDef(f) = s {
-                            if f.name_text() == name {
-                                out.push(f);
-                            }
-                        }
-                    }
-                }
-                _ => {}
+                out.push(f);
             }
         }
         // Keep only @overload variants if present (drop the implementation).
