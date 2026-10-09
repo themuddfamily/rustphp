@@ -2894,6 +2894,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-console"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossbeam-channel",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "which",
+]
+
+[[package]]
 name = "rustpy-core"
 version = "0.1.0"
 dependencies = [

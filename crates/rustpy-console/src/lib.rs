@@ -1,0 +1,390 @@
+//! RustPy IDE — Python Console backend (roadmap §3 "Console backend protocol").
+//!
+//! A helper script (embedded, written to a temp directory on start) runs an
+//! interactive Python session and talks to the IDE over JSON lines:
+//!
+//! * requests on the helper's stdin: `exec`, `complete`, `vars`, `inspect`,
+//!   `startup`, `exit`;
+//! * responses on its stdout as lines prefixed with `##rustpy-console## `
+//!   (`stdout`/`stderr` chunks streamed during execution, `result`,
+//!   `completions`, `vars`, `children`, `ready`).
+//!
+//! Lines without the prefix (user code writing to the raw file descriptors,
+//! child processes) are forwarded as [`ConsoleEvent::Stdout`] /
+//! [`ConsoleEvent::Stderr`].
+
+mod history;
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use serde::{Deserialize, Serialize};
+
+pub use history::History;
+
+/// The embedded helper script.
+pub const HELPER_SOURCE: &str = include_str!("console_helper.py");
+/// Prefix of protocol lines on the helper's stdout.
+pub const PROTOCOL_PREFIX: &str = "##rustpy-console## ";
+
+static HELPER_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A completion candidate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Completion {
+    /// Text to insert for the last dotted segment (e.g. `join` for `str.jo`).
+    pub name: String,
+    /// `module` | `class` | `function` | `method` | `variable` | `attribute` | `keyword`.
+    pub kind: String,
+}
+
+/// A variable (or a child of an inspected value).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VarInfo {
+    /// Display name: the variable name, dict key repr, list index or attribute.
+    pub name: String,
+    /// Expression that evaluates to this value (pass it to `inspect` to go deeper).
+    #[serde(default)]
+    pub expr: String,
+    pub type_name: String,
+    /// Short repr (truncated).
+    pub value: String,
+    #[serde(default)]
+    pub is_callable: bool,
+    #[serde(default)]
+    pub is_module: bool,
+    #[serde(default)]
+    pub has_children: bool,
+}
+
+/// Events produced by [`ConsoleSession::poll`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConsoleEvent {
+    /// Text written to stdout (streamed; may be partial lines).
+    Stdout(String),
+    /// Text written to stderr, including formatted tracebacks.
+    Stderr(String),
+    /// An `exec` request finished. `more` means the input is incomplete and the
+    /// UI should keep collecting lines (`...` prompt) and resend the whole buffer.
+    Result { id: u64, value: Option<String>, error: Option<String>, more: bool },
+    /// Answer to `complete`; `prefix` is the already-typed last segment.
+    Completions { id: u64, items: Vec<Completion>, prefix: String },
+    /// Answer to `request_vars`.
+    Vars { id: u64, items: Vec<VarInfo> },
+    /// Answer to `inspect`; `error` is set when the expression cannot be evaluated.
+    Children { id: u64, name: String, items: Vec<VarInfo>, error: Option<String> },
+    /// The helper started (interpreter version and executable).
+    Ready { version: String, executable: String },
+    /// The helper process exited.
+    Exited(i32),
+    /// The session could not be used (spawn/IO failure).
+    Failed(String),
+}
+
+#[derive(Debug)]
+enum Raw {
+    Stdout(String),
+    Stderr(String),
+    Protocol(serde_json::Value),
+    StdoutClosed,
+}
+
+#[derive(Clone, Debug)]
+struct StartParams {
+    interpreter: PathBuf,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+    startup_code: String,
+}
+
+/// An interactive Python session backed by the helper process.
+pub struct ConsoleSession {
+    params: StartParams,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    rx: Receiver<Raw>,
+    next_id: u64,
+    helper_path: PathBuf,
+    pending: Vec<ConsoleEvent>,
+    exited: bool,
+    stdout_closed: bool,
+    pub started: Instant,
+}
+
+impl ConsoleSession {
+    /// Starts `interpreter` with the helper script in `cwd`; `startup_code` runs
+    /// silently first (e.g. `import sys; sys.path.insert(0, "/project")`).
+    pub fn start(interpreter: &Path, cwd: &Path, env: &[(String, String)], startup_code: &str) -> anyhow::Result<ConsoleSession> {
+        let params = StartParams { interpreter: interpreter.to_path_buf(), cwd: cwd.to_path_buf(), env: env.to_vec(), startup_code: startup_code.to_string() };
+        Self::spawn(params)
+    }
+
+    fn spawn(params: StartParams) -> anyhow::Result<ConsoleSession> {
+        let seq = HELPER_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("rustpy-console-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let helper_path = dir.join("rustpy_console_helper.py");
+        std::fs::write(&helper_path, HELPER_SOURCE)?;
+
+        let mut cmd = Command::new(&params.interpreter);
+        cmd.arg("-u").arg(&helper_path).current_dir(&params.cwd).env("PYTHONUNBUFFERED", "1").env("PYTHONIOENCODING", "utf-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        for (k, v) in &params.env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("cannot start {}: {e}", params.interpreter.display()))?;
+        let stdin = child.stdin.take();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        if let Some(out) = child.stdout.take() {
+            spawn_stdout_reader(out, tx.clone());
+        }
+        if let Some(err) = child.stderr.take() {
+            spawn_stderr_reader(err, tx);
+        }
+        let mut session = ConsoleSession { params, child: Some(child), stdin, rx, next_id: 1, helper_path, pending: Vec::new(), exited: false, stdout_closed: false, started: Instant::now() };
+        let startup = session.params.startup_code.clone();
+        if !startup.trim().is_empty() {
+            session.send(&serde_json::json!({ "op": "startup", "code": startup }));
+        }
+        Ok(session)
+    }
+
+    fn send(&mut self, msg: &serde_json::Value) {
+        let line = format!("{msg}\n");
+        let ok = match &mut self.stdin {
+            Some(stdin) => stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_ok(),
+            None => false,
+        };
+        if !ok {
+            self.pending.push(ConsoleEvent::Failed("the console process is not accepting input (restart the console)".into()));
+        }
+    }
+
+    fn request(&mut self, mut msg: serde_json::Value) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        msg["id"] = serde_json::Value::from(id);
+        self.send(&msg);
+        id
+    }
+
+    /// Executes `code` (statements and/or a trailing expression); returns the request id.
+    pub fn exec(&mut self, code: &str) -> u64 {
+        self.request(serde_json::json!({ "op": "exec", "code": code }))
+    }
+
+    /// Requests completions for the dotted name ending at byte `cursor` of `code`.
+    pub fn complete(&mut self, code: &str, cursor: usize) -> u64 {
+        self.request(serde_json::json!({ "op": "complete", "code": code, "cursor": cursor.min(code.len()) }))
+    }
+
+    /// Requests a snapshot of the user namespace (modules excluded).
+    pub fn request_vars(&mut self) -> u64 {
+        self.request(serde_json::json!({ "op": "vars", "include_modules": false }))
+    }
+
+    /// Requests the children (items / attributes) of the expression `name`.
+    pub fn inspect(&mut self, name: &str) -> u64 {
+        self.request(serde_json::json!({ "op": "inspect", "name": name, "max_items": 200 }))
+    }
+
+    /// Sends SIGINT to the helper (raises `KeyboardInterrupt` in running code).
+    pub fn interrupt(&mut self) {
+        #[cfg(unix)]
+        if let Some(child) = &self.child {
+            // SAFETY: plain libc call with our own child's pid.
+            unsafe { libc_kill(child.id() as i32, 2) };
+        }
+    }
+
+    /// Non-blocking: drains everything the helper produced since the last call.
+    pub fn poll(&mut self) -> Vec<ConsoleEvent> {
+        let mut events = std::mem::take(&mut self.pending);
+        while let Ok(raw) = self.rx.try_recv() {
+            match raw {
+                Raw::Stdout(t) => events.push(ConsoleEvent::Stdout(t)),
+                Raw::Stderr(t) => events.push(ConsoleEvent::Stderr(t)),
+                Raw::StdoutClosed => self.stdout_closed = true,
+                Raw::Protocol(v) => {
+                    if let Some(ev) = protocol_event(&v) {
+                        events.push(ev);
+                    }
+                }
+            }
+        }
+        if !self.exited {
+            if let Some(child) = &mut self.child {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        self.exited = true;
+                        events.push(ConsoleEvent::Exited(status.code().unwrap_or(-1)));
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.exited = true;
+                        events.push(ConsoleEvent::Failed(e.to_string()));
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    pub fn is_running(&self) -> bool {
+        !self.exited && self.child.is_some()
+    }
+
+    /// Seconds since the helper was started.
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Stops the current helper and starts a fresh one with the same parameters.
+    pub fn restart(&mut self) {
+        self.stop();
+        match Self::spawn(self.params.clone()) {
+            Ok(fresh) => *self = fresh,
+            Err(e) => self.pending.push(ConsoleEvent::Failed(e.to_string())),
+        }
+    }
+
+    /// Asks the helper to exit, then kills it if it does not comply.
+    pub fn stop(&mut self) {
+        if self.child.is_some() && !self.exited {
+            self.send(&serde_json::json!({ "op": "exit" }));
+        }
+        self.stdin = None;
+        if let Some(mut child) = self.child.take() {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
+                    }
+                }
+            }
+        }
+        self.exited = true;
+        let _ = std::fs::remove_file(&self.helper_path);
+        if let Some(dir) = self.helper_path.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+impl Drop for ConsoleSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(unix)]
+unsafe fn libc_kill(pid: i32, sig: i32) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    unsafe { kill(pid, sig) };
+}
+
+fn spawn_stdout_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<Raw>) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf);
+                    match line.strip_prefix(PROTOCOL_PREFIX) {
+                        Some(json) => match serde_json::from_str::<serde_json::Value>(json.trim_end()) {
+                            Ok(v) => {
+                                let _ = tx.send(Raw::Protocol(v));
+                            }
+                            Err(_) => {
+                                let _ = tx.send(Raw::Stdout(line.into_owned()));
+                            }
+                        },
+                        None => {
+                            let _ = tx.send(Raw::Stdout(line.into_owned()));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = tx.send(Raw::StdoutClosed);
+    });
+}
+
+fn spawn_stderr_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<Raw>) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let _ = tx.send(Raw::Stderr(String::from_utf8_lossy(&buf).into_owned()));
+                }
+            }
+        }
+    });
+}
+
+fn protocol_event(v: &serde_json::Value) -> Option<ConsoleEvent> {
+    let id = v.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
+    let text = |key: &str| v.get(key).and_then(|t| t.as_str()).map(str::to_owned);
+    match v.get("event").and_then(|e| e.as_str())? {
+        "stdout" => Some(ConsoleEvent::Stdout(text("text").unwrap_or_default())),
+        "stderr" => Some(ConsoleEvent::Stderr(text("text").unwrap_or_default())),
+        "result" => Some(ConsoleEvent::Result { id, value: text("value"), error: text("error"), more: v.get("more").and_then(|m| m.as_bool()).unwrap_or(false) }),
+        "completions" => {
+            let items: Vec<Completion> = v.get("items").cloned().and_then(|i| serde_json::from_value(i).ok()).unwrap_or_default();
+            Some(ConsoleEvent::Completions { id, items, prefix: text("prefix").unwrap_or_default() })
+        }
+        "vars" => {
+            let items: Vec<VarInfo> = v.get("items").cloned().and_then(|i| serde_json::from_value(i).ok()).unwrap_or_default();
+            Some(ConsoleEvent::Vars { id, items })
+        }
+        "children" => {
+            let items: Vec<VarInfo> = v.get("items").cloned().and_then(|i| serde_json::from_value(i).ok()).unwrap_or_default();
+            Some(ConsoleEvent::Children { id, name: text("name").unwrap_or_default(), items, error: text("error") })
+        }
+        "ready" => Some(ConsoleEvent::Ready { version: text("version").unwrap_or_default(), executable: text("executable").unwrap_or_default() }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_protocol_events() {
+        let v: serde_json::Value = serde_json::from_str(r#"{"id":3,"event":"result","value":"2","error":null,"more":false}"#).unwrap();
+        assert_eq!(protocol_event(&v), Some(ConsoleEvent::Result { id: 3, value: Some("2".into()), error: None, more: false }));
+        let v: serde_json::Value = serde_json::from_str(r#"{"id":4,"event":"completions","items":[{"name":"join","kind":"method"}],"prefix":"jo"}"#).unwrap();
+        match protocol_event(&v) {
+            Some(ConsoleEvent::Completions { id: 4, items, prefix }) => {
+                assert_eq!(items[0].name, "join");
+                assert_eq!(prefix, "jo");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let v: serde_json::Value = serde_json::from_str(r#"{"id":5,"event":"vars","items":[{"name":"x","expr":"x","type_name":"int","value":"1","is_callable":false,"is_module":false,"has_children":false}]}"#).unwrap();
+        match protocol_event(&v) {
+            Some(ConsoleEvent::Vars { items, .. }) => assert_eq!(items[0].type_name, "int"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let v: serde_json::Value = serde_json::from_str(r#"{"event":"bogus"}"#).unwrap();
+        assert_eq!(protocol_event(&v), None);
+    }
+}
