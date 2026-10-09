@@ -350,6 +350,30 @@ impl Keymap {
         self.by_action.entry(action).or_default().push(chord);
     }
 
+    /// Removes every shortcut of `action`.
+    pub fn clear_action(&mut self, action: Action) {
+        if let Some(list) = self.by_action.remove(&action) {
+            for c in list {
+                self.bindings.remove(&c);
+            }
+        }
+    }
+
+    /// Looks an action up by its PyCharm-style id.
+    pub fn action_by_id(id: &str) -> Option<Action> {
+        Action::ALL.iter().copied().find(|a| a.id() == id)
+    }
+
+    /// True when the action's shortcuts equal the defaults.
+    pub fn is_default(&self, action: Action) -> bool {
+        let defaults: Vec<KeyChord> = action.default_shortcuts().iter().filter_map(|s| KeyChord::parse(s)).collect();
+        let mut cur: Vec<KeyChord> = self.shortcuts(action).to_vec();
+        let mut d = defaults;
+        cur.sort_by_key(|c| c.to_string());
+        d.sort_by_key(|c| c.to_string());
+        cur == d
+    }
+
     pub fn lookup(&self, chord: KeyChord) -> Option<Action> {
         self.bindings.get(&chord).copied()
     }

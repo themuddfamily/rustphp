@@ -11,6 +11,8 @@ use rustpy_semantic::inspections::{self, InspectionOptions, QuickFix};
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod settings_ui;
+
 use crate::debug_panel::{DebugEvent, DebugPanel};
 use crate::test_panel::{TestPanel, TestPanelEvent};
 use crate::git_panel::{GitEvent, GitPanel};
@@ -231,6 +233,8 @@ pub struct IdeApp {
     debug_panel: DebugPanel,
     test_panel: TestPanel,
     split: Option<SplitDir>,
+    settings_ui: settings_ui::SettingsUi,
+    shortcuts_applied: bool,
     /// Remembered active tab (view id) per editor group.
     group_active: [Option<egui::Id>; 2],
     /// `(path, 1-based line)` of the current execution point.
@@ -285,8 +289,8 @@ pub struct IdeApp {
 impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
-        let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -719,7 +723,7 @@ impl IdeApp {
         let v = tab.state.doc.version();
         if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
             if let Some(file) = analysis.file_for_path(&path) {
-                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect(), ..Default::default() };
+                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect(), ..Default::default() };
                 let problems = inspections::inspect(&analysis, &file, &opts);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
@@ -4341,61 +4345,7 @@ impl IdeApp {
                 }
             }
             Dialog::Settings => {
-                let mut open = true;
-                let mut changed = false;
-                egui::Window::new("Settings").collapsible(false).default_size([520.0, 420.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.heading("Editor › General");
-                    egui::Grid::new("settings_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-                        let e = &mut self.settings.editor;
-                        ui.label("Font size");
-                        changed |= ui.add(egui::Slider::new(&mut e.font_size, 8.0..=32.0)).changed();
-                        ui.end_row();
-                        ui.label("Line spacing");
-                        changed |= ui.add(egui::Slider::new(&mut e.line_spacing, 1.0..=2.0)).changed();
-                        ui.end_row();
-                        ui.label("Tab size");
-                        changed |= ui.add(egui::Slider::new(&mut e.tab_size, 1..=8)).changed();
-                        ui.end_row();
-                        ui.label("Indent size");
-                        changed |= ui.add(egui::Slider::new(&mut e.indent_size, 1..=8)).changed();
-                        ui.end_row();
-                        ui.label("Use tab character");
-                        changed |= ui.checkbox(&mut e.use_tab_character, "").changed();
-                        ui.end_row();
-                        ui.label("Right margin (columns)");
-                        changed |= ui.add(egui::Slider::new(&mut e.right_margin, 40..=200)).changed();
-                        ui.end_row();
-                        for (label, flag) in [("Show line numbers", &mut e.show_line_numbers), ("Show whitespaces", &mut e.show_whitespaces), ("Show indent guides", &mut e.show_indent_guides), ("Highlight current line", &mut e.highlight_current_line), ("Caret blinking", &mut e.caret_blinking), ("Highlight matching brace", &mut e.highlight_matching_brace), ("Auto-indent", &mut e.auto_indent), ("Insert pair brackets", &mut e.auto_close_brackets), ("Insert pair quotes", &mut e.auto_close_quotes), ("Surround selection on typing quote or brace", &mut e.surround_selection_on_typing), ("Smart Home/End", &mut e.smart_home_end), ("Smart backspace", &mut e.smart_backspace), ("Camel humps words", &mut e.camel_humps_words), ("Ensure line feed at file end on save", &mut e.ensure_newline_at_eof), ("Scroll beyond end", &mut e.scroll_beyond_end)] {
-                            ui.label(label);
-                            changed |= ui.checkbox(flag, "").changed();
-                            ui.end_row();
-                        }
-                    });
-                    ui.separator();
-                    ui.heading("Appearance");
-                    ui.horizontal(|ui| {
-                        ui.label("Theme");
-                        let dark = self.theme.dark;
-                        if ui.selectable_label(dark, "Dark (Darcula)").clicked() && !dark {
-                            self.toggle_theme(ctx);
-                        }
-                        if ui.selectable_label(!dark, "IntelliJ Light").clicked() && dark {
-                            self.toggle_theme(ctx);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Keymap");
-                        ui.label(&self.keymap.name);
-                    });
-                });
-                if changed {
-                    let _ = self.settings.save();
-                }
-                if open {
-                    self.dialog = Dialog::Settings;
-                } else {
-                    self.focus_editor = true;
-                }
+                self.settings_window(ctx);
             }
         }
     }
@@ -4403,6 +4353,13 @@ impl IdeApp {
 
 impl eframe::App for IdeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.shortcuts_applied {
+            self.shortcuts_applied = true;
+            self.apply_custom_shortcuts();
+            self.apply_ui_font_size(ui.ctx());
+            self.terminal_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
+            self.console_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
+        }
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) {
             if let Some(i) = self.tabs.iter().position(|t| t.state.doc.is_modified()) {
@@ -4572,6 +4529,18 @@ impl eframe::App for IdeApp {
             }
         }
         if let Some(tool) = self.tool_on_start.take() {
+            if let Some(page) = tool.strip_prefix("settings:") {
+                self.settings_ui.page = match page {
+                    "keymap" => settings_ui::SettingsPage::Keymap,
+                    "font" => settings_ui::SettingsPage::EditorFont,
+                    "scheme" => settings_ui::SettingsPage::ColorScheme,
+                    "templates" => settings_ui::SettingsPage::LiveTemplates,
+                    "interpreter" => settings_ui::SettingsPage::Interpreter,
+                    "inspections" => settings_ui::SettingsPage::Inspections,
+                    _ => settings_ui::SettingsPage::Appearance,
+                };
+                self.dialog = Dialog::Settings;
+            }
             if let Some(abbr) = tool.strip_prefix("expand:") {
                 if let Some(i) = self.active {
                     let caret = self.tabs[i].state.primary().head();

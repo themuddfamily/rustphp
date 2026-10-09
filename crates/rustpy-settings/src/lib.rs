@@ -144,6 +144,38 @@ impl Default for EditorSettings {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InspectionSettings {
+    pub pep8: bool,
+    pub unused_imports: bool,
+    pub unused_variables: bool,
+    pub unresolved_references: bool,
+    pub type_checker: bool,
+}
+
+impl Default for InspectionSettings {
+    fn default() -> Self {
+        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalSettings {
+    /// Shell executable; empty = system default.
+    pub shell: String,
+    pub activate_virtualenv: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VcsSettings {
+    /// Path to the git executable; empty = `git` on PATH.
+    pub git_executable: String,
+    pub confirm_before_push: bool,
+}
+
 /// Top-level IDE settings (stored once per user).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -151,6 +183,11 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
     pub keymap: String,
+    /// Keymap overrides: `(action id, shortcuts)`; an empty list unbinds the action.
+    pub custom_shortcuts: Vec<(String, Vec<String>)>,
+    pub inspections: InspectionSettings,
+    pub terminal: TerminalSettings,
+    pub vcs: VcsSettings,
     pub recent_projects: Vec<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,

@@ -22,13 +22,15 @@ pub struct TerminalPanel {
     pub focused: bool,
     want_focus: bool,
     auto_shell: bool,
+    /// Shell override from settings (None = system default).
+    pub shell: Option<String>,
     /// Custom command for the "+" button (None = default shell).
     pub new_tab_command: Option<(String, String, Vec<String>)>,
 }
 
 impl Default for TerminalPanel {
     fn default() -> Self {
-        Self { tabs: Vec::new(), active: 0, next_id: 0, focused: false, want_focus: false, auto_shell: true, new_tab_command: None }
+        Self { tabs: Vec::new(), active: 0, next_id: 0, focused: false, want_focus: false, auto_shell: true, shell: None, new_tab_command: None }
     }
 }
 
@@ -69,7 +71,7 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 impl TerminalPanel {
     /// Opens a new shell tab in `cwd` with extra environment variables.
     pub fn open(&mut self, cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
-        let t = Terminal::spawn(None, cwd, env, 120, 30)?;
+        let t = Terminal::spawn(self.shell.as_deref().filter(|s| !s.trim().is_empty()), cwd, env, 120, 30)?;
         let title = format!("Local ({})", t.title());
         self.push_tab(t, title);
         Ok(())
