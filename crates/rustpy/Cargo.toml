@@ -18,3 +18,26 @@ rustpy-core.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
+
+# Debian package built by cargo-deb (packaging/linux/build-deb.sh runs `cargo deb -p rustpy`).
+# Asset sources are relative to this crate directory; cargo-deb maps `target/release/` to the
+# real target directory (CARGO_TARGET_DIR, --target). Cargo itself ignores this section.
+[package.metadata.deb]
+# Placeholder address (reserved .invalid TLD): set a real one before publishing the package.
+maintainer = "RustPy contributors <maintainers@rustpy.invalid>"
+copyright = "2026 RustPy contributors"
+extended-description = """\
+RustPy is a PyCharm-like Python IDE written in Rust: an editor with Python \
+language intelligence (completion, navigation, inspections, refactorings), \
+run/debug/test tool windows, Git integration, a terminal and a Python console."""
+section = "devel"
+priority = "optional"
+# $auto: the linked libraries (libc6, zlib1g) via dpkg-shlibdeps. The windowing libraries
+# are loaded at run time (xkbcommon, X11/xcb, Wayland, EGL/GL), so they are listed by hand.
+depends = "$auto, libgtk-3-0 | libxkbcommon0"
+recommends = "python3, libxkbcommon-x11-0, libegl1 | libgl1"
+assets = [
+    ["target/release/rustpy", "usr/bin/", "755"],
+    ["../../packaging/linux/rustpy.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/linux/rustpy.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+]
