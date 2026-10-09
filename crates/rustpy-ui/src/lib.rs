@@ -3,6 +3,8 @@
 pub mod actions;
 pub mod app;
 pub mod debug_panel;
+pub mod diff_view;
+pub mod markdown_view;
 pub mod test_panel;
 pub mod editor;
 pub mod git_panel;

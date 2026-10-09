@@ -46,6 +46,7 @@ unicode-segmentation = "1"
 memchr = "2"
 bitflags = "2"
 dirs = "6"
+pulldown-cmark = { version = "0.13", default-features = false }
 notify = "8"
 ignore = "0.4"
 walkdir = "2"

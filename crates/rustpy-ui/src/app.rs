@@ -13,9 +13,11 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod local_history;
 mod project_dialogs;
 mod settings_ui;
 
+use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 
 use crate::debug_panel::{DebugEvent, DebugPanel};
@@ -214,6 +216,9 @@ enum Dialog {
     OpenPath(Box<FileBrowser>),
     NewProject(Box<NewProjectState>),
     CloneRepo(Box<CloneState>),
+    LocalHistory(Box<LocalHistoryState>),
+    Diff(Box<DiffDialog>),
+    CompareFilePick(Box<FileBrowser>),
 }
 
 pub struct IdeApp {
@@ -280,6 +285,7 @@ pub struct IdeApp {
     extract_candidates: Vec<TextRange>,
     /// Action to run on the next frame (from popups that cannot call `handle_action`).
     pending_action: Option<Action>,
+    markdown_mode: MarkdownMode,
     /// Virtualenv creation in progress for a freshly created project.
     pending_venv: Option<(PathBuf, crossbeam_channel::Receiver<Result<(), String>>)>,
     todo_items: Vec<(PathBuf, usize, String)>,
@@ -317,7 +323,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), pending_action: None, pending_venv: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -983,6 +989,9 @@ impl IdeApp {
         match r {
             Ok(r) => {
                 let title = r.title.clone();
+                if let Some(i) = self.active {
+                    self.snapshot(i, &format!("Before {title}"));
+                }
                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                     tab.state.apply_text_edits(r.edits.clone(), &title);
                     if !r.rename_ranges.is_empty() {
@@ -2090,7 +2099,10 @@ impl IdeApp {
             let carets = tab.state.carets.clone();
             tab.state.apply(vec![rustpy_text::Edit::insert(end, "\n")], carets, rustpy_text::EditGroup::Separate, Some("Add newline"));
         }
-        match std::fs::write(&path, tab.state.doc.to_bytes()) {
+        let bytes = tab.state.doc.to_bytes();
+        self.snapshot(i, "Save");
+        let tab = &mut self.tabs[i];
+        match std::fs::write(&path, bytes) {
             Ok(()) => {
                 tab.state.doc.mark_saved();
                 self.set_status(format!("Saved {}", path.display()));
@@ -2349,7 +2361,25 @@ impl IdeApp {
                     }
                 }
             }
-            ReformatCode => self.reformat_code(),
+            ReformatCode => {
+                if let Some(i) = self.active {
+                    self.snapshot(i, "Before Reformat");
+                }
+                self.reformat_code();
+            }
+            LocalHistory => self.open_local_history(),
+            CompareWithClipboard => self.compare_with_clipboard(ctx),
+            CompareFiles => {
+                let start = self.project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+                self.dialog = Dialog::CompareFilePick(Box::new(FileBrowser::new(start)));
+            }
+            ToggleMarkdownPreview => {
+                self.markdown_mode = match self.markdown_mode {
+                    MarkdownMode::EditorOnly => MarkdownMode::Split,
+                    MarkdownMode::Split => MarkdownMode::PreviewOnly,
+                    MarkdownMode::PreviewOnly => MarkdownMode::EditorOnly,
+                };
+            }
             OpenProject => {
                 let start = self.project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
                 self.dialog = Dialog::OpenPath(Box::new(FileBrowser::new(start)));
@@ -2883,7 +2913,7 @@ impl IdeApp {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
-                for a in [Action::Cut, Action::Copy, Action::Paste, Action::PasteFromHistory, Action::CopyPath] {
+                for a in [Action::Cut, Action::Copy, Action::Paste, Action::PasteFromHistory, Action::CopyPath, Action::CompareWithClipboard, Action::CompareFiles, Action::LocalHistory] {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
@@ -2902,7 +2932,7 @@ impl IdeApp {
             });
             ui.menu_button("View", |ui| {
                 ui.menu_button("Inlay Hints", |ui| {
-                    for a in [Action::ToggleInlayParameterHints, Action::ToggleInlayTypeHints] {
+                    for a in [Action::ToggleInlayParameterHints, Action::ToggleInlayTypeHints, Action::ToggleMarkdownPreview] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -3353,6 +3383,9 @@ impl IdeApp {
         }
         if self.find.visible {
             self.find_bar(ui);
+        }
+        if self.tabs[i].state.language == Language::Markdown && self.markdown_preview(ui, i) {
+            return;
         }
         if self.settings.editor.show_breadcrumbs && self.tabs[i].state.language == Language::Python {
             let crumbs = self.tabs[i].state.breadcrumbs();
@@ -4774,6 +4807,37 @@ impl IdeApp {
                 self.settings_window(ctx);
             }
             Dialog::OpenPath(b) => self.open_path_dialog(ctx, b),
+            Dialog::LocalHistory(st) => self.local_history_dialog(ctx, st),
+            Dialog::Diff(st) => self.diff_dialog(ctx, st),
+            Dialog::CompareFilePick(mut b) => {
+                let theme = self.theme.clone();
+                let mut open = true;
+                let mut chosen: Option<PathBuf> = None;
+                let mut cancel = false;
+                egui::Window::new("Compare File with…").collapsible(false).resizable(true).default_size([640.0, 460.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    if let Some(p) = b.ui(ui, &theme, true, 360.0) {
+                        chosen = Some(p);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Compare").clicked() {
+                            chosen = b.selected.clone().filter(|p| p.is_file());
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if let Some(p) = chosen {
+                    self.compare_files(&p);
+                } else if open && !cancel {
+                    self.dialog = Dialog::CompareFilePick(b);
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::NewProject(st) => self.new_project_dialog(ctx, st),
             Dialog::CloneRepo(st) => self.clone_dialog(ctx, st),
         }
