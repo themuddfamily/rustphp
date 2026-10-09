@@ -15,13 +15,21 @@ pub struct TerminalTab {
     last_generation: u64,
 }
 
-#[derive(Default)]
 pub struct TerminalPanel {
     pub tabs: Vec<TerminalTab>,
     pub active: usize,
     next_id: u64,
     pub focused: bool,
     want_focus: bool,
+    auto_shell: bool,
+    /// Custom command for the "+" button (None = default shell).
+    pub new_tab_command: Option<(String, String, Vec<String>)>,
+}
+
+impl Default for TerminalPanel {
+    fn default() -> Self {
+        Self { tabs: Vec::new(), active: 0, next_id: 0, focused: false, want_focus: false, auto_shell: true, new_tab_command: None }
+    }
 }
 
 const ANSI: [Color32; 16] = [
@@ -63,11 +71,27 @@ impl TerminalPanel {
     pub fn open(&mut self, cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
         let t = Terminal::spawn(None, cwd, env, 120, 30)?;
         let title = format!("Local ({})", t.title());
+        self.push_tab(t, title);
+        Ok(())
+    }
+
+    /// Opens a tab running `program args` (used for the Python console).
+    pub fn open_command(&mut self, title: &str, program: &str, args: &[String], cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
+        let t = Terminal::spawn_command(program, args, cwd, env, 120, 30)?;
+        self.push_tab(t, title.to_string());
+        Ok(())
+    }
+
+    fn push_tab(&mut self, t: Terminal, title: String) {
         self.next_id += 1;
         self.tabs.push(TerminalTab { terminal: t, title, id: self.next_id, last_generation: 0 });
         self.active = self.tabs.len() - 1;
         self.want_focus = true;
-        Ok(())
+    }
+
+    /// Whether the panel auto-opens a plain shell when empty.
+    pub fn set_auto_shell(&mut self, auto: bool) {
+        self.auto_shell = auto;
     }
 
     pub fn close(&mut self, idx: usize) {
@@ -110,7 +134,11 @@ impl TerminalPanel {
                 }
             }
             if ui.button("+").on_hover_text("New session").clicked() {
-                if let Err(e) = self.open(cwd, env) {
+                let r = match self.new_tab_command.clone() {
+                    Some((title, prog, args)) => self.open_command(&title, &prog, &args, cwd, env),
+                    None => self.open(cwd, env),
+                };
+                if let Err(e) = r {
                     log::error!("cannot open terminal: {e}");
                 }
             }
@@ -122,8 +150,16 @@ impl TerminalPanel {
             self.close(i);
         }
         if self.tabs.is_empty() {
-            if let Err(e) = self.open(cwd, env) {
-                ui.label(egui::RichText::new(format!("Cannot start a shell: {e}")).color(theme.error));
+            let r = match self.new_tab_command.clone() {
+                Some((title, prog, args)) => self.open_command(&title, &prog, &args, cwd, env),
+                None if self.auto_shell => self.open(cwd, env),
+                None => {
+                    ui.label(egui::RichText::new("No session. Press + to start one.").color(theme.text_dim));
+                    return;
+                }
+            };
+            if let Err(e) = r {
+                ui.label(egui::RichText::new(format!("Cannot start session: {e}")).color(theme.error));
                 return;
             }
         }

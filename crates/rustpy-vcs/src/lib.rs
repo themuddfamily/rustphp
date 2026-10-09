@@ -443,7 +443,7 @@ pub fn line_changes(old: &str, new: &str) -> Vec<LineChange> {
                 continue;
             }
             let old_text: String = removed.iter().map(|c| c.to_string_lossy().into_owned()).collect();
-            let start = added.first().and_then(|c| c.new_index()).or_else(|| match op {
+            let start = added.first().and_then(|c| c.new_index()).or(match op {
                 similar::DiffOp::Delete { new_index, .. } => Some(new_index),
                 _ => None,
             }).unwrap_or(0);

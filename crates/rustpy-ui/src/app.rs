@@ -137,6 +137,9 @@ pub struct IdeApp {
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
     git_panel: GitPanel,
+    console_panel: TerminalPanel,
+    todo_items: Vec<(PathBuf, usize, String)>,
+    todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
     line_changes: Option<(PathBuf, u64, Vec<rustpy_vcs::LineChange>)>,
     next_session_id: u64,
@@ -162,7 +165,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -820,9 +823,12 @@ impl IdeApp {
                     self.terminal_panel.request_focus();
                 }
             }
+            TogglePythonConsole => {
+                self.bottom = Some(BottomTool::PythonConsole);
+                self.console_panel.request_focus();
+            }
             ToggleProblemsView => self.toggle_bottom(BottomTool::Problems),
             ToggleTodoView => self.toggle_bottom(BottomTool::Todo),
-            TogglePythonConsole => self.toggle_bottom(BottomTool::PythonConsole),
             HideAllToolWindows => {
                 self.bottom = None;
                 self.settings.appearance.show_tool_window_bars = false;
@@ -946,7 +952,7 @@ impl IdeApp {
                 .collect()
         });
         let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
-        let terminal_focused = self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused;
+        let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.console_panel.focused);
         for (key, mods) in pressed {
             let chord = KeyChord::new(key, mods);
             let Some(action) = self.keymap.lookup(chord) else { continue };
@@ -1605,6 +1611,93 @@ impl IdeApp {
         }
     }
 
+    /// Problems tool window: diagnostics of the current file.
+    fn problems_view(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        let Some(i) = self.active else {
+            ui.label(egui::RichText::new("No file open").color(theme.text_dim));
+            return;
+        };
+        let diags = self.tabs[i].state.diagnostics();
+        let title = self.tabs[i].state.title();
+        let errors = diags.iter().filter(|d| d.severity == rustpy_core::Severity::Error).count();
+        let warnings = diags.len() - errors;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{title}: {errors} error(s), {warnings} warning(s)")).color(theme.text_dim));
+        });
+        ui.separator();
+        let mut jump: Option<TextRange> = None;
+        egui::ScrollArea::vertical().id_salt("problems").auto_shrink([false, false]).show(ui, |ui| {
+            if diags.is_empty() {
+                ui.label(egui::RichText::new("✔ No problems found").color(theme.success));
+            }
+            for d in &diags {
+                let pos = self.tabs[i].state.doc.offset_to_position(d.range.start());
+                let color = match d.severity {
+                    rustpy_core::Severity::Error => theme.error,
+                    rustpy_core::Severity::Warning => theme.warning,
+                    _ => theme.text_dim,
+                };
+                let resp = ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(if d.severity == rustpy_core::Severity::Error { "●" } else { "▲" }).color(color));
+                    ui.add(egui::Label::new(egui::RichText::new(&d.message).color(theme.text)).sense(Sense::click()))
+                        .on_hover_text(d.code.as_str())
+                        .union(ui.add(egui::Label::new(egui::RichText::new(format!("{title}:{}", pos)).color(theme.text_dim)).sense(Sense::click())))
+                });
+                if resp.inner.clicked() {
+                    jump = Some(d.range);
+                }
+            }
+        });
+        if let Some(r) = jump {
+            let tab = &mut self.tabs[i];
+            tab.state.reveal_offset(r.start());
+            tab.state.set_carets(vec![crate::editor::Caret::at(r.start())]);
+            self.focus_editor = true;
+        }
+    }
+
+    /// TODO tool window: `TODO`/`FIXME` comments across the project.
+    fn todo_view(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        let now = ui.input(|i| i.time);
+        if now - self.todo_refreshed > 15.0 {
+            self.todo_items = scan_todos(self.project.as_ref().map(|p| p.root.clone()));
+            self.todo_refreshed = now;
+        }
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} TODO item(s) in project", self.todo_items.len())).color(theme.text_dim));
+            if ui.small_button("⟳").clicked() {
+                self.todo_refreshed = -100.0;
+            }
+        });
+        ui.separator();
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let mut open: Option<(PathBuf, usize)> = None;
+        egui::ScrollArea::vertical().id_salt("todo_list").auto_shrink([false, false]).show(ui, |ui| {
+            let mut last_file: Option<&Path> = None;
+            for (path, line, text) in &self.todo_items {
+                if last_file != Some(path.as_path()) {
+                    ui.label(egui::RichText::new(path.strip_prefix(&root).unwrap_or(path).display().to_string()).strong().color(theme.text));
+                    last_file = Some(path.as_path());
+                }
+                let resp = ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.add(egui::Label::new(egui::RichText::new(format!("({}) {}", line + 1, text)).color(Color32::from_rgb(0xA8, 0xC0, 0x23)).italics()).sense(Sense::click()))
+                });
+                if resp.inner.clicked() {
+                    open = Some((path.clone(), *line));
+                }
+            }
+        });
+        if let Some((p, line)) = open {
+            self.open_file(&p);
+            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                tab.state.go_to_line(line + 1, None);
+            }
+        }
+    }
+
     fn bottom_panel(&mut self, ui: &mut egui::Ui) {
         let Some(current) = self.bottom else { return };
         let theme = self.theme.clone();
@@ -1689,14 +1782,24 @@ impl IdeApp {
                     }
                 }
             }
+            BottomTool::Problems => self.problems_view(ui),
+            BottomTool::Todo => self.todo_view(ui),
+            BottomTool::PythonConsole => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.to_string_lossy().into_owned()).unwrap_or_else(|| "python3".into());
+                let mut env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
+                env.push(("PYTHONPATH".into(), cwd.to_string_lossy().into_owned()));
+                env.push(("PYTHONSTARTUP".into(), String::new()));
+                self.console_panel.set_auto_shell(false);
+                self.console_panel.new_tab_command = Some(("Python Console".into(), python, vec!["-i".into(), "-q".into()]));
+                self.console_panel.ui(ui, &theme, mono, &cwd, &env);
+            }
             BottomTool::Terminal => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
                 self.terminal_panel.ui(ui, &theme, mono, &cwd, &env);
-            }
-            other => {
-                ui.label(egui::RichText::new(format!("{} tool window — coming soon (roadmap §6)", other.title())).color(theme.text_dim));
             }
         }
     }
@@ -2233,9 +2336,9 @@ impl eframe::App for IdeApp {
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        if self.terminal_panel.poll() {
+        if self.terminal_panel.poll() || self.console_panel.poll() {
             ctx.request_repaint();
-        } else if self.bottom == Some(BottomTool::Terminal) {
+        } else if matches!(self.bottom, Some(BottomTool::Terminal | BottomTool::PythonConsole)) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         self.sync_analysis(now);
@@ -2303,17 +2406,21 @@ impl eframe::App for IdeApp {
                 "run" => Some(BottomTool::Run),
                 "terminal" => Some(BottomTool::Terminal),
                 "problems" => Some(BottomTool::Problems),
+                "todo" => Some(BottomTool::Todo),
+                "console" => Some(BottomTool::PythonConsole),
                 _ => None,
             };
         }
         if let Some(cmd) = self.terminal_on_start.clone() {
-            if self.frame_count == 3 {
+            let console = self.bottom == Some(BottomTool::PythonConsole);
+            if self.frame_count == 3 && !console {
                 self.bottom = Some(BottomTool::Terminal);
                 let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                 let _ = self.terminal_panel.open(&cwd, &[]);
             }
-            if self.frame_count == 30 {
-                if let Some(t) = self.terminal_panel.tabs.first_mut() {
+            if self.frame_count == 40 {
+                let panel = if console { &mut self.console_panel } else { &mut self.terminal_panel };
+                if let Some(t) = panel.tabs.first_mut() {
                     t.terminal.write(format!("{cmd}\n").as_bytes());
                 }
                 self.terminal_on_start = None;
@@ -2367,6 +2474,41 @@ impl eframe::App for IdeApp {
         self.save_workspace();
         let _ = self.settings.save();
     }
+}
+
+/// Collects TODO/FIXME comments from project text files (respects .gitignore).
+fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
+    let Some(root) = root else { return Vec::new() };
+    let mut out = Vec::new();
+    let walker = ignore::WalkBuilder::new(&root).hidden(true).git_ignore(true).max_depth(Some(12)).build();
+    for entry in walker.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !matches!(ext, "py" | "pyi" | "md" | "txt" | "rst" | "toml" | "cfg" | "ini" | "yaml" | "yml" | "sh" | "js" | "ts" | "html" | "css") {
+            continue;
+        }
+        if path.components().any(|c| matches!(c.as_os_str().to_str(), Some("venv" | ".venv" | "node_modules" | "__pycache__" | "target"))) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        for (i, line) in text.lines().enumerate() {
+            let upper = line.to_ascii_uppercase();
+            if let Some(pos) = ["TODO", "FIXME", "XXX", "HACK"].iter().filter_map(|m| upper.find(m)).min() {
+                let before = &line[..pos];
+                if before.contains('#') || before.contains("//") || before.contains("<!--") || ext != "py" {
+                    out.push((path.to_path_buf(), i, line[pos..].trim().to_string()));
+                }
+            }
+        }
+        if out.len() > 5000 {
+            break;
+        }
+    }
+    out.sort();
+    out
 }
 
 fn completion_badge(kind: CompletionKind) -> (&'static str, Color32) {

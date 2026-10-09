@@ -145,12 +145,19 @@ pub struct Terminal {
 impl Terminal {
     /// Spawns `shell` (or the default) in a new PTY.
     pub fn spawn(shell: Option<&str>, cwd: &Path, env: &[(String, String)], cols: u16, rows: u16) -> anyhow::Result<Terminal> {
+        let shell = shell.map(str::to_owned).unwrap_or_else(default_shell);
+        let args: Vec<String> = if !cfg!(windows) && (shell.ends_with("bash") || shell.ends_with("zsh") || shell.ends_with("fish")) { vec!["-l".into()] } else { Vec::new() };
+        Self::spawn_command(&shell, &args, cwd, env, cols, rows)
+    }
+
+    /// Spawns an arbitrary program (e.g. `python -i`) in a new PTY.
+    pub fn spawn_command(program: &str, args: &[String], cwd: &Path, env: &[(String, String)], cols: u16, rows: u16) -> anyhow::Result<Terminal> {
         let pty_system = portable_pty::native_pty_system();
         let pair = pty_system.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let shell = shell.map(str::to_owned).unwrap_or_else(default_shell);
+        let shell = program.to_string();
         let mut cmd = CommandBuilder::new(&shell);
-        if !cfg!(windows) && (shell.ends_with("bash") || shell.ends_with("zsh") || shell.ends_with("fish")) {
-            cmd.arg("-l");
+        for a in args {
+            cmd.arg(a);
         }
         if cwd.is_dir() {
             cmd.cwd(cwd);
