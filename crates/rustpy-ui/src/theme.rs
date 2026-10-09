@@ -158,3 +158,13 @@ impl UiTheme {
         });
     }
 }
+
+/// Selects all text of the single-line `TextEdit` behind `resp` (so typing
+/// replaces a pre-filled query, as in PyCharm's search fields).
+pub fn select_all_text(ui: &egui::Ui, resp: &egui::Response, text: &str) {
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+        let n = text.chars().count();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+        state.store(ui.ctx(), resp.id);
+    }
+}

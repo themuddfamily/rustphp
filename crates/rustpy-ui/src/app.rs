@@ -5642,6 +5642,7 @@ impl IdeApp {
                 let resp = ui.add(egui::TextEdit::singleline(&mut self.find.query).desired_width(280.0).hint_text("Search"));
                 if self.find.focus_query {
                     resp.request_focus();
+                    crate::theme::select_all_text(ui, &resp, &self.find.query);
                     self.find.focus_query = false;
                 }
                 if resp.changed() {

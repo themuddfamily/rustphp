@@ -121,6 +121,7 @@ impl FindInFiles {
                 let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(420.0).hint_text("Search for…"));
                 if self.focus_query {
                     resp.request_focus();
+                    crate::theme::select_all_text(ui, &resp, &self.query);
                     self.focus_query = false;
                 }
                 let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
