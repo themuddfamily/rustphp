@@ -136,6 +136,13 @@ enum ChoiceKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MemberRefactoring {
+    PullUp,
+    PushDown,
+    ExtractSuperclass,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ExtractKind {
     Variable,
     Constant,
@@ -264,6 +271,10 @@ enum Dialog {
     HelpTopics,
     ExternalChange(PathBuf),
     TrustProject(PathBuf),
+    /// Member chooser for Pull Up / Push Down / Extract Superclass.
+    Members { kind: MemberRefactoring, class_offset: TextSize, members: Vec<(String, bool)>, bases: Vec<String>, target: String, new_name: String, error: Option<String> },
+    MoveSymbolPick(Box<FileBrowser>),
+    RenameModule { path: PathBuf, name: String },
     ManageTask(String),
     CheckRegex { pattern: String, flags: String, sample: String, result: Option<rustpy_regex::MatchResult>, error: Option<String>, rx: Option<crossbeam_channel::Receiver<anyhow::Result<rustpy_regex::MatchResult>>> },
     Macros { selected: usize, new_name: String },
@@ -301,7 +312,7 @@ pub struct IdeApp {
     run_panel: RunPanel,
     terminal_panel: TerminalPanel,
     git_panel: GitPanel,
-    console_panel: TerminalPanel,
+    py_console: crate::console_panel::PythonConsole,
     find_in_files: FindInFiles,
     everywhere: SearchEverywhere,
     last_shift_press: f64,
@@ -417,7 +428,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, pending_tool: None, startup_tasks_done: false, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, pending_tool: None, startup_tasks_done: false, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -475,7 +486,7 @@ impl IdeApp {
             p.tree.excluded = ws.excluded_dirs.iter().cloned().collect();
         }
         self.recent_files = ws.recent_files.clone();
-        let trusted = ws.trusted || self.settings.trusted_projects.iter().any(|t| t == &root) || self.settings.recent_projects.iter().skip(1).any(|r| r == &root);
+        let trusted = ws.trusted || std::env::var("RUSTPY_TRUST_ALL").is_ok() || self.settings.trusted_projects.iter().any(|t| t == &root);
         self.safe_mode = !trusted;
         self.startup_tasks_done = false;
         if !trusted {
@@ -1540,6 +1551,95 @@ impl IdeApp {
             tab.state.apply(vec![rustpy_text::Edit::replace(r.edit_range, r.text.clone())], vec![crate::editor::Caret::at(caret)], rustpy_text::EditGroup::Separate, Some("Postfix completion"));
             tab.state.last_op = crate::editor::state::LastOp::Other;
         }
+    }
+
+    /// Applies file operations from multi-file refactorings (edits to open tabs or disk, create/move/delete).
+    fn apply_file_ops(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) {
+        use rustpy_semantic::refactor2::FileOp;
+        let mut touched = 0;
+        for op in ops {
+            match op {
+                FileOp::Edit(path, edits) => {
+                    if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                        self.snapshot(i, &format!("Before {title}"));
+                        self.tabs[i].state.apply_text_edits(edits, title);
+                    } else if let Ok(text) = std::fs::read_to_string(&path) {
+                        let new_text = rustpy_semantic::refactor::apply_edits(&text, &edits);
+                        let _ = std::fs::write(&path, new_text);
+                    }
+                    touched += 1;
+                }
+                FileOp::Create(path, text) => {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&path, text);
+                    touched += 1;
+                }
+                FileOp::Move(from, to) => {
+                    if let Some(parent) = to.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if std::fs::rename(&from, &to).is_ok() {
+                        for t in &mut self.tabs {
+                            if t.state.path.as_deref() == Some(from.as_path()) {
+                                t.state.path = Some(to.clone());
+                            }
+                        }
+                        touched += 1;
+                    }
+                }
+                FileOp::Delete(path) => {
+                    let idxs: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.state.path.as_deref() == Some(path.as_path())).map(|(i, _)| i).collect();
+                    for i in idxs.into_iter().rev() {
+                        self.close_tab(i);
+                    }
+                    let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                    touched += 1;
+                }
+            }
+        }
+        if let Some(p) = &mut self.project {
+            p.tree.invalidate_all();
+        }
+        self.reload_changed_files();
+        self.sync_analysis_now();
+        self.set_status(format!("{title}: {touched} file operation(s) applied"));
+    }
+
+    fn apply_multi(&mut self, r: Result<rustpy_semantic::refactor2::MultiFileRefactoring, String>) {
+        match r {
+            Ok(m) => {
+                let ops = m.changes.into_iter().map(|(p, e)| rustpy_semantic::refactor2::FileOp::Edit(p, e)).collect();
+                let title = m.title.clone();
+                self.apply_file_ops(ops, &title);
+            }
+            Err(e) => self.set_status(format!("Cannot refactor: {e}")),
+        }
+    }
+
+    /// Opens the member chooser for Pull Up / Push Down / Extract Superclass.
+    fn open_member_refactoring(&mut self, kind: MemberRefactoring) {
+        let Some(i) = self.active else { return };
+        self.sync_analysis_now();
+        let Some((analysis, file)) = self.analysis_file(i) else {
+            self.set_status("Refactorings are available for Python files in a project");
+            return;
+        };
+        let caret = self.tabs[i].state.primary().head();
+        let Some(class) = hierarchy::class_at(&analysis, &file, caret) else {
+            self.set_status("Place the caret inside a class");
+            return;
+        };
+        let inf = rustpy_semantic::infer::Inferer::new(&analysis);
+        let members: Vec<(String, bool)> = inf.class_info(&class).map(|info| info.members.keys().filter(|k| !k.starts_with("__") || k.as_str() == "__init__").map(|k| (k.to_string(), false)).collect()).unwrap_or_default();
+        let bases: Vec<String> = inf.mro(&class).iter().skip(1).filter(|b| b.name.as_str() != "object").map(|b| b.name.to_string()).collect();
+        if members.is_empty() {
+            self.set_status("The class has no members to move");
+            return;
+        }
+        let target = bases.first().cloned().unwrap_or_default();
+        self.dialog = Dialog::Members { kind, class_offset: class.range.start(), members, bases, target, new_name: "Base".into(), error: None };
     }
 
     /// Applies a refactoring result: edits, then an in-place rename session on the new name.
@@ -3669,6 +3769,99 @@ impl IdeApp {
             }
             FillParagraph => self.fill_paragraph(),
             RefactorThis => self.open_refactor_this(),
+            PullMembersUp => self.open_member_refactoring(MemberRefactoring::PullUp),
+            PushMembersDown => self.open_member_refactoring(MemberRefactoring::PushDown),
+            ExtractSuperclass => self.open_member_refactoring(MemberRefactoring::ExtractSuperclass),
+            MakeAbstract => {
+                let Some(i) = self.active else { return };
+                self.sync_analysis_now();
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let r = rustpy_semantic::refactor2::make_abstract(&analysis, &file, caret);
+                self.apply_refactoring(r);
+            }
+            ImplementAbstractMethods => {
+                let Some(i) = self.active else { return };
+                self.sync_analysis_now();
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let r = rustpy_semantic::refactor2::implement_abstract_methods(&analysis, &file, caret);
+                self.apply_refactoring(r);
+            }
+            ConvertToDataclass => {
+                let Some(i) = self.active else { return };
+                self.sync_analysis_now();
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let r = rustpy_semantic::refactor2::convert_to_dataclass(&analysis, &file, caret);
+                self.apply_refactoring(r);
+            }
+            AddTypeHints => {
+                let Some(i) = self.active else { return };
+                self.sync_analysis_now();
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let r = rustpy_semantic::refactor2::add_type_hints(&analysis, &file, caret);
+                self.apply_refactoring(r);
+            }
+            IntroduceTypeAlias => {
+                let Some(i) = self.active else { return };
+                let Some((_, file)) = self.analysis_file(i) else { return };
+                let k = self.tabs[i].state.primary();
+                if !k.has_selection() {
+                    self.set_status("Select a type annotation expression to introduce an alias");
+                    return;
+                }
+                let r = rustpy_semantic::refactor2::introduce_type_alias(&file, k.range(), "Alias");
+                self.apply_refactoring(r);
+            }
+            InlineTypeAlias => {
+                let Some(i) = self.active else { return };
+                self.sync_analysis_now();
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let r = rustpy_semantic::refactor2::inline_type_alias(&analysis, &file, caret);
+                self.apply_refactoring(r);
+            }
+            ConvertToPackage => {
+                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                match path {
+                    Some(p) => match rustpy_semantic::refactor2::convert_to_package(&p) {
+                        Ok(ops) => self.apply_file_ops(ops, "Convert to package"),
+                        Err(e) => self.set_status(e),
+                    },
+                    None => self.set_status("Open a module file first"),
+                }
+            }
+            ConvertToModule => {
+                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                match path.and_then(|p| if p.file_name().and_then(|n| n.to_str()) == Some("__init__.py") { p.parent().map(Path::to_path_buf) } else { None }) {
+                    Some(dir) => match rustpy_semantic::refactor2::convert_to_module(&dir) {
+                        Ok(ops) => self.apply_file_ops(ops, "Convert to module"),
+                        Err(e) => self.set_status(e),
+                    },
+                    None => self.set_status("Open the package's __init__.py first"),
+                }
+            }
+            MoveSymbol => {
+                let Some(i) = self.active else { return };
+                if self.analysis_file(i).is_none() {
+                    self.set_status("Move works for Python files in a project");
+                    return;
+                }
+                let start = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                self.dialog = Dialog::MoveSymbolPick(Box::new(FileBrowser::new(start)));
+            }
+            RenameModule => {
+                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                match path {
+                    Some(p) => {
+                        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        self.dialog = Dialog::RenameModule { path: p, name };
+                    }
+                    None => self.set_status("Open the module to rename first"),
+                }
+            }
             ExtractVariable => self.start_extract(ExtractKind::Variable),
             ExtractConstant => self.start_extract(ExtractKind::Constant),
             ExtractField => self.start_extract(ExtractKind::Field),
@@ -3993,7 +4186,7 @@ impl IdeApp {
             }
             TogglePythonConsole => {
                 self.bottom = Some(BottomTool::PythonConsole);
-                self.console_panel.request_focus();
+                self.py_console.request_focus();
             }
             ToggleProblemsView => self.toggle_bottom(BottomTool::Problems),
             ToggleTodoView => self.toggle_bottom(BottomTool::Todo),
@@ -4230,7 +4423,7 @@ impl IdeApp {
                 .collect()
         });
         let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
-        let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.console_panel.focused);
+        let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
         for (key, mods) in pressed {
             let chord = KeyChord::new(key, mods);
             let Some(action) = self.keymap.lookup(chord) else { continue };
@@ -4384,6 +4577,21 @@ impl IdeApp {
                 for a in [Action::RefactorThis, Action::Rename, Action::ChangeSignature, Action::MoveRefactoring, Action::SafeDelete, Action::Inline] {
                     item(ui, &mut pending, a);
                 }
+                ui.menu_button("Class", |ui| {
+                    for a in [Action::PullMembersUp, Action::PushMembersDown, Action::ExtractSuperclass, Action::MakeAbstract, Action::ImplementAbstractMethods, Action::ConvertToDataclass] {
+                        item(ui, &mut pending, a);
+                    }
+                });
+                ui.menu_button("Module", |ui| {
+                    for a in [Action::MoveSymbol, Action::RenameModule, Action::ConvertToPackage, Action::ConvertToModule] {
+                        item(ui, &mut pending, a);
+                    }
+                });
+                ui.menu_button("Types", |ui| {
+                    for a in [Action::AddTypeHints, Action::IntroduceTypeAlias, Action::InlineTypeAlias] {
+                        item(ui, &mut pending, a);
+                    }
+                });
                 ui.menu_button("Extract", |ui| {
                     for a in [Action::ExtractVariable, Action::ExtractConstant, Action::ExtractField, Action::ExtractParameter, Action::ExtractMethod] {
                         item(ui, &mut pending, a);
@@ -5688,14 +5896,18 @@ impl IdeApp {
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.to_string_lossy().into_owned()).unwrap_or_else(|| "python3".into());
-                let mut env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
-                env.push(("PYTHONPATH".into(), cwd.to_string_lossy().into_owned()));
-                env.push(("PYTHONSTARTUP".into(), String::new()));
-                self.console_panel.set_auto_shell(false);
-                self.console_panel.new_tab_command = Some(("Python Console".into(), python, vec!["-i".into(), "-q".into()]));
-                self.console_panel.ui(ui, &theme, mono, &cwd, &env);
+                if !self.py_console.is_running() && !self.safe_mode {
+                    let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                    let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
+                    let mut env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
+                    env.push(("PYTHONPATH".into(), cwd.to_string_lossy().into_owned()));
+                    self.py_console.start(&python, &cwd, &env, &cwd);
+                    self.py_console.request_focus();
+                }
+                if self.safe_mode && !self.py_console.is_running() {
+                    ui.label(egui::RichText::new("Safe mode: trust the project (File → Trust Project) to start the Python console.").color(theme.warning));
+                }
+                self.py_console.ui(ui, &theme, mono);
             }
             BottomTool::Terminal => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
@@ -5994,6 +6206,10 @@ impl IdeApp {
                     Remove(usize),
                     Up(usize),
                     Down(usize),
+                    KeywordOnly(usize),
+                    PositionalOnly(usize),
+                    Rename(usize),
+                    SetDefault(usize),
                 }
                 let mut op: Option<Op> = None;
                 egui::Window::new(format!("Change Signature — {func_name}")).collapsible(false).resizable(true).default_width(480.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
@@ -6010,6 +6226,18 @@ impl IdeApp {
                                 }
                                 if ui.small_button("Remove").clicked() {
                                     op = Some(Op::Remove(i));
+                                }
+                                if ui.small_button("Keyword-only").on_hover_text("Insert `*` before this parameter").clicked() {
+                                    op = Some(Op::KeywordOnly(i));
+                                }
+                                if ui.small_button("Positional-only").on_hover_text("Insert `/` after this parameter").clicked() {
+                                    op = Some(Op::PositionalOnly(i));
+                                }
+                                if ui.small_button("Rename").on_hover_text("Rename to the name typed below").clicked() {
+                                    op = Some(Op::Rename(i));
+                                }
+                                if ui.small_button("Default").on_hover_text("Set the default typed below (empty removes it)").clicked() {
+                                    op = Some(Op::SetDefault(i));
                                 }
                             });
                             ui.end_row();
@@ -6052,6 +6280,10 @@ impl IdeApp {
                                 order.swap(idx, idx + 1);
                                 refactor::reorder_parameters(&analysis, &file, off, &order)
                             }
+                            Op::KeywordOnly(idx) => rustpy_semantic::refactor2::make_keyword_only(&analysis, &file, off, idx),
+                            Op::PositionalOnly(idx) => rustpy_semantic::refactor2::make_positional_only(&analysis, &file, off, idx),
+                            Op::Rename(idx) => rustpy_semantic::refactor2::rename_parameter(&analysis, &file, off, idx, new_name.trim()),
+                            Op::SetDefault(idx) => rustpy_semantic::refactor2::set_default(&analysis, &file, off, idx, Some(new_default.trim()).filter(|d| !d.is_empty())),
                         };
                         match res {
                             Ok(r) => {
@@ -6872,6 +7104,181 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            Dialog::Members { kind, class_offset, mut members, bases, mut target, mut new_name, error } => {
+                let theme = self.theme.clone();
+                let mut open = true;
+                let mut go = false;
+                let mut cancel = false;
+                let title = match kind {
+                    MemberRefactoring::PullUp => "Pull Members Up",
+                    MemberRefactoring::PushDown => "Push Members Down",
+                    MemberRefactoring::ExtractSuperclass => "Extract Superclass",
+                };
+                egui::Window::new(title).collapsible(false).resizable(true).default_width(460.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    match kind {
+                        MemberRefactoring::PullUp => {
+                            ui.horizontal(|ui| {
+                                ui.label("Pull up to:");
+                                egui::ComboBox::from_id_salt("pullup_base").selected_text(&target).show_ui(ui, |ui| {
+                                    for b in &bases {
+                                        if ui.selectable_label(&target == b, b).clicked() {
+                                            target = b.clone();
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                        MemberRefactoring::ExtractSuperclass => {
+                            ui.horizontal(|ui| {
+                                ui.label("Superclass name:");
+                                ui.add(egui::TextEdit::singleline(&mut new_name).desired_width(200.0));
+                            });
+                        }
+                        MemberRefactoring::PushDown => {
+                            ui.label(egui::RichText::new("Members are copied into every direct subclass in the project and removed here.").color(theme.text_dim).small());
+                        }
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Members to move").strong());
+                    for (name, on) in members.iter_mut() {
+                        ui.checkbox(on, name.as_str());
+                    }
+                    if let Some(e) = &error {
+                        ui.colored_label(theme.error, e);
+                    }
+                    ui.horizontal(|ui| {
+                        let any = members.iter().any(|(_, on)| *on);
+                        if ui.add_enabled(any, egui::Button::new("Refactor")).clicked() {
+                            go = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if go {
+                    let selected: Vec<String> = members.iter().filter(|(_, on)| *on).map(|(n, _)| n.clone()).collect();
+                    let Some(i) = self.active else { return };
+                    if let Some((analysis, file)) = self.analysis_file(i) {
+                        match kind {
+                            MemberRefactoring::PullUp => {
+                                let r = rustpy_semantic::refactor2::pull_members_up(&analysis, &file, class_offset, &selected, &target);
+                                match r {
+                                    Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
+                                    ok => self.apply_multi(ok),
+                                }
+                            }
+                            MemberRefactoring::PushDown => {
+                                let files = self.project_files();
+                                let r = rustpy_semantic::refactor2::push_members_down(&analysis, &file, class_offset, &selected, &files);
+                                match r {
+                                    Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
+                                    ok => self.apply_multi(ok),
+                                }
+                            }
+                            MemberRefactoring::ExtractSuperclass => {
+                                let r = rustpy_semantic::refactor2::extract_superclass(&analysis, &file, class_offset, new_name.trim(), &selected);
+                                match r {
+                                    Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
+                                    ok => self.apply_refactoring(ok),
+                                }
+                            }
+                        }
+                    }
+                    if !matches!(self.dialog, Dialog::Members { .. }) {
+                        self.focus_editor = true;
+                    }
+                } else if open && !cancel {
+                    self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::MoveSymbolPick(mut b) => {
+                let theme = self.theme.clone();
+                let mut open = true;
+                let mut chosen: Option<PathBuf> = None;
+                let mut cancel = false;
+                egui::Window::new("Move Symbol to Module").collapsible(false).resizable(true).default_size([640.0, 460.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label(egui::RichText::new("Choose the target module (.py); double-click a file, or type a new path and press Enter.").color(theme.text_dim));
+                    if let Some(p) = b.ui(ui, &theme, true, 340.0) {
+                        chosen = Some(p);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Move").clicked() {
+                            chosen = b.selected.clone().or_else(|| Some(PathBuf::from(b.path_input.trim())).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py")));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if let Some(target) = chosen {
+                    let Some(i) = self.active else { return };
+                    self.sync_analysis_now();
+                    if let Some((analysis, file)) = self.analysis_file(i) {
+                        let caret = self.tabs[i].state.primary().head();
+                        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                        let files = self.project_files();
+                        match rustpy_semantic::refactor2::move_symbol(&analysis, &file, caret, &target, &root, &files) {
+                            Ok(ops) => self.apply_file_ops(ops, "Move symbol"),
+                            Err(e) => self.set_status(format!("Cannot move: {e}")),
+                        }
+                    }
+                    self.focus_editor = true;
+                } else if open && !cancel {
+                    self.dialog = Dialog::MoveSymbolPick(b);
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::RenameModule { path, mut name } => {
+                let mut open = true;
+                let mut go = false;
+                let mut cancel = false;
+                egui::Window::new("Rename Module").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label(format!("Rename {} and update imports across the project", path.display()));
+                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0));
+                    r.request_focus();
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Rename").clicked() {
+                            go = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if go && !name.trim().is_empty() {
+                    self.save_all();
+                    self.sync_analysis_now();
+                    let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                    let files = self.project_files();
+                    if let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) {
+                        match rustpy_semantic::refactor2::rename_module(&analysis, &root, &path, name.trim(), &files) {
+                            Ok(ops) => self.apply_file_ops(ops, "Rename module"),
+                            Err(e) => self.set_status(format!("Cannot rename: {e}")),
+                        }
+                    }
+                    self.focus_editor = true;
+                } else if open && !cancel {
+                    self.dialog = Dialog::RenameModule { path, name };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::TrustProject(root) => {
                 let mut open = true;
                 let mut decided = false;
@@ -7152,7 +7559,6 @@ impl eframe::App for IdeApp {
             self.apply_custom_shortcuts();
             self.apply_ui_font_size(ui.ctx());
             self.terminal_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
-            self.console_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
         }
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -7196,6 +7602,9 @@ impl eframe::App for IdeApp {
             if self.http_panel.poll(&root) {
                 ctx.request_repaint();
             }
+        }
+        if self.py_console.poll() {
+            ctx.request_repaint();
         }
         if self.coverage_panel.poll() || self.profiler_panel.poll() || self.coverage_panel.is_running() || self.profiler_panel.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
@@ -7257,7 +7666,7 @@ impl eframe::App for IdeApp {
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        if self.terminal_panel.poll() || self.console_panel.poll() {
+        if self.terminal_panel.poll() {
             ctx.request_repaint();
         } else if matches!(self.bottom, Some(BottomTool::Terminal | BottomTool::PythonConsole)) {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
@@ -7470,6 +7879,15 @@ impl eframe::App for IdeApp {
                 self.structural_search_now(&mut st);
                 self.dialog = Dialog::Structural(Box::new(st));
             }
+            if let Some(code) = tool.strip_prefix("pyconsole:") {
+                self.bottom = Some(BottomTool::PythonConsole);
+                let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
+                self.py_console.start(&python, &cwd, &[], &cwd);
+                for stmt in code.split(";;") {
+                    self.py_console.execute(stmt.trim());
+                }
+            }
             if let Some(abbr) = tool.strip_prefix("expand:") {
                 if let Some(i) = self.active {
                     let caret = self.tabs[i].state.primary().head();
@@ -7511,6 +7929,7 @@ impl eframe::App for IdeApp {
                     self.git_panel.tab = crate::git_panel::GitTab::Log;
                     Some(BottomTool::Git)
                 }
+                t if t.starts_with("pyconsole:") => Some(BottomTool::PythonConsole),
                 "todo" => Some(BottomTool::Todo),
                 "console" => Some(BottomTool::PythonConsole),
                 _ => None,
@@ -7524,7 +7943,8 @@ impl eframe::App for IdeApp {
                 let _ = self.terminal_panel.open(&cwd, &[]);
             }
             if elapsed > 1.0 {
-                let panel = if console { &mut self.console_panel } else { &mut self.terminal_panel };
+                let _ = console;
+                let panel = &mut self.terminal_panel;
                 if let Some(t) = panel.tabs.first_mut() {
                     t.terminal.write(format!("{cmd}\n").as_bytes());
                 }

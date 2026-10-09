@@ -1,0 +1,373 @@
+//! Python Console tool window backed by `rustpy-console`: prompt with history and
+//! continuation, streamed output, variables pane with lazy expansion, completion.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use egui::{Color32, Sense, Vec2};
+use rustpy_console::{Completion, ConsoleEvent, ConsoleSession, History, VarInfo};
+
+use crate::theme::UiTheme;
+
+#[derive(Clone)]
+enum Line {
+    Input(String),
+    Stdout(String),
+    Stderr(String),
+    Result(String),
+    System(String),
+}
+
+pub struct PythonConsole {
+    session: Option<ConsoleSession>,
+    lines: Vec<Line>,
+    pub input: String,
+    buffer: String,
+    continuation: bool,
+    history: History,
+    vars: Vec<VarInfo>,
+    children: HashMap<String, Vec<VarInfo>>,
+    expanded: HashSet<String>,
+    pending_exec: Option<u64>,
+    completions: Vec<Completion>,
+    completion_prefix: String,
+    completion_selected: usize,
+    completion_visible: bool,
+    pub show_variables: bool,
+    pub focused: bool,
+    pub want_focus: bool,
+    ready: Option<String>,
+    error: Option<String>,
+    history_dir: Option<PathBuf>,
+}
+
+impl Default for PythonConsole {
+    fn default() -> Self {
+        Self { session: None, lines: Vec::new(), input: String::new(), buffer: String::new(), continuation: false, history: History::in_memory(), vars: Vec::new(), children: HashMap::new(), expanded: HashSet::new(), pending_exec: None, completions: Vec::new(), completion_prefix: String::new(), completion_selected: 0, completion_visible: false, show_variables: true, focused: false, want_focus: false, ready: None, error: None, history_dir: None }
+    }
+}
+
+impl PythonConsole {
+    pub fn is_running(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.is_running())
+    }
+
+    pub fn request_focus(&mut self) {
+        self.want_focus = true;
+    }
+
+    /// Starts (or restarts) the session with the given interpreter.
+    pub fn start(&mut self, interpreter: &Path, cwd: &Path, env: &[(String, String)], project_root: &Path) {
+        if let Some(s) = &mut self.session {
+            s.stop();
+        }
+        let startup = format!("import sys\nsys.path.insert(0, {:?})\n", project_root.display().to_string());
+        self.lines.clear();
+        self.vars.clear();
+        self.children.clear();
+        self.ready = None;
+        self.error = None;
+        self.continuation = false;
+        self.buffer.clear();
+        let hist_dir = project_root.join(".rustpy");
+        let _ = std::fs::create_dir_all(&hist_dir);
+        self.history = History::load(&hist_dir);
+        self.history_dir = Some(hist_dir);
+        match ConsoleSession::start(interpreter, cwd, env, &startup) {
+            Ok(s) => {
+                self.lines.push(Line::System(format!("Python console: {}", interpreter.display())));
+                self.session = Some(s);
+            }
+            Err(e) => self.error = Some(format!("Cannot start the console: {e}")),
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(s) = &mut self.session {
+            s.stop();
+        }
+        self.session = None;
+    }
+
+    /// Executes `code` as if typed (used by smoke tests and "Execute selection in console").
+    pub fn execute(&mut self, code: &str) {
+        let Some(s) = &mut self.session else { return };
+        let code = code.to_string();
+        self.lines.push(Line::Input(code.clone()));
+        let full = if self.continuation { format!("{}{}", self.buffer, code) } else { code.clone() };
+        self.pending_exec = Some(s.exec(&full));
+        self.buffer = full;
+        self.buffer.push('\n');
+    }
+
+    /// Drains session events; returns true when something changed.
+    pub fn poll(&mut self) -> bool {
+        let Some(s) = &mut self.session else { return false };
+        let events = s.poll();
+        if events.is_empty() {
+            return false;
+        }
+        let mut vars_needed = false;
+        for ev in events {
+            match ev {
+                ConsoleEvent::Stdout(t) => self.lines.push(Line::Stdout(t)),
+                ConsoleEvent::Stderr(t) => self.lines.push(Line::Stderr(t)),
+                ConsoleEvent::Result { value, error, more, .. } => {
+                    self.continuation = more;
+                    if !more {
+                        let entry = self.buffer.trim_end().to_string();
+                        if !entry.is_empty() {
+                            self.history.push(&entry);
+                        }
+                        self.buffer.clear();
+                        vars_needed = true;
+                    }
+                    if let Some(v) = value {
+                        self.lines.push(Line::Result(v));
+                    }
+                    let _ = error;
+                    self.pending_exec = None;
+                }
+                ConsoleEvent::Completions { items, prefix, .. } => {
+                    self.completions = items;
+                    self.completion_prefix = prefix;
+                    self.completion_selected = 0;
+                    self.completion_visible = !self.completions.is_empty();
+                }
+                ConsoleEvent::Vars { items, .. } => self.vars = items,
+                ConsoleEvent::Children { name, items, .. } => {
+                    self.children.insert(name, items);
+                }
+                ConsoleEvent::Ready { version, executable } => self.ready = Some(format!("Python {version} ({executable})")),
+                ConsoleEvent::Exited(code) => {
+                    self.lines.push(Line::System(format!("Process finished with exit code {code}")));
+                }
+                ConsoleEvent::Failed(e) => self.error = Some(e),
+            }
+        }
+        if vars_needed {
+            s.request_vars();
+        }
+        true
+    }
+
+    fn submit(&mut self) {
+        let code = std::mem::take(&mut self.input);
+        self.history.reset_cursor();
+        self.completion_visible = false;
+        self.execute(&code);
+    }
+
+    fn accept_completion(&mut self) {
+        if let Some(c) = self.completions.get(self.completion_selected) {
+            let name = c.name.clone();
+            let plen = self.completion_prefix.len();
+            if self.input.ends_with(&self.completion_prefix) {
+                let cut = self.input.len() - plen;
+                self.input.truncate(cut);
+            }
+            self.input.push_str(&name);
+        }
+        self.completion_visible = false;
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId) {
+        let running = self.is_running();
+        ui.horizontal(|ui| {
+            if ui.button("⟳").on_hover_text("Rerun console (restart the interpreter)").clicked() {
+                if let Some(s) = &mut self.session {
+                    s.restart();
+                    self.lines.push(Line::System("Console restarted".into()));
+                    self.vars.clear();
+                    self.children.clear();
+                    self.continuation = false;
+                    self.buffer.clear();
+                }
+            }
+            if ui.add_enabled(running, egui::Button::new("Interrupt")).on_hover_text("Send KeyboardInterrupt (Ctrl+C)").clicked() {
+                if let Some(s) = &mut self.session {
+                    s.interrupt();
+                }
+            }
+            if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■ Stop").color(theme.error))).clicked() {
+                self.stop();
+            }
+            if ui.button("Clear").clicked() {
+                self.lines.clear();
+            }
+            ui.toggle_value(&mut self.show_variables, "Variables");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let status = match (&self.error, &self.ready, running) {
+                    (Some(e), _, _) => (e.clone(), theme.error),
+                    (_, Some(r), true) => (r.clone(), theme.text_dim),
+                    (_, _, true) => ("Starting…".to_string(), theme.text_dim),
+                    _ => ("Not running".to_string(), theme.text_dim),
+                };
+                ui.label(egui::RichText::new(status.0).color(status.1).small());
+            });
+        });
+        ui.separator();
+        if self.show_variables {
+            egui::Panel::right("console_vars").resizable(true).default_size(320.0).min_size(160.0).show(ui, |ui| {
+                ui.label(egui::RichText::new("Variables").strong());
+                egui::ScrollArea::vertical().id_salt("console_vars_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    if self.vars.is_empty() {
+                        ui.label(egui::RichText::new("No variables yet").color(theme.text_dim));
+                    }
+                    let vars = self.vars.clone();
+                    let mut to_inspect: Vec<String> = Vec::new();
+                    for v in &vars {
+                        self.var_row(ui, theme, v, 0, &mut to_inspect);
+                    }
+                    for expr in to_inspect {
+                        if let Some(s) = &mut self.session {
+                            s.inspect(&expr);
+                        }
+                    }
+                });
+            });
+        }
+        // Output + prompt.
+        let input_h = 30.0 + 18.0 * (self.input.matches('\n').count() as f32).min(6.0);
+        let avail = ui.available_height() - input_h - 8.0;
+        egui::ScrollArea::vertical().id_salt("console_output").auto_shrink([false, false]).max_height(avail.max(40.0)).stick_to_bottom(true).show(ui, |ui| {
+            for line in &self.lines {
+                let (prefix, text, color) = match line {
+                    Line::Input(t) => (">>> ", t.as_str(), theme.accent),
+                    Line::Stdout(t) => ("", t.as_str(), theme.text),
+                    Line::Stderr(t) => ("", t.as_str(), theme.error),
+                    Line::Result(t) => ("", t.as_str(), Color32::from_rgb(0x6A, 0xB0, 0xDE)),
+                    Line::System(t) => ("", t.as_str(), theme.text_dim),
+                };
+                for (i, l) in text.lines().enumerate() {
+                    let p = if i == 0 { prefix } else if prefix.is_empty() { "" } else { "... " };
+                    ui.label(egui::RichText::new(format!("{p}{l}")).font(mono.clone()).color(color));
+                }
+            }
+        });
+        // Completion popup.
+        if self.completion_visible && !self.completions.is_empty() {
+            let mut pick: Option<usize> = None;
+            egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
+                ui.set_max_height(160.0);
+                egui::ScrollArea::vertical().id_salt("console_completion").show(ui, |ui| {
+                    for (i, c) in self.completions.iter().enumerate().take(50) {
+                        let text = format!("{}  {}", c.name, c.kind);
+                        if ui.selectable_label(i == self.completion_selected, egui::RichText::new(text).font(mono.clone())).clicked() {
+                            pick = Some(i);
+                        }
+                    }
+                });
+            });
+            if let Some(i) = pick {
+                self.completion_selected = i;
+                self.accept_completion();
+            }
+        }
+        ui.horizontal(|ui| {
+            let prompt = if self.continuation { "... " } else { ">>> " };
+            ui.label(egui::RichText::new(prompt).font(mono.clone()).color(theme.accent));
+            let resp = ui.add_enabled(running, egui::TextEdit::multiline(&mut self.input).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(f32::INFINITY).lock_focus(true).hint_text(if running { "Enter runs, Shift+Enter inserts a newline, ↑/↓ history, Ctrl+Space completes" } else { "Console is not running" }));
+            if self.want_focus {
+                resp.request_focus();
+                self.want_focus = false;
+            }
+            self.focused = resp.has_focus();
+            if resp.has_focus() {
+                let (enter, shift, up, down, esc, ctrl_space, tab) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Escape), i.modifiers.ctrl && i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Tab)));
+                if self.completion_visible {
+                    if down {
+                        self.completion_selected = (self.completion_selected + 1).min(self.completions.len().saturating_sub(1));
+                    } else if up {
+                        self.completion_selected = self.completion_selected.saturating_sub(1);
+                    } else if enter || tab {
+                        self.accept_completion();
+                        if self.input.ends_with('\n') {
+                            self.input.pop();
+                        }
+                    } else if esc {
+                        self.completion_visible = false;
+                    }
+                } else if enter && !shift {
+                    // The TextEdit already inserted the newline: remove it and run.
+                    if self.input.ends_with('\n') {
+                        self.input.pop();
+                    }
+                    self.submit();
+                } else if up && !self.input.contains('\n') {
+                    if let Some(h) = self.history.prev() {
+                        self.input = h.to_string();
+                    }
+                } else if down && !self.input.contains('\n') {
+                    self.input = self.history.next().map(|h| h.to_string()).unwrap_or_default();
+                } else if ctrl_space {
+                    if let Some(s) = &mut self.session {
+                        let cursor = self.input.len();
+                        s.complete(&self.input, cursor);
+                    }
+                } else if resp.changed() {
+                    self.history.reset_cursor();
+                    if self.input.ends_with('.') {
+                        if let Some(s) = &mut self.session {
+                            let cursor = self.input.len();
+                            s.complete(&self.input, cursor);
+                        }
+                    }
+                }
+            }
+        });
+        if running || self.pending_exec.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+        }
+    }
+
+    fn var_row(&mut self, ui: &mut egui::Ui, theme: &UiTheme, v: &VarInfo, depth: usize, to_inspect: &mut Vec<String>) {
+        let key = if v.expr.is_empty() { v.name.clone() } else { v.expr.clone() };
+        let expanded = self.expanded.contains(&key);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+        }
+        let x = rect.left() + 6.0 + depth as f32 * 14.0;
+        let y = rect.center().y;
+        if v.has_children {
+            ui.painter().text(egui::Pos2::new(x, y), egui::Align2::LEFT_CENTER, if expanded { "▼" } else { "▶" }, egui::FontId::proportional(9.0), theme.text_dim);
+        }
+        let name_color = if v.is_module { theme.text_dim } else { Color32::from_rgb(0xC8, 0x8F, 0xD6) };
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(v.name.clone(), egui::FontId::proportional(13.0), name_color));
+        ui.painter().galley(egui::Pos2::new(x + 14.0, y - g.size().y / 2.0), g.clone(), name_color);
+        let mut value = v.value.clone();
+        if value.len() > 120 {
+            value.truncate(117);
+            value.push('…');
+        }
+        let text = format!(" = {}", value.replace('\n', "⏎"));
+        let g2 = ui.fonts_mut(|f| f.layout_no_wrap(text, egui::FontId::proportional(13.0), theme.text));
+        let vx = x + 14.0 + g.size().x;
+        ui.painter().galley(egui::Pos2::new(vx, y - g2.size().y / 2.0), g2.clone(), theme.text);
+        ui.painter().text(egui::Pos2::new(vx + g2.size().x + 8.0, y), egui::Align2::LEFT_CENTER, format!("{{{}}}", v.type_name), egui::FontId::proportional(11.0), theme.text_dim);
+        if resp.clicked() && v.has_children {
+            if expanded {
+                self.expanded.remove(&key);
+            } else {
+                self.expanded.insert(key.clone());
+                if !self.children.contains_key(&key) {
+                    to_inspect.push(key.clone());
+                }
+            }
+        }
+        resp.on_hover_text(&v.value);
+        if expanded {
+            match self.children.get(&key).cloned() {
+                Some(children) => {
+                    for c in &children {
+                        self.var_row(ui, theme, c, depth + 1, to_inspect);
+                    }
+                }
+                None => {
+                    ui.label(egui::RichText::new("…").color(theme.text_dim));
+                }
+            }
+        }
+    }
+}

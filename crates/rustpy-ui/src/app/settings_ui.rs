@@ -1047,7 +1047,6 @@ impl IdeApp {
             if ui.add(egui::TextEdit::singleline(&mut self.settings.terminal.shell).hint_text("default: $SHELL").desired_width(320.0)).changed() {
                 let sh = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
                 self.terminal_panel.shell = sh.clone();
-                self.console_panel.shell = sh;
             }
         });
         ui.checkbox(&mut self.settings.terminal.activate_virtualenv, "Activate virtualenv in new terminals");

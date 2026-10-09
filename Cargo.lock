@@ -3182,6 +3182,7 @@ dependencies = [
  "parking_lot",
  "pulldown-cmark",
  "rustc-hash 2.1.3",
+ "rustpy-console",
  "rustpy-core",
  "rustpy-db",
  "rustpy-debug",

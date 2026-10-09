@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 fn main() -> anyhow::Result<()> {
     // Log to stderr and to <config>/log/rustpy.log (the idea.log equivalent).
     let log_dir = rustpy_settings::Settings::config_dir().join("log");
