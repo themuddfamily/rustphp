@@ -53,6 +53,11 @@ struct Lexer<'a> {
     at_line_start: bool,
     line_has_tokens: bool,
     modes: Vec<Mode>,
+    /// `(start offset, indentation column of the opening line)` of the
+    /// outermost currently open bracket in code mode, for error recovery.
+    outer_bracket: Option<(usize, usize)>,
+    /// Indentation column of the current logical line.
+    current_indent: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -66,6 +71,8 @@ impl<'a> Lexer<'a> {
             at_line_start: true,
             line_has_tokens: false,
             modes: vec![Mode::Code { nesting: 0, in_fstring_expr: false }],
+            outer_bracket: None,
+            current_indent: 0,
         }
     }
 
@@ -182,6 +189,12 @@ impl<'a> Lexer<'a> {
                     self.bump();
                 }
                 let in_expr = matches!(self.modes.last(), Some(Mode::Code { in_fstring_expr: true, .. }));
+                if self.nesting() > 0 && !in_expr && self.modes.len() == 1 && self.unclosed_bracket_recovery() {
+                    // Pretend the bracket was closed: behave like a regular logical newline.
+                    if let Some(n) = self.nesting_mut() {
+                        *n = 0;
+                    }
+                }
                 if self.nesting() == 0 && !in_expr && self.line_has_tokens {
                     self.emit(NEWLINE, start);
                     self.line_has_tokens = false;
@@ -198,6 +211,40 @@ impl<'a> Lexer<'a> {
             '"' | '\'' => self.lex_string(start, StringFlags::default()),
             _ => self.lex_punct(),
         }
+    }
+
+    /// Called at a newline inside brackets: if the next non-blank line starts
+    /// at an indentation no deeper than the line that opened the outermost
+    /// bracket and begins with a statement keyword, the bracket is reported as
+    /// never closed and lexing resumes in statement mode.
+    fn unclosed_bracket_recovery(&mut self) -> bool {
+        let Some((open_pos, open_indent)) = self.outer_bracket else { return false };
+        let rest = &self.src[self.pos..];
+        let mut lines = rest.split_inclusive(['\n', '\r']);
+        let mut next = "";
+        for l in lines.by_ref() {
+            let t = l.trim_start_matches([' ', '\t', '\x0c']);
+            if !t.is_empty() && !t.starts_with(['\n', '\r', '#']) {
+                next = l;
+                break;
+            }
+        }
+        if next.is_empty() {
+            return false;
+        }
+        let indent = next.bytes().take_while(|b| *b == b' ' || *b == b'\t').map(|b| if b == b'\t' { 8 } else { 1 }).sum::<usize>();
+        if indent > open_indent {
+            return false;
+        }
+        let word: String = next.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        const STMT_KW: &[&str] = &["def", "class", "return", "if", "elif", "else", "for", "while", "with", "try", "except", "finally", "import", "from", "pass", "raise", "break", "continue", "global", "nonlocal", "assert", "del", "async", "match", "case", "yield", "await"];
+        if !STMT_KW.contains(&word.as_str()) && !next.trim_start().starts_with('@') {
+            return false;
+        }
+        let ch = self.src.as_bytes()[open_pos] as char;
+        self.error(open_pos, open_pos + 1, format!("'{ch}' was never closed"));
+        self.outer_bracket = None;
+        true
     }
 
     fn lex_indentation(&mut self) {
@@ -244,6 +291,7 @@ impl<'a> Lexer<'a> {
             }
             _ => {}
         }
+        self.current_indent = col;
         let (top, alttop) = *self.indents.last().unwrap();
         if col > top {
             if altcol <= alttop {
@@ -580,8 +628,14 @@ impl<'a> Lexer<'a> {
         let c = self.bump().unwrap();
         let kind = match c {
             '(' | '[' | '{' => {
+                let top_level = self.modes.len() == 1;
+                let indent = self.current_indent;
+                let was_zero = self.nesting() == 0;
                 if let Some(n) = self.nesting_mut() {
                     *n += 1;
+                }
+                if was_zero && top_level {
+                    self.outer_bracket = Some((start, indent));
                 }
                 match c {
                     '(' => L_PAREN,
@@ -601,8 +655,15 @@ impl<'a> Lexer<'a> {
                     self.error(start, self.pos, "f-string: unmatched bracket");
                 } else if depth == 0 {
                     self.error(start, self.pos, format!("unmatched '{c}'"));
-                } else if let Some(n) = self.nesting_mut() {
-                    *n -= 1;
+                } else {
+                    let mut closed_all = false;
+                    if let Some(n) = self.nesting_mut() {
+                        *n -= 1;
+                        closed_all = *n == 0;
+                    }
+                    if closed_all {
+                        self.outer_bracket = None;
+                    }
                 }
                 match c {
                     ')' => R_PAREN,
@@ -750,6 +811,21 @@ mod tests {
         assert!(diags.iter().any(|d| d.message.contains("unindent")));
         let (_, diags) = tokenize(")");
         assert_eq!(diags[0].message, "unmatched ')'");
+    }
+
+    #[test]
+    fn unclosed_bracket_recovery() {
+        let (toks, diags) = tokenize("def f(x:\n    return x\n\ndef g():\n    pass\n");
+        assert!(diags.iter().any(|d| d.message == "'(' was never closed"), "{diags:?}");
+        let kinds: Vec<SyntaxKind> = toks.iter().map(|t| t.kind).filter(|k| !k.is_trivia()).collect();
+        // The newline after `x:` becomes a logical NEWLINE followed by INDENT.
+        assert!(kinds.windows(2).any(|w| w == [NEWLINE, INDENT]), "{kinds:?}");
+        assert_eq!(kinds.iter().filter(|k| **k == DEF_KW).count(), 2);
+        // Continuation lines deeper than the opening line stay inside the bracket.
+        let (_, diags) = tokenize("x = foo(\n    a,\n    b)\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let (_, diags) = tokenize("items = [\n    1,\n]\nif x:\n    pass\n");
+        assert!(diags.is_empty(), "{diags:?}");
     }
 
     #[test]

@@ -58,9 +58,16 @@ impl BottomTool {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum LeftTool {
+    Project,
+    Structure,
+}
+
 enum Dialog {
     None,
     GoToLine(String),
+    FileStructure { query: String, selected: usize },
     ConfirmClose { tab: usize, then_exit: bool },
     NewFile(String),
     About,
@@ -80,6 +87,7 @@ pub struct IdeApp {
     find: FindBar,
     dialog: Dialog,
     bottom: Option<BottomTool>,
+    left_tool: LeftTool,
     status: Option<(String, f64)>,
     focus_editor: bool,
     next_tab_id: u64,
@@ -93,7 +101,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -342,9 +350,29 @@ impl IdeApp {
             GoToLine => self.dialog = Dialog::GoToLine(String::new()),
             NextTab => self.cycle_tab(1),
             PreviousTab => self.cycle_tab(-1),
+            NextError | PreviousError => {
+                let next = action == NextError;
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                    match tab.state.move_to_error(next) {
+                        Some(msg) => self.set_status(msg),
+                        None => self.set_status("No errors found"),
+                    }
+                }
+                self.focus_editor = true;
+            }
+            FileStructure => self.dialog = Dialog::FileStructure { query: String::new(), selected: 0 },
+            ToggleStructureView => {
+                self.settings.appearance.show_tool_window_bars = true;
+                self.left_tool = if self.left_tool == LeftTool::Structure { LeftTool::Project } else { LeftTool::Structure };
+            }
             ToggleProjectView => {
-                let v = &mut self.settings.appearance;
-                v.show_tool_window_bars = !v.show_tool_window_bars;
+                if self.left_tool != LeftTool::Project {
+                    self.left_tool = LeftTool::Project;
+                    self.settings.appearance.show_tool_window_bars = true;
+                } else {
+                    let v = &mut self.settings.appearance;
+                    v.show_tool_window_bars = !v.show_tool_window_bars;
+                }
             }
             ToggleTerminal => self.toggle_bottom(BottomTool::Terminal),
             ToggleRunView => self.toggle_bottom(BottomTool::Run),
@@ -568,6 +596,16 @@ impl IdeApp {
                 for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
+                ui.menu_button("Folding", |ui| {
+                    for a in [Action::ToggleFold, Action::ExpandRegion, Action::CollapseRegion, Action::ExpandAll, Action::CollapseAll] {
+                        item(ui, &mut pending, a);
+                    }
+                });
+                ui.menu_button("Move Statement", |ui| {
+                    for a in [Action::MoveStatementUp, Action::MoveStatementDown, Action::MoveLineUp, Action::MoveLineDown] {
+                        item(ui, &mut pending, a);
+                    }
+                });
             });
             ui.menu_button("Refactor", |ui| {
                 item(ui, &mut pending, Action::Rename);
@@ -800,6 +838,28 @@ impl IdeApp {
             self.find_bar(ui);
         }
         let Some(i) = self.active else { return };
+        if self.settings.editor.show_breadcrumbs && self.tabs[i].state.language == Language::Python {
+            let crumbs = self.tabs[i].state.breadcrumbs();
+            let file = self.tabs[i].state.title();
+            let mut jump: Option<rustpy_core::TextRange> = None;
+            egui::Panel::bottom("breadcrumbs").show_separator_line(false).frame(egui::Frame::new().fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 2))).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(egui::RichText::new(file).color(theme.text_dim).size(12.0));
+                    for (name, range) in &crumbs {
+                        ui.label(egui::RichText::new("›").color(theme.text_dim).size(12.0));
+                        if ui.add(egui::Label::new(egui::RichText::new(name).color(theme.text).size(12.0)).sense(Sense::click())).clicked() {
+                            jump = Some(*range);
+                        }
+                    }
+                });
+            });
+            if let Some(r) = jump {
+                self.tabs[i].state.reveal_offset(r.start());
+                self.tabs[i].state.set_carets(vec![crate::editor::Caret::at(r.start())]);
+                self.focus_editor = true;
+            }
+        }
         let opts = self.edit_options();
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
@@ -819,6 +879,41 @@ impl IdeApp {
                 ViewEvent::Action(a) => self.handle_action(a, &ctx),
                 ViewEvent::Zoom(d) => self.zoom += d,
             }
+        }
+    }
+
+    /// Structure tool window: outline of the active file.
+    fn structure_view(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        let Some(i) = self.active else {
+            ui.label(egui::RichText::new("Nothing to show").color(theme.text_dim));
+            return;
+        };
+        let items = self.tabs[i].state.structure();
+        let caret = self.tabs[i].state.primary().head();
+        let current = items.iter().enumerate().filter(|(_, it)| it.range.contains(caret)).max_by_key(|(_, it)| it.depth).map(|(idx, _)| idx);
+        let mut jump = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("structure_view").show(ui, |ui| {
+            for (idx, it) in items.iter().enumerate() {
+                let row = ui.horizontal(|ui| {
+                    ui.add_space(12.0 * it.depth as f32);
+                    let (badge, color) = structure_badge(it.kind);
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    ui.painter().rect_filled(r, 7.0, color);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, badge, egui::FontId::proportional(9.0), Color32::WHITE);
+                    let text = egui::RichText::new(format!("{}{}", it.name, it.detail)).color(if Some(idx) == current { theme.accent } else { theme.text });
+                    ui.add(egui::Label::new(text).sense(Sense::click()).truncate())
+                });
+                if row.inner.clicked() {
+                    jump = Some(it.name_range);
+                }
+            }
+        });
+        if let Some(r) = jump {
+            let tab = &mut self.tabs[i];
+            tab.state.reveal_offset(r.start());
+            tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
+            self.focus_editor = true;
         }
     }
 
@@ -878,6 +973,70 @@ impl IdeApp {
                     self.focus_editor = true;
                 } else if open {
                     self.dialog = Dialog::GoToLine(text);
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::FileStructure { mut query, mut selected } => {
+                let Some(i) = self.active else { return };
+                let items = self.tabs[i].state.structure();
+                let q = query.to_lowercase();
+                let filtered: Vec<usize> = items.iter().enumerate().filter(|(_, it)| q.is_empty() || it.name.to_lowercase().contains(&q)).map(|(idx, _)| idx).collect();
+                let mut open = true;
+                let mut jump: Option<rustpy_core::TextRange> = None;
+                let mut close = false;
+                let theme = self.theme.clone();
+                egui::Window::new("File Structure").collapsible(false).resizable(true).default_size([420.0, 480.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut query).hint_text("Type to filter").desired_width(f32::INFINITY));
+                    r.request_focus();
+                    if r.changed() {
+                        selected = 0;
+                    }
+                    let (up, down, enter, esc) = ui.input(|inp| (inp.key_pressed(egui::Key::ArrowUp), inp.key_pressed(egui::Key::ArrowDown), inp.key_pressed(egui::Key::Enter), inp.key_pressed(egui::Key::Escape)));
+                    if down && selected + 1 < filtered.len() {
+                        selected += 1;
+                    }
+                    if up && selected > 0 {
+                        selected -= 1;
+                    }
+                    if esc {
+                        close = true;
+                    }
+                    if enter {
+                        if let Some(&idx) = filtered.get(selected) {
+                            jump = Some(items[idx].name_range);
+                        }
+                    }
+                    ui.separator();
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        for (pos, &idx) in filtered.iter().enumerate() {
+                            let it = &items[idx];
+                            let (badge, color) = structure_badge(it.kind);
+                            let row = ui.horizontal(|ui| {
+                                ui.add_space(12.0 * it.depth as f32);
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                ui.painter().rect_filled(r, 7.0, color);
+                                ui.painter().text(r.center(), Align2::CENTER_CENTER, badge, egui::FontId::proportional(9.0), Color32::WHITE);
+                                let sel = pos == selected;
+                                let resp = ui.selectable_label(sel, egui::RichText::new(format!("{}{}", it.name, it.detail)).color(theme.text));
+                                if sel {
+                                    resp.scroll_to_me(None);
+                                }
+                                resp
+                            });
+                            if row.inner.clicked() {
+                                jump = Some(it.name_range);
+                            }
+                        }
+                    });
+                });
+                if let Some(r) = jump {
+                    let tab = &mut self.tabs[i];
+                    tab.state.reveal_offset(r.start());
+                    tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
+                    self.focus_editor = true;
+                } else if open && !close {
+                    self.dialog = Dialog::FileStructure { query, selected };
                 } else {
                     self.focus_editor = true;
                 }
@@ -1078,7 +1237,15 @@ impl eframe::App for IdeApp {
             let theme = self.theme.clone();
             egui::Panel::left("project_panel").resizable(true).default_size(260.0).min_size(140.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Project").strong());
+                    if ui.selectable_label(self.left_tool == LeftTool::Project, egui::RichText::new("Project").strong()).clicked() {
+                        self.left_tool = LeftTool::Project;
+                    }
+                    if ui.selectable_label(self.left_tool == LeftTool::Structure, egui::RichText::new("Structure").strong()).clicked() {
+                        self.left_tool = LeftTool::Structure;
+                    }
+                    if self.left_tool == LeftTool::Structure {
+                        return;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
                             if let Some(p) = &mut self.project {
@@ -1092,6 +1259,10 @@ impl eframe::App for IdeApp {
                     });
                 });
                 ui.separator();
+                if self.left_tool == LeftTool::Structure {
+                    self.structure_view(ui);
+                    return;
+                }
                 let mut action = None;
                 if let Some(p) = &mut self.project {
                     action = p.tree.ui(ui, &theme);
@@ -1157,5 +1328,13 @@ impl eframe::App for IdeApp {
     }
 }
 
-#[allow(dead_code)]
-fn _unused(_: Color32) {}
+fn structure_badge(kind: crate::editor::syntax_support::StructureKind) -> (&'static str, Color32) {
+    use crate::editor::syntax_support::StructureKind as K;
+    match kind {
+        K::Class => ("C", Color32::from_rgb(0x4A, 0x88, 0xC7)),
+        K::Function => ("f", Color32::from_rgb(0x59, 0xA8, 0x69)),
+        K::Method => ("m", Color32::from_rgb(0x59, 0xA8, 0x69)),
+        K::Variable => ("v", Color32::from_rgb(0xB0, 0x8A, 0x2E)),
+        K::Import => ("i", Color32::from_rgb(0x80, 0x80, 0x80)),
+    }
+}

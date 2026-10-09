@@ -776,9 +776,33 @@ impl EditorState {
         self.set_carets(carets);
     }
 
-    /// Ctrl+W: word → line → whole document (syntax-aware levels come with the parser).
+    /// Ctrl+W: word → syntax node levels (expression, statement, block,
+    /// definition) → whole document; plain text falls back to line levels.
     pub fn extend_selection(&mut self) {
         self.selection_history.push(self.carets.clone());
+        if self.language == super::Language::Python {
+            let parse = self.syntax().clone();
+            let doc_len = self.doc.len();
+            let carets = self
+                .carets
+                .iter()
+                .map(|k| {
+                    let r = k.range();
+                    if !k.has_selection() {
+                        if let Some(w) = self.doc.word_range_at(k.head()) {
+                            return Caret::new(w.start(), w.end());
+                        }
+                    }
+                    match super::syntax_support::extend_selection(&parse, r) {
+                        Some(next) => Caret::new(next.start(), next.end()),
+                        None => Caret::new(ts(0), doc_len),
+                    }
+                })
+                .collect();
+            self.set_carets(carets);
+            self.last_op = LastOp::Other;
+            return;
+        }
         let carets = self
             .carets
             .iter()
@@ -876,6 +900,44 @@ impl EditorState {
         let mut carets = self.carets.clone();
         carets.push(Caret { sel: rustpy_text::Selection::caret(off), goal_column: Some(goal) });
         self.set_carets(carets);
+    }
+
+    /// Alt+Up/Down: move to the previous/next function or class definition.
+    pub fn move_to_definition(&mut self, next: bool) {
+        let head = self.primary().head();
+        let starts = super::syntax_support::definition_starts(self.syntax());
+        let target = if next { starts.iter().copied().find(|s| *s > head) } else { starts.iter().rev().copied().find(|s| *s < head) };
+        if let Some(t) = target {
+            self.reveal_offset(t);
+            self.set_carets(vec![Caret::at(t)]);
+            self.last_op = LastOp::Other;
+        }
+    }
+
+    /// F2 / Shift+F2: move to the next/previous syntax error.
+    pub fn move_to_error(&mut self, next: bool) -> Option<String> {
+        let head = self.primary().head();
+        let diags = self.diagnostics();
+        let found = if next {
+            diags.iter().find(|d| d.range.start() > head).or_else(|| diags.first())
+        } else {
+            diags.iter().rev().find(|d| d.range.start() < head).or_else(|| diags.last())
+        }?;
+        let (start, msg) = (found.range.start(), found.message.clone());
+        self.reveal_offset(start);
+        self.set_carets(vec![Caret::at(start)]);
+        self.last_op = LastOp::Other;
+        Some(msg)
+    }
+
+    /// Ctrl+Shift+M: jump to the matching bracket.
+    pub fn move_to_matching_brace(&mut self) {
+        let head = self.primary().head();
+        if let Some((open, close)) = super::syntax_support::matching_bracket(self.syntax(), head) {
+            let target = if open.contains(head) || open.start() == head { close.start() } else { open.start() };
+            self.set_carets(vec![Caret::at(target)]);
+            self.last_op = LastOp::Other;
+        }
     }
 
     /// Positions the primary caret at `line` (1-based) and optional `column` (1-based).

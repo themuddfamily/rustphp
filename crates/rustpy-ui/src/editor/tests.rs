@@ -218,7 +218,7 @@ fn occurrences_and_extend_selection() {
     assert_eq!(e.carets.len(), 4);
     e.collapse_to_primary();
     assert_eq!(e.carets.len(), 1);
-    let mut e = ed("  hello world\n");
+    let mut e = EditorState::from_text("  hello world\n", Language::PlainText);
     caret_at(&mut e, 0, 3);
     e.extend_selection();
     assert_eq!(e.doc.slice(e.primary().range()), "hello");
@@ -228,6 +228,40 @@ fn occurrences_and_extend_selection() {
     assert_eq!(e.doc.slice(e.primary().range()), "  hello world");
     e.shrink_selection();
     assert_eq!(e.doc.slice(e.primary().range()), "hello world");
+}
+
+#[test]
+fn syntax_aware_extend_and_navigation() {
+    let mut e = ed("def f(x):\n    return g(x + 1)\n\nclass C:\n    pass\n");
+    caret_at(&mut e, 1, 13);
+    e.extend_selection();
+    assert_eq!(e.doc.slice(e.primary().range()), "x");
+    e.extend_selection();
+    assert_eq!(e.doc.slice(e.primary().range()), "x + 1");
+    e.extend_selection();
+    e.extend_selection();
+    assert_eq!(e.doc.slice(e.primary().range()), "g(x + 1)");
+    e.extend_selection();
+    assert_eq!(e.doc.slice(e.primary().range()), "return g(x + 1)");
+    e.shrink_selection();
+    assert_eq!(e.doc.slice(e.primary().range()), "g(x + 1)");
+    caret_at(&mut e, 0, 0);
+    e.move_to_definition(true);
+    assert_eq!(e.primary_position().line, 3);
+    e.move_to_definition(false);
+    assert_eq!(e.primary_position().line, 0);
+    assert!(e.diagnostics().is_empty());
+    let mut bad = ed("x = (1,\ny = 2\nif\n");
+    assert!(!bad.diagnostics().is_empty());
+    assert!(bad.move_to_error(true).is_some());
+    assert_eq!(e.structure().len(), 2);
+    caret_at(&mut e, 1, 12);
+    assert_eq!(e.breadcrumbs().iter().map(|c| c.0.clone()).collect::<Vec<_>>(), vec!["f()"]);
+    assert_eq!(e.fold_regions().len(), 2);
+    e.toggle_fold_at_line(0);
+    assert_eq!(e.hidden_line_ranges(), vec![(1, 1)]);
+    e.reveal_offset(e.doc.position_to_offset(Position::new(1, 0)));
+    assert!(e.hidden_line_ranges().is_empty());
 }
 
 #[test]

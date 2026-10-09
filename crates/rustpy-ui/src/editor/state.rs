@@ -2,9 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use rustpy_core::{Position, TextRange, TextSize};
+use std::collections::HashSet;
+
+use rustpy_core::{Diagnostic, Position, TextRange, TextSize};
 use rustpy_highlight::Span;
+use rustpy_syntax::Parse;
 use rustpy_text::{Document, Edit, EditGroup, Selection};
+
+use super::syntax_support::{self, FoldRegion, StructureItem};
 
 /// Language of the edited file (drives highlighting and smart keys).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -140,6 +145,10 @@ pub struct EditorState {
     pub last_op: LastOp,
     /// Highlight cache: (document version, spans).
     highlight: Option<(u64, Vec<Span>)>,
+    /// Syntax tree cache: (document version, parse, fold regions).
+    syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
+    /// Start lines of currently folded regions.
+    pub folded: HashSet<usize>,
     /// Stack of previous selection sets for *Shrink Selection*.
     pub selection_history: Vec<Vec<Caret>>,
     /// Navigation: caret offsets before jumps (for Back/Forward).
@@ -149,7 +158,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), selection_history: Vec::new(), last_edit_offset: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
@@ -299,6 +308,108 @@ impl EditorState {
             self.highlight = Some((version, spans));
         }
         &self.highlight.as_ref().unwrap().1
+    }
+
+    // ----- syntax -------------------------------------------------------------
+
+    /// The parse tree for the current document version (cached). Only Python
+    /// files are parsed; other languages return an empty module.
+    pub fn syntax(&mut self) -> &Parse {
+        self.ensure_syntax();
+        &self.syntax.as_ref().unwrap().1
+    }
+
+    fn ensure_syntax(&mut self) {
+        let version = self.doc.version();
+        let stale = self.syntax.as_ref().map(|(v, _, _)| *v != version).unwrap_or(true);
+        if stale {
+            let text = if self.language == Language::Python { self.doc.text() } else { String::new() };
+            let parse = rustpy_syntax::parse(&text);
+            let doc = &self.doc;
+            let folds = if self.language == Language::Python { syntax_support::fold_regions(&parse, &|off| doc.line_of(off)) } else { Vec::new() };
+            // Drop folds that no longer exist.
+            let starts: HashSet<usize> = folds.iter().map(|f| f.first_line).collect();
+            self.folded.retain(|l| starts.contains(l));
+            self.syntax = Some((version, parse, folds));
+        }
+    }
+
+    pub fn fold_regions(&mut self) -> &[FoldRegion] {
+        self.ensure_syntax();
+        &self.syntax.as_ref().unwrap().2
+    }
+
+    /// Syntax diagnostics for the current version.
+    pub fn diagnostics(&mut self) -> Vec<Diagnostic> {
+        syntax_support::diagnostics(self.syntax())
+    }
+
+    pub fn structure(&mut self) -> Vec<StructureItem> {
+        self.ensure_syntax();
+        let (_, parse, _) = self.syntax.as_ref().unwrap();
+        let doc = &self.doc;
+        syntax_support::structure(parse, &|off| doc.line_of(off))
+    }
+
+    pub fn breadcrumbs(&mut self) -> Vec<(String, TextRange)> {
+        let head = self.primary().head();
+        syntax_support::breadcrumbs(self.syntax(), head)
+    }
+
+    pub fn toggle_fold_at_line(&mut self, line: usize) {
+        self.ensure_syntax();
+        let has = self.syntax.as_ref().unwrap().2.iter().any(|f| f.first_line == line);
+        if !has {
+            return;
+        }
+        if !self.folded.remove(&line) {
+            self.folded.insert(line);
+        }
+    }
+
+    /// Folds/unfolds the innermost region containing the primary caret.
+    pub fn toggle_fold_at_caret(&mut self) {
+        let line = self.doc.line_of(self.primary().head());
+        self.ensure_syntax();
+        let region = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line <= line && line <= f.last_line).max_by_key(|f| f.first_line).map(|f| f.first_line);
+        if let Some(l) = region {
+            self.toggle_fold_at_line(l);
+        }
+    }
+
+    pub fn expand_all_folds(&mut self) {
+        self.folded.clear();
+    }
+
+    pub fn collapse_all_folds(&mut self) {
+        self.ensure_syntax();
+        let starts: Vec<usize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.kind != super::syntax_support::FoldKind::Brackets).map(|f| f.first_line).collect();
+        self.folded.extend(starts);
+    }
+
+    /// Unfolds every region containing `offset` so the caret is visible.
+    pub fn reveal_offset(&mut self, offset: TextSize) {
+        let line = self.doc.line_of(offset);
+        self.ensure_syntax();
+        let to_unfold: Vec<usize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line < line && line <= f.last_line && self.folded.contains(&f.first_line)).map(|f| f.first_line).collect();
+        for l in to_unfold {
+            self.folded.remove(&l);
+        }
+    }
+
+    /// Lines hidden by folds, as `(first_hidden, last_hidden)` inclusive ranges, sorted & merged.
+    pub fn hidden_line_ranges(&mut self) -> Vec<(usize, usize)> {
+        self.ensure_syntax();
+        let mut ranges: Vec<(usize, usize)> = self.syntax.as_ref().unwrap().2.iter().filter(|f| self.folded.contains(&f.first_line)).map(|f| (f.first_line + 1, f.last_line)).collect();
+        ranges.sort();
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for r in ranges {
+            match merged.last_mut() {
+                Some(last) if r.0 <= last.1 + 1 => last.1 = last.1.max(r.1),
+                _ => merged.push(r),
+            }
+        }
+        merged
     }
 
     // ----- line helpers -----------------------------------------------------

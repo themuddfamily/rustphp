@@ -1,5 +1,6 @@
 //! egui rendering and input handling for the editor (roadmap §1.1, §1.2).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::text::{CCursor, LayoutJob, TextFormat};
@@ -64,8 +65,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let line_h = (row_h * cfg.settings.line_spacing).max(font_size + 2.0);
     let line_count = state.doc.line_count();
     let digits = line_count.max(1).to_string().len().max(2);
-    let gutter_w = if cfg.settings.show_line_numbers { digits as f32 * char_w + 28.0 } else { 18.0 };
+    let gutter_w = if cfg.settings.show_line_numbers { digits as f32 * char_w + 34.0 } else { 24.0 };
     let tab_size = cfg.opts.tab_size;
+    // Folding: make sure the primary caret is not inside a hidden region.
+    let caret_head = state.primary().head();
+    state.reveal_offset(caret_head);
+    let hidden = if cfg.settings.code_folding { state.hidden_line_ranges() } else { Vec::new() };
+    let (rows, line_to_row) = build_rows(line_count, &hidden);
+    let row_count = rows.len().max(1);
+    let fold_starts: HashMap<usize, (bool, String)> = if cfg.settings.code_folding {
+        let regions: Vec<(usize, String)> = state.fold_regions().iter().map(|f| (f.first_line, f.placeholder.clone())).collect();
+        regions.into_iter().map(|(line, ph)| (line, (state.folded.contains(&line), ph))).collect()
+    } else {
+        HashMap::new()
+    };
+    let diagnostics = if state.language == super::Language::Python { state.diagnostics() } else { Vec::new() };
 
     let bg = rgb(cfg.scheme.editor.background);
     let avail = ui.available_rect_before_wrap();
@@ -76,7 +90,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let max_cols = estimate_max_columns(state, tab_size);
     let content_w = gutter_w + max_cols as f32 * char_w + 200.0;
     let extra_bottom = if cfg.settings.scroll_beyond_end { (avail.height() - line_h).max(0.0) } else { 0.0 };
-    let content_h = line_count as f32 * line_h + extra_bottom + 4.0;
+    let content_h = row_count as f32 * line_h + extra_bottom + 4.0;
 
     let scroll = egui::ScrollArea::both().id_salt(view.id.with("scroll")).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
     scroll.show_viewport(ui, |ui, viewport| {
@@ -85,8 +99,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let text_origin = Pos2::new(content_rect.left() + gutter_w, content_rect.top() + 2.0);
         let clip = ui.clip_rect();
         let painter = ui.painter().with_clip_rect(clip);
-        let first_line = ((viewport.min.y - 2.0) / line_h).floor().max(0.0) as usize;
-        let last_line = (((viewport.max.y - 2.0) / line_h).ceil() as usize + 1).min(line_count);
+        let first_row = ((viewport.min.y - 2.0) / line_h).floor().max(0.0) as usize;
+        let last_row = (((viewport.max.y - 2.0) / line_h).ceil() as usize + 1).min(rows.len());
+        let row_y = |row: usize| text_origin.y + row as f32 * line_h;
+        let line_row = |line: usize| line_to_row.get(line).copied().flatten();
 
         // Interaction surface covering the whole content.
         let resp = ui.interact(content_rect, view.id, Sense::click_and_drag());
@@ -104,17 +120,25 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         // ---- current line & selection backgrounds -----------------------
         let primary_line = state.doc.line_of(state.primary().head());
         if cfg.settings.highlight_current_line && !state.has_selection() {
-            let y = text_origin.y + primary_line as f32 * line_h;
-            painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + line_h)), 0.0, rgb(cfg.scheme.editor.caret_row));
+            if let Some(row) = line_row(primary_line) {
+                let y = row_y(row);
+                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + line_h)), 0.0, rgb(cfg.scheme.editor.caret_row));
+            }
         }
 
         // ---- layout visible lines ---------------------------------------
         let spans = state.highlight_spans().to_vec();
+        let first_line = rows.get(first_row).copied().unwrap_or(0);
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
-        let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_line.saturating_sub(first_line));
+        let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
-        for line in first_line..last_line {
+        for row in first_row..last_row {
+            let line = rows[row];
             let lr = state.doc.line_range(line);
+            // Skip spans belonging to hidden lines before this one.
+            while span_idx < spans.len() && spans[span_idx].range.end() <= lr.start() {
+                span_idx += 1;
+            }
             let text = state.doc.line_text(line);
             let (display, map) = expand_tabs(&text, tab_size);
             let mut job = LayoutJob::default();
@@ -159,7 +183,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 job.append("", 0.0, TextFormat { font_id: font_id.clone(), color: default_color, ..Default::default() });
             }
             let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let origin = Pos2::new(text_origin.x, text_origin.y + line as f32 * line_h);
+            let origin = Pos2::new(text_origin.x, row_y(row));
             let _ = display;
             layouts.push(LineLayout { line, galley, origin, map });
         }
@@ -173,7 +197,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let r = caret.range();
             let start = state.doc.offset_to_position(r.start());
             let end = state.doc.offset_to_position(r.end());
-            for line in (start.line as usize).max(first_line)..=(end.line as usize).min(last_line.saturating_sub(1)) {
+            for line in (start.line as usize)..=(end.line as usize) {
                 let Some(ll) = layouts.iter().find(|l| l.line == line) else { continue };
                 let text = state.doc.line_text(line);
                 let x0 = if line == start.line as usize { x_of_col(ll, &text, start.column as usize, tab_size) } else { 0.0 };
@@ -230,8 +254,24 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
 
         // ---- text -----------------------------------------------------------
+        let mut placeholder_clicks: Vec<usize> = Vec::new();
         for ll in &layouts {
             painter.galley(Pos2::new(ll.origin.x, ll.origin.y + (line_h - ll.galley.size().y) / 2.0), ll.galley.clone(), default_color);
+            if let Some((true, placeholder)) = fold_starts.get(&ll.line) {
+                let x = ll.origin.x + ll.galley.size().x + char_w * 0.5;
+                let w = placeholder.chars().count() as f32 * char_w + 8.0;
+                let rect = Rect::from_min_size(Pos2::new(x, ll.origin.y + 1.0), Vec2::new(w, line_h - 2.0));
+                painter.rect_filled(rect, 3.0, rgb(cfg.scheme.editor.folded_text_bg));
+                painter.rect_stroke(rect, 3.0, Stroke::new(1.0, rgb(cfg.scheme.editor.folded_text_fg)), egui::StrokeKind::Inside);
+                painter.text(rect.center(), Align2::CENTER_CENTER, placeholder, font_id.clone(), rgb(cfg.scheme.editor.folded_text_fg));
+                let r = ui.interact(rect, view.id.with(("fold_ph", ll.line)), Sense::click());
+                if r.clicked() {
+                    placeholder_clicks.push(ll.line);
+                }
+                if r.hovered() {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                }
+            }
             if cfg.settings.show_whitespaces {
                 let text = state.doc.line_text(ll.line);
                 let mut col = 0usize;
@@ -250,6 +290,36 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
+        // ---- diagnostics: wavy underlines ---------------------------------------
+        for d in &diagnostics {
+            let s = state.doc.offset_to_position(d.range.start());
+            let e = state.doc.offset_to_position(d.range.end());
+            let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) else { continue };
+            let text = state.doc.line_text(s.line as usize);
+            let x0 = x_of_col(ll, &text, s.column as usize, tab_size);
+            let end_col = if e.line == s.line { e.column as usize } else { text.chars().count() };
+            let mut x1 = x_of_col(ll, &text, end_col, tab_size);
+            if x1 - x0 < char_w * 0.6 {
+                x1 = x0 + char_w;
+            }
+            let color = match d.severity {
+                rustpy_core::Severity::Error => rgb(cfg.scheme.editor.error_underline),
+                rustpy_core::Severity::Warning => rgb(cfg.scheme.editor.warning_underline),
+                rustpy_core::Severity::Typo => rgb(cfg.scheme.editor.typo_underline),
+                _ => rgb(cfg.scheme.editor.weak_warning_underline),
+            };
+            let y = ll.origin.y + line_h - 2.0;
+            let mut pts = Vec::new();
+            let mut x = ll.origin.x + x0;
+            let mut up = false;
+            while x <= ll.origin.x + x1 {
+                pts.push(Pos2::new(x, if up { y - 2.0 } else { y }));
+                up = !up;
+                x += 2.0;
+            }
+            painter.add(egui::Shape::line(pts, Stroke::new(1.0, color)));
+        }
+
         // ---- carets -----------------------------------------------------------
         let time = ui.input(|i| i.time);
         let blink_on = !cfg.settings.caret_blinking || ((time - view.blink_anchor) * 1000.0 / cfg.settings.caret_blink_period_ms as f64) as u64 % 2 == 0;
@@ -257,7 +327,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         for (i, caret) in state.carets.iter().enumerate() {
             let p = state.doc.offset_to_position(caret.head());
             let line = p.line as usize;
-            let y = text_origin.y + line as f32 * line_h;
+            let Some(row) = line_row(line) else { continue };
+            let y = row_y(row);
             let x = match layouts.iter().find(|l| l.line == line) {
                 Some(ll) => ll.origin.x + x_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size),
                 None => text_origin.x + p.column as f32 * char_w,
@@ -287,20 +358,54 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let gutter_rect = Rect::from_min_max(Pos2::new(clip.left(), clip.top()), Pos2::new(clip.left() + gutter_w - 6.0, clip.bottom()));
         painter.rect_filled(gutter_rect, 0.0, rgb(cfg.scheme.editor.gutter_background));
         painter.line_segment([Pos2::new(gutter_rect.right(), clip.top()), Pos2::new(gutter_rect.right(), clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)));
-        if cfg.settings.show_line_numbers {
-            let num_font = FontId::new(font_size * 0.95, mono_family(false, false));
-            for line in first_line..last_line {
-                let y = text_origin.y + line as f32 * line_h + line_h / 2.0;
+        let num_font = FontId::new(font_size * 0.95, mono_family(false, false));
+        let mut fold_clicks: Vec<usize> = Vec::new();
+        let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
+        for row in first_row..last_row {
+            let line = rows[row];
+            let y = row_y(row) + line_h / 2.0;
+            if cfg.settings.show_line_numbers {
                 let is_current = line == primary_line;
                 let n = if cfg.settings.relative_line_numbers && !is_current { (line as i64 - primary_line as i64).unsigned_abs() as usize } else { line + 1 };
                 let color = if is_current { rgb(cfg.scheme.editor.line_number_current) } else { rgb(cfg.scheme.editor.line_number) };
-                painter.text(Pos2::new(gutter_rect.right() - 12.0, y), Align2::RIGHT_CENTER, n.to_string(), num_font.clone(), color);
+                painter.text(Pos2::new(gutter_rect.right() - 18.0, y), Align2::RIGHT_CENTER, n.to_string(), num_font.clone(), color);
+            }
+            if let Some((folded, _)) = fold_starts.get(&line) {
+                let marker = Rect::from_center_size(Pos2::new(gutter_rect.right() - 8.0, y), Vec2::splat(11.0));
+                let r = ui.interact(marker, view.id.with(("fold", line)), Sense::click());
+                if *folded || gutter_hovered || r.hovered() {
+                    let c = rgb(cfg.scheme.editor.line_number_current);
+                    painter.rect_stroke(marker, 2.0, Stroke::new(1.0, c), egui::StrokeKind::Inside);
+                    painter.line_segment([Pos2::new(marker.left() + 2.5, marker.center().y), Pos2::new(marker.right() - 2.5, marker.center().y)], Stroke::new(1.0, c));
+                    if *folded {
+                        painter.line_segment([Pos2::new(marker.center().x, marker.top() + 2.5), Pos2::new(marker.center().x, marker.bottom() - 2.5)], Stroke::new(1.0, c));
+                    }
+                }
+                if r.clicked() {
+                    fold_clicks.push(line);
+                }
+            }
+        }
+        for line in fold_clicks.into_iter().chain(placeholder_clicks) {
+            state.toggle_fold_at_line(line);
+        }
+
+        // ---- error stripe (right margin markers) ------------------------------
+        if !diagnostics.is_empty() {
+            let stripe_x = clip.right() - 16.0;
+            for d in &diagnostics {
+                let line = state.doc.line_of(d.range.start());
+                let Some(row) = line_row(line) else { continue };
+                let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
+                let color = if d.severity == rustpy_core::Severity::Error { rgb(cfg.scheme.editor.error_stripe_error) } else { rgb(cfg.scheme.editor.error_stripe_warning) };
+                painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x, y), Vec2::new(10.0, 3.0)), 1.0, color);
             }
         }
 
         // ---- input ------------------------------------------------------------
         let pos_from_pointer = |pointer: Pos2| -> Position {
-            let line = (((pointer.y - text_origin.y) / line_h).floor().max(0.0) as usize).min(line_count.saturating_sub(1));
+            let row = (((pointer.y - text_origin.y) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
+            let line = rows.get(row).copied().unwrap_or(0);
             let col = match layouts.iter().find(|l| l.line == line) {
                 Some(ll) => {
                     let rel = Vec2::new(pointer.x - ll.origin.x, (line_h / 2.0).max(0.0));
@@ -315,13 +420,35 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             Position::new(line as u32, col as u32)
         };
 
+        // Hover tooltip for diagnostics.
+        if resp.hovered() && !diagnostics.is_empty() {
+            if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
+                if pointer.x >= text_origin.x {
+                    let off = state.doc.position_to_offset(pos_from_pointer(pointer));
+                    let hovered: Vec<String> = diagnostics.iter().filter(|d| d.range.contains_inclusive(off) && (d.range.len() > TextSize::new(0) || d.range.start() == off)).map(|d| d.message.clone()).collect();
+                    if !hovered.is_empty() {
+                        resp.clone().on_hover_ui_at_pointer(|ui| {
+                            for m in hovered {
+                                ui.label(m);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+
         let mods = ui.input(|i| i.modifiers);
         if resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(pointer) = resp.interact_pointer_pos() {
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);
                 view.blink_anchor = time;
-                if resp.clicked() {
+                if pointer.x < text_origin.x - 6.0 && resp.clicked() {
+                    // Gutter click: select the whole line.
+                    let lr = state.doc.line_range_with_newline(pos.line as usize);
+                    state.set_carets(vec![Caret::new(lr.start(), lr.end())]);
+                    view.click_count = 0;
+                } else if resp.clicked() {
                     if time - view.last_click_time < 0.4 {
                         view.click_count += 1;
                     } else {
@@ -420,7 +547,7 @@ pub fn is_editor_action(action: Action) -> bool {
     use Action::*;
     matches!(
         action,
-        CaretLeft | CaretRight | CaretUp | CaretDown | SelectLeft | SelectRight | SelectUp | SelectDown | CaretWordLeft | CaretWordRight | SelectWordLeft | SelectWordRight | CaretLineStart | CaretLineEnd | SelectLineStart | SelectLineEnd | CaretPageUp | CaretPageDown | SelectPageUp | SelectPageDown | CaretTextStart | CaretTextEnd | SelectTextStart | SelectTextEnd | Backspace | Delete | Enter | StartNewLine | StartNewLineBefore | IndentSelection | UnindentSelection | Escape | SelectAll | ExtendSelection | ShrinkSelection | AddSelectionForNextOccurrence | UnselectOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow | DuplicateLine | DeleteLine | JoinLines | MoveLineUp | MoveStatementUp | MoveLineDown | MoveStatementDown | CommentLine | ToggleCase | DeleteToWordStart | DeleteToWordEnd | DeleteToLineStart | DeleteToLineEnd | ToggleInsertState | ToggleColumnSelectionMode | Undo | Redo
+        ToggleFold | ExpandRegion | CollapseRegion | ExpandAll | CollapseAll | NextMethod | PreviousMethod | MatchingBrace | CaretLeft | CaretRight | CaretUp | CaretDown | SelectLeft | SelectRight | SelectUp | SelectDown | CaretWordLeft | CaretWordRight | SelectWordLeft | SelectWordRight | CaretLineStart | CaretLineEnd | SelectLineStart | SelectLineEnd | CaretPageUp | CaretPageDown | SelectPageUp | SelectPageDown | CaretTextStart | CaretTextEnd | SelectTextStart | SelectTextEnd | Backspace | Delete | Enter | StartNewLine | StartNewLineBefore | IndentSelection | UnindentSelection | Escape | SelectAll | ExtendSelection | ShrinkSelection | AddSelectionForNextOccurrence | UnselectOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow | DuplicateLine | DeleteLine | JoinLines | MoveLineUp | MoveStatementUp | MoveLineDown | MoveStatementDown | CommentLine | ToggleCase | DeleteToWordStart | DeleteToWordEnd | DeleteToLineStart | DeleteToLineEnd | ToggleInsertState | ToggleColumnSelectionMode | Undo | Redo
     )
 }
 
@@ -487,9 +614,45 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         Redo => {
             state.redo();
         }
+        ToggleFold => state.toggle_fold_at_caret(),
+        ExpandRegion => {
+            let line = state.doc.line_of(state.primary().head());
+            if state.folded.contains(&line) {
+                state.toggle_fold_at_line(line);
+            }
+        }
+        CollapseRegion => {
+            let line = state.doc.line_of(state.primary().head());
+            if !state.folded.contains(&line) {
+                state.toggle_fold_at_caret();
+            }
+        }
+        ExpandAll => state.expand_all_folds(),
+        CollapseAll => state.collapse_all_folds(),
+        NextMethod => state.move_to_definition(true),
+        PreviousMethod => state.move_to_definition(false),
+        MatchingBrace => state.move_to_matching_brace(),
         _ => return false,
     }
     true
+}
+
+/// Visible document lines (`rows[row] = line`) and the inverse mapping.
+fn build_rows(line_count: usize, hidden: &[(usize, usize)]) -> (Vec<usize>, Vec<Option<usize>>) {
+    let mut rows = Vec::with_capacity(line_count);
+    let mut line_to_row = vec![None; line_count];
+    let mut h = 0;
+    for line in 0..line_count {
+        while h < hidden.len() && hidden[h].1 < line {
+            h += 1;
+        }
+        if h < hidden.len() && hidden[h].0 <= line && line <= hidden[h].1 {
+            continue;
+        }
+        line_to_row[line] = Some(rows.len());
+        rows.push(line);
+    }
+    (rows, line_to_row)
 }
 
 fn expand_tabs(text: &str, tab_size: usize) -> (String, Option<Vec<usize>>) {
