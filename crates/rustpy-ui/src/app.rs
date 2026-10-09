@@ -1179,7 +1179,7 @@ impl IdeApp {
         }
         let cur = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone().map(|p| (p, t.state.doc.line_of(t.state.primary().head()) + 1)));
         let mut sorted = self.bookmarks.clone();
-        sorted.sort_by(|a, b| (a.path.clone(), a.line).cmp(&(b.path.clone(), b.line)));
+        sorted.sort_by_key(|b| (b.path.clone(), b.line));
         let idx = match &cur {
             Some((p, l)) => {
                 let pos = sorted.iter().position(|b| (&b.path, b.line) > (p, *l)).unwrap_or(0);
@@ -1207,7 +1207,7 @@ impl IdeApp {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let mut last_path: Option<PathBuf> = None;
             let mut sorted: Vec<(usize, Bookmark)> = self.bookmarks.iter().cloned().enumerate().collect();
-            sorted.sort_by(|a, b| (a.1.path.clone(), a.1.line).cmp(&(b.1.path.clone(), b.1.line)));
+            sorted.sort_by_key(|(_, b)| (b.path.clone(), b.line));
             for (i, b) in sorted {
                 if last_path.as_ref() != Some(&b.path) {
                     ui.label(egui::RichText::new(b.path.strip_prefix(&root).unwrap_or(&b.path).display().to_string()).color(theme.text_dim).small());
