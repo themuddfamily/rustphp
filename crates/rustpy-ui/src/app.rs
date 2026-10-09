@@ -57,6 +57,16 @@ pub struct Tab {
     pub group: u8,
     /// Preview tab (single-click in the project view): replaced by the next preview.
     pub preview: bool,
+    /// Non-text viewer: decoded image bytes (texture created lazily) and its texture.
+    pub image: Option<ImageTab>,
+}
+
+pub struct ImageTab {
+    pub rgba: Vec<u8>,
+    pub size: [usize; 2],
+    pub texture: Option<egui::TextureHandle>,
+    pub zoom: f32,
+    pub checkerboard: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -353,6 +363,8 @@ pub struct IdeApp {
     window_title: String,
     /// Source file for the Copy File dialog.
     copy_source: Option<PathBuf>,
+    /// Tab shown in a separate OS window (Window → Detach Tab).
+    detached: Option<usize>,
     macro_playing: bool,
     /// Blame annotations for the active tab: `(path, doc version, lines)`.
     blame: Option<BlameCache>,
@@ -397,7 +409,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -450,6 +462,10 @@ impl IdeApp {
         }
         self.breakpoints = ws.breakpoints.iter().map(|(p, lines)| (p.clone(), lines.iter().copied().collect())).collect();
         self.bookmarks = ws.bookmarks.iter().map(|b| Bookmark { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect();
+        if let Some(p) = &mut self.project {
+            p.tree.source_roots = ws.source_roots.iter().cloned().collect();
+            p.tree.excluded = ws.excluded_dirs.iter().cloned().collect();
+        }
         self.recent_files = ws.recent_files.clone();
         for f in &ws.open_files {
             if f.path.is_file() {
@@ -499,6 +515,50 @@ impl IdeApp {
     pub fn open_file(&mut self, path: &Path) {
         self.record_recent(path);
         self.record_mtime(path);
+        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path)) {
+            self.active = Some(i);
+            self.focus_editor = true;
+            return;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+        if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "tiff" | "tif") {
+            match std::fs::read(path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
+                Some(img) => {
+                    let rgba = img.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let mut state = EditorState::from_text("", Language::Other);
+                    state.path = Some(path.to_path_buf());
+                    state.doc.set_read_only(true);
+                    self.push_tab(state);
+                    if let Some(t) = self.tabs.last_mut() {
+                        t.image = Some(ImageTab { rgba: rgba.into_raw(), size, texture: None, zoom: 1.0, checkerboard: true });
+                    }
+                    return;
+                }
+                None => self.set_status(format!("Cannot decode image {}", path.display())),
+            }
+        }
+        if let Ok(bytes) = std::fs::read(path) {
+            let probe = &bytes[..bytes.len().min(8192)];
+            if probe.contains(&0u8) && !matches!(ext.as_str(), "py" | "txt" | "md") {
+                // Binary file: hex dump viewer (read-only).
+                let mut out = String::new();
+                for (i, chunk) in bytes.chunks(16).take(4096).enumerate() {
+                    let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+                    let ascii: String = chunk.iter().map(|b| if b.is_ascii_graphic() || *b == b' ' { *b as char } else { '.' }).collect();
+                    out.push_str(&format!("{:08x}  {:<47}  |{}|\n", i * 16, hex.join(" "), ascii));
+                }
+                if bytes.len() > 4096 * 16 {
+                    out.push_str(&format!("… {} more bytes\n", bytes.len() - 4096 * 16));
+                }
+                let mut state = EditorState::from_text(&out, Language::PlainText);
+                state.path = Some(path.to_path_buf());
+                state.doc.set_read_only(true);
+                self.push_tab(state);
+                self.set_status(format!("{} is a binary file (hex view)", path.display()));
+                return;
+            }
+        }
         if path.starts_with("<typeshed>") {
             self.open_virtual(path);
             return;
@@ -584,7 +644,9 @@ impl IdeApp {
         let Some(p) = &self.project else { return };
         let Some(i) = &p.interpreter else { return };
         let paths = i.search_paths();
-        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![p.root.clone()], paths, i.major_minor()));
+        let mut roots = vec![p.root.clone()];
+        roots.extend(p.tree.source_roots.iter().cloned());
+        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(roots, paths, i.major_minor()));
         // Re-sync open files into the new database.
         let analysis = Arc::new(analysis);
         for tab in &mut self.tabs {
@@ -629,7 +691,34 @@ impl IdeApp {
         }
     }
 
-    fn run_config(&mut self, cfg: RunConfig) {
+    /// PYTHONPATH for runs: project root plus Sources Roots (when the configuration asks for them).
+    fn pythonpath_for(&self, cfg: &RunConfig) -> Option<String> {
+        let p = self.project.as_ref()?;
+        let mut parts: Vec<String> = Vec::new();
+        if cfg.add_content_roots {
+            parts.push(p.root.display().to_string());
+        }
+        if cfg.add_source_roots {
+            parts.extend(p.tree.source_roots.iter().map(|r| r.display().to_string()));
+        }
+        if let Ok(existing) = std::env::var("PYTHONPATH") {
+            if !existing.is_empty() {
+                parts.push(existing);
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(if cfg!(windows) { ";" } else { ":" }))
+        }
+    }
+
+    fn run_config(&mut self, mut cfg: RunConfig) {
+        if !cfg.env.contains_key("PYTHONPATH") {
+            if let Some(pp) = self.pythonpath_for(&cfg) {
+                cfg.env.insert("PYTHONPATH".into(), pp);
+            }
+        }
         if let rustpy_run::RunConfigKind::Pytest { target, keywords } = &cfg.kind {
             let targets = if target.trim().is_empty() { Vec::new() } else { vec![target.clone()] };
             let keywords = keywords.clone();
@@ -799,8 +888,14 @@ impl IdeApp {
         }
         let mut lines = Vec::new();
         let doc_text = tab.state.doc.text();
+        let mut prev_doctest = false;
         for (idx, line) in doc_text.lines().enumerate() {
             let t = line.trim_start();
+            let is_doctest = t.starts_with(">>>");
+            if is_doctest && !prev_doctest {
+                lines.push(idx);
+            }
+            prev_doctest = is_doctest;
             if t.starts_with("if __name__") && t.contains("__main__") {
                 lines.push(idx);
             }
@@ -1594,6 +1689,113 @@ impl IdeApp {
         let carets = tab.state.carets.clone();
         tab.state.apply(vec![rustpy_text::Edit::replace(range, new_text)], carets, rustpy_text::EditGroup::Separate, Some("Update copyright"));
         self.set_status("Copyright updated");
+    }
+
+    /// Image viewer tab: zoom, checkerboard background, size info.
+    fn image_viewer(&mut self, ui: &mut egui::Ui, i: usize) {
+        let theme = self.theme.clone();
+        let ctx = ui.ctx().clone();
+        let Some(img) = self.tabs[i].image.as_mut() else { return };
+        if img.texture.is_none() {
+            let color = egui::ColorImage::from_rgba_unmultiplied(img.size, &img.rgba);
+            img.texture = Some(ctx.load_texture(format!("image-{i}"), color, egui::TextureOptions::LINEAR));
+        }
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{} × {} px", img.size[0], img.size[1])).color(theme.text_dim));
+            if ui.button("−").clicked() {
+                img.zoom = (img.zoom / 1.25).max(0.05);
+            }
+            ui.label(format!("{:.0}%", img.zoom * 100.0));
+            if ui.button("+").clicked() {
+                img.zoom = (img.zoom * 1.25).min(32.0);
+            }
+            if ui.button("1:1").clicked() {
+                img.zoom = 1.0;
+            }
+            if ui.button("Fit").clicked() {
+                let avail = ui.available_size();
+                let fit = (avail.x.max(1.0) / img.size[0].max(1) as f32).min(600.0 / img.size[1].max(1) as f32);
+                img.zoom = fit.clamp(0.05, 8.0);
+            }
+            ui.checkbox(&mut img.checkerboard, "Chessboard");
+        });
+        ui.separator();
+        let zoom = img.zoom;
+        let checker = img.checkerboard;
+        let size = egui::Vec2::new(img.size[0] as f32 * zoom, img.size[1] as f32 * zoom);
+        let tex = img.texture.clone().unwrap();
+        egui::ScrollArea::both().id_salt(("image_view", i)).auto_shrink([false, false]).show(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size.max(ui.available_size()), Sense::hover());
+            let img_rect = Rect::from_min_size(rect.min, size);
+            if checker {
+                let cell = 12.0;
+                let painter = ui.painter().with_clip_rect(img_rect);
+                let (c1, c2) = (Color32::from_gray(0x66), Color32::from_gray(0x99));
+                let mut y = img_rect.top();
+                let mut row = 0;
+                while y < img_rect.bottom() {
+                    let mut x = img_rect.left();
+                    let mut col = 0;
+                    while x < img_rect.right() {
+                        painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::splat(cell)), 0.0, if (row + col) % 2 == 0 { c1 } else { c2 });
+                        x += cell;
+                        col += 1;
+                    }
+                    y += cell;
+                    row += 1;
+                }
+            }
+            ui.painter().image(tex.id(), img_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        });
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        if ui.input(|i| i.modifiers.ctrl) && wheel != 0.0 {
+            if let Some(img) = self.tabs[i].image.as_mut() {
+                img.zoom = (img.zoom * if wheel > 0.0 { 1.1 } else { 0.9 }).clamp(0.05, 32.0);
+            }
+        }
+    }
+
+    /// Detached editor tab rendered in its own OS window.
+    fn detached_window(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.detached else { return };
+        if i >= self.tabs.len() {
+            self.detached = None;
+            return;
+        }
+        let title = format!("{} – RustPy", self.tabs[i].state.title());
+        let theme = self.theme.clone();
+        let opts = self.edit_options();
+        let font_size = self.font_size();
+        let keymap = self.keymap.clone();
+        let tab_path = self.tabs[i].state.path.clone();
+        let bp_lines = self.breakpoint_lines(tab_path.as_deref());
+        let bm_lines = self.bookmark_lines(tab_path.as_deref());
+        let run_lines = self.run_lines(i);
+        let mut reattach = false;
+        let vp_id = egui::ViewportId::from_hash_of(("detached", i));
+        ctx.show_viewport_immediate(vp_id, egui::ViewportBuilder::default().with_title(title).with_inner_size([900.0, 600.0]), |ctx, _class| {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                reattach = true;
+            }
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tab_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()).color(theme.text_dim).small());
+                    if ui.small_button("Reattach").clicked() {
+                        reattach = true;
+                    }
+                });
+                let scheme = &self.scheme;
+                let settings = &self.settings.editor;
+                let tab = &mut self.tabs[i];
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &[], breakpoints: &bp_lines, exec_line: None, bookmarks: &bm_lines, annotations: None, coverage: &[] };
+                let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+            });
+        });
+        if reattach {
+            self.detached = None;
+            self.active = Some(i);
+            self.focus_editor = true;
+        }
     }
 
     /// Sends the HTTP request whose block contains `line` of tab `i`.
@@ -2738,7 +2940,7 @@ impl IdeApp {
             self.everywhere.note_recent(p);
         }
         let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
-        self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false, group, preview: false });
+        self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false, group, preview: false, image: None });
         self.active = Some(self.tabs.len() - 1);
         self.focus_editor = true;
         if let (Some(p), Some(path)) = (&mut self.project, self.tabs.last().and_then(|t| t.state.path.clone())) {
@@ -2851,6 +3053,8 @@ impl IdeApp {
             breakpoints: self.breakpoints.iter().filter(|(_, l)| !l.is_empty()).map(|(p, l)| (p.clone(), l.iter().copied().collect())).collect(),
             watches: self.debug.as_ref().map(|d| d.watches.iter().map(|w| w.expression.clone()).collect()).unwrap_or_default(),
             bookmarks: self.bookmarks.iter().map(|b| rustpy_settings::BookmarkState { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect(),
+            source_roots: p.tree.source_roots.iter().cloned().collect(),
+            excluded_dirs: p.tree.excluded.iter().cloned().collect(),
             recent_files: self.recent_files.clone(),
         };
         if let Err(e) = ws.save(&p.root) {
@@ -3252,6 +3456,34 @@ impl IdeApp {
             }
             ChangeSignature => self.open_change_signature(),
             RunAllTests => self.run_tests(Vec::new(), ""),
+            RunDoctests => {
+                let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+                match path {
+                    Some(p) if p.extension().and_then(|e| e.to_str()) == Some("py") => {
+                        let mut cfg = RunConfig { name: format!("doctest {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), kind: rustpy_run::RunConfigKind::PythonModule { module: "doctest".into() }, parameters: format!("-v \"{}\"", p.display()), temporary: true, ..Default::default() };
+                        cfg.working_dir = p.parent().map(Path::to_path_buf);
+                        self.run_config(cfg);
+                    }
+                    _ => self.set_status("Open a Python file with doctests first"),
+                }
+            }
+            DetachTab => {
+                if let Some(i) = self.active {
+                    if self.tabs.len() > 1 || self.detached.is_none() {
+                        self.detached = Some(i);
+                        // Move the active editor to another tab in the main window.
+                        if let Some(j) = (0..self.tabs.len()).find(|j| *j != i) {
+                            self.active = Some(j);
+                        }
+                    }
+                }
+            }
+            ReattachTab => {
+                if let Some(i) = self.detached.take() {
+                    self.active = Some(i.min(self.tabs.len().saturating_sub(1)));
+                    self.focus_editor = true;
+                }
+            }
             RunTestsInFile => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
                 match path {
@@ -3908,7 +4140,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Run", |ui| {
-                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunWithCoverage, Action::ProfileRun] {
+                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -3923,7 +4155,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Window", |ui| {
-                for a in [Action::NextTab, Action::PreviousTab, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::Unsplit, Action::UnsplitAll] {
+                for a in [Action::NextTab, Action::PreviousTab, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -4367,6 +4599,10 @@ impl IdeApp {
         if self.find.visible {
             self.find_bar(ui);
         }
+        if self.tabs[i].image.is_some() {
+            self.image_viewer(ui, i);
+            return;
+        }
         if self.tabs[i].state.language == Language::Markdown && self.markdown_preview(ui, i) {
             return;
         }
@@ -4444,7 +4680,10 @@ impl IdeApp {
                     if let Some(path) = path {
                         let t = line_text.trim_start();
                         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                        if t.starts_with("def test_") || t.starts_with("async def test_") || t.starts_with("class Test") {
+                        if t.starts_with(">>>") {
+                            let ctx2 = ctx.clone();
+                            self.handle_action(Action::RunDoctests, &ctx2);
+                        } else if t.starts_with("def test_") || t.starts_with("async def test_") || t.starts_with("class Test") {
                             let name = t.trim_start_matches("async ").trim_start_matches("def ").trim_start_matches("class ").split(['(', ':']).next().unwrap_or("").to_string();
                             let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
                             let mut cfg = RunConfig::for_pytest(&format!("{}::{}", rel.to_string_lossy(), name), &root);
@@ -6619,6 +6858,7 @@ impl eframe::App for IdeApp {
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);
         }
+        self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         let now_t = ctx.input(|i| i.time);
         self.poll_fs_events(now_t);
@@ -6751,6 +6991,31 @@ impl eframe::App for IdeApp {
                                 p.git_refreshed = -100.0;
                             }
                         }
+                    }
+                    Some(TreeAction::MarkSourceRoot(path)) => {
+                        if let Some(p) = &mut self.project {
+                            p.tree.excluded.remove(&path);
+                            p.tree.source_roots.insert(path.clone());
+                        }
+                        self.save_workspace();
+                        self.apply_interpreter_paths();
+                        self.set_status(format!("Marked {} as Sources Root", path.display()));
+                    }
+                    Some(TreeAction::MarkExcluded(path)) => {
+                        if let Some(p) = &mut self.project {
+                            p.tree.source_roots.remove(&path);
+                            p.tree.excluded.insert(path.clone());
+                        }
+                        self.save_workspace();
+                        self.set_status(format!("Excluded {}", path.display()));
+                    }
+                    Some(TreeAction::Unmark(path)) => {
+                        if let Some(p) = &mut self.project {
+                            p.tree.source_roots.remove(&path);
+                            p.tree.excluded.remove(&path);
+                        }
+                        self.save_workspace();
+                        self.apply_interpreter_paths();
                     }
                     Some(TreeAction::RevealInFiles(path)) => {
                         let dir = if path.is_dir() { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or(path.clone()) };

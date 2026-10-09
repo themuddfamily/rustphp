@@ -308,6 +308,10 @@ pub struct Workspace {
     pub watches: Vec<String>,
     pub bookmarks: Vec<BookmarkState>,
     pub recent_files: Vec<PathBuf>,
+    /// Directories marked as Sources Root (added to PYTHONPATH and import resolution).
+    pub source_roots: Vec<PathBuf>,
+    /// Directories excluded from the project view, search and analysis.
+    pub excluded_dirs: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

@@ -40,4 +40,4 @@ crossbeam-channel.workspace = true
 rustc-hash.workspace = true
 ignore.workspace = true
 notify.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }

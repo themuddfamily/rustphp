@@ -30,11 +30,16 @@ pub enum TreeAction {
     OpenInTerminal(PathBuf),
     AddToGitignore(PathBuf),
     RevealInFiles(PathBuf),
+    MarkSourceRoot(PathBuf),
+    MarkExcluded(PathBuf),
+    Unmark(PathBuf),
 }
 
 pub struct ProjectTree {
     pub root: PathBuf,
     pub expanded: HashSet<PathBuf>,
+    pub source_roots: HashSet<PathBuf>,
+    pub excluded: HashSet<PathBuf>,
     pub selected: Option<PathBuf>,
     pub show_hidden: bool,
     cache: HashMap<PathBuf, Vec<Entry>>,
@@ -48,7 +53,7 @@ const HIDDEN_DIRS: &[&str] = &[".git", "__pycache__", ".mypy_cache", ".pytest_ca
 
 impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
-        let mut t = Self { root: root.clone(), expanded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None, vcs_status: HashMap::new() };
+        let mut t = Self { root: root.clone(), expanded: HashSet::new(), source_roots: HashSet::new(), excluded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None, vcs_status: HashMap::new() };
         t.expanded.insert(root);
         t
     }
@@ -138,6 +143,12 @@ impl ProjectTree {
         paint_icon(ui.painter(), icon_rect, entry, is_root, theme);
         x += 20.0;
         let mut color = if selected && !theme.dark { Color32::BLACK } else { theme.text };
+        if entry.is_dir && self.excluded.contains(&entry.path) {
+            color = theme.text_disabled;
+        }
+        if entry.is_dir && self.source_roots.contains(&entry.path) {
+            color = Color32::from_rgb(0x6E, 0xB8, 0x8A);
+        }
         if let Some(st) = self.vcs_status.get(&entry.path) {
             if let Some(c) = crate::git_panel::status_color(*st, theme) {
                 color = c;
@@ -211,6 +222,20 @@ impl ProjectTree {
             if ui.button("Reveal in File Manager").clicked() {
                 *action = Some(TreeAction::RevealInFiles(entry.path.clone()));
                 ui.close();
+            }
+            if entry.is_dir && !is_root {
+                ui.menu_button("Mark Directory as", |ui| {
+                    let is_src = self.source_roots.contains(&entry.path);
+                    let is_exc = self.excluded.contains(&entry.path);
+                    if ui.selectable_label(is_src, "Sources Root").clicked() {
+                        *action = Some(if is_src { TreeAction::Unmark(entry.path.clone()) } else { TreeAction::MarkSourceRoot(entry.path.clone()) });
+                        ui.close();
+                    }
+                    if ui.selectable_label(is_exc, "Excluded").clicked() {
+                        *action = Some(if is_exc { TreeAction::Unmark(entry.path.clone()) } else { TreeAction::MarkExcluded(entry.path.clone()) });
+                        ui.close();
+                    }
+                });
             }
         });
         resp.on_hover_text(entry.path.display().to_string());
