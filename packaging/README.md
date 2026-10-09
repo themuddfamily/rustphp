@@ -1,0 +1,234 @@
+# Packaging and distribution
+
+How to turn the workspace into installable release artifacts (roadmap §8, "Cross-platform
+builds"). Every artifact takes its version from `[workspace.package] version` in the root
+`Cargo.toml`, so bump it there before tagging a release. Where the IDE keeps settings, logs
+and per-project files is described in
+[docs/configuration-directories.md](../docs/configuration-directories.md).
+
+| Platform | Artifact | Built by |
+|---|---|---|
+| Linux (most distributions) | `RustPy-<version>-<arch>.AppImage` | `packaging/linux/build-appimage.sh` |
+| Debian, Ubuntu | `rustpy_<version>-1_<arch>.deb` | `packaging/linux/build-deb.sh` (cargo-deb) |
+| Linux, from a checkout | `~/.local/bin/rustpy`, desktop entry and icon | `scripts/install.sh` |
+| Windows | `rustpy-<version>-windows-<arch>-setup.exe`, `…-portable.zip` | `packaging/windows/build.ps1` (Inno Setup) |
+| Windows, cross-built on Linux/WSL | `rustpy-windows-x86_64.zip` | `scripts/build-windows.sh` ([WINDOWS.md](../WINDOWS.md)) |
+| macOS | `RustPy.app`, `RustPy-<version>-<arch>.dmg` | `packaging/macos/build-app.sh` |
+| Linux, macOS, Windows | bare binaries (`.tar.gz`, `.zip`) | `.github/workflows/release.yml` on `v*` tags |
+
+```
+packaging/
+├── README.md               this file
+├── linux/
+│   ├── rustpy.desktop      desktop entry (Exec=rustpy %f, Icon=rustpy, StartupWMClass=rustpy)
+│   ├── rustpy.svg          the logo, a snake-like S in a rounded square; source of every icon
+│   ├── build-appimage.sh   AppDir + appimagetool
+│   └── build-deb.sh        cargo-deb wrapper; the package metadata is in crates/rustpy/Cargo.toml
+├── windows/
+│   ├── rustpy.iss          Inno Setup script
+│   └── build.ps1           release build, icon, portable zip and installer
+└── macos/
+    └── build-app.sh        RustPy.app (Info.plist, icon), signing, .dmg, notarization
+scripts/install.sh          per-user install from source (Linux)
+```
+
+Every script prints its usage with `--help` (`Get-Help packaging\windows\build.ps1` on Windows).
+
+## What the binary needs at run time
+
+`rustpy` links only against `libc`, `libm`, `libgcc_s` and `libz` (see `readelf -d`) and needs
+a glibc at least as new as the build machine's (2.39 when built on Ubuntu 24.04), so build
+Linux packages on the oldest distribution you want to support. The windowing libraries are
+opened at run time by winit and glutin: `libxkbcommon.so.0`; on X11 `libxkbcommon-x11.so.0`,
+`libX11`, `libX11-xcb`, `libxcb`, `libXcursor`, `libXi` and `libXrender`; on Wayland
+`libwayland-client` and `libwayland-egl`; and `libEGL` or `libGL`. Desktop systems have them
+all. Python, Git and the other tools the IDE drives are found at run time, never bundled.
+
+The release profile keeps line-level debug info (`debug = 1`), so the scripts strip the
+packaged binary (about 200 MB before, 33 to 40 MB after): `strip --strip-debug` for the
+AppImage and `install.sh`, which keeps symbol names for backtraces, and cargo-deb's
+`--strip-unneeded` for the `.deb`. Pass `--no-strip` to keep everything.
+
+## Linux
+
+You need a Rust toolchain at least as new as `rust-version` in `Cargo.toml`, the development
+headers CI installs (`libxkbcommon-dev libwayland-dev libgtk-3-dev`), `dpkg-dev` for the
+`.deb`, and `curl` or `wget` to download appimagetool.
+
+### AppImage
+
+```sh
+packaging/linux/build-appimage.sh              # cargo build --locked --release -p rustpy, then package
+packaging/linux/build-appimage.sh --no-build   # package the existing target/release/rustpy
+packaging/linux/build-appimage.sh --out dist   # write to dist/ instead of target/appimage/
+```
+
+The script assembles `RustPy.AppDir`: `AppRun`, `usr/bin/rustpy`, the desktop file and the icon
+(in the AppDir root and under `usr/share`) and `.DirIcon`. It then looks for appimagetool in
+`$APPIMAGETOOL` and on `PATH`, and otherwise downloads the continuous build into the output
+directory once (`APPIMAGETOOL_URL` changes the source). The result is
+`RustPy-<version>-<arch>.AppImage` for the host architecture, about 14 MB. appimagetool
+validates the desktop file and downloads the AppImage runtime from GitHub. Because it runs with
+`APPIMAGE_EXTRACT_AND_RUN=1`, it works in containers and CI without FUSE. Users run the file
+directly after `chmod +x`. No libraries are bundled (see above).
+
+### Debian and Ubuntu package
+
+```sh
+packaging/linux/build-deb.sh                   # installs cargo-deb if missing, builds, packages
+packaging/linux/build-deb.sh --no-build        # package the existing target/release/rustpy
+packaging/linux/build-deb.sh --target aarch64-unknown-linux-gnu
+sudo apt install ./target/debian/rustpy_0.1.0-1_amd64.deb
+```
+
+`build-deb.sh` runs `cargo deb -p rustpy --locked --strip` with any arguments you add, which
+can be cargo-deb's own options such as `--deb-revision`, `--dbgsym` or `-o`. Passing
+`--no-strip`, `--separate-debug-symbols` or `--dbgsym` replaces the default `--strip`. The
+script then prints the control fields and the file list. The `[package.metadata.deb]` section
+of `crates/rustpy/Cargo.toml` defines the package:
+
+- files: `/usr/bin/rustpy`, `/usr/share/applications/rustpy.desktop` and
+  `/usr/share/icons/hicolor/scalable/apps/rustpy.svg`, plus the generated
+  `/usr/share/doc/rustpy/copyright`;
+- `Depends: $auto, libgtk-3-0 | libxkbcommon0`, where `dpkg-shlibdeps` turns `$auto` into
+  `libc6 (>= <glibc of the build machine>)` and `zlib1g`;
+- `Recommends: python3, libxkbcommon-x11-0, libegl1 | libgl1`;
+- section `devel`. The maintainer address is a placeholder; replace it before publishing.
+
+### Install for the current user from a checkout
+
+```sh
+scripts/install.sh                     # cargo build --locked --release -p rustpy, install into ~/.local
+scripts/install.sh --prefix /opt/rustpy --no-build
+scripts/install.sh --uninstall
+```
+
+The script installs three files:
+
+- `<prefix>/bin/rustpy`, with debug info stripped unless you pass `--no-strip`;
+- `<prefix>/share/icons/hicolor/scalable/apps/rustpy.svg`;
+- `<prefix>/share/applications/rustpy.desktop`, with `Exec` and `TryExec` rewritten to the
+  installed binary (quoted per the Desktop Entry spec when the path needs it). The menu entry
+  therefore works even when `<prefix>/bin` is not on the desktop session's `PATH`.
+
+It then runs `update-desktop-database` and refreshes an existing GTK icon cache when those
+tools are present. If `<prefix>/bin` is missing from `PATH`, it tells you to add it.
+`--uninstall` removes the three files and keeps your settings.
+
+The desktop entry registers RustPy for `text/x-python` and `text/x-python3`, so it appears in
+*Open With* for `.py` files. It does not register folders, so it can never become the default
+file manager; open a folder with `rustpy <dir>`.
+
+## Windows
+
+You need Rust with the MSVC toolchain (Visual Studio Build Tools) and
+[Inno Setup 6.3 or newer](https://jrsoftware.org/isdl.php) for the installer. ImageMagick
+(`magick`) is optional; with it, the installer gets an icon.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -NoBuild -SkipInstaller
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Target aarch64-pc-windows-msvc
+```
+
+`build.ps1` builds `rustpy.exe` and renders `rustpy.ico` from the SVG when ImageMagick is
+installed. It then writes `target\windows\rustpy-<version>-windows-<arch>-portable.zip`, which
+holds `rustpy.exe`, a `README.txt` and `rustpy-portable.cmd`. That launcher points
+`RUSTPY_CONFIG_DIR` at a `config` folder next to the executable. Finally, if it finds
+`ISCC.exe` (`$env:ISCC`, an `Inno Setup 6` folder under Program Files or
+`%LOCALAPPDATA%\Programs`, or `PATH`), it compiles `rustpy.iss` into
+`target\windows\rustpy-<version>-windows-<arch>-setup.exe`.
+
+The installer (`rustpy.iss`):
+
+- installs per user into `%LOCALAPPDATA%\Programs\RustPy` without administrator rights. An
+  administrator can choose to install for all users (Program Files and HKLM) instead;
+- creates the Start Menu shortcut and registers `rustpy.exe` under *App Paths*, so Win+R
+  `rustpy` works;
+- offers three tasks, all unchecked by default:
+  - a desktop shortcut;
+  - **Associate .py files**, which adds a `RustPy.py` ProgID to `.py\OpenWithProgids` and to
+    `Applications\rustpy.exe\SupportedTypes`. RustPy then appears in *Open with* and in
+    *Default apps*, and the current default handler (usually the Python launcher) stays the
+    default;
+  - an Explorer context menu entry, *Open Folder as RustPy Project*, on folders and on folder
+    backgrounds;
+- installs x64 builds on Windows on Arm as well (`x64compatible`). `-Target aarch64-…`
+  produces a native arm64 installer;
+- removes everything it registered on uninstall, and leaves the settings in
+  `%APPDATA%\rustpy` alone.
+
+To override the defaults, run `ISCC.exe` by hand with `/DMyAppVersion=…`, `/DBinDir=…`,
+`/DOutDir=…`, `/DArch=x86_64|arm64` and `/DIconFile=…`. A `packaging\windows\rustpy.ico` next to
+the script is used automatically. You can also cross-build a portable zip of the Windows
+binary from Linux or WSL with `scripts/build-windows.sh` (see [WINDOWS.md](../WINDOWS.md)).
+
+## macOS
+
+You need the Xcode command line tools for `codesign`, `lipo` and `hdiutil`; `sips`, `iconutil`
+and `qlmanage` ship with macOS. `create-dmg` (`brew install create-dmg`) and `rsvg-convert`
+(`brew install librsvg`) are optional. To distribute beyond your own machines, you also need
+an Apple Developer ID.
+
+```sh
+packaging/macos/build-app.sh                    # cargo build, RustPy.app, RustPy-<version>-arm64.dmg
+packaging/macos/build-app.sh --universal        # arm64 + x86_64 merged with lipo
+packaging/macos/build-app.sh --no-build --no-dmg
+CODESIGN_IDENTITY="Developer ID Application: Example (TEAMID)" NOTARY_PROFILE=rustpy \
+    packaging/macos/build-app.sh --universal
+```
+
+`target/macos/RustPy.app` contains:
+
+- `Contents/MacOS/rustpy` and `Contents/PkgInfo`;
+- `Contents/Info.plist`: bundle id `dev.rustpy.RustPy` (or `$BUNDLE_ID`), the version from
+  `Cargo.toml`, the Developer Tools category, Retina support, automatic graphics switching
+  and a minimum of macOS 11;
+- `Contents/Resources/rustpy.icns`. The script renders it from the SVG (`rsvg-convert`,
+  `magick` or Quick Look, then `sips` and `iconutil`) or copies it from `--icon FILE.icns`.
+  When neither is possible, the SVG is stored as a placeholder and Finder shows the generic
+  icon.
+
+The app is signed with `CODESIGN_IDENTITY` (hardened runtime, timestamp) or, without it, ad
+hoc, which Apple Silicon requires. The disk image comes from `create-dmg` if installed (a
+Finder window with an *Applications* drop link; the Finder scripting is skipped when `CI` is
+set, as on GitHub Actions). Otherwise it comes from `hdiutil create -format UDZO`, with an
+`Applications` symlink. With `NOTARY_PROFILE` (a profile saved by
+`xcrun notarytool store-credentials`), the disk image is also notarized and stapled.
+
+The app itself has two macOS limitations:
+
+- Apps started from Finder or the Dock inherit launchd's minimal `PATH`, so a Homebrew Python
+  in `/opt/homebrew/bin` is not discovered. Select it in *Settings › Project › Python
+  Interpreter*, or start `RustPy.app/Contents/MacOS/rustpy` from a terminal.
+- winit does not deliver Finder "open document" events (an app has to install its own
+  `NSApplicationDelegate` for `application:openURLs:`), so the bundle declares no document
+  types and offers no *Open With* entry yet.
+
+## Icons
+
+`packaging/linux/rustpy.svg` is the single source of every icon. It uses only filled shapes in
+solid colours, so librsvg, resvg, browsers, Quick Look and ImageMagick's built-in renderer
+all draw it the same way, and it stays legible at 16 px. `build.ps1` and `build-app.sh`
+render the `.ico` and `.icns` at build time. To make them by hand:
+
+```sh
+magick -background none -density 384 packaging/linux/rustpy.svg \
+    -define icon:auto-resize=256,128,64,48,32,16 packaging/windows/rustpy.ico
+rsvg-convert -w 1024 -h 1024 -o icon-1024.png packaging/linux/rustpy.svg   # then sips + iconutil
+```
+
+`rustpy.exe` has no embedded icon resource yet (that would need a `build.rs`), so Explorer
+shows the generic program icon for the executable itself. The installer's shortcuts use
+`rustpy.ico`.
+
+## Release checklist
+
+1. Bump `version` in the root `Cargo.toml`. Run `cargo clippy --workspace --all-targets`,
+   `cargo test --workspace` and the headless smoke test (`scripts/smoke.sh`).
+2. Tag `vX.Y.Z` and push the tag. `.github/workflows/release.yml` attaches the bare Linux and
+   macOS tarballs and the Windows zip to the GitHub release.
+3. Build the packages on each platform with the scripts above and upload them, for example
+   `gh release upload vX.Y.Z target/appimage/*.AppImage target/debian/*.deb`.
+4. Check them. Inspect the `.deb` with `dpkg-deb --info` and `--contents`. Install the setup
+   `.exe` in a Windows VM. On macOS, mount the `.dmg` and run `spctl -a -vv RustPy.app`.

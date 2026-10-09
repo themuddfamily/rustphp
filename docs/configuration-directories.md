@@ -1,0 +1,243 @@
+# Configuration directories
+
+RustPy keeps its state in a few places, much like PyCharm's configuration directory, `.idea`
+folder and log directory (roadmap §8, "Configuration directories"):
+
+| What | Where | Scope |
+|---|---|---|
+| Settings, templates, schemes, log, local history, generated scripts | the configuration directory: `$RUSTPY_CONFIG_DIR`, otherwise `~/.config/rustpy` on Linux | per user |
+| Window size and position | `app.ron` in the platform data directory; `RUSTPY_CONFIG_DIR` does not move it | per user |
+| Open files, run configurations, data sources, histories | `<project>/.rustpy/` | per project |
+| Headless smoke tests | `/tmp/rustpy-smoke-config`, set by `scripts/smoke.sh` | per test run |
+
+RustPy needs none of these files to start. A missing file means defaults, and deleting the
+configuration directory resets the IDE.
+
+## The configuration directory
+
+`rustpy_settings::Settings::config_dir()` picks the directory each time it is called:
+
+1. `RUSTPY_CONFIG_DIR`, used as given when set. Give an absolute path, because a relative
+   one is resolved against the IDE's working directory. Smoke tests, CI and the portable
+   Windows launcher use it to keep their state apart from yours, for example
+   `RUSTPY_CONFIG_DIR=/tmp/try-rustpy rustpy ~/project`.
+2. Otherwise, the platform's configuration directory (`dirs::config_dir()`) plus `rustpy`:
+
+   | Platform | Directory |
+   |---|---|
+   | Linux, BSD | `$XDG_CONFIG_HOME/rustpy` when `XDG_CONFIG_HOME` is an absolute path, otherwise `~/.config/rustpy` |
+   | macOS | `~/Library/Application Support/rustpy` |
+   | Windows | `%APPDATA%\rustpy`, that is `C:\Users\<you>\AppData\Roaming\rustpy` |
+
+3. If neither exists (no home directory), `rustpy` relative to the working directory.
+
+Files and subdirectories are created when they are first written:
+
+```
+<config>/
+├── settings.json          IDE settings
+├── live_templates.json    your live templates
+├── colors/<name>.json     your color schemes
+├── log/rustpy.log         the IDE log (PyCharm's idea.log)
+├── local_history/         Local History snapshots
+├── tools/                 scripts generated for External Tools and File Watchers
+└── interpreters/          wrapper scripts for remote interpreters (SSH, Docker, WSL)
+```
+
+### `settings.json`
+
+All IDE-level settings, written by `Settings::save()` as pretty-printed JSON. The file is
+written to `settings.json.tmp` first and then renamed over the old one. RustPy saves it
+when you change settings or shortcuts, open or trust a project, every 30 seconds while it
+runs (eframe's auto-save) and on exit. **Edit it by hand only while RustPy
+is closed**; otherwise the running IDE overwrites your edits.
+
+Every section has defaults and unknown keys are ignored, so an old or partial file still
+loads and new settings appear with their default values. A file that is not valid JSON, or
+has a value of the wrong type, is skipped with a warning in the log. RustPy then starts with
+the defaults and replaces the file at its next save, so keep a copy before experimenting.
+
+Top-level keys:
+
+- `appearance`: theme, UI font size, tool window bars, status bar, navigation bar, toolbar,
+  compact mode, memory indicator;
+- `editor`: font, color scheme name, tab and indent sizes, line numbers, whitespace, indent
+  guides, right margin and visual guides, soft wrap, inlay hints, caret, folding and
+  save-time cleanup;
+- `keymap` (the keymap name) and `custom_shortcuts` (per-action overrides);
+- `inspections` (per-group switches) and `disabled_intentions`;
+- `terminal` (shell, virtualenv activation) and `vcs` (Git executable, confirm before push);
+- `macros` (recorded editor macros) and `quick_list` (actions in the Quick List popup);
+- `code_style`, `copyright`, `completion`, `refactoring`, `docstring_format` and
+  `semantic_highlighting`;
+- `external_tools`, `file_watchers` and `browser`;
+- `recent_projects` (newest first, at most 25), `reopen_last_project`, `confirm_exit`,
+  `show_tips_on_startup` and `trusted_projects`.
+
+### `live_templates.json`
+
+Your live templates, written by *Settings › Editor › Live Templates*. The file is a JSON
+array; the builtin templates are compiled into `rustpy-templates` and are not in it. A
+template in this file replaces the builtin template with the same abbreviation, and
+*Remove / Restore builtin* deletes your version again.
+
+### `colors/<name>.json`
+
+Color schemes saved with *Save As…* on *Settings › Editor › Color Scheme*. `settings.json`
+refers to a scheme by its file name without `.json` (`editor.color_scheme`). The builtin
+schemes, Darcula, IntelliJ Light (also called Light) and High Contrast, are compiled in and
+take precedence over a file with the same name.
+
+### `log/rustpy.log`
+
+Everything the IDE logs (the `log` crate through `env_logger`) goes to stderr and is
+appended to this file. `RUST_LOG` sets the level: the default is `info`; try
+`RUST_LOG=debug rustpy` or `RUST_LOG=rustpy_semantic=trace`. The file is never rotated, so
+delete it when it grows. Windows release builds have no console window, so the file is their
+only log. Smoke runs add lines such as `screenshot saved to …`, `smoke: unknown action id …`,
+`smoke: expand …` and `smoke: find query = …`.
+
+### `local_history/`
+
+Snapshots of files, taken when a file is saved, before Reformat Code, Code Cleanup,
+refactorings and structural replace, before reverting to a snapshot, and before reloading a
+file changed on disk. The layout is:
+
+```
+local_history/<project-hash>/<file-hash>/<unix-time-ms>_<label>.txt
+```
+
+Both hashes are 16 hex digits: a 64-bit hash of the absolute project root (`no-project` for
+files opened without a project) and of the file path. They come from Rust's default hasher,
+so a RustPy built with another Rust version may not find older snapshots. In `<label>`, every
+character other than a letter or digit becomes `-` (`Before-Reformat`). A snapshot identical
+to the newest one is skipped, and only the newest 100 snapshots per file are kept. Browse and
+revert them with *Show Local History*. The directory is safe to delete.
+
+### `tools/`
+
+A `<name>.sh` script (`exec <program> <arguments>`, every character other than a letter or
+digit in the name replaced by `_`) is regenerated each time an External Tool or File Watcher
+runs. It runs as a temporary Shell Script configuration in the Run tool window. Nothing is
+written in safe mode, because untrusted projects cannot run tools. The directory is safe to
+delete.
+
+### `interpreters/`
+
+`<kind>-<target>.sh` wrapper scripts (kind `ssh`, `docker` or `wsl`), created by
+*Tools › Add Remote Interpreter…*. They run the remote Python with the IDE's arguments. The
+project interpreter recorded in `.rustpy/workspace.json` points at the script, so deleting
+it breaks that interpreter.
+
+## Window state outside the configuration directory
+
+eframe saves the window position and size, plus some UI state, to `app.ron` in its own
+directory. `RUSTPY_CONFIG_DIR` does not change this location:
+
+| Platform | File |
+|---|---|
+| Linux | `$XDG_DATA_HOME/rustpy/app.ron` when that is an absolute path, otherwise `~/.local/share/rustpy/app.ron` |
+| macOS | `~/Library/Application Support/rustpy/app.ron`, the same folder as the configuration directory |
+| Windows | `%APPDATA%\rustpy\data\app.ron`, inside the default configuration directory |
+
+Delete the file to reset the window geometry. The Python Console helper, the test reporter,
+coverage data and the profiler runner also create short-lived files in the system temporary
+directory.
+
+## The per-project `.rustpy/` directory
+
+| File | Written by | Contents |
+|---|---|---|
+| `workspace.json` | the IDE, when another project is opened, every 30 seconds and on exit (`rustpy_settings::Workspace`) | open files (caret line and column, scroll line, pinned), the active file, expanded folders in the Project tree, tool window layout (Project, Structure and bottom panel visibility and sizes, the bottom tab), the project interpreter, line breakpoints, watches, bookmarks (line, mnemonic, description), recent files, Sources Roots, excluded directories, startup tasks and the `trusted` flag |
+| `runConfigurations.json` | Run/Debug Configurations (`rustpy_run::RunConfigStore`) | `configs` and the `selected` configuration name; temporary configurations are not saved |
+| `dataSources.json` | Database tool window (`rustpy_db`) | an array of data sources: `{"name": …, "kind": {"type": "sqlite", "path": …}}` |
+| `http-history.log` | HTTP Client (`rustpy_http::history`) | one JSON object per executed request: `time` (Unix seconds), `name`, `method`, `url`, `status`, `elapsed_ms`, `size` and `error`. Requests marked `# @no-log` are not recorded; the tool window shows the newest 50 |
+| `console_history.txt` | Python Console (`rustpy_console::History`) | the input history, oldest first, at most 1000 entries; a multi-line input is stored on one line, joined with `␞` (U+241E) |
+
+Notes:
+
+- When RustPy starts without a path and does not reopen the last project, it opens the
+  working directory if that looks like a project: it contains `.rustpy`, `.git`,
+  `pyproject.toml`, `setup.py`, `requirements.txt`, `.idea` or a `*.py` file.
+- `.rustpy/` is hidden in the Project tool window, skipped by Find in Files and test
+  discovery, and ignored by the file watcher.
+- For version control, `workspace.json`, `http-history.log` and `console_history.txt` are
+  personal state, while `runConfigurations.json` and `dataSources.json` can be shared with a
+  team. This repository ignores `/.rustpy/workspace.json`. When the New Project wizard runs
+  `git init`, the `.gitignore` it writes ignores all of `.rustpy/`.
+- A missing or unreadable file means defaults. An unreadable file is overwritten the next
+  time RustPy saves that file (`workspace.json` every 30 seconds, the others when they change).
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `RUSTPY_CONFIG_DIR` | the configuration directory (see above) |
+| `RUSTPY_TRUST_ALL` | any value: treat every project as trusted, with no trust prompt and no safe mode. `scripts/smoke.sh` sets it |
+| `RUSTPY_SMOKE_DELAY` | seconds to wait before the `--screenshot` capture (default 2.5) |
+| `RUSTPY_DAP_TRACE` | any value: print the Debug Adapter Protocol traffic to stderr (not to the log file) |
+| `RUST_LOG` | the `env_logger` filter (default `info`) |
+
+## Headless smoke tests (`scripts/smoke.sh`)
+
+`scripts/smoke.sh <project-dir> [flags]` runs the debug build on a virtual X display, so no
+window ever appears on your desktop, and exits after taking a screenshot. It needs `xvfb`
+(`apt-get install xvfb`) and a debug build (`cargo build`). The script:
+
+- changes to the repository root first, so relative paths in the arguments are relative to
+  the repository;
+- unsets `WAYLAND_DISPLAY` and sets `WINIT_UNIX_BACKEND=x11` and `LIBGL_ALWAYS_SOFTWARE=1`
+  (software OpenGL);
+- sets `RUSTPY_CONFIG_DIR` to `/tmp/rustpy-smoke-config` unless it is already set, and sets
+  `RUSTPY_TRUST_ALL=1`;
+- runs `xvfb-run -a -s "-screen 0 1400x900x24" timeout 120 ./target/debug/rustpy "$@"`: a
+  1400×900 virtual screen, and the IDE is killed after 120 seconds.
+
+A smoke run still writes the project's `.rustpy/workspace.json` and eframe's `app.ron` (set
+`XDG_DATA_HOME` to keep the latter out of `~/.local/share`).
+
+The binary (`rustpy_ui::run`) understands these arguments. They work in normal sessions too;
+`--screenshot` is what turns a run into a smoke test.
+
+| Argument | Effect |
+|---|---|
+| `<path>` | The project directory to open. For a file, its directory becomes the project and the file is opened. |
+| `--open-file <file>` | Open a file in the editor. A relative path that does not exist relative to the working directory is resolved against the project. |
+| `--goto <line>:<col>` | Move the caret in the active editor (1-based; a missing or invalid number means 1). |
+| `--run` | Run the active Python file, like *Run context configuration* (Ctrl+Shift+F10): pytest for `test_*.py` and `*_test.py`, otherwise the script. |
+| `--welcome` | Show the Welcome screen. |
+| `--action <id>` | Queue an action by id. Repeatable. The ids are those of `Action::ALL` in `crates/rustpy-ui/src/actions.rs`, for example `SaveAll`, `ShowSettings`, `$Undo`, `ReformatCode` or `LocalHistory.ShowHistory`. Queued actions start 1.2 seconds after launch and run one every 0.25 seconds, pausing while the debugger runs. |
+| `--tool <name>` | Open a tool window or a dialog (see below). |
+| `--terminal "<cmd>"` | Open the Terminal tool window and type `<cmd>` and Enter about a second after launch. Ignored when `--tool console` selects the Python Console; use `--tool pyconsole:` there. |
+| `--screenshot <png>` | Smoke mode. Once `RUSTPY_SMOKE_DELAY` seconds have passed and the queued actions have run, capture the window into the PNG, save the workspace and settings, and exit. After 20 seconds it gives up (`screenshot timed out`), so delays above 20 never capture. |
+
+Values of `--tool`:
+
+- tool windows: `git`, `gitlog` (the Git tool window's Log tab), `run`, `terminal`,
+  `problems`, `debug`, `tests`, `packages`, `hierarchy`, `services`, `coverage`, `http`,
+  `database`, `diagram`, `profiler`, `todo` and `console` (the Python Console);
+- `settings:<page>`: the Settings dialog on `keymap`, `font`, `scheme`, `templates`,
+  `interpreter` or `inspections` (any other value opens Appearance);
+- `ssr:<pattern>`: Structural Search with the pattern filled in and searched;
+- `pyconsole:<code>`: start the Python Console with the project interpreter (or `python3`)
+  and run the statements in `<code>`, separated by `;;`. A statement `table:<expr>` opens
+  the SciView table for `<expr>`;
+- `expand:<abbr>`: type `<abbr>` at the caret and expand it as a live template;
+- `breakpoint:<file>:<line>`: add a line breakpoint;
+- `find:<query>`: Find in Files with the query;
+- `everywhere:<query>`: Search Everywhere with the query.
+
+Examples:
+
+```sh
+cargo build
+scripts/smoke.sh /tmp/proj --open-file main.py --run --screenshot /tmp/run.png
+scripts/smoke.sh /tmp/proj --open-file main.py --tool settings:keymap --screenshot /tmp/keymap.png
+scripts/smoke.sh /tmp/proj --open-file main.py --goto 3:1 --action SaveAll --tool find:TODO --screenshot /tmp/find.png
+scripts/smoke.sh /tmp/proj --tool 'pyconsole:rows = [{"a": 1, "b": 2}];;table:rows' --screenshot /tmp/table.png
+RUSTPY_SMOKE_DELAY=6 scripts/smoke.sh /tmp/proj --terminal "python3 --version" --screenshot /tmp/terminal.png
+```
+
+CI (`.github/workflows/ci.yml`) runs a smoke test against a one-file project
+(`--open-file … --run --screenshot /tmp/smoke.png`) and uploads the screenshot as a build
+artifact.

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=RustPy
+GenericName=Python IDE
+Comment=PyCharm-like Python IDE written in Rust
+Exec=rustpy %f
+TryExec=rustpy
+Icon=rustpy
+Terminal=false
+Categories=Development;IDE;
+Keywords=Python;IDE;Editor;Debugger;Rust;
+MimeType=text/x-python;text/x-python3;
+StartupNotify=true
+StartupWMClass=rustpy

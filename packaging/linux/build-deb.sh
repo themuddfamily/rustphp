@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Builds a Debian/Ubuntu package with cargo-deb (https://github.com/kornelski/cargo-deb)
+# from the [package.metadata.deb] section of crates/rustpy/Cargo.toml:
+#   /usr/bin/rustpy
+#   /usr/share/applications/rustpy.desktop
+#   /usr/share/icons/hicolor/scalable/apps/rustpy.svg
+# Depends: libgtk-3-0 | libxkbcommon0, plus what dpkg-shlibdeps finds ($auto).
+#
+# Usage: packaging/linux/build-deb.sh [cargo-deb options...]
+#   e.g. --no-build (package the existing target/release/rustpy),
+#        --target aarch64-unknown-linux-gnu, --deb-revision 2, -o DIR
+#   (`cargo deb --help` lists them all). The script adds --locked and --strip (the
+#   release profile keeps debug info, which cargo-deb would otherwise ship) unless
+#   given --locked, --strip, --no-strip, --separate-debug-symbols or --dbgsym.
+#
+# Requires cargo-deb (installed with `cargo install cargo-deb --locked` when missing)
+# and dpkg-dev, whose dpkg-shlibdeps computes the $auto library dependencies.
+# Output: target/debian/rustpy_<version>-1_<arch>.deb (the path is printed at the end).
+set -euo pipefail
+
+usage() { sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p;}' "$0"; }
+
+ARGS=(-p rustpy)
+add_locked=1
+add_strip=1
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage; exit 0 ;;
+    --locked) add_locked=0 ;;
+    --strip|--no-strip|--separate-debug-symbols|--dbgsym) add_strip=0 ;;
+  esac
+done
+if ((add_locked)); then ARGS+=(--locked); fi
+if ((add_strip)); then ARGS+=(--strip); fi
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+if ! cargo deb --version >/dev/null 2>&1; then
+  echo "build-deb: cargo-deb not found; installing it with 'cargo install cargo-deb --locked'" >&2
+  cargo install cargo-deb --locked
+fi
+if ! command -v dpkg-shlibdeps >/dev/null 2>&1; then
+  echo "build-deb: warning: dpkg-shlibdeps (package dpkg-dev) is missing; the \$auto library dependencies will be left out" >&2
+fi
+
+# cargo-deb runs `cargo build --release -p rustpy` itself unless --no-build is given
+# and prints the path of the package as the last line on stdout.
+DEB="$(cargo deb "${ARGS[@]}" "$@" | tail -n 1)"
+if [[ ! -f $DEB ]]; then
+  echo "build-deb: cargo-deb did not report a package path (got: '$DEB')" >&2
+  exit 1
+fi
+echo "Debian package: $DEB"
+if command -v dpkg-deb >/dev/null 2>&1; then
+  dpkg-deb --field "$DEB" Package Version Architecture Depends Recommends
+  dpkg-deb --contents "$DEB" | awk '$NF !~ /\/$/ { print "  " $NF }'
+fi
