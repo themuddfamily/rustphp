@@ -287,7 +287,9 @@ impl IdeApp {
     fn run_action(&mut self, context: bool) {
         let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()).filter(|p| !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()) == Some("py"));
         let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
-        let cfg = if context || selected.is_none() {
+        let cfg = if let (false, Some(sel)) = (context, selected) {
+            sel
+        } else {
             match current {
                 Some(path) => {
                     let is_test = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("test_") || n.ends_with("_test.py"));
@@ -304,8 +306,6 @@ impl IdeApp {
                     return;
                 }
             }
-        } else {
-            selected.unwrap()
         };
         self.run_config(cfg);
     }
@@ -1289,7 +1289,7 @@ impl IdeApp {
                         let t = line_text.trim_start();
                         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                         if t.starts_with("def test_") || t.starts_with("async def test_") || t.starts_with("class Test") {
-                            let name = t.trim_start_matches("async ").trim_start_matches("def ").trim_start_matches("class ").split(|c: char| c == '(' || c == ':').next().unwrap_or("").to_string();
+                            let name = t.trim_start_matches("async ").trim_start_matches("def ").trim_start_matches("class ").split(['(', ':']).next().unwrap_or("").to_string();
                             let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
                             let mut cfg = RunConfig::for_pytest(&format!("{}::{}", rel.to_string_lossy(), name), &root);
                             cfg.name = format!("pytest {name}");

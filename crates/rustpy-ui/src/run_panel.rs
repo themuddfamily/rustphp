@@ -18,6 +18,9 @@ pub enum RunPanelEvent {
     OpenFile(PathBuf, usize),
 }
 
+/// Styled console lines for one session: `(session id, output len, lines, kinds)`.
+type ConsoleCache = (u64, usize, Vec<Vec<StyledSpan>>, Vec<OutputKind>);
+
 /// State of the run tool window.
 pub struct RunPanel {
     pub sessions: Vec<RunSession>,
@@ -25,8 +28,8 @@ pub struct RunPanel {
     pub scroll_to_end: bool,
     pub soft_wrap: bool,
     input: String,
-    /// Cached styled lines per session: (session id, output len) → lines.
-    cache: Option<(u64, usize, Vec<Vec<StyledSpan>>, Vec<OutputKind>)>,
+    /// Cached styled lines per session.
+    cache: Option<ConsoleCache>,
 }
 
 impl Default for RunPanel {
