@@ -94,7 +94,7 @@ equivalent and are listed only for completeness.
 - [~] Gutter: fold markers, breakpoints, bookmarks, run icons, VCS change markers, implementation/override icons, inspection quick-fix bulb
 - [~] Error stripe (right margin markers for errors/warnings/search results/VCS changes) with "inspection widget" summary
 - [~] Indent guides, right-margin visual guides (configurable columns), hard-wrap at right margin
-- [ ] Soft wrap (all files / selected types), wrap indicator, soft-wrap indent
+- [x] Soft wrap (all files / selected types), wrap indicator, soft-wrap indent
 - [~] Show whitespace (leading/inner/trailing), show line separators, show method separators, show breadcrumbs, show CSS color preview
 - [x] Code folding regions with fold outline, placeholder text, fold imports/docstrings/collapsed by default options, custom `#region` / `#endregion` and `# <editor-fold>` folding
 - [ ] Sticky lines (sticky scroll of enclosing scopes)

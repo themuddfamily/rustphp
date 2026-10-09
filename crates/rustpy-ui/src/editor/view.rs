@@ -32,11 +32,13 @@ pub struct EditorView {
     pub focused: bool,
     /// Characters typed in the last frame (for completion auto-popup).
     pub typed: String,
+    /// Soft-wrap cache: (doc version, wrap columns, visual rows per line).
+    pub wrap_cache: Option<(u64, usize, Vec<u32>)>,
 }
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new() }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), wrap_cache: None }
     }
 }
 
@@ -102,8 +104,24 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let caret_head = state.primary().head();
     state.reveal_offset(caret_head);
     let hidden = if cfg.settings.code_folding { state.hidden_line_ranges() } else { Vec::new() };
-    let (rows, line_to_row) = build_rows(line_count, &hidden);
+    let avail_pre = ui.available_rect_before_wrap();
+    let soft_wrap = cfg.settings.soft_wrap;
+    let wrap_cols = if soft_wrap { (((avail_pre.width() - gutter_w - 12.0) / char_w).floor() as usize).max(20) } else { usize::MAX };
+    let rows_per_line: Option<Vec<u32>> = if soft_wrap {
+        let version = state.doc.version();
+        let cached = view.wrap_cache.as_ref().filter(|(v, c, _)| *v == version && *c == wrap_cols).map(|(_, _, r)| r.clone());
+        Some(cached.unwrap_or_else(|| {
+            let r = compute_rows_per_line(state, tab_size, wrap_cols);
+            view.wrap_cache = Some((version, wrap_cols, r.clone()));
+            r
+        }))
+    } else {
+        None
+    };
+    let (rows, row_sub, line_to_row) = build_rows(line_count, &hidden, rows_per_line.as_deref());
     let row_count = rows.len().max(1);
+    let wrap_px = if soft_wrap { wrap_cols as f32 * char_w + 0.5 } else { f32::INFINITY };
+    let visual_rows_of = |line: usize| -> usize { rows_per_line.as_ref().and_then(|r| r.get(line)).map(|n| (*n).max(1) as usize).unwrap_or(1) };
     let fold_starts: HashMap<usize, (bool, String)> = if cfg.settings.code_folding {
         let regions: Vec<(usize, String)> = state.fold_regions().iter().map(|f| (f.first_line, f.placeholder.clone())).collect();
         regions.into_iter().map(|(line, ph)| (line, (state.folded.contains(&line), ph))).collect()
@@ -118,8 +136,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
 
     // Approximate content width from the longest *visible-ish* line later; use
     // a generous estimate so horizontal scrolling works.
-    let max_cols = estimate_max_columns(state, tab_size);
-    let content_w = gutter_w + max_cols as f32 * char_w + 200.0;
+    let max_cols = if soft_wrap { 0 } else { estimate_max_columns(state, tab_size) };
+    let content_w = if soft_wrap { (avail.width() - 4.0).max(gutter_w + 100.0) } else { gutter_w + max_cols as f32 * char_w + 200.0 };
     let extra_bottom = if cfg.settings.scroll_beyond_end { (avail.height() - line_h).max(0.0) } else { 0.0 };
     let content_h = row_count as f32 * line_h + extra_bottom + 4.0;
 
@@ -154,14 +172,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         if cfg.settings.highlight_current_line && !state.has_selection() {
             if let Some(row) = line_row(primary_line) {
                 let y = row_y(row);
-                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + line_h)), 0.0, rgb(cfg.scheme.editor.caret_row));
+                let h = line_h * visual_rows_of(primary_line) as f32;
+                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + h)), 0.0, rgb(cfg.scheme.editor.caret_row));
             }
         }
 
         if let Some(exec) = cfg.exec_line {
             if let Some(row) = line_row(exec) {
                 let y = row_y(row);
-                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + line_h)), 0.0, if cfg.theme.dark { Color32::from_rgb(0x2D, 0x60, 0x99) } else { Color32::from_rgb(0xBF, 0xD6, 0xF2) });
+                let h = line_h * visual_rows_of(exec) as f32;
+                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + h)), 0.0, if cfg.theme.dark { Color32::from_rgb(0x2D, 0x60, 0x99) } else { Color32::from_rgb(0xBF, 0xD6, 0xF2) });
             }
         }
 
@@ -173,6 +193,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let default_color = rgb(cfg.scheme.editor.foreground);
         let all_hints = &state.inlay_hints;
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
+            if row_sub[row] != 0 && layouts.last().is_some_and(|l| l.line == line) {
+                continue;
+            }
+            let row = line_row(line).unwrap_or(row);
             let lr = state.doc.line_range(line);
             // Skip spans belonging to hidden lines before this one.
             while span_idx < spans.len() && spans[span_idx].range.end() <= lr.start() {
@@ -186,7 +210,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (usize::from(h.offset - lr.start()).min(text.len()), h.label.as_str())).collect();
             let (map, hint_layout) = if line_hints.is_empty() { (map, Vec::new()) } else { display_map_with_hints(&text, tab_size, &line_hints) };
             let mut job = LayoutJob::default();
-            job.wrap.max_width = f32::INFINITY;
+            job.wrap.max_width = wrap_px;
+            job.wrap.break_anywhere = true;
             // Build sections from spans intersecting this line.
             let mut pos = 0usize; // byte offset within source line
             let line_start = u32::from(lr.start()) as usize;
@@ -211,11 +236,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
                 let style = tag.map(|t| cfg.scheme.style(t)).unwrap_or_default();
                 let color = style.fg.map(rgb).unwrap_or(default_color);
-                let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, underline: if style.underline { Stroke::new(1.0, color) } else { Stroke::NONE }, ..Default::default() };
+                let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, underline: if style.underline { Stroke::new(1.0, color) } else { Stroke::NONE }, line_height: Some(line_h), ..Default::default() };
                 job.append(&expand_tabs_simple(seg, tab_size), 0.0, fmt);
             };
             let push_hint = |job: &mut LayoutJob, label: &str| {
-                let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(false, false)), color: hint_color, italics: false, ..Default::default() };
+                let fmt = TextFormat { font_id: FontId::new(font_size, mono_family(false, false)), color: hint_color, italics: false, line_height: Some(line_h), ..Default::default() };
                 job.append(label, 0.0, fmt);
             };
             // Pushes `text[a..b]`, inserting inlay hints that start inside the range.
@@ -247,7 +272,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 push_hint(&mut job, label);
             }
             if job.sections.is_empty() {
-                job.append("", 0.0, TextFormat { font_id: font_id.clone(), color: default_color, ..Default::default() });
+                job.append("", 0.0, TextFormat { font_id: font_id.clone(), color: default_color, line_height: Some(line_h), ..Default::default() });
             }
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let origin = Pos2::new(text_origin.x, row_y(row));
@@ -267,10 +292,24 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             for line in (start.line as usize)..=(end.line as usize) {
                 let Some(ll) = layouts.iter().find(|l| l.line == line) else { continue };
                 let text = state.doc.line_text(line);
-                let x0 = if line == start.line as usize { x_of_col(ll, &text, start.column as usize, tab_size) } else { 0.0 };
-                let x1 = if line == end.line as usize { x_of_col(ll, &text, end.column as usize, tab_size) } else { ll.galley.size().x + char_w * 0.5 };
-                let rect = Rect::from_min_max(Pos2::new(ll.origin.x + x0, ll.origin.y), Pos2::new(ll.origin.x + x1.max(x0 + 1.0), ll.origin.y + line_h));
-                painter.rect_filled(rect, 0.0, sel_color);
+                let p0 = if line == start.line as usize { pos_of_col(ll, &text, start.column as usize, tab_size) } else { Pos2::new(0.0, 0.0) };
+                let (p1, tail) = if line == end.line as usize { (pos_of_col(ll, &text, end.column as usize, tab_size), false) } else { (Pos2::new(ll.galley.size().x, ll.galley.size().y - line_h), true) };
+                let gw = ll.galley.size().x.max(char_w);
+                if (p0.y - p1.y).abs() < 0.5 {
+                    let x1 = if tail { p1.x + char_w * 0.5 } else { p1.x };
+                    let rect = Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + x1.max(p0.x + 1.0), ll.origin.y + p0.y + line_h));
+                    painter.rect_filled(rect, 0.0, sel_color);
+                } else {
+                    // First row: from start to the row end; middle rows: full width; last row: from 0 to end.
+                    painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + gw + char_w * 0.5, ll.origin.y + p0.y + line_h)), 0.0, sel_color);
+                    let mut y = p0.y + line_h;
+                    while y < p1.y - 0.5 {
+                        painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x, ll.origin.y + y), Pos2::new(ll.origin.x + gw + char_w * 0.5, ll.origin.y + y + line_h)), 0.0, sel_color);
+                        y += line_h;
+                    }
+                    let x1 = if tail { p1.x + char_w * 0.5 } else { p1.x };
+                    painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x, ll.origin.y + p1.y), Pos2::new(ll.origin.x + x1.max(1.0), ll.origin.y + p1.y + line_h)), 0.0, sel_color);
+                }
             }
         }
 
@@ -283,10 +322,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
             if let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) {
                 let text = state.doc.line_text(s.line as usize);
-                let x0 = x_of_col(ll, &text, s.column as usize, tab_size);
-                let x1 = x_of_col(ll, &text, e.column as usize, tab_size);
+                let p0 = pos_of_col(ll, &text, s.column as usize, tab_size);
+                let p1 = pos_of_col(ll, &text, e.column as usize, tab_size);
                 let color = if *is_write { rgb(cfg.scheme.editor.identifier_under_caret_write_bg) } else { rgb(cfg.scheme.editor.identifier_under_caret_bg) };
-                painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + x0, ll.origin.y), Pos2::new(ll.origin.x + x1, ll.origin.y + line_h)), 2.0, color);
+                let x1 = if (p0.y - p1.y).abs() < 0.5 { p1.x } else { ll.galley.size().x };
+                painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + x1, ll.origin.y + p0.y + line_h)), 2.0, color);
             }
         }
 
@@ -299,9 +339,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
             if let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) {
                 let text = state.doc.line_text(s.line as usize);
-                let x0 = x_of_col(ll, &text, s.column as usize, tab_size);
-                let x1 = x_of_col(ll, &text, e.column as usize, tab_size);
-                painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + x0, ll.origin.y), Pos2::new(ll.origin.x + x1, ll.origin.y + line_h)), 2.0, rgb(cfg.scheme.editor.search_result_bg));
+                let p0 = pos_of_col(ll, &text, s.column as usize, tab_size);
+                let p1 = pos_of_col(ll, &text, e.column as usize, tab_size);
+                let x1 = if (p0.y - p1.y).abs() < 0.5 { p1.x } else { ll.galley.size().x };
+                painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + x1, ll.origin.y + p0.y + line_h)), 2.0, rgb(cfg.scheme.editor.search_result_bg));
             }
         }
 
@@ -312,9 +353,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     let p = state.doc.offset_to_position(off);
                     if let Some(ll) = layouts.iter().find(|l| l.line == p.line as usize) {
                         let text = state.doc.line_text(p.line as usize);
-                        let x0 = x_of_col(ll, &text, p.column as usize, tab_size);
-                        let x1 = x_of_col(ll, &text, p.column as usize + 1, tab_size);
-                        painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + x0, ll.origin.y), Pos2::new(ll.origin.x + x1, ll.origin.y + line_h)), 2.0, rgb(cfg.scheme.editor.matched_brace_bg));
+                        let p0 = pos_of_col(ll, &text, p.column as usize, tab_size);
+                        let x1 = p0.x + char_w;
+                        painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + x1, ll.origin.y + p0.y + line_h)), 2.0, rgb(cfg.scheme.editor.matched_brace_bg));
                     }
                 }
             }
@@ -345,7 +386,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let r = Rect::from_min_max(Pos2::new(x0 - 1.0, ll.origin.y + 2.0), Pos2::new(x1 + 1.0, ll.origin.y + line_h - 2.0));
                 painter.rect_filled(r, 3.0, if cfg.theme.dark { Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x14) } else { Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x12) });
             }
-            painter.galley(Pos2::new(ll.origin.x, ll.origin.y + (line_h - ll.galley.size().y) / 2.0), ll.galley.clone(), default_color);
+            painter.galley(ll.origin, ll.galley.clone(), default_color);
             if let Some((true, placeholder)) = fold_starts.get(&ll.line) {
                 let x = ll.origin.x + ll.galley.size().x + char_w * 0.5;
                 let w = placeholder.chars().count() as f32 * char_w + 8.0;
@@ -385,9 +426,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let e = state.doc.offset_to_position(d.range.end());
             let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) else { continue };
             let text = state.doc.line_text(s.line as usize);
-            let x0 = x_of_col(ll, &text, s.column as usize, tab_size);
+            let p0 = pos_of_col(ll, &text, s.column as usize, tab_size);
+            let x0 = p0.x;
             let end_col = if e.line == s.line { e.column as usize } else { text.chars().count() };
-            let mut x1 = x_of_col(ll, &text, end_col, tab_size);
+            let p1 = pos_of_col(ll, &text, end_col, tab_size);
+            let mut x1 = if (p0.y - p1.y).abs() < 0.5 { p1.x } else { ll.galley.size().x };
             if x1 - x0 < char_w * 0.6 {
                 x1 = x0 + char_w;
             }
@@ -397,7 +440,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 rustpy_core::Severity::Typo => rgb(cfg.scheme.editor.typo_underline),
                 _ => rgb(cfg.scheme.editor.weak_warning_underline),
             };
-            let y = ll.origin.y + line_h - 2.0;
+            let y = ll.origin.y + p0.y + line_h - 2.0;
             let mut pts = Vec::new();
             let mut x = ll.origin.x + x0;
             let mut up = false;
@@ -417,9 +460,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let p = state.doc.offset_to_position(caret.head());
             let line = p.line as usize;
             let Some(row) = line_row(line) else { continue };
-            let y = row_y(row);
+            let mut y = row_y(row);
             let x = match layouts.iter().find(|l| l.line == line) {
-                Some(ll) => ll.origin.x + x_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size),
+                Some(ll) => {
+                    let pc = pos_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size);
+                    y = ll.origin.y + pc.y;
+                    ll.origin.x + pc.x
+                }
                 None => text_origin.x + p.column as f32 * char_w,
             };
             let rect = if cfg.settings.block_caret || state.overwrite_mode { Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, line_h)) } else { Rect::from_min_size(Pos2::new(x - 1.0, y), Vec2::new(2.0, line_h)) };
@@ -474,6 +521,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let mut fold_clicks: Vec<usize> = Vec::new();
         let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
+            if row_sub[row] != 0 {
+                continue;
+            }
             let y = row_y(row) + line_h / 2.0;
             if cfg.settings.show_line_numbers {
                 let is_current = line == primary_line;
@@ -553,7 +603,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let line = rows.get(row).copied().unwrap_or(0);
             let col = match layouts.iter().find(|l| l.line == line) {
                 Some(ll) => {
-                    let rel = Vec2::new(pointer.x - ll.origin.x, (line_h / 2.0).max(0.0));
+                    let rel_y = if soft_wrap { (pointer.y - ll.origin.y).clamp(0.0, (ll.galley.size().y - 1.0).max(0.0)) } else { (line_h / 2.0).max(0.0) };
+                    let rel = Vec2::new(pointer.x - ll.origin.x, rel_y);
                     let display_col = ll.galley.cursor_from_pos(rel).index.0;
                     match &ll.map {
                         Some(map) => map.get(display_col).copied().unwrap_or(*map.last().unwrap_or(&0)),
@@ -807,9 +858,11 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
     true
 }
 
-/// Visible document lines (`rows[row] = line`) and the inverse mapping.
-fn build_rows(line_count: usize, hidden: &[(usize, usize)]) -> (Vec<usize>, Vec<Option<usize>>) {
+/// Visible rows (`rows[row] = line`, `row_sub[row]` = wrapped sub-row index) and
+/// the line → first row mapping.
+fn build_rows(line_count: usize, hidden: &[(usize, usize)], rows_per_line: Option<&[u32]>) -> (Vec<usize>, Vec<u32>, Vec<Option<usize>>) {
     let mut rows = Vec::with_capacity(line_count);
+    let mut subs = Vec::with_capacity(line_count);
     let mut line_to_row = vec![None; line_count];
     let mut h = 0;
     for (line, slot) in line_to_row.iter_mut().enumerate() {
@@ -820,9 +873,57 @@ fn build_rows(line_count: usize, hidden: &[(usize, usize)]) -> (Vec<usize>, Vec<
             continue;
         }
         *slot = Some(rows.len());
-        rows.push(line);
+        let n = rows_per_line.and_then(|r| r.get(line)).map(|n| (*n).max(1)).unwrap_or(1);
+        for k in 0..n {
+            rows.push(line);
+            subs.push(k);
+        }
     }
-    (rows, line_to_row)
+    (rows, subs, line_to_row)
+}
+
+/// Visual rows each line needs at `cols` columns (tabs expanded, inlay hints included).
+fn compute_rows_per_line(state: &EditorState, tab_size: usize, cols: usize) -> Vec<u32> {
+    let n = state.doc.line_count();
+    let mut out = Vec::with_capacity(n);
+    let hints = &state.inlay_hints;
+    let mut hi = 0usize;
+    for line in 0..n {
+        let lr = state.doc.line_range(line);
+        let text = state.doc.line_text(line);
+        let mut width = 0usize;
+        for c in text.chars() {
+            width += if c == '\t' { tab_size } else { 1 };
+        }
+        while hi < hints.len() && hints[hi].offset < lr.start() {
+            hi += 1;
+        }
+        let mut hj = hi;
+        while hj < hints.len() && hints[hj].offset <= lr.end() {
+            width += hints[hj].label.chars().count();
+            hj += 1;
+        }
+        out.push((width.max(1)).div_ceil(cols).max(1) as u32);
+    }
+    out
+}
+
+/// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
+fn pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 {
+    let mut display_col = 0usize;
+    let mut vis = 0usize;
+    for c in text.chars().take(col) {
+        let w = char_width(c, tab_size, vis);
+        vis += w;
+        display_col += if c == '\t' { w } else { 1 };
+    }
+    for (src, _, len) in &ll.hints {
+        if *src < col {
+            display_col += len;
+        }
+    }
+    let r = ll.galley.pos_from_cursor(CCursor::new(display_col));
+    Pos2::new(r.min.x, r.min.y)
 }
 
 fn expand_tabs(text: &str, tab_size: usize) -> (String, Option<Vec<usize>>) {
@@ -857,23 +958,6 @@ fn expand_tabs_simple(seg: &str, tab_size: usize) -> String {
     seg.replace('\t', &" ".repeat(tab_size))
 }
 
-/// X offset (pixels) of a source character column within a laid-out line.
-fn x_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> f32 {
-    let mut display_col = 0usize;
-    let mut vis = 0usize;
-    for c in text.chars().take(col) {
-        let w = char_width(c, tab_size, vis);
-        vis += w;
-        display_col += if c == '\t' { w } else { 1 };
-    }
-    // Inlay hints inserted before this column shift the display position.
-    for (src, _, len) in &ll.hints {
-        if *src < col {
-            display_col += len;
-        }
-    }
-    ll.galley.pos_from_cursor(CCursor::new(display_col)).min.x
-}
 
 /// Display → source char map for a line with inlay hints (tabs expanded to
 /// `tab_size` spaces like the layout does). Returns the map and the hints as
