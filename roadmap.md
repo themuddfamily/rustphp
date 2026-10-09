@@ -152,7 +152,7 @@ equivalent and are listed only for completeness.
 
 ### 1.5 Editor tabs, splits, windows
 - [~] Tabs: open/close/close others/close all/close all but pinned/close to the left/right, pin tab, tab limit with LRU policy, mark modified with `*`, show file icon, show path in title option, tab placement (top/bottom/left/right/none), single-row vs multi-row, sort by file name, open tabs in alphabetical order, open new tabs at the end, reuse not modified tabs, tab titles with distinguishing folder names for identical names, close tabs with middle click, tab tooltips, color-coded by scope (file colors), drag tabs to reorder / to other split / to new window
-- [ ] Split right / split down / split and move right/down, change splitter orientation, unsplit, unsplit all, goto next/previous splitter, move tab to opposite group, open in opposite group, maximize editor (hide tool windows), "Open in right split" from project view
+- [~] Split right / split down / split and move right/down, change splitter orientation, unsplit, unsplit all, goto next/previous splitter, move tab to opposite group, open in opposite group, maximize editor (hide tool windows), "Open in right split" from project view
 - [ ] Detach editor tab into floating window, drag back
 - [~] Recent Files popup (Ctrl+E) with tool windows + files, show changed only, speed search; Recent Locations popup (Ctrl+Shift+E) with code snippets, changed only
 - [~] Switcher (Ctrl+Tab) between editors/tool windows

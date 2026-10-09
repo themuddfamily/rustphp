@@ -34,6 +34,16 @@ pub struct Tab {
     pub state: EditorState,
     pub view: EditorView,
     pub pinned: bool,
+    /// Editor group (0 = left/top, 1 = right/bottom) when the editor is split.
+    pub group: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SplitDir {
+    /// Groups side by side ("Split Right").
+    Horizontal,
+    /// Groups stacked ("Split Down").
+    Vertical,
 }
 
 pub struct Project {
@@ -220,6 +230,9 @@ pub struct IdeApp {
     debug: Option<DebugSession>,
     debug_panel: DebugPanel,
     test_panel: TestPanel,
+    split: Option<SplitDir>,
+    /// Remembered active tab (view id) per editor group.
+    group_active: [Option<egui::Id>; 2],
     /// `(path, 1-based line)` of the current execution point.
     exec_point: Option<(PathBuf, usize)>,
     debug_was_stopped: bool,
@@ -273,7 +286,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), split: None, group_active: [None, None], exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -1835,7 +1848,8 @@ impl IdeApp {
         if let Some(p) = &state.path {
             self.everywhere.note_recent(p);
         }
-        self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false });
+        let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
+        self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false, group });
         self.active = Some(self.tabs.len() - 1);
         self.focus_editor = true;
         if let (Some(p), Some(path)) = (&mut self.project, self.tabs.last().and_then(|t| t.state.path.clone())) {
@@ -1891,8 +1905,18 @@ impl IdeApp {
             return;
         }
         let tab = self.tabs.remove(i);
+        let group = tab.group;
         if let Some(p) = tab.state.path {
             self.closed_tabs.push(p);
+        }
+        if self.active == Some(i) {
+            // Prefer the neighbouring tab of the same group.
+            let same: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.group == group).map(|(j, _)| j).collect();
+            if let Some(j) = same.iter().copied().filter(|j| *j < i).max().or_else(|| same.first().copied()) {
+                self.active = Some(j);
+                self.focus_editor = true;
+                return;
+            }
         }
         self.active = if self.tabs.is_empty() { None } else { Some(i.min(self.tabs.len() - 1).min(self.active.unwrap_or(0).saturating_sub(if self.active.unwrap_or(0) > i { 1 } else { 0 }))) };
         if self.active.is_none() && !self.tabs.is_empty() {
@@ -2068,6 +2092,38 @@ impl IdeApp {
                 }
             }
             ToggleFindView => self.toggle_bottom(BottomTool::Find),
+            SplitVertically => self.split_editor(SplitDir::Horizontal),
+            SplitHorizontally => self.split_editor(SplitDir::Vertical),
+            Unsplit | UnsplitAll => {
+                self.split = None;
+                for t in &mut self.tabs {
+                    t.group = 0;
+                }
+            }
+            ChangeSplitOrientation => {
+                if let Some(d) = self.split {
+                    self.split = Some(if d == SplitDir::Horizontal { SplitDir::Vertical } else { SplitDir::Horizontal });
+                }
+            }
+            MoveTabToOppositeGroup => {
+                if let Some(i) = self.active {
+                    if self.split.is_none() {
+                        self.split_editor(SplitDir::Horizontal);
+                    } else {
+                        self.tabs[i].group ^= 1;
+                        self.focus_editor = true;
+                    }
+                }
+            }
+            NextSplitter | PrevSplitter => {
+                if let Some(i) = self.active {
+                    let other = self.tabs[i].group ^ 1;
+                    if let Some(j) = self.group_active_tab(other) {
+                        self.active = Some(j);
+                        self.focus_editor = true;
+                    }
+                }
+            }
             RunAllTests => self.run_tests(Vec::new(), ""),
             RunTestsInFile => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
@@ -2298,9 +2354,14 @@ impl IdeApp {
         if self.tabs.is_empty() {
             return;
         }
-        let n = self.tabs.len() as i32;
-        let cur = self.active.unwrap_or(0) as i32;
-        self.active = Some(((cur + delta) % n + n) as usize % n as usize);
+        let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
+        let members: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.group == group).map(|(i, _)| i).collect();
+        if members.is_empty() {
+            return;
+        }
+        let n = members.len() as i32;
+        let cur = self.active.and_then(|a| members.iter().position(|m| *m == a)).unwrap_or(0) as i32;
+        self.active = Some(members[(((cur + delta) % n + n) % n) as usize]);
         self.focus_editor = true;
     }
 
@@ -2614,7 +2675,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Window", |ui| {
-                for a in [Action::NextTab, Action::PreviousTab, Action::SplitVertically, Action::SplitHorizontally, Action::Unsplit] {
+                for a in [Action::NextTab, Action::PreviousTab, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::Unsplit, Action::UnsplitAll] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -2723,7 +2784,68 @@ impl IdeApp {
         });
     }
 
-    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+    /// Active tab of `group`: the remembered one, else its first tab.
+    fn group_active_tab(&self, group: u8) -> Option<usize> {
+        if let Some(i) = self.active {
+            if self.tabs.get(i).is_some_and(|t| t.group == group) {
+                return Some(i);
+            }
+        }
+        if let Some(id) = self.group_active[group as usize] {
+            if let Some(i) = self.tabs.iter().position(|t| t.group == group && t.view.id == id) {
+                return Some(i);
+            }
+        }
+        self.tabs.iter().position(|t| t.group == group)
+    }
+
+    /// Split Right / Split Down: moves the active tab into the other group.
+    fn split_editor(&mut self, dir: SplitDir) {
+        let Some(i) = self.active else { return };
+        let group = self.tabs[i].group;
+        let others_in_group = self.tabs.iter().enumerate().any(|(j, t)| j != i && t.group == group);
+        if self.split.is_none() {
+            if !others_in_group {
+                self.set_status("Open another file to split the editor (the only tab cannot be moved out of its group)");
+                return;
+            }
+            self.split = Some(dir);
+            self.tabs[i].group = group ^ 1;
+        } else {
+            self.split = Some(dir);
+            if others_in_group {
+                self.tabs[i].group = group ^ 1;
+            }
+        }
+        self.group_active[self.tabs[i].group as usize] = Some(self.tabs[i].view.id);
+        self.focus_editor = true;
+    }
+
+    /// Keeps the split state consistent: remembers active tabs and removes empty groups.
+    fn sync_groups(&mut self) {
+        if let Some(i) = self.active {
+            if let Some(t) = self.tabs.get(i) {
+                self.group_active[t.group as usize] = Some(t.view.id);
+            }
+        }
+        if self.split.is_some() {
+            let has0 = self.tabs.iter().any(|t| t.group == 0);
+            let has1 = self.tabs.iter().any(|t| t.group == 1);
+            if !has0 || !has1 {
+                self.split = None;
+                for t in &mut self.tabs {
+                    t.group = 0;
+                }
+            }
+        } else {
+            for t in &mut self.tabs {
+                t.group = 0;
+            }
+        }
+    }
+
+    fn tab_bar(&mut self, ui: &mut egui::Ui, group: u8) {
+        let group_active = self.group_active_tab(group);
         let theme = self.theme.clone();
         let bar_h = 30.0;
         let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), bar_h), Sense::hover());
@@ -2734,6 +2856,9 @@ impl IdeApp {
         let mut to_activate = None;
         let font = egui::FontId::proportional(13.0);
         for (i, tab) in self.tabs.iter().enumerate() {
+            if tab.group != group {
+                continue;
+            }
             let title = tab.state.title();
             let modified = tab.state.doc.is_modified();
             let label = if modified && self.settings.editor.mark_modified_tabs_with_asterisk { format!("*{title}") } else { title };
@@ -2741,7 +2866,7 @@ impl IdeApp {
             let w = text_w + 40.0 + if tab.pinned { 12.0 } else { 0.0 };
             let rect = Rect::from_min_size(Pos2::new(x, bar_rect.top()), Vec2::new(w, bar_h));
             let resp = ui.interact(rect, ui.id().with(("tab", i)), Sense::click());
-            let active = self.active == Some(i);
+            let active = group_active == Some(i);
             let bg = if active { theme.tab_active_bg } else if resp.hovered() { theme.tab_hover_bg } else { theme.tab_bar_bg };
             ui.painter().rect_filled(rect, 0.0, bg);
             if active {
@@ -2869,11 +2994,60 @@ impl IdeApp {
             }
             return;
         }
-        self.tab_bar(ui);
+        self.sync_groups();
+        match self.split {
+            Some(SplitDir::Horizontal) => {
+                let avail = ui.available_width();
+                egui::Panel::left("editor_split_right").resizable(true).default_size(avail / 2.0).min_size(120.0).max_size((avail - 120.0).max(120.0)).show(ui, |ui| self.group_area(ui, 0));
+                self.group_area(ui, 1);
+            }
+            Some(SplitDir::Vertical) => {
+                let avail = ui.available_height();
+                egui::Panel::top("editor_split_down").resizable(true).default_size(avail / 2.0).min_size(80.0).max_size((avail - 80.0).max(80.0)).show(ui, |ui| self.group_area(ui, 0));
+                self.group_area(ui, 1);
+            }
+            None => self.group_area(ui, 0),
+        }
+    }
+
+    /// One editor group: its tab strip plus the editor of its active tab.
+    fn group_area(&mut self, ui: &mut egui::Ui, group: u8) {
+        let theme = self.theme.clone();
+        self.tab_bar(ui, group);
+        let Some(i) = self.group_active_tab(group) else {
+            let rect = ui.available_rect_before_wrap();
+            ui.painter().rect_filled(rect, 0.0, rgb(self.scheme.editor.background));
+            return;
+        };
+        if self.active != Some(i) {
+            // Inactive group: draw its editor without keyboard focus; clicking it activates the group.
+            let opts = self.edit_options();
+            let font_size = self.font_size();
+            let keymap = self.keymap.clone();
+            let tab_path = self.tabs[i].state.path.clone();
+            let bp_lines = self.breakpoint_lines(tab_path.as_deref());
+            let bm_lines = self.bookmark_lines(tab_path.as_deref());
+            let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
+            let run_lines = self.run_lines(i);
+            let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
+            let focused_now;
+            {
+                let scheme = &self.scheme;
+                let settings = &self.settings.editor;
+                let tab = &mut self.tabs[i];
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines };
+                let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
+                focused_now = tab.view.focused;
+            }
+            if focused_now {
+                self.active = Some(i);
+                self.group_active[group as usize] = Some(self.tabs[i].view.id);
+            }
+            return;
+        }
         if self.find.visible {
             self.find_bar(ui);
         }
-        let Some(i) = self.active else { return };
         if self.settings.editor.show_breadcrumbs && self.tabs[i].state.language == Language::Python {
             let crumbs = self.tabs[i].state.breadcrumbs();
             let file = self.tabs[i].state.title();
