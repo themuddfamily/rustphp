@@ -191,6 +191,23 @@ impl Default for CodeStyleSettings {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct CompletionPrefs {
+    pub show_as_you_type: bool,
+    pub case_sensitive: bool,
+    pub match_middle: bool,
+    pub hide_used: bool,
+    pub auto_popup_delay_ms: u64,
+    pub insert_parentheses: bool,
+}
+
+impl Default for CompletionPrefs {
+    fn default() -> Self {
+        Self { show_as_you_type: true, case_sensitive: false, match_middle: true, hide_used: false, auto_popup_delay_ms: 0, insert_parentheses: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CopyrightSettings {
     pub enabled: bool,
     /// Template with `$today.year`, `$project`, `$user`, `$file` variables.
@@ -236,6 +253,9 @@ pub struct Settings {
     pub macros: Vec<(String, Vec<String>)>,
     pub code_style: CodeStyleSettings,
     pub copyright: CopyrightSettings,
+    pub completion: CompletionPrefs,
+    /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
+    pub docstring_format: String,
     pub recent_projects: Vec<PathBuf>,
     pub reopen_last_project: bool,
     pub confirm_exit: bool,

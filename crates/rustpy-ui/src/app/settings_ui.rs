@@ -19,6 +19,8 @@ pub(super) enum SettingsPage {
     CodeStyle,
     InlayHints,
     Inspections,
+    CodeCompletion,
+    PythonTools,
     LiveTemplates,
     Interpreter,
     Terminal,
@@ -36,6 +38,8 @@ impl SettingsPage {
             SettingsPage::ColorScheme => "Editor › Color Scheme › Python",
             SettingsPage::CodeStyle => "Editor › Code Style › Python",
             SettingsPage::InlayHints => "Editor › Inlay Hints",
+            SettingsPage::CodeCompletion => "Editor › General › Code Completion",
+            SettingsPage::PythonTools => "Tools › Python Integrated Tools",
             SettingsPage::Inspections => "Editor › Inspections",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
             SettingsPage::Interpreter => "Project › Python Interpreter",
@@ -49,10 +53,10 @@ impl SettingsPage {
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
+    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
-    ("Tools", &[("Terminal", SettingsPage::Terminal)]),
+    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools)]),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
@@ -236,6 +240,32 @@ impl IdeApp {
                     SettingsPage::ColorScheme => self.page_color_scheme(ui),
                     SettingsPage::CodeStyle => self.page_code_style(ui),
                     SettingsPage::InlayHints => self.page_inlay_hints(ui),
+                    SettingsPage::CodeCompletion => {
+                        let c = &mut self.settings.completion;
+                        ui.heading("Code Completion");
+                        ui.checkbox(&mut c.show_as_you_type, "Show suggestions as you type");
+                        ui.checkbox(&mut c.case_sensitive, "Match case");
+                        ui.checkbox(&mut c.match_middle, "Match middle of words and CamelHumps (aT → assertTrue)");
+                        ui.checkbox(&mut c.hide_used, "Hide suggestions already typed");
+                        ui.checkbox(&mut c.insert_parentheses, "Insert parentheses when completing callables");
+                        ui.label(egui::RichText::new("Ctrl+Space: basic completion (press twice for names from other modules with auto-import). Ctrl+Shift+Space: smart type completion.").color(self.theme.text_dim).small());
+                    }
+                    SettingsPage::PythonTools => {
+                        ui.heading("Docstrings");
+                        ui.horizontal(|ui| {
+                            ui.label("Docstring format");
+                            for (label, v) in [("Auto-detect", "auto"), ("Plain", "plain"), ("reStructuredText", "rest"), ("Epytext", "epytext"), ("Google", "google"), ("NumPy", "numpy")] {
+                                let cur = if self.settings.docstring_format.is_empty() { "auto" } else { self.settings.docstring_format.as_str() };
+                                if ui.selectable_label(cur == v, label).clicked() {
+                                    self.settings.docstring_format = v.into();
+                                }
+                            }
+                        });
+                        ui.label(egui::RichText::new("Used by Generate Docstring, the `\"\"\"` + Enter stub and docstring inspections.").color(self.theme.text_dim).small());
+                        ui.add_space(8.0);
+                        ui.heading("Testing");
+                        ui.label(egui::RichText::new("Default test runner: pytest when installed in the interpreter, otherwise unittest.").color(self.theme.text_dim));
+                    }
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),

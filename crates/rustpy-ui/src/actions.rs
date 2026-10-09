@@ -113,6 +113,8 @@ actions! {
     ReformatCode => ("ReformatCode", "Reformat Code", ["Ctrl+Alt+L"]),
     CodeCleanup => ("CodeCleanup", "Code Cleanup…", []),
     CheckRegExp => ("CheckRegExp", "Check RegExp…", []),
+    SmartTypeCompletion => ("SmartTypeCompletion", "Smart Type Completion", ["Ctrl+Shift+Space"]),
+    GenerateDocstring => ("GenerateDocstring", "Generate Docstring", []),
     UpdateCopyright => ("UpdateCopyright", "Update Copyright", []),
     CopyFile => ("CopyElement", "Copy File…", ["F5"]),
     ShowUmlDiagram => ("ShowUmlDiagram", "Show Diagram (classes)", ["Ctrl+Alt+Shift+U"]),

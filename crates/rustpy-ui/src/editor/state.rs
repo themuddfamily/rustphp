@@ -27,12 +27,24 @@ pub enum Language {
     JavaScript,
     Http,
     Sql,
+    Rst,
+    Dockerfile,
+    Requirements,
     Other,
 }
 
 impl Language {
     pub fn from_path(path: &Path) -> Language {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with("Dockerfile") || name.ends_with(".dockerfile") {
+            return Language::Dockerfile;
+        }
+        if name.starts_with("requirements") && name.ends_with(".txt") || name == "constraints.txt" {
+            return Language::Requirements;
+        }
+        if name.ends_with(".rst") {
+            return Language::Rst;
+        }
         match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("py" | "pyi" | "pyw" | "pyx" | "pxd") => Language::Python,
             Some("md" | "markdown") => Language::Markdown,
@@ -66,6 +78,9 @@ impl Language {
             Language::JavaScript => "JavaScript",
             Language::Http => "HTTP Request",
             Language::Sql => "SQL",
+            Language::Rst => "reStructuredText",
+            Language::Dockerfile => "Dockerfile",
+            Language::Requirements => "Requirements",
             Language::Other => "Text",
         }
     }
@@ -357,6 +372,19 @@ impl EditorState {
                     }
                     spans
                 }
+                Language::Markdown => rustpy_highlight::highlight_for("markdown", &self.doc.text()),
+                Language::Json => rustpy_highlight::highlight_for("json", &self.doc.text()),
+                Language::Toml => rustpy_highlight::highlight_for("toml", &self.doc.text()),
+                Language::Yaml => rustpy_highlight::highlight_for("yaml", &self.doc.text()),
+                Language::Ini => rustpy_highlight::highlight_for("ini", &self.doc.text()),
+                Language::Shell => rustpy_highlight::highlight_for("shell", &self.doc.text()),
+                Language::Html => rustpy_highlight::highlight_for("html", &self.doc.text()),
+                Language::Css => rustpy_highlight::highlight_for("css", &self.doc.text()),
+                Language::JavaScript => rustpy_highlight::highlight_for("javascript", &self.doc.text()),
+                Language::Sql => rustpy_highlight::highlight_for("sql", &self.doc.text()),
+                Language::Rst => rustpy_highlight::highlight_for("rst", &self.doc.text()),
+                Language::Dockerfile => rustpy_highlight::highlight_for("dockerfile", &self.doc.text()),
+                Language::Requirements => rustpy_highlight::highlight_for("requirements", &self.doc.text()),
                 _ => Vec::new(),
             };
             self.highlight = Some((version, spans));

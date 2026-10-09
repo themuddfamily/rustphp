@@ -96,6 +96,8 @@ pub struct Project {
 struct CompletionPopup {
     visible: bool,
     items: Vec<CompletionItem>,
+    /// Parallel to `items`: auto-import `(module, name)` for second-press items.
+    imports: Vec<Option<(String, String)>>,
     selected: usize,
     /// Start offset of the identifier being completed.
     prefix_start: TextSize,
@@ -960,6 +962,10 @@ impl IdeApp {
                 let problems = inspections::inspect(&analysis, &file, &opts);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
+                // Docstring / signature mismatches (weak warnings).
+                for (range, message) in rustpy_semantic::docstrings::docstring_problems(&analysis, &file) {
+                    tab.state.extra_diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
+                }
                 // Regex injection errors.
                 let text = tab.state.doc.text();
                 for inj in rustpy_regex::injections(&text, &file.parse) {
@@ -1363,9 +1369,40 @@ impl IdeApp {
                 }
             }
         }
-        self.completion = CompletionPopup { visible: !items.is_empty(), items, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), explicit };
+        let prefs = &self.settings.completion;
+        let cs = rustpy_semantic::completion2::CompletionSettings { show_as_you_type: prefs.show_as_you_type, case_sensitive: prefs.case_sensitive, match_middle: prefs.match_middle, hide_used: prefs.hide_used };
+        let items = if prefix.is_empty() { items } else { rustpy_semantic::completion2::filter_items(items, prefix, &cs) };
+        // Second press of Ctrl+Space: add importable names from the project and the stdlib.
+        let mut imports: Vec<Option<(String, String)>> = vec![None; items.len()];
+        let mut items = items;
+        if explicit && self.completion.visible && self.completion.explicit && !prefix.is_empty() {
+            let files = self.project_files();
+            for ic in rustpy_semantic::completion2::second_press_complete(&analysis, &file, caret, &files) {
+                items.push(ic.item);
+                imports.push(Some((ic.module, ic.name)));
+            }
+        }
+        self.completion = CompletionPopup { visible: !items.is_empty(), items, imports, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), explicit };
         if explicit && !self.completion.visible {
             self.set_status("No suggestions");
+        }
+    }
+
+    /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
+    fn open_smart_completion(&mut self) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let tab = &self.tabs[i];
+        let caret = tab.state.primary().head();
+        let text = tab.state.doc.text();
+        let off = usize::from(caret).min(text.len());
+        let before = &text[..off];
+        let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
+        let items = rustpy_semantic::completion2::smart_complete(&analysis, &file, caret);
+        let n = items.len();
+        self.completion = CompletionPopup { visible: n > 0, items, imports: vec![None; n], selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), explicit: true };
+        if n == 0 {
+            self.set_status("No smart suggestions here");
         }
     }
 
@@ -1375,6 +1412,23 @@ impl IdeApp {
         let caret = tab.state.primary().head();
         let start = self.completion.prefix_start.min(caret);
         let range = TextRange::new(start, caret);
+        if let Some(Some((module, name))) = self.completion.imports.get(self.completion.selected).cloned() {
+            // Auto-import: insert the symbol and the import statement together.
+            self.completion.visible = false;
+            if let Some(i) = self.active {
+                if let Some((_, file)) = self.analysis_file(i) {
+                    let (irange, itext) = rustpy_semantic::completion2::import_edit_for(&file, &module, &name);
+                    let mut edits = vec![(range, item.insert.clone())];
+                    if !itext.is_empty() {
+                        edits.push((irange, itext));
+                    }
+                    self.tabs[i].state.apply_text_edits(edits, "Complete with import");
+                    let label = if name.is_empty() { format!("import {module}") } else { format!("from {module} import {name}") };
+                    self.set_status(format!("Added {label}"));
+                }
+            }
+            return;
+        }
         if item.kind == CompletionKind::Template {
             self.completion.visible = false;
             if let Some(t) = self.templates.iter().find(|t| t.abbreviation == item.label.as_str()).cloned() {
@@ -1813,6 +1867,41 @@ impl IdeApp {
             self.bottom = Some(BottomTool::HttpClient);
         } else {
             self.set_status("No request at this line");
+        }
+    }
+
+    fn docstring_format(&self) -> rustpy_semantic::docstrings::DocstringFormat {
+        use rustpy_semantic::docstrings::DocstringFormat as F;
+        match self.settings.docstring_format.as_str() {
+            "plain" => F::Plain,
+            "rest" => F::ReStructuredText,
+            "epytext" => F::Epytext,
+            "google" => F::Google,
+            "numpy" => F::NumPy,
+            _ => {
+                // Auto-detect from the active file.
+                self.active.and_then(|i| self.tabs.get(i)).map(|t| rustpy_semantic::docstrings::detect(&t.state.doc.text())).map(|f| if f == F::Plain { F::ReStructuredText } else { f }).unwrap_or(F::ReStructuredText)
+            }
+        }
+    }
+
+    /// Code → Generate Docstring: inserts a stub for the function at the caret (or completes a missing parameter list).
+    fn generate_docstring(&mut self) {
+        let Some(i) = self.active else { return };
+        self.sync_analysis_now();
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let caret = self.tabs[i].state.primary().head();
+        let fmt = self.docstring_format();
+        let result = rustpy_semantic::docstrings::generate(&analysis, &file, caret, fmt).or_else(|| rustpy_semantic::docstrings::update(&analysis, &file, caret, fmt));
+        match result {
+            Some((range, text)) => {
+                let start = range.start();
+                let tab = &mut self.tabs[i];
+                tab.state.apply(vec![rustpy_text::Edit::replace(range, text.clone())], vec![crate::editor::Caret::at(start + TextSize::new(3.min(text.len()) as u32))], rustpy_text::EditGroup::Separate, Some("Generate docstring"));
+                tab.state.last_op = crate::editor::state::LastOp::Other;
+                self.set_status(format!("Docstring stub inserted ({})", fmt.label()));
+            }
+            None => self.set_status("Place the caret inside a function without a docstring (or with missing parameters)"),
         }
     }
 
@@ -2757,6 +2846,9 @@ impl IdeApp {
             }
         }
         if let Some((analysis, file)) = self.analysis_file(i) {
+            if rustpy_semantic::docstrings::generate(&analysis, &file, caret, self.docstring_format()).is_some() {
+                fixes.push(QuickFix { title: "Insert documentation string stub".into(), edits: Vec::new() });
+            }
             for it in rustpy_semantic::intentions::intentions_at(&analysis, &file, caret) {
                 if !fixes.iter().any(|f| f.title == it.title) {
                     fixes.push(QuickFix { title: it.title, edits: it.edits });
@@ -2777,6 +2869,11 @@ impl IdeApp {
     fn apply_intention(&mut self, idx: usize) {
         let Some((fixes, _)) = self.intentions.take() else { return };
         let Some(fix) = fixes.get(idx) else { return };
+        if fix.title == "Insert documentation string stub" {
+            self.generate_docstring();
+            self.focus_editor = true;
+            return;
+        }
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
             tab.state.apply_text_edits(fix.edits.clone(), &fix.title);
         }
@@ -3201,6 +3298,8 @@ impl IdeApp {
             NavigateBack => self.navigate_history(true),
             NavigateForward => self.navigate_history(false),
             CodeCompletion => self.open_completion(true),
+            SmartTypeCompletion => self.open_smart_completion(),
+            GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => self.quick_documentation(),
             ShowIntentionActions => self.open_intentions(),
             ParameterInfo => {
@@ -4115,7 +4214,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("Folding", |ui| {
@@ -4717,6 +4816,28 @@ impl IdeApp {
         // Completion: auto-popup after `.` or identifier characters; refresh while typing.
         if !typed.is_empty() {
             self.macro_record_text(&typed);
+        }
+        if typed.ends_with('\n') && self.tabs[i].state.language == Language::Python {
+            // Typing `"""` + Enter right after a `def ...:` line inserts a docstring stub.
+            let (doc_line, prev_def) = {
+                let st = &self.tabs[i].state;
+                let line = st.doc.line_of(st.primary().head());
+                let prev = if line >= 1 { st.doc.line_text(line - 1).trim().to_string() } else { String::new() };
+                let def = if line >= 2 { st.doc.line_text(line - 2).trim_end().to_string() } else { String::new() };
+                (prev, def)
+            };
+            if doc_line == "\"\"\"" && (prev_def.trim_start().starts_with("def ") || prev_def.trim_start().starts_with("async def ")) && prev_def.ends_with(':') {
+                let st = &mut self.tabs[i].state;
+                let line = st.doc.line_of(st.primary().head());
+                let quotes_line = line - 1;
+                let lr = st.doc.line_range_with_newline(quotes_line);
+                let caret_lr = st.doc.line_range_with_newline(line);
+                // Remove the bare `"""` line and the fresh blank line, then generate at the def.
+                let range = TextRange::new(lr.start(), caret_lr.end());
+                let def_offset = st.doc.line_range(quotes_line.saturating_sub(1)).start();
+                st.apply(vec![rustpy_text::Edit::replace(range, String::new())], vec![crate::editor::Caret::at(def_offset)], rustpy_text::EditGroup::Separate, Some("docstring"));
+                self.generate_docstring();
+            }
         }
         if !typed.is_empty() {
             let last = typed.chars().last().unwrap();
@@ -7414,7 +7535,8 @@ fn doc_ui(ui: &mut egui::Ui, info: &HoverInfo, theme: &UiTheme) {
     if let Some(doc) = &info.docstring {
         ui.separator();
         let text = textwrap_docstring(doc);
-        ui.label(egui::RichText::new(text).color(theme.text));
+        let md = rustpy_semantic::docstrings::render_markdown(&text, rustpy_semantic::docstrings::DocstringFormat::Plain);
+        crate::markdown_view::render_markdown(ui, theme, &md, 13.0);
     }
 }
 
