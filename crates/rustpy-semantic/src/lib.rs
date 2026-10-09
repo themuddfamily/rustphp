@@ -1,8 +1,16 @@
 //! RustPy IDE — semantic model: scopes, bindings, name resolution, module
 //! index, typeshed stubs and type inference (roadmap §2.2).
 
+pub mod classes;
+pub mod db;
+pub mod infer;
 pub mod module;
 pub mod scope;
 pub mod typeshed;
+pub mod types;
+
+pub use db::{Analysis, FileInfo};
+pub use infer::{Definition, Inferer};
+pub use types::Type;
 
 pub use rustpy_core::{TextRange, TextSize};

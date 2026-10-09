@@ -7,5 +7,6 @@ pub mod syntax_kind;
 
 pub use lexer::{tokenize, Token};
 pub use parser::{parse, parse_expression, Parse};
+pub use rowan;
 pub use rustpy_core::{TextRange, TextSize};
 pub use syntax_kind::{PythonLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
