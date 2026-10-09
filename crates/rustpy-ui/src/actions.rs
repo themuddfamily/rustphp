@@ -140,6 +140,8 @@ actions! {
     FindPrevious => ("FindPrevious", "Find Previous / Move to Previous Occurrence", ["Shift+F3"]),
     FindWordAtCaret => ("FindWordAtCaret", "Find Word at Caret", ["Ctrl+F3"]),
     FindInFiles => ("FindInPath", "Find in Files…", ["Ctrl+Shift+F"]),
+    SearchStructurally => ("StructuralSearchPlugin.StructuralSearchAction", "Search Structurally…", []),
+    ReplaceStructurally => ("StructuralSearchPlugin.StructuralReplaceAction", "Replace Structurally…", []),
     ReplaceInFiles => ("ReplaceInPath", "Replace in Files…", ["Ctrl+Shift+R"]),
     FindUsages => ("FindUsages", "Find Usages", ["Alt+F7"]),
     HighlightUsagesInFile => ("HighlightUsagesInFile", "Highlight Usages in File", ["Ctrl+Shift+F7"]),

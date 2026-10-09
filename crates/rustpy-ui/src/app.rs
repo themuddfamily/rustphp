@@ -16,6 +16,7 @@ use rustpy_semantic::Analysis;
 mod local_history;
 mod project_dialogs;
 mod settings_ui;
+mod structural_ui;
 
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
@@ -238,6 +239,7 @@ enum Dialog {
     ConfirmDelete(PathBuf),
     KeymapReference,
     HelpTopics,
+    Structural(Box<structural_ui::StructuralState>),
     TipOfTheDay(usize),
     About,
     Settings,
@@ -2426,6 +2428,12 @@ impl IdeApp {
             Settings => self.dialog = Dialog::Settings,
             About => self.dialog = Dialog::About,
             KeymapReference => self.dialog = Dialog::KeymapReference,
+            SearchStructurally => self.dialog = Dialog::Structural(Box::default()),
+            ReplaceStructurally => {
+                let mut st = structural_ui::StructuralState::default();
+                st.replace_mode = true;
+                self.dialog = Dialog::Structural(Box::new(st));
+            }
             HelpTopics => self.dialog = Dialog::HelpTopics,
             TipOfTheDay => self.dialog = Dialog::TipOfTheDay(0),
             Find => {
@@ -3204,7 +3212,7 @@ impl IdeApp {
                 }
                 ui.separator();
                 ui.menu_button("Find", |ui| {
-                    for a in [Action::Find, Action::Replace, Action::FindNext, Action::FindPrevious, Action::FindWordAtCaret, Action::FindInFiles, Action::ReplaceInFiles, Action::FindUsages] {
+                    for a in [Action::Find, Action::Replace, Action::FindNext, Action::FindPrevious, Action::FindWordAtCaret, Action::FindInFiles, Action::ReplaceInFiles, Action::SearchStructurally, Action::ReplaceStructurally, Action::FindUsages] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -5482,6 +5490,7 @@ impl IdeApp {
             }
             Dialog::OpenPath(b) => self.open_path_dialog(ctx, b),
             Dialog::LocalHistory(st) => self.local_history_dialog(ctx, st),
+            Dialog::Structural(st) => self.structural_dialog(ctx, st),
             Dialog::ResolveConflict { path, ours, theirs, base, diff } => {
                 let theme = self.theme.clone();
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
@@ -5840,6 +5849,14 @@ impl eframe::App for IdeApp {
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;
+            }
+            if let Some(pat) = tool.strip_prefix("ssr:") {
+                let mut st = structural_ui::StructuralState::default();
+                if !pat.is_empty() {
+                    st.pattern = pat.to_string();
+                }
+                self.structural_search_now(&mut st);
+                self.dialog = Dialog::Structural(Box::new(st));
             }
             if let Some(abbr) = tool.strip_prefix("expand:") {
                 if let Some(i) = self.active {

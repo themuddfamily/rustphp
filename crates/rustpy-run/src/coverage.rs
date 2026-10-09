@@ -153,7 +153,7 @@ impl CoverageRun {
                 } else {
                     std::thread::spawn(move || {
                         let json_file = data_file.with_extension("json");
-                        let args = ["-m".to_string(), "coverage".to_string(), "json".to_string(), format!("--data-file={}", data_file.display()), "-o".to_string(), json_file.to_string_lossy().into_owned(), "-q".to_string()];
+                        let args = ["-m".to_string(), "coverage".to_string(), "json".to_string(), format!("--data-file={}", data_file.display()), "-o".to_string(), json_file.to_string_lossy().into_owned(), "-q".to_string(), "--ignore-errors".to_string()];
                         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
                         let result = match run_quiet(&python, &arg_refs, Some(&cwd), Duration::from_secs(60)) {
                             Some(_) => match std::fs::read_to_string(&json_file) {
