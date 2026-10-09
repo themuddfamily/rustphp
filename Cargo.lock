@@ -2990,6 +2990,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-gherkin"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "regex",
+ "rustpy-syntax",
+ "serde",
+]
+
+[[package]]
 name = "rustpy-highlight"
 version = "0.1.0"
 dependencies = [
