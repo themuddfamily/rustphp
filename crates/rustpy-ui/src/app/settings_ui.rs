@@ -404,7 +404,9 @@ impl IdeApp {
                 }
             });
         });
-        if open && !close {
+        if let Some(d) = self.pending_dialog.take() {
+            self.dialog = d;
+        } else if open && !close {
             self.dialog = Dialog::Settings;
         } else {
             self.settings_ui.recording = None;
@@ -484,6 +486,13 @@ impl IdeApp {
                 self.store_custom_shortcuts();
             }
         }
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Quick List (Ctrl+Alt+Shift+Q):").strong());
+            let mut text = self.settings.quick_list.join(", ");
+            if ui.add(egui::TextEdit::singleline(&mut text).hint_text("action ids, comma separated, e.g. ReformatCode, OptimizeImports").desired_width(420.0)).changed() {
+                self.settings.quick_list = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            }
+        });
         ui.separator();
         let filter = self.settings_ui.keymap_filter.trim().to_lowercase();
         let mut change: Option<Action> = None;
@@ -992,6 +1001,9 @@ impl IdeApp {
                 }
             }
         });
+        if ui.button("Add remote interpreter (SSH / Docker / WSL)…").clicked() {
+            self.pending_dialog = Some(Dialog::RemoteInterpreter { kind: "ssh".into(), target: String::new(), python: "python3".into(), error: None });
+        }
         ui.horizontal(|ui| {
             let venv = root.join(".venv");
             let running = self.settings_ui.venv_rx.is_some();

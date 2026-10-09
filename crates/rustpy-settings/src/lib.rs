@@ -301,6 +301,8 @@ pub struct Settings {
     pub browser: String,
     /// Semantic highlighting of local variables and parameters ("rainbow").
     pub semantic_highlighting: bool,
+    /// Action ids shown by the Quick List popup.
+    pub quick_list: Vec<String>,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
     pub recent_projects: Vec<PathBuf>,

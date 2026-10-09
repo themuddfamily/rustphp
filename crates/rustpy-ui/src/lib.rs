@@ -72,11 +72,17 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
+            let project_dir = open_path.clone();
             let mut app = app::IdeApp::new(settings, open_path);
             if welcome {
                 app.show_welcome();
             }
             if let Some(f) = open_file {
+                // Relative paths are resolved against the opened project first.
+                let f = match &project_dir {
+                    Some(dir) if f.is_relative() && !f.exists() => dir.join(&f),
+                    _ => f,
+                };
                 app.open_file(&f);
             }
             app.screenshot_path = screenshot;

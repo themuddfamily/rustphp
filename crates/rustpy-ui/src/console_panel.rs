@@ -39,11 +39,14 @@ pub struct PythonConsole {
     ready: Option<String>,
     error: Option<String>,
     history_dir: Option<PathBuf>,
+    /// Captured table JSON from "View as table" (consumed by the app).
+    pub table_json: Option<(String, String)>,
+    pub table_request: Option<String>,
 }
 
 impl Default for PythonConsole {
     fn default() -> Self {
-        Self { session: None, lines: Vec::new(), input: String::new(), buffer: String::new(), continuation: false, history: History::in_memory(), vars: Vec::new(), children: HashMap::new(), expanded: HashSet::new(), pending_exec: None, completions: Vec::new(), completion_prefix: String::new(), completion_selected: 0, completion_visible: false, show_variables: true, focused: false, want_focus: false, ready: None, error: None, history_dir: None }
+        Self { session: None, lines: Vec::new(), input: String::new(), buffer: String::new(), continuation: false, history: History::in_memory(), vars: Vec::new(), children: HashMap::new(), expanded: HashSet::new(), pending_exec: None, completions: Vec::new(), completion_prefix: String::new(), completion_selected: 0, completion_visible: false, show_variables: true, focused: false, want_focus: false, ready: None, error: None, history_dir: None, table_json: None, table_request: None }
     }
 }
 
@@ -100,6 +103,55 @@ impl PythonConsole {
         self.buffer.push('\n');
     }
 
+    /// Asks the interpreter for a JSON table of `expr` (DataFrame, ndarray, list of rows/dicts, dict).
+    pub fn request_table(&mut self, expr: &str) {
+        let Some(s) = &mut self.session else { return };
+        let code = format!(r###"
+def __rustpy_table(obj):
+    import json
+    cols, rows = [], []
+    try:
+        import pandas as _pd
+        if isinstance(obj, _pd.DataFrame):
+            cols = [str(c) for c in obj.columns]
+            rows = [[str(v) for v in r] for r in obj.head(1000).itertuples(index=False)]
+            return json.dumps({{"columns": cols, "rows": rows, "total": int(len(obj))}})
+        if isinstance(obj, _pd.Series):
+            return json.dumps({{"columns": ["index", "value"], "rows": [[str(i), str(v)] for i, v in obj.head(1000).items()], "total": int(len(obj))}})
+    except Exception:
+        pass
+    try:
+        import numpy as _np
+        if isinstance(obj, _np.ndarray):
+            a = obj if obj.ndim == 2 else obj.reshape(-1, 1)
+            cols = [str(i) for i in range(a.shape[1])]
+            rows = [[str(v) for v in r] for r in a[:1000].tolist()]
+            return json.dumps({{"columns": cols, "rows": rows, "total": int(a.shape[0])}})
+    except Exception:
+        pass
+    if isinstance(obj, dict):
+        return json.dumps({{"columns": ["key", "value"], "rows": [[str(k), repr(v)] for k, v in list(obj.items())[:1000]], "total": len(obj)}})
+    seq = list(obj)[:1000] if hasattr(obj, "__iter__") and not isinstance(obj, (str, bytes)) else [obj]
+    if seq and all(isinstance(r, dict) for r in seq):
+        cols = []
+        for r in seq:
+            for k in r:
+                if str(k) not in cols:
+                    cols.append(str(k))
+        rows = [[repr(r.get(c, r.get(k, ""))) for c, k in zip(cols, cols)] for r in seq]
+        return json.dumps({{"columns": cols, "rows": rows, "total": len(seq)}})
+    if seq and all(isinstance(r, (list, tuple)) for r in seq):
+        width = max(len(r) for r in seq)
+        return json.dumps({{"columns": [str(i) for i in range(width)], "rows": [[repr(v) for v in r] + [""] * (width - len(r)) for r in seq], "total": len(seq)}})
+    return json.dumps({{"columns": ["value"], "rows": [[repr(v)] for v in seq], "total": len(seq)}})
+print("##rustpy-table##" + __rustpy_table({expr}))
+"###);
+        self.table_request = Some(expr.to_string());
+        // The helper compiles in "single" mode, so ship the multi-statement helper as one exec() line.
+        let line = format!("exec({}); del __rustpy_table", serde_json::to_string(&code).unwrap_or_default());
+        s.exec(&line);
+    }
+
     /// Drains session events; returns true when something changed.
     pub fn poll(&mut self) -> bool {
         let Some(s) = &mut self.session else { return false };
@@ -110,6 +162,12 @@ impl PythonConsole {
         let mut vars_needed = false;
         for ev in events {
             match ev {
+                ConsoleEvent::Stdout(t) if t.contains("##rustpy-table##") => {
+                    if let Some(json) = t.split("##rustpy-table##").nth(1) {
+                        let name = self.table_request.take().unwrap_or_default();
+                        self.table_json = Some((name, json.trim().to_string()));
+                    }
+                }
                 ConsoleEvent::Stdout(t) => self.lines.push(Line::Stdout(t)),
                 ConsoleEvent::Stderr(t) => self.lines.push(Line::Stderr(t)),
                 ConsoleEvent::Result { value, error, more, .. } => {
@@ -220,7 +278,10 @@ impl PythonConsole {
                         self.var_row(ui, theme, v, 0, &mut to_inspect);
                     }
                     for expr in to_inspect {
-                        if let Some(s) = &mut self.session {
+                        if let Some(e) = expr.strip_prefix("##table##") {
+                            let e = e.to_string();
+                            self.request_table(&e);
+                        } else if let Some(s) = &mut self.session {
                             s.inspect(&expr);
                         }
                     }
@@ -346,6 +407,16 @@ impl PythonConsole {
         let vx = x + 14.0 + g.size().x;
         ui.painter().galley(egui::Pos2::new(vx, y - g2.size().y / 2.0), g2.clone(), theme.text);
         ui.painter().text(egui::Pos2::new(vx + g2.size().x + 8.0, y), egui::Align2::LEFT_CENTER, format!("{{{}}}", v.type_name), egui::FontId::proportional(11.0), theme.text_dim);
+        resp.context_menu(|ui| {
+            if ui.button("View as table (SciView)").clicked() {
+                to_inspect.push(format!("##table##{key}"));
+                ui.close();
+            }
+            if ui.button("Copy value").clicked() {
+                ui.ctx().copy_text(v.value.clone());
+                ui.close();
+            }
+        });
         if resp.clicked() && v.has_children {
             if expanded {
                 self.expanded.remove(&key);

@@ -133,6 +133,7 @@ enum ChoiceKind {
     RefactorThis,
     /// Choose among several declarations / implementations.
     Locations,
+    QuickList,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -274,6 +275,9 @@ enum Dialog {
     /// Member chooser for Pull Up / Push Down / Extract Superclass.
     Members { kind: MemberRefactoring, class_offset: TextSize, members: Vec<(String, bool)>, bases: Vec<String>, target: String, new_name: String, error: Option<String> },
     MoveSymbolPick(Box<FileBrowser>),
+    /// SciView data table.
+    DataView { title: String, columns: Vec<String>, rows: Vec<Vec<String>>, total: usize, offset: usize, filter: String },
+    RemoteInterpreter { kind: String, target: String, python: String, error: Option<String> },
     RenameModule { path: PathBuf, name: String },
     ManageTask(String),
     CheckRegex { pattern: String, flags: String, sample: String, result: Option<rustpy_regex::MatchResult>, error: Option<String>, rx: Option<crossbeam_channel::Receiver<anyhow::Result<rustpy_regex::MatchResult>>> },
@@ -2440,6 +2444,11 @@ impl IdeApp {
                     self.navigate_to(&l.path, l.range);
                 }
             }
+            ChoiceKind::QuickList => {
+                if let Some(a) = self.settings.quick_list.get(idx).and_then(|id| Keymap::action_by_id(id)) {
+                    self.pending_action = Some(a);
+                }
+            }
             ChoiceKind::RefactorThis => {
                 let action = match key.as_str() {
                     "Rename…" => Action::Rename,
@@ -3697,6 +3706,15 @@ impl IdeApp {
                     MarkdownMode::PreviewOnly => MarkdownMode::EditorOnly,
                 };
             }
+            AddRemoteInterpreter => self.dialog = Dialog::RemoteInterpreter { kind: "ssh".into(), target: String::new(), python: "python3".into(), error: None },
+            QuickList => {
+                let items: Vec<(String, String)> = self.settings.quick_list.iter().filter_map(|id| Keymap::action_by_id(id).map(|a| (a.text().to_string(), self.keymap.shortcut_text(a)))).collect();
+                if items.is_empty() {
+                    self.set_status("Quick List is empty: add action ids in Settings › Keymap › Quick List");
+                } else {
+                    self.choice = Some(ChoicePopup { kind: ChoiceKind::QuickList, title: "Quick List".into(), items, selected: 0 });
+                }
+            }
             TrustProject => {
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
                     if !self.settings.trusted_projects.contains(&root) {
@@ -4613,7 +4631,7 @@ impl IdeApp {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
-                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask] {
+                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList] {
                     item(ui, &mut pending, a);
                 }
                 let tools = self.settings.external_tools.clone();
@@ -7290,6 +7308,133 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            Dialog::DataView { title, columns, rows, total, mut offset, mut filter } => {
+                let theme = self.theme.clone();
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let mut open = true;
+                let mut esc = false;
+                const PAGE: usize = 200;
+                egui::Window::new(format!("Data: {title}")).collapsible(false).resizable(true).default_size([900.0, 560.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("{} row(s) × {} column(s){}", total, columns.len(), if rows.len() < total { " (first 1000 loaded)" } else { "" })).color(theme.text_dim));
+                        ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Filter rows").desired_width(160.0));
+                        if ui.add_enabled(offset > 0, egui::Button::new("◀")).clicked() {
+                            offset = offset.saturating_sub(PAGE);
+                        }
+                        if ui.add_enabled(offset + PAGE < rows.len(), egui::Button::new("▶")).clicked() {
+                            offset += PAGE;
+                        }
+                        if ui.button("Copy as CSV").clicked() {
+                            let mut csv = columns.join(",") + "\n";
+                            for r in &rows {
+                                csv.push_str(&r.iter().map(|c| if c.contains(',') || c.contains('"') { format!("\"{}\"", c.replace('"', "\"\"")) } else { c.clone() }).collect::<Vec<_>>().join(","));
+                                csv.push('\n');
+                            }
+                            ui.ctx().copy_text(csv);
+                        }
+                    });
+                    ui.separator();
+                    let f = filter.trim().to_lowercase();
+                    let visible: Vec<&Vec<String>> = rows.iter().filter(|r| f.is_empty() || r.iter().any(|c| c.to_lowercase().contains(&f))).skip(offset).take(PAGE).collect();
+                    egui::ScrollArea::both().id_salt("dataview").auto_shrink([false, false]).show(ui, |ui| {
+                        egui::Grid::new("dataview_grid").striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+                            ui.label(egui::RichText::new("#").strong());
+                            for c in &columns {
+                                ui.label(egui::RichText::new(c).strong());
+                            }
+                            ui.end_row();
+                            for (i, r) in visible.iter().enumerate() {
+                                ui.label(egui::RichText::new((offset + i).to_string()).color(theme.text_dim));
+                                for c in r.iter() {
+                                    let shown: String = c.chars().take(80).collect();
+                                    ui.label(egui::RichText::new(shown).font(mono.clone()));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
+                    }
+                });
+                if open && !esc {
+                    self.dialog = Dialog::DataView { title, columns, rows, total, offset, filter };
+                }
+            }
+            Dialog::RemoteInterpreter { mut kind, mut target, mut python, error } => {
+                let theme = self.theme.clone();
+                let mut open = true;
+                let mut go = false;
+                let mut cancel = false;
+                egui::Window::new("Add Remote Interpreter").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        for (label, k) in [("SSH", "ssh"), ("Docker", "docker"), ("WSL", "wsl")] {
+                            if ui.selectable_label(kind == k, label).clicked() {
+                                kind = k.into();
+                            }
+                        }
+                    });
+                    let hint = match kind.as_str() { "ssh" => "user@host", "docker" => "image:tag (the project is mounted at /work)", _ => "distribution name (optional)" };
+                    ui.horizontal(|ui| {
+                        ui.label(match kind.as_str() { "ssh" => "Host:", "docker" => "Image:", _ => "Distro:" });
+                        ui.add(egui::TextEdit::singleline(&mut target).hint_text(hint).desired_width(320.0));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Python:");
+                        ui.add(egui::TextEdit::singleline(&mut python).hint_text("python3").desired_width(320.0));
+                    });
+                    ui.label(egui::RichText::new("A wrapper script forwards `python` invocations (run, console, tests) through ssh / docker run / wsl.exe; debugging needs the remote debugpy port and is not forwarded.").color(theme.text_dim).small());
+                    if let Some(e) = &error {
+                        ui.colored_label(theme.error, e);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Add").clicked() {
+                            go = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if go {
+                    let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                    let py = if python.trim().is_empty() { "python3".to_string() } else { python.trim().to_string() };
+                    let script = match kind.as_str() {
+                        "ssh" => format!("#!/bin/sh\nexec ssh -o BatchMode=yes {} {} \"$@\"\n", target.trim(), py),
+                        "docker" => format!("#!/bin/sh\nexec docker run --rm -i -v {}:/work -w /work {} {} \"$@\"\n", root.display(), target.trim(), py),
+                        _ => format!("#!/bin/sh\nexec wsl.exe {} {} \"$@\"\n", if target.trim().is_empty() { String::new() } else { format!("-d {}", target.trim()) }, py),
+                    };
+                    let dir = Settings::config_dir().join("interpreters");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let safe: String = target.trim().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+                    let path = dir.join(format!("{kind}-{safe}.sh"));
+                    let _ = std::fs::write(&path, script);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+                    }
+                    match rustpy_run::interpreter::probe(&path, &kind) {
+                        Some(i) => {
+                            if let Some(p) = &mut self.project {
+                                p.interpreters.retain(|x| x.path != i.path);
+                                p.interpreters.insert(0, i.clone());
+                            }
+                            self.select_interpreter(i);
+                            self.set_status(format!("Remote interpreter added ({kind})"));
+                            self.focus_editor = true;
+                        }
+                        None => self.dialog = Dialog::RemoteInterpreter { kind, target, python, error: Some("The remote interpreter did not respond (check the host/image and that the tool is installed)".into()) },
+                    }
+                } else if open && !cancel {
+                    self.dialog = Dialog::RemoteInterpreter { kind, target, python, error };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::TrustProject(root) => {
                 let mut open = true;
                 let mut decided = false;
@@ -7616,6 +7761,17 @@ impl eframe::App for IdeApp {
         }
         if self.py_console.poll() {
             ctx.request_repaint();
+        }
+        if let Some((name, json)) = self.py_console.table_json.take() {
+            match serde_json::from_str::<serde_json::Value>(&json) {
+                Ok(v) => {
+                    let columns: Vec<String> = v["columns"].as_array().map(|a| a.iter().map(|c| c.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default();
+                    let rows: Vec<Vec<String>> = v["rows"].as_array().map(|a| a.iter().map(|r| r.as_array().map(|c| c.iter().map(|x| x.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default()).collect()).unwrap_or_default();
+                    let total = v["total"].as_u64().unwrap_or(rows.len() as u64) as usize;
+                    self.dialog = Dialog::DataView { title: name, columns, rows, total, offset: 0, filter: String::new() };
+                }
+                Err(e) => self.set_status(format!("Cannot view as table: {e}")),
+            }
         }
         if self.coverage_panel.poll() || self.profiler_panel.poll() || self.coverage_panel.is_running() || self.profiler_panel.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
@@ -7947,7 +8103,11 @@ impl eframe::App for IdeApp {
                 let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
                 self.py_console.start(&python, &cwd, &[], &cwd);
                 for stmt in code.split(";;") {
-                    self.py_console.execute(stmt.trim());
+                    if let Some(expr) = stmt.trim().strip_prefix("table:") {
+                        self.py_console.request_table(expr);
+                    } else {
+                        self.py_console.execute(stmt.trim());
+                    }
                 }
             }
             if let Some(abbr) = tool.strip_prefix("expand:") {
