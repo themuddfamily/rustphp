@@ -53,8 +53,99 @@ pub struct PackageInfo {
     pub location: Option<PathBuf>,
 }
 
-/// Builds `python -m pip <args>` with the environment pip needs for machine output.
+/// Which tool installs packages into an interpreter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PackageManager {
+    /// `python -m pip`.
+    Pip,
+    /// `uv pip … --python <interpreter>` (uv-created venvs ship without pip).
+    Uv { exe: PathBuf },
+}
+
+impl PackageManager {
+    pub fn label(&self) -> &'static str {
+        match self {
+            PackageManager::Pip => "pip",
+            PackageManager::Uv { .. } => "uv",
+        }
+    }
+}
+
+fn find_uv() -> Option<PathBuf> {
+    if let Ok(p) = which::which("uv") {
+        return Some(p);
+    }
+    let home = dirs::home_dir()?;
+    [home.join(".local/bin/uv"), home.join(".cargo/bin/uv")].into_iter().find(|p| p.is_file())
+}
+
+type ManagerCache = std::sync::Mutex<std::collections::HashMap<PathBuf, PackageManager>>;
+
+fn manager_cache() -> &'static ManagerCache {
+    static CACHE: std::sync::OnceLock<ManagerCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The manager detected earlier for `interpreter`, without probing (UI-safe).
+pub fn package_manager_cached(interpreter: &Path) -> Option<PackageManager> {
+    manager_cache().lock().ok().and_then(|c| c.get(interpreter).cloned())
+}
+
+/// pip when `python -m pip` works, otherwise uv when installed (cached per interpreter).
+pub fn package_manager(interpreter: &Path) -> PackageManager {
+    let cache = manager_cache();
+    if let Some(m) = cache.lock().ok().and_then(|c| c.get(interpreter).cloned()) {
+        return m;
+    }
+    let m = if pip_available_raw(interpreter) {
+        PackageManager::Pip
+    } else {
+        find_uv().map(|exe| PackageManager::Uv { exe }).unwrap_or(PackageManager::Pip)
+    };
+    if let Ok(mut c) = cache.lock() {
+        c.insert(interpreter.to_path_buf(), m.clone());
+    }
+    m
+}
+
+/// Translates pip arguments to `uv pip` arguments for `interpreter`.
+pub fn uv_pip_args(interpreter: &Path, pip_args: &[String]) -> Vec<String> {
+    let mut rest: Vec<String> = Vec::new();
+    let mut it = pip_args.iter().peekable();
+    let sub = it.next().cloned().unwrap_or_default();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--progress-bar" => {
+                it.next();
+            }
+            "--no-input" | "-v" => {}
+            "-y" if sub == "uninstall" => {}
+            f if f.starts_with("--format=") => {
+                rest.push("--format".into());
+                rest.push(f.trim_start_matches("--format=").into());
+            }
+            _ => rest.push(a.clone()),
+        }
+    }
+    let mut v = vec!["pip".to_string(), sub, "--python".into(), interpreter.display().to_string()];
+    v.extend(rest);
+    v
+}
+
+/// Builds `python -m pip <args>` (or the uv equivalent) with the environment needed for machine output.
 fn pip_command(interpreter: &Path, args: &[&str]) -> Command {
+    if let PackageManager::Uv { exe } = package_manager(interpreter) {
+        let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut cmd = Command::new(exe);
+        cmd.args(uv_pip_args(interpreter, &owned));
+        cmd.env("NO_COLOR", "1");
+        cmd.stdin(Stdio::null());
+        return cmd;
+    }
+    pip_command_raw(interpreter, args)
+}
+
+fn pip_command_raw(interpreter: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(interpreter);
     cmd.arg("-m").arg("pip");
     cmd.args(args);
@@ -84,9 +175,16 @@ fn last_lines(s: &str, n: usize) -> String {
     lines[start..].join("\n")
 }
 
-/// True when `python -m pip` works for this interpreter.
+/// True when packages can be managed for this interpreter (pip, or uv for pip-less venvs).
 pub fn pip_available(interpreter: &Path) -> bool {
-    pip_command(interpreter, &["--version"]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    match package_manager(interpreter) {
+        PackageManager::Pip => pip_available_raw(interpreter),
+        PackageManager::Uv { .. } => true,
+    }
+}
+
+fn pip_available_raw(interpreter: &Path) -> bool {
+    pip_command_raw(interpreter, &["--version"]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
 /// `pip --version` text, e.g. `pip 24.0 from … (python 3.12)`.
@@ -281,5 +379,21 @@ mod tests {
         assert_eq!(info.requires, vec!["certifi", "charset-normalizer", "idna", "urllib3"]);
         assert!(info.required_by.is_empty());
         assert_eq!(info.location.as_deref(), Some(Path::new("/usr/lib/python3/dist-packages")));
+    }
+}
+
+#[cfg(test)]
+mod package_manager_tests {
+    use super::*;
+
+    #[test]
+    fn translates_pip_arguments_for_uv() {
+        let py = Path::new("/p/.venv/bin/python");
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(uv_pip_args(py, &a(&["install", "--progress-bar", "off", "--break-system-packages", "requests>=2"])), a(&["pip", "install", "--python", "/p/.venv/bin/python", "--break-system-packages", "requests>=2"]));
+        assert_eq!(uv_pip_args(py, &a(&["uninstall", "-y", "flask"])), a(&["pip", "uninstall", "--python", "/p/.venv/bin/python", "flask"]));
+        assert_eq!(uv_pip_args(py, &a(&["list", "-v", "--format=json"])), a(&["pip", "list", "--python", "/p/.venv/bin/python", "--format", "json"]));
+        assert_eq!(uv_pip_args(py, &a(&["list", "--outdated", "--format=json"])), a(&["pip", "list", "--python", "/p/.venv/bin/python", "--outdated", "--format", "json"]));
+        assert_eq!(uv_pip_args(py, &a(&["install", "--upgrade", "--progress-bar", "off", "x"])), a(&["pip", "install", "--python", "/p/.venv/bin/python", "--upgrade", "x"]));
     }
 }

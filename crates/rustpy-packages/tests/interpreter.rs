@@ -107,3 +107,35 @@ fn stop_terminates_a_task() {
     assert!(!task.is_running());
     assert!(task.was_stopped());
 }
+
+/// Needs `uv` and network access: `cargo test -p rustpy-packages --test interpreter -- --ignored uv_`.
+#[test]
+#[ignore]
+fn uv_venv_without_pip_installs_and_lists_packages() {
+    let Ok(uv) = which::which("uv").or_else(|_| dirs_home_uv()) else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let venv = dir.path().join(".venv");
+    assert!(std::process::Command::new(&uv).args(["venv", "-q"]).arg(&venv).status().unwrap().success());
+    let py = venv.join("bin/python");
+    assert_eq!(rustpy_packages::package_manager(&py).label(), "uv");
+    let mut task = rustpy_packages::install(&py, "six", &[]).expect("spawn");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let mut lines = Vec::new();
+    while task.is_running() && std::time::Instant::now() < deadline {
+        lines.extend(task.poll());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    lines.extend(task.poll());
+    assert_eq!(task.exit_code(), Some(0), "{lines:?}");
+    let installed = rustpy_packages::list_installed(&py).unwrap();
+    assert!(installed.iter().any(|p| p.name == "six"), "{installed:?}");
+}
+
+fn dirs_home_uv() -> Result<std::path::PathBuf, ()> {
+    let p = std::path::PathBuf::from(std::env::var("HOME").map_err(|_| ())?).join(".local/bin/uv");
+    if p.is_file() {
+        Ok(p)
+    } else {
+        Err(())
+    }
+}

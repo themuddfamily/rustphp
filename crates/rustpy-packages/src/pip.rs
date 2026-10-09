@@ -43,10 +43,24 @@ pub struct PipTask {
 
 impl PipTask {
     fn spawn(kind: PipTaskKind, interpreter: &Path, args: &[String]) -> Result<PipTask> {
-        let mut cmd = Command::new(interpreter);
-        cmd.arg("-u").arg("-m").arg("pip");
-        cmd.args(args);
-        cmd.arg("--no-input");
+        let manager = crate::package_manager(interpreter);
+        let (mut cmd, command_line) = match &manager {
+            crate::PackageManager::Uv { exe } => {
+                let uv_args = crate::uv_pip_args(interpreter, args);
+                let line = std::iter::once(exe.display().to_string()).chain(uv_args.iter().cloned()).collect::<Vec<_>>().join(" ");
+                let mut c = Command::new(exe);
+                c.args(&uv_args);
+                (c, line)
+            }
+            crate::PackageManager::Pip => {
+                let mut c = Command::new(interpreter);
+                c.arg("-u").arg("-m").arg("pip");
+                c.args(args);
+                c.arg("--no-input");
+                let line = std::iter::once(interpreter.display().to_string()).chain(["-m".to_string(), "pip".to_string()]).chain(args.iter().cloned()).chain(["--no-input".to_string()]).collect::<Vec<_>>().join(" ");
+                (c, line)
+            }
+        };
         cmd.env("PIP_DISABLE_PIP_VERSION_CHECK", "1");
         cmd.env("PYTHONIOENCODING", "utf-8");
         cmd.env("PYTHONUNBUFFERED", "1");
@@ -58,7 +72,6 @@ impl PipTask {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let command_line = std::iter::once(interpreter.display().to_string()).chain(["-m".to_string(), "pip".to_string()]).chain(args.iter().cloned()).chain(["--no-input".to_string()]).collect::<Vec<_>>().join(" ");
         let mut child = cmd.spawn().with_context(|| format!("cannot start {command_line}"))?;
         let (tx, rx) = channel::<String>();
         let streams: Vec<Box<dyn std::io::Read + Send>> = [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)].into_iter().flatten().collect();

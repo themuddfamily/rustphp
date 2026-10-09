@@ -12,7 +12,8 @@ log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+which.workspace = true
+dirs.workspace = true
 
 [dev-dependencies]
-which.workspace = true
 tempfile.workspace = true
