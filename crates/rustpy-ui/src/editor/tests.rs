@@ -378,7 +378,45 @@ fn paste_with_tabs_and_multiple_carets() {
     assert_eq!(e.doc.text(), "def f():\n    a()\ndef g():\n        b()\n");
 }
 
+#[test]
+fn paste_at_column_zero_at_the_end_stays_top_level() {
+    let o = opts();
+    let mut e = ed("def f():\n    print(1)\n");
+    e.move_doc_end(false);
+    e.paste("def g():\n    pass", &o);
+    assert_eq!(e.doc.text(), "def f():\n    print(1)\ndef g():\n    pass");
+    // After a block header the paste goes into the block.
+    let mut e = ed("def f():\n");
+    e.move_doc_end(false);
+    e.paste("x = 1\ny = 2", &o);
+    assert_eq!(e.doc.text(), "def f():\n    x = 1\n    y = 2");
+}
+
 // ----- Enter -------------------------------------------------------------------
+
+#[test]
+fn enter_in_the_indentation_keeps_the_line_indented() {
+    let o = opts();
+    let src = "def f():\n    if x:\n        a()\n        b()\n";
+    let mut e = ed(src);
+    caret_at(&mut e, 3, 0);
+    e.newline(&o);
+    assert_eq!(e.doc.text(), "def f():\n    if x:\n        a()\n\n        b()\n");
+    let mut e = ed(src);
+    caret_at(&mut e, 3, 2);
+    e.newline(&o);
+    assert_eq!(e.doc.text(), "def f():\n    if x:\n        a()\n\n        b()\n");
+    let mut e = ed("def f():\n    return 1");
+    caret_at(&mut e, 1, 0);
+    e.newline(&o);
+    assert_eq!(e.doc.text(), "def f():\n\n    return 1");
+    // Also without auto-indent.
+    let plain = EditOptions { auto_indent: false, ..opts() };
+    let mut e = ed(src);
+    caret_at(&mut e, 3, 0);
+    e.newline(&plain);
+    assert_eq!(e.doc.text(), "def f():\n    if x:\n        a()\n\n        b()\n");
+}
 
 #[test]
 fn enter_aligns_with_brackets_and_multi_line_headers() {

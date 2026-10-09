@@ -150,7 +150,11 @@ impl EditorState {
             let trimmed = before_caret.trim_end();
             let mut insert_closing_line = false;
             let mut closer_indent = indent.saturating_sub(opts.indent_size);
-            if smart && usize::from(start) <= SMART_ENTER_MAX_PREFIX {
+            if before_caret.trim().is_empty() {
+                // At the line start or inside its indentation: the line moves
+                // down unchanged and keeps its own indentation.
+                indent = indent_width(&line_text, opts.tab_size);
+            } else if smart && usize::from(start) <= SMART_ENTER_MAX_PREFIX {
                 if let Some(e) = super::python_indent::indent_after_enter(&full_text[..usize::from(start)], opts.tab_size, opts.indent_size) {
                     indent = e.indent;
                     if let Some(c) = e.closer_indent {

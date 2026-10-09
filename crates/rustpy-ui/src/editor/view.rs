@@ -1035,6 +1035,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
                         state.insert_text(&t, cfg.opts);
                     }
+                    // egui-winit reports every Ctrl+…+V as a paste: let the keymap have
+                    // Ctrl+Shift+V (Paste from History) and Ctrl+Alt+Shift+V (Paste as Plain Text).
+                    egui::Event::Paste(t) if mods.command && (mods.shift || mods.alt) => match cfg.keymap.lookup(crate::actions::KeyChord::new(egui::Key::V, mods)) {
+                        Some(action) => events.push(ViewEvent::Action(action)),
+                        None if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
+                        None => state.paste(&t, cfg.opts),
+                    },
                     egui::Event::Paste(t) if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
                     egui::Event::Paste(t) => state.paste(&t, cfg.opts),
                     egui::Event::Copy => {

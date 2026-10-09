@@ -20,14 +20,17 @@ impl EditorState {
     pub(super) fn dedent_clause_on_colon(&mut self, opts: &EditOptions) -> bool {
         let mut edits = Vec::new();
         let mut any = false;
-        for k in &self.carets {
+        let heads: Vec<TextSize> = self.carets.iter().map(|k| k.head()).collect();
+        // A line inside a multi-line string is text, not a clause.
+        let in_string: Vec<bool> = heads.iter().map(|&h| self.offset_in_string(self.doc.line_range(self.doc.line_of(h)).start()) || self.offset_in_string(h)).collect();
+        for (k, in_string) in self.carets.iter().zip(in_string) {
             let head = k.head();
             let line = self.doc.line_of(head);
             let lr = self.doc.line_range(line);
             let text = self.doc.line_text(line);
             let col = usize::from(head - lr.start()).min(text.len());
             edits.push(Edit::insert(head, ":"));
-            if !text[col..].trim().is_empty() {
+            if in_string || !text[col..].trim().is_empty() {
                 continue;
             }
             let typed = format!("{}:", &text[..col]);
@@ -133,10 +136,13 @@ impl EditorState {
         if !before.ends_with(&pair) || !matches!(after.chars().next(), None | Some(' ' | '\t' | ')' | ']' | '}' | ',' | ';' | ':')) {
             return false;
         }
-        // The two quotes must be an empty string literal (not the end of `"abc"` or `""""`).
-        let (tokens, _) = rustpy_syntax::lexer::tokenize(before);
-        let Some(last) = tokens.iter().rev().find(|t| !t.range.is_empty() && !t.kind.is_trivia() && !matches!(t.kind, rustpy_syntax::SyntaxKind::NEWLINE)) else { return false };
-        if last.kind != rustpy_syntax::SyntaxKind::STRING || usize::from(last.range.end()) != before.len() || before[last.range].trim_start_matches(|ch: char| ch.is_ascii_alphabetic()) != pair {
+        // The two quotes must be an empty string literal: not the end of
+        // `"abc"` or `""""`, nor the closing quotes of a docstring that is
+        // still open, so ask the whole document's tokens, not the line's.
+        let quotes_at = head - ts(pair.len());
+        let root = self.syntax().syntax_node();
+        let Some(tok) = root.token_at_offset(quotes_at).right_biased() else { return false };
+        if tok.kind() != SyntaxKind::STRING || tok.text_range().end() != head || tok.text().trim_start_matches(|ch: char| ch.is_ascii_alphabetic()) != pair {
             return false;
         }
         let group = self.group_for(LastOp::Typing);
@@ -172,6 +178,20 @@ impl EditorState {
             return false;
         }
         let quote_at = self.doc.line_range(line - 1).start() + ts(leading_whitespace(&prev).len());
+        // The quotes must open the string (not close an existing docstring),
+        // and the string must be empty or still unterminated.
+        {
+            let root = self.syntax().syntax_node();
+            let Some(tok) = root.token_at_offset(quote_at).right_biased() else { return false };
+            if !matches!(tok.kind(), SyntaxKind::STRING | SyntaxKind::ERROR_TOKEN) || tok.text_range().start() != quote_at {
+                return false;
+            }
+            let body = tok.text();
+            let terminated = body.len() >= 2 * quotes.len() && body.ends_with(quotes);
+            if terminated && !body[quotes.len()..body.len() - quotes.len()].trim().is_empty() {
+                return false;
+            }
+        }
         if !self.starts_function_body(quote_at) {
             return false;
         }
@@ -303,6 +323,33 @@ mod tests {
         let mut p = ed("");
         type_str(&mut p, "\"\"\"", &off);
         assert_eq!(p.doc.text(), "\"\"\"");
+    }
+
+    #[test]
+    fn existing_docstrings_get_no_stub_and_closing_quotes_are_not_doubled() {
+        let o = EditOptions::default();
+        // Enter after the closing quotes of a multi-line docstring.
+        let src = "def f(a):\n    \"\"\"Summary.\n\n    More.\n    \"\"\"\n    return a\n";
+        let mut e = ed(src);
+        e.move_primary_to(Position::new(4, 7));
+        e.newline(&o);
+        assert!(!e.prepare_docstring_stub(), "closing quotes of an existing docstring");
+        // Enter after opening quotes whose summary is on the next line.
+        let src = "def f(a):\n    \"\"\"\n    Summary.\n    \"\"\"\n    return a\n";
+        let mut e = ed(src);
+        e.move_primary_to(Position::new(1, 7));
+        e.newline(&o);
+        assert!(!e.prepare_docstring_stub(), "a docstring with text");
+        // Typing the closing quotes of an open docstring closes it.
+        let mut e = ed("def f():\n    \"\"\"Summary.\n\n    \n    return 1\n");
+        e.move_primary_to(Position::new(3, 4));
+        type_str(&mut e, "\"\"\"", &o);
+        assert_eq!(e.doc.line_text(3), "    \"\"\"");
+        // `else:` typed inside a multi-line string stays where it is.
+        let mut e = ed("if x:\n    s = \"\"\"\n    else\n\"\"\"\n");
+        e.move_primary_to(Position::new(2, 8));
+        e.insert_text(":", &o);
+        assert_eq!(e.doc.line_text(2), "    else:");
     }
 
     #[test]

@@ -101,7 +101,7 @@ impl EditorState {
     }
 
     /// Whether `off` lies inside a string literal (pasting there keeps the text as is).
-    fn offset_in_string(&mut self, off: TextSize) -> bool {
+    pub(super) fn offset_in_string(&mut self, off: TextSize) -> bool {
         if self.language != Language::Python {
             return false;
         }
@@ -122,7 +122,17 @@ impl EditorState {
         let next_indent = next.map(|n| indent_width(&self.doc.line_text(n), opts.tab_size));
         match (after_prev, next_indent) {
             (Some(a), Some(b)) => a.min(b),
-            (a, b) => a.or(b).unwrap_or(0),
+            // Nothing follows: go deeper only into a block the previous line
+            // opens; otherwise the caret's column 0 stands (top level).
+            (Some(a), None) => {
+                let prev_indent = prev.map(|p| indent_width(&self.doc.line_text(p), opts.tab_size)).unwrap_or(0);
+                if a > prev_indent {
+                    a
+                } else {
+                    0
+                }
+            }
+            (None, b) => b.unwrap_or(0),
         }
     }
 
