@@ -57,6 +57,8 @@ pub struct ViewConfig<'a> {
     pub breakpoints: &'a [usize],
     /// Current execution line (0-based) while debugging.
     pub exec_line: Option<usize>,
+    /// Lines (0-based) with bookmarks and their mnemonic.
+    pub bookmarks: &'a [(usize, Option<char>)],
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -68,6 +70,8 @@ pub enum ViewEvent {
     GutterRun(usize),
     /// The gutter of a line was clicked (toggle breakpoint).
     GutterClick(usize),
+    /// Text was copied or cut to the clipboard.
+    Copied(String),
 }
 
 struct LineLayout {
@@ -443,6 +447,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             if cfg.breakpoints.contains(&line) {
                 painter.circle_filled(Pos2::new(gutter_rect.left() + 9.0, y), 5.5, Color32::from_rgb(0xDB, 0x5C, 0x5C));
             }
+            if let Some((_, mnemonic)) = cfg.bookmarks.iter().find(|(l, _)| *l == line) {
+                let r = Rect::from_center_size(Pos2::new(gutter_rect.right() - 8.0, y), Vec2::new(11.0, 13.0));
+                painter.rect_filled(r, 2.0, Color32::from_rgb(0x4A, 0x88, 0xC7));
+                if let Some(m) = mnemonic {
+                    painter.text(r.center(), Align2::CENTER_CENTER, m.to_string(), egui::FontId::proportional(10.0), Color32::WHITE);
+                } else {
+                    // Small notch at the bottom to look like a bookmark ribbon.
+                    let notch = [Pos2::new(r.left(), r.bottom()), Pos2::new(r.center().x, r.bottom() - 4.0), Pos2::new(r.right(), r.bottom())];
+                    painter.add(egui::Shape::convex_polygon(notch.to_vec(), rgb(cfg.scheme.editor.gutter_background), Stroke::NONE));
+                }
+            }
             if cfg.exec_line == Some(line) {
                 let x = gutter_rect.left() + 23.0;
                 let tri = [Pos2::new(x - 4.0, y - 5.0), Pos2::new(x + 4.0, y), Pos2::new(x - 4.0, y + 5.0)];
@@ -633,10 +648,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                         state.insert_text(&t, cfg.opts);
                     }
                     egui::Event::Paste(t) => state.paste(&t, cfg.opts),
-                    egui::Event::Copy => ui.ctx().copy_text(state.copy_text()),
+                    egui::Event::Copy => {
+                        let t = state.copy_text();
+                        ui.ctx().copy_text(t.clone());
+                        events.push(ViewEvent::Copied(t));
+                    }
                     egui::Event::Cut => {
                         let t = state.cut();
-                        ui.ctx().copy_text(t);
+                        ui.ctx().copy_text(t.clone());
+                        events.push(ViewEvent::Copied(t));
                     }
                     egui::Event::Key { key, pressed: true, modifiers, .. } => {
                         let chord = KeyChord::new(key, modifiers);

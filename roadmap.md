@@ -119,12 +119,12 @@ equivalent and are listed only for completeness.
 - [x] Move line up/down (Alt+Shift+↑/↓), move statement up/down (Ctrl+Shift+↑/↓, structure-aware), move element left/right (Ctrl+Alt+Shift+←/→ for args)
 - [x] Comment with line comment (Ctrl+/), block comment (none in Python → falls back to line), comment at first column vs indent, add space after `#`
 - [~] Toggle case (Ctrl+Shift+U), sort lines, reverse lines, remove duplicate lines, convert indents to tabs/spaces, trim trailing whitespace
-- [ ] Complete Current Statement (Ctrl+Shift+Enter): add `:` and newline+indent, close brackets
+- [x] Complete Current Statement (Ctrl+Shift+Enter): add `:` and newline+indent, close brackets
 - [~] Insert live template by abbreviation + Tab, surround with (Ctrl+Alt+T): `if`, `while`, `try/except`, `try/finally`, `with`, `for`, `def`, parentheses, quotes, f-string
-- [ ] Unwrap/remove (Ctrl+Shift+Delete): unwrap `if`/`while`/`for`/`with`/`try`
+- [x] Unwrap/remove (Ctrl+Shift+Delete): unwrap `if`/`while`/`for`/`with`/`try`
 - [x] Overwrite mode (Insert), virtual space
 - [ ] Drag & drop text (move / copy with Ctrl)
-- [ ] Hippie completion (Alt+/ cyclic expand word in document), hippie backward
+- [x] Hippie completion (Alt+/ cyclic expand word in document), hippie backward
 - [~] Transpose characters? (Emacs keymap), delete to word start/end, delete to line start/end, kill ring (Emacs keymap)
 - [ ] Column editing with Alt+Shift+Insert and block selection paste
 - [~] Scroll to center (Ctrl+M-like), page up/down with caret move, move caret to code block start/end (Ctrl+[ / ])
@@ -132,10 +132,10 @@ equivalent and are listed only for completeness.
 
 ### 1.3 Clipboard
 - [x] Cut/copy/paste; copy whole line when no selection
-- [ ] Paste from history (Ctrl+Shift+V) with multi-entry picker and preview
+- [x] Paste from history (Ctrl+Shift+V) with multi-entry picker and preview
 - [ ] Paste simple (without formatting / indentation adjustments)
 - [ ] Copy as plain text / copy with rich text (RTF/HTML) option
-- [ ] Copy Reference (Ctrl+Alt+Shift+C): `module.Class.method`, Copy Path (absolute, relative, path:line, file name, content root path, source root path)
+- [~] Copy Reference (Ctrl+Alt+Shift+C): `module.Class.method`, Copy Path (absolute, relative, path:line, file name, content root path, source root path)
 - [~] Smart paste: adjust indentation to caret position (Python), "convert pasted string to raw/escaped" prompt
 - [x] Copy/paste of multiple carets
 - [ ] Paste-to-terminal confirmations, paste large text warning
@@ -147,7 +147,7 @@ equivalent and are listed only for completeness.
 - [ ] Search history drop-downs, recent searches
 - [x] Occurrence counter, highlighting of all matches, error stripe marks
 - [ ] Incremental search (Emacs style, Ctrl+Alt+F? in Emacs keymap)
-- [ ] Highlight usages in file of symbol under caret with Ctrl+Shift+F7 and clear with Esc
+- [x] Highlight usages in file of symbol under caret with Ctrl+Shift+F7 and clear with Esc
 - [x] Go to line:column (Ctrl+G) accepting `line`, `line:col`, `:col`
 
 ### 1.5 Editor tabs, splits, windows
@@ -155,25 +155,25 @@ equivalent and are listed only for completeness.
 - [ ] Split right / split down / split and move right/down, change splitter orientation, unsplit, unsplit all, goto next/previous splitter, move tab to opposite group, open in opposite group, maximize editor (hide tool windows), "Open in right split" from project view
 - [ ] Detach editor tab into floating window, drag back
 - [~] Recent Files popup (Ctrl+E) with tool windows + files, show changed only, speed search; Recent Locations popup (Ctrl+Shift+E) with code snippets, changed only
-- [ ] Switcher (Ctrl+Tab) between editors/tool windows
-- [ ] Navigate back/forward (Ctrl+Alt+←/→), last edit location (Ctrl+Shift+Backspace), next/previous change
+- [~] Switcher (Ctrl+Tab) between editors/tool windows
+- [x] Navigate back/forward (Ctrl+Alt+←/→), last edit location (Ctrl+Shift+Backspace), next/previous change
 - [ ] Preview tab (single-click opens preview), autoscroll from/to source
-- [ ] Reopen closed tab (Ctrl+Shift+T in some keymaps), close tab group
+- [x] Reopen closed tab (Ctrl+Shift+T in some keymaps), close tab group
 - [ ] Editor title with full path, show in project view, select in…, file path popup on breadcrumb click
 - [ ] Non-text editors: image viewer (zoom, grid, chessboard bg, info), binary/hex-ish viewer, large file viewer, SVG preview, Markdown split preview (see tools), HTML web preview, CSV table (plugin), notebook (Pro), diff editors (file/dir), decompiled/`.pyc` info? (N/A), `.pyi` stubs editing
 
 ### 1.6 Scratches, bookmarks & misc
 - [~] Scratch files (any language; stored in IDE scratches dir) and scratch buffers (numbered, reused), change language, "Scratches and Consoles" project node
-- [ ] Bookmarks: toggle (F11), mnemonic bookmarks 0-9/A-Z (Ctrl+F11), go to numbered bookmark (Ctrl+#), bookmark descriptions, Bookmarks tool window with lists, add file/folder bookmark, show bookmarks popup (Shift+F11), gutter icons, navigate next/previous bookmark, bookmark line preview, "Bookmark Lists" grouping
-- [ ] Favorites (legacy) merged into Bookmarks
+- [~] Bookmarks: toggle (F11), mnemonic bookmarks 0-9/A-Z (Ctrl+F11), go to numbered bookmark (Ctrl+#), bookmark descriptions, Bookmarks tool window with lists, add file/folder bookmark, show bookmarks popup (Shift+F11), gutter icons, navigate next/previous bookmark, bookmark line preview, "Bookmark Lists" grouping
+- [x] Favorites (legacy) merged into Bookmarks
 - [~] TODO patterns (`TODO`, `FIXME`, custom regex with case/colors), TODO highlighting in editor, multi-line TODO continuation
 - [ ] Spell checking (typos in identifiers/comments/strings/commit messages/plain text) with dictionaries (bundled English, user dictionary, project dictionary, `.dic` files), "Save to dictionary", "Change to…" quick fix, camel-case word splitting
 - [ ] Grammar checking (Grazie-like) for comments/docstrings/commit messages/Markdown with rule categories and language selection
 - [ ] Language injections: regex in `re.*` calls (regex highlighting + "Check RegExp" intention + regex inspections), SQL in strings (Pro), HTML/JSON/YAML/Markdown in strings, injection comments `# language=…`, temporary injections (Inject language or reference), edit fragment in separate editor
 - [~] Parameter Info popup (Ctrl+P) with current-argument highlighting, overloads cycling, auto-popup on `(` and `,`
 - [~] Quick Documentation (Ctrl+Q) popup and docked tool window: rendered docstrings (reST, Google, NumPy, Epytext, Markdown-ish), signature, module path, external docs link, "Show documentation on mouse move", documentation for keywords/builtins, PEP links, links navigation inside popup, pin, font size
-- [ ] Quick Definition (Ctrl+Shift+I) popup with source peek
-- [ ] Context Info (Alt+Q) shows enclosing class/function
+- [x] Quick Definition (Ctrl+Shift+I) popup with source peek
+- [x] Context Info (Alt+Q) shows enclosing class/function
 - [~] Show Error Description (Ctrl+F1), next/previous highlighted error (F2 / Shift+F2), configurable to include warnings or errors only
 - [~] Intention bulb (Alt+Enter) with grouped actions: quick fixes, intentions, inspection toggles, "Edit inspection profile setting", "Disable inspection", "Run inspection on…", "Suppress for statement/function/class/file"
 - [ ] External change reload prompt, read-only prompts, "File was changed in editor and on disk" conflict dialog, "Make writable" for read-only files
@@ -194,7 +194,7 @@ equivalent and are listed only for completeness.
 - [ ] Emmet for HTML/CSS/XML (Pro web), Emmet preview, abbreviation expansion with Tab, surround with Emmet, filters, custom snippets
 
 ### 1.8 Code generation (Alt+Insert) & file templates
-- [ ] Generate: `__init__`, `__repr__`, `__str__`, `__eq__`/`__hash__`, `__lt__` etc. (dunder methods picker), property getter/setter/deleter, override methods (with super call and signature), implement abstract methods, docstring, test (Ctrl+Shift+T → create test with method pickers for unittest/pytest), constructor from fields, copy-right header, `__slots__`?, `main` block, dataclass fields → `__post_init__`
+- [~] Generate: `__init__`, `__repr__`, `__str__`, `__eq__`/`__hash__`, `__lt__` etc. (dunder methods picker), property getter/setter/deleter, override methods (with super call and signature), implement abstract methods, docstring, test (Ctrl+Shift+T → create test with method pickers for unittest/pytest), constructor from fields, copy-right header, `__slots__`?, `main` block, dataclass fields → `__post_init__`
 - [ ] File and Code Templates: Python Script, Python Unit Test, Python pytest, `setup.py`, `__init__.py`, HTML, JS, CSS, Markdown, reST, YAML, JSON, `.editorconfig`, `requirements.txt`, Dockerfile, `.gitignore`, Includes (file header), Velocity-like syntax (`${NAME}`, `${DATE}`, `${YEAR}`, `${USER}`, `${PROJECT_NAME}`, `${FILE_NAME}`, `#if`/`#parse("File Header.py")`), per-project templates, "Save File as Template", template descriptions, reformat according to style, enable live templates in file templates
 - [ ] Copyright profiles: text with variables, update policy, formatting, apply per scope, "Update Copyright" action, block vs line comments
 - [ ] "Generate" in Project View: new Python file (Python file / Unit test / Python stub), Python package, directory, file, HTML, Stylesheet, JavaScript, TypeScript, Jupyter Notebook (Pro), Data Source (Pro), HTTP Request (Pro), EditorConfig, Resource bundle *(N/A)*, Scratch file, Edit File Templates…, from template groups
@@ -450,6 +450,7 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-09 — Editor batch: bookmarks (F11 / Ctrl+F11 mnemonic, gutter ribbons, Bookmarks tool window with descriptions, Shift+F11 popup, next/previous), Recent Files (Ctrl+E) and Recent Locations (Ctrl+Shift+E), Paste from History (Ctrl+Shift+V), Copy Path / Copy Reference popup, Complete Current Statement (Ctrl+Shift+Enter), Unwrap (Ctrl+Shift+Delete), Context Info (Alt+Q), Quick Definition source peek (Ctrl+Shift+I), sticky Highlight Usages (Ctrl+Shift+F7, Esc clears), cyclic expand word (Alt+/), Last Edit Location, Generate (Alt+Insert: __init__/__repr__/__str__/__eq__+__hash__/ordering/property/test).
 - 2026-10-09 — Live templates (`rustpy-templates`, built by a subagent): 33 builtin templates with `$VAR$`/`$END$`/`$SELECTION$` and predefined functions, abbreviation + Tab expansion with tab-stop sessions (Tab to next variable, mirrored variables), templates and postfix items (`.if`, `.not`, `.return`, `.print`, `.len`, `.for`, …) in the completion lookup, Surround With (Ctrl+Alt+T, numbered popup) and Insert Live Template (Ctrl+J); user templates from `live_templates.json` in the config dir.
 - 2026-10-09 — M3 debugger: `rustpy-debug` crate (DAP client over TCP to `python -m debugpy --listen`, launch/attach handshake, breakpoints, exception breakpoints, stepping, threads/frames/scopes/variables, watches, evaluate/REPL, setVariable, exceptionInfo, stdio capture). IDE: gutter breakpoints (click / Ctrl+F8, persisted in workspace), execution-point highlight and arrow, Debug tool window (Resume/Pause/Stop/Step Over/Into/Out, frames with navigation, lazy variables tree, watches, console + REPL), Evaluate Expression (Alt+F8), Breakpoints dialog (Ctrl+Shift+F8), Run to Cursor, Debug (Shift+F9) from toolbar/menu. Verified headlessly against debugpy 1.8.
 - 2026-10-09 — Roadmap created. Toolchain: Rust 1.99, eframe/egui 0.36, ropey, git2 verified building and running on Linux (WSLg). Starting M0.

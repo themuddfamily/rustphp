@@ -75,6 +75,27 @@ struct TemplateSession {
 enum ChoiceKind {
     Surround,
     LiveTemplate,
+    PasteHistory,
+    CopyPath,
+    RecentFiles,
+    RecentLocations,
+    Bookmarks,
+    Generate,
+}
+
+impl ChoiceKind {
+    fn centered(self) -> bool {
+        matches!(self, ChoiceKind::RecentFiles | ChoiceKind::RecentLocations | ChoiceKind::Bookmarks | ChoiceKind::PasteHistory)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Bookmark {
+    path: PathBuf,
+    /// 1-based line.
+    line: usize,
+    mnemonic: Option<char>,
+    description: String,
 }
 
 /// Generic list popup at the caret (Surround With, Insert Live Template).
@@ -138,6 +159,7 @@ impl BottomTool {
 enum LeftTool {
     Project,
     Structure,
+    Bookmarks,
 }
 
 enum Dialog {
@@ -147,6 +169,8 @@ enum Dialog {
     Rename { name: String, error: Option<String> },
     EvaluateExpression(String),
     Breakpoints,
+    QuickDefinition { title: String, path: PathBuf, line: usize, text: String },
+    BookmarkDescription { index: usize, text: String },
     RunConfigurations,
     InterpreterPicker,
     Branches,
@@ -198,6 +222,18 @@ pub struct IdeApp {
     templates: Vec<LiveTemplate>,
     template_session: Option<TemplateSession>,
     choice: Option<ChoicePopup>,
+    clipboard_history: Vec<String>,
+    pending_copy: Option<String>,
+    recent_files: Vec<PathBuf>,
+    bookmarks: Vec<Bookmark>,
+    /// `(path, offset)` of the last text change.
+    last_edit_location: Option<(PathBuf, TextSize)>,
+    last_seen_version: u64,
+    /// Ctrl+Shift+F7 sticky highlights.
+    sticky_highlights: Vec<TextRange>,
+    /// Alt+/ hippie completion: (prefix start, candidates, next index, doc version).
+    hippie: Option<(TextSize, Vec<String>, usize, u64)>,
+    context_info: Option<(String, f64)>,
     todo_items: Vec<(PathBuf, usize, String)>,
     todo_refreshed: f64,
     /// Gutter change markers for the active tab: (path, doc version, changes).
@@ -233,7 +269,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -284,6 +320,8 @@ impl IdeApp {
             p.tree.expanded.insert(root.clone());
         }
         self.breakpoints = ws.breakpoints.iter().map(|(p, lines)| (p.clone(), lines.iter().copied().collect())).collect();
+        self.bookmarks = ws.bookmarks.iter().map(|b| Bookmark { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect();
+        self.recent_files = ws.recent_files.clone();
         for f in &ws.open_files {
             if f.path.is_file() {
                 self.open_file(&f.path);
@@ -300,7 +338,17 @@ impl IdeApp {
         }
     }
 
+    fn record_recent(&mut self, path: &Path) {
+        if path.starts_with("<typeshed>") {
+            return;
+        }
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.insert(0, path.to_path_buf());
+        self.recent_files.truncate(50);
+    }
+
     pub fn open_file(&mut self, path: &Path) {
+        self.record_recent(path);
         if path.starts_with("<typeshed>") {
             self.open_virtual(path);
             return;
@@ -968,8 +1016,545 @@ impl IdeApp {
                     self.expand_template(&t, TextRange::new(caret, caret), None);
                 }
             }
+            ChoiceKind::PasteHistory => {
+                if let Some(text) = self.clipboard_history.get(idx).cloned() {
+                    let opts = self.edit_options();
+                    self.tabs[i].state.paste(&text, &opts);
+                    // Move the entry to the front like PyCharm.
+                    self.clipboard_history.remove(idx);
+                    self.clipboard_history.insert(0, text);
+                }
+            }
+            ChoiceKind::CopyPath => {
+                let value = choice.items.get(idx).map(|(_, v)| v.clone()).unwrap_or_default();
+                self.set_status(format!("Copied: {value}"));
+                self.pending_copy = Some(value);
+            }
+            ChoiceKind::RecentFiles => {
+                if let Some(p) = self.recent_files.get(idx).cloned() {
+                    self.open_file(&p);
+                }
+            }
+            ChoiceKind::RecentLocations => {
+                let locs = self.recent_locations();
+                if let Some((p, off)) = locs.get(idx).cloned() {
+                    self.navigate_to(&p, TextRange::empty(off));
+                }
+            }
+            ChoiceKind::Bookmarks => {
+                if let Some(b) = self.bookmarks.get(idx).cloned() {
+                    self.open_file(&b.path);
+                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                        tab.state.go_to_line(b.line, None);
+                    }
+                }
+            }
+            ChoiceKind::Generate => self.generate_member(key.clone()),
         }
         self.focus_editor = true;
+    }
+
+    fn open_copy_path(&mut self) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(path) = tab.state.path.clone() else { return };
+        let root = self.project.as_ref().map(|p| p.root.clone());
+        let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
+        let mut items: Vec<(String, String)> = Vec::new();
+        items.push(("Absolute Path".into(), path.display().to_string()));
+        if let Some(root) = &root {
+            if let Ok(rel) = path.strip_prefix(root) {
+                items.push(("Path From Content Root".into(), rel.display().to_string()));
+            }
+        }
+        items.push(("Path With Line Number".into(), format!("{}:{}", path.display(), line)));
+        items.push(("File Name".into(), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        if let Some(root) = &root {
+            if let Ok(rel) = path.strip_prefix(root) {
+                let module = rel.with_extension("").components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join(".");
+                let crumbs = tab.state.breadcrumbs();
+                let mut reference = module.trim_end_matches(".__init__").to_string();
+                for (c, _) in &crumbs {
+                    reference.push('.');
+                    reference.push_str(c.trim_end_matches("()"));
+                }
+                items.push(("Reference".into(), reference));
+            }
+        }
+        self.choice = Some(ChoicePopup { kind: ChoiceKind::CopyPath, title: "Copy Path / Reference".into(), items, selected: 0 });
+    }
+
+    fn open_recent_files(&mut self) {
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let items: Vec<(String, String)> = self.recent_files.iter().filter(|p| p.exists()).map(|p| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), p.strip_prefix(&root).unwrap_or(p).display().to_string())).collect();
+        if items.is_empty() {
+            self.set_status("No recent files");
+            return;
+        }
+        self.recent_files.retain(|p| p.exists());
+        self.choice = Some(ChoicePopup { kind: ChoiceKind::RecentFiles, title: "Recent Files".into(), items, selected: 0 });
+    }
+
+    fn recent_locations(&self) -> Vec<(PathBuf, TextSize)> {
+        let mut out: Vec<(PathBuf, TextSize)> = Vec::new();
+        if let Some(cur) = self.active.and_then(|i| self.tabs.get(i)) {
+            if let Some(p) = &cur.state.path {
+                out.push((p.clone(), cur.state.primary().head()));
+            }
+        }
+        for (p, off) in self.back_stack.iter().rev() {
+            if !out.iter().any(|(q, o)| q == p && o == off) {
+                out.push((p.clone(), *off));
+            }
+        }
+        if let Some((p, off)) = &self.last_edit_location {
+            if !out.iter().any(|(q, o)| q == p && o == off) {
+                out.push((p.clone(), *off));
+            }
+        }
+        out.truncate(30);
+        out
+    }
+
+    fn open_recent_locations(&mut self) {
+        let locs = self.recent_locations();
+        let mut items: Vec<(String, String)> = Vec::new();
+        for (p, off) in &locs {
+            let (line, text) = match self.tabs.iter().find(|t| t.state.path.as_deref() == Some(p.as_path())) {
+                Some(t) => {
+                    let l = t.state.doc.line_of(t.state.doc.clamp(*off));
+                    (l + 1, t.state.doc.line_text(l).trim().to_string())
+                }
+                None => {
+                    let text = std::fs::read_to_string(p).unwrap_or_default();
+                    let o = usize::from(*off).min(text.len());
+                    let l = text[..o].matches('\n').count();
+                    (l + 1, text.lines().nth(l).unwrap_or("").trim().to_string())
+                }
+            };
+            items.push((format!("{}:{}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), line), text));
+        }
+        if items.is_empty() {
+            self.set_status("No recent locations");
+            return;
+        }
+        self.choice = Some(ChoicePopup { kind: ChoiceKind::RecentLocations, title: "Recent Locations".into(), items, selected: 0 });
+    }
+
+    fn toggle_bookmark(&mut self, mnemonic: Option<char>) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return };
+        let Some(path) = tab.state.path.clone() else { return };
+        let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
+        if let Some(pos) = self.bookmarks.iter().position(|b| b.path == path && b.line == line) {
+            self.bookmarks.remove(pos);
+            self.set_status("Bookmark removed");
+        } else {
+            if let Some(m) = mnemonic {
+                self.bookmarks.retain(|b| b.mnemonic != Some(m));
+            }
+            self.bookmarks.push(Bookmark { path, line, mnemonic, description: String::new() });
+            self.set_status("Bookmark added (F11 toggles, Shift+F11 lists)");
+        }
+        self.save_workspace();
+    }
+
+    fn bookmark_lines(&self, path: Option<&Path>) -> Vec<(usize, Option<char>)> {
+        let Some(path) = path else { return Vec::new() };
+        self.bookmarks.iter().filter(|b| b.path == path).map(|b| (b.line.saturating_sub(1), b.mnemonic)).collect()
+    }
+
+    fn open_bookmarks_popup(&mut self) {
+        if self.bookmarks.is_empty() {
+            self.set_status("No bookmarks (F11 toggles a bookmark on the current line)");
+            return;
+        }
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let items: Vec<(String, String)> = self.bookmarks.iter().map(|b| (b.mnemonic.map(|m| m.to_string()).unwrap_or_else(|| "•".into()), format!("{}:{}  {}", b.path.strip_prefix(&root).unwrap_or(&b.path).display(), b.line, b.description))).collect();
+        self.choice = Some(ChoicePopup { kind: ChoiceKind::Bookmarks, title: "Bookmarks".into(), items, selected: 0 });
+    }
+
+    fn cycle_bookmark(&mut self, next: bool) {
+        if self.bookmarks.is_empty() {
+            self.set_status("No bookmarks");
+            return;
+        }
+        let cur = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone().map(|p| (p, t.state.doc.line_of(t.state.primary().head()) + 1)));
+        let mut sorted = self.bookmarks.clone();
+        sorted.sort_by(|a, b| (a.path.clone(), a.line).cmp(&(b.path.clone(), b.line)));
+        let idx = match &cur {
+            Some((p, l)) => {
+                let pos = sorted.iter().position(|b| (&b.path, b.line) > (p, *l)).unwrap_or(0);
+                if next { pos } else { sorted.iter().rposition(|b| (&b.path, b.line) < (p, *l)).unwrap_or(sorted.len() - 1) }
+            }
+            None => 0,
+        };
+        let b = sorted[idx].clone();
+        self.open_file(&b.path);
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            tab.state.go_to_line(b.line, None);
+        }
+    }
+
+    fn bookmarks_view(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        if self.bookmarks.is_empty() {
+            ui.label(egui::RichText::new("No bookmarks. Press F11 in the editor to bookmark a line, Ctrl+F11 for a mnemonic bookmark.").color(theme.text_dim));
+            return;
+        }
+        let mut open: Option<(PathBuf, usize)> = None;
+        let mut remove: Option<usize> = None;
+        let mut edit: Option<usize> = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let mut last_path: Option<PathBuf> = None;
+            let mut sorted: Vec<(usize, Bookmark)> = self.bookmarks.iter().cloned().enumerate().collect();
+            sorted.sort_by(|a, b| (a.1.path.clone(), a.1.line).cmp(&(b.1.path.clone(), b.1.line)));
+            for (i, b) in sorted {
+                if last_path.as_ref() != Some(&b.path) {
+                    ui.label(egui::RichText::new(b.path.strip_prefix(&root).unwrap_or(&b.path).display().to_string()).color(theme.text_dim).small());
+                    last_path = Some(b.path.clone());
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    let tag = b.mnemonic.map(|m| format!("[{m}]")).unwrap_or_else(|| "●".into());
+                    ui.label(egui::RichText::new(tag).color(theme.accent));
+                    let text = if b.description.is_empty() { format!("line {}", b.line) } else { format!("line {}: {}", b.line, b.description) };
+                    if ui.add(egui::Label::new(egui::RichText::new(text).color(theme.text)).sense(Sense::click())).clicked() {
+                        open = Some((b.path.clone(), b.line));
+                    }
+                    if ui.small_button("…").on_hover_text("Edit description").clicked() {
+                        edit = Some(i);
+                    }
+                    if ui.small_button("×").on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+        });
+        if let Some((p, l)) = open {
+            self.open_file(&p);
+            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                tab.state.go_to_line(l, None);
+            }
+            self.focus_editor = true;
+        }
+        if let Some(i) = remove {
+            self.bookmarks.remove(i);
+            self.save_workspace();
+        }
+        if let Some(i) = edit {
+            let text = self.bookmarks[i].description.clone();
+            self.dialog = Dialog::BookmarkDescription { index: i, text };
+        }
+    }
+
+    /// Ctrl+Shift+Enter: close brackets, add the missing `:` and start the body line.
+    fn complete_statement(&mut self) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let caret = tab.state.primary().head();
+        let line = tab.state.doc.line_of(caret);
+        let lr = tab.state.doc.line_range(line);
+        let text = tab.state.doc.slice(lr);
+        let trimmed = text.trim_end();
+        let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let mut suffix = String::new();
+        let mut stack: Vec<char> = Vec::new();
+        let mut in_str: Option<char> = None;
+        for c in trimmed.chars() {
+            match in_str {
+                Some(q) => {
+                    if c == q {
+                        in_str = None;
+                    }
+                }
+                None => match c {
+                    '\'' | '"' => in_str = Some(c),
+                    '(' => stack.push(')'),
+                    '[' => stack.push(']'),
+                    '{' => stack.push('}'),
+                    ')' | ']' | '}' => {
+                        stack.pop();
+                    }
+                    '#' => break,
+                    _ => {}
+                },
+            }
+        }
+        while let Some(c) = stack.pop() {
+            suffix.push(c);
+        }
+        let first = trimmed.trim_start().split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
+        let compound = matches!(first, "if" | "elif" | "else" | "for" | "while" | "def" | "class" | "with" | "try" | "except" | "finally" | "match" | "case" | "async");
+        let needs_colon = compound && !trimmed.ends_with(':');
+        if needs_colon {
+            suffix.push(':');
+        }
+        let body_indent = if compound { format!("{indent}    ") } else { indent.clone() };
+        let insert = format!("{suffix}\n{body_indent}");
+        let end = lr.start() + TextSize::new(trimmed.len() as u32);
+        let new_caret = end + TextSize::new(insert.len() as u32);
+        tab.state.apply(vec![rustpy_text::Edit::replace(TextRange::new(end, lr.end()), insert)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete statement"));
+        tab.state.last_op = crate::editor::state::LastOp::Other;
+    }
+
+    /// Ctrl+Shift+Delete: replace the enclosing compound statement with its body.
+    fn unwrap_statement(&mut self) {
+        use rustpy_syntax::SyntaxKind;
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let caret = tab.state.primary().head();
+        let root = tab.state.syntax().syntax_node();
+        let Some(tok) = root.token_at_offset(caret).left_biased().or_else(|| root.token_at_offset(caret).right_biased()) else { return };
+        let Some(stmt) = tok.parent_ancestors().find(|n| matches!(n.kind(), SyntaxKind::IF_STMT | SyntaxKind::FOR_STMT | SyntaxKind::WHILE_STMT | SyntaxKind::WITH_STMT | SyntaxKind::TRY_STMT)) else {
+            self.set_status("No enclosing if/for/while/with/try statement to unwrap");
+            return;
+        };
+        // Pick the block that contains the caret (or the first block).
+        let blocks: Vec<_> = stmt.children().filter(|n| n.kind() == SyntaxKind::BLOCK).chain(stmt.children().flat_map(|c| c.children()).filter(|n| n.kind() == SyntaxKind::BLOCK)).collect();
+        let Some(block) = blocks.iter().find(|b| b.text_range().contains_inclusive(caret)).or(blocks.first()).cloned() else { return };
+        let stmt_line = tab.state.doc.line_of(stmt.text_range().start());
+        let stmt_lr = tab.state.doc.line_range(stmt_line);
+        let stmt_indent = tab.state.doc.slice(stmt_lr).chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let block_text = tab.state.doc.slice(block.text_range());
+        let mut lines: Vec<&str> = block_text.lines().collect();
+        while lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        let body_indent = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count()).min().unwrap_or(stmt_indent);
+        let shift = body_indent.saturating_sub(stmt_indent);
+        let new_text: String = lines.iter().map(|l| if l.trim().is_empty() { String::new() } else { l.chars().skip(shift).collect() }).collect::<Vec<_>>().join("\n");
+        let stmt_end_line = tab.state.doc.line_of(stmt.text_range().end().max(stmt.text_range().start()));
+        let end_lr = tab.state.doc.line_range(stmt_end_line);
+        let range = TextRange::new(stmt_lr.start(), end_lr.end().max(stmt.text_range().end()));
+        let new_caret = stmt_lr.start() + TextSize::new(new_text.len().min(usize::from(caret - stmt_lr.start())) as u32);
+        tab.state.apply(vec![rustpy_text::Edit::replace(range, new_text)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Unwrap"));
+        tab.state.last_op = crate::editor::state::LastOp::Other;
+    }
+
+    /// Ctrl+Shift+I: source peek of the symbol's definition.
+    fn quick_definition(&mut self) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let caret = self.tabs[i].state.primary().head();
+        let locs = features::definition_at(&analysis, &file, caret);
+        let Some(loc) = locs.first() else {
+            self.set_status("Cannot find declaration to show");
+            return;
+        };
+        let source = if let Some(t) = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(loc.path.as_path())) {
+            t.state.doc.text()
+        } else if loc.path.starts_with("<typeshed>") {
+            analysis.file_for_path(&loc.path).map(|f| f.text.to_string()).unwrap_or_default()
+        } else {
+            std::fs::read_to_string(&loc.path).unwrap_or_default()
+        };
+        let off = usize::from(loc.range.start()).min(source.len());
+        let line = source[..off].matches('\n').count();
+        let lines: Vec<&str> = source.lines().collect();
+        let start_line = line;
+        // Include decorators / the whole def until the indentation returns to the def level (max 40 lines).
+        let base_indent = lines.get(line).map(|l| l.len() - l.trim_start().len()).unwrap_or(0);
+        let mut end_line = line + 1;
+        while end_line < lines.len() && end_line - start_line < 40 {
+            let l = lines[end_line];
+            if !l.trim().is_empty() && l.len() - l.trim_start().len() <= base_indent {
+                break;
+            }
+            end_line += 1;
+        }
+        let text = lines[start_line..end_line.min(lines.len())].join("\n");
+        let title = format!("{}:{}", loc.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), line + 1);
+        self.dialog = Dialog::QuickDefinition { title, path: loc.path.clone(), line: line + 1, text };
+    }
+
+    fn highlight_usages_sticky(&mut self) {
+        let Some(i) = self.active else { return };
+        let Some((analysis, file)) = self.analysis_file(i) else { return };
+        let caret = self.tabs[i].state.primary().head();
+        let usages = rustpy_semantic::usages::usages_in_file(&analysis, &file, caret);
+        if usages.is_empty() {
+            self.set_status("No usages found at the caret");
+            self.sticky_highlights.clear();
+        } else {
+            self.set_status(format!("{} usages highlighted (Esc to clear)", usages.len()));
+            self.sticky_highlights = usages.into_iter().map(|u| u.range).collect();
+        }
+    }
+
+    /// Alt+/: cyclic expand word from the document.
+    fn hippie_complete(&mut self) {
+        let Some(i) = self.active else { return };
+        let tab = &mut self.tabs[i];
+        let caret = tab.state.primary().head();
+        let version = tab.state.doc.version();
+        let text = tab.state.doc.text();
+        let (start, cands, idx) = match self.hippie.take() {
+            Some((start, cands, idx, v)) if v == version && !cands.is_empty() => (start, cands, idx),
+            _ => {
+                let off = usize::from(caret).min(text.len());
+                let before = &text[..off];
+                let start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|p| p + 1).unwrap_or(0);
+                let prefix = before[start..].to_string();
+                if prefix.is_empty() {
+                    self.set_status("Nothing to expand");
+                    return;
+                }
+                // Candidates: words before the caret (nearest first), then after.
+                let mut cands: Vec<String> = Vec::new();
+                let word_re = |s: &str| -> Vec<(usize, String)> {
+                    let mut out = Vec::new();
+                    let mut cur = String::new();
+                    let mut cur_start = 0;
+                    for (bi, c) in s.char_indices() {
+                        if rustpy_core::is_ident_continue(c) {
+                            if cur.is_empty() {
+                                cur_start = bi;
+                            }
+                            cur.push(c);
+                        } else if !cur.is_empty() {
+                            out.push((cur_start, std::mem::take(&mut cur)));
+                        }
+                    }
+                    if !cur.is_empty() {
+                        out.push((cur_start, cur));
+                    }
+                    out
+                };
+                let words = word_re(&text);
+                let mut before_words: Vec<String> = words.iter().filter(|(s, w)| *s + w.len() <= start && w.starts_with(&prefix) && *w != prefix).map(|(_, w)| w.clone()).collect();
+                before_words.reverse();
+                let after_words: Vec<String> = words.iter().filter(|(s, w)| *s >= off && w.starts_with(&prefix) && *w != prefix).map(|(_, w)| w.clone()).collect();
+                for w in before_words.into_iter().chain(after_words) {
+                    if !cands.contains(&w) {
+                        cands.push(w);
+                    }
+                }
+                cands.push(prefix.clone());
+                (TextSize::new(start as u32), cands, 0)
+            }
+        };
+        let word = cands[idx % cands.len()].clone();
+        let range = TextRange::new(start, caret);
+        let new_caret = start + TextSize::new(word.len() as u32);
+        tab.state.apply(vec![rustpy_text::Edit::replace(range, word)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Hippie completion"));
+        tab.state.last_op = crate::editor::state::LastOp::Other;
+        self.hippie = Some((start, cands.clone(), (idx + 1) % cands.len(), tab.state.doc.version()));
+    }
+
+    /// Alt+Insert: generate dunder methods / properties for the enclosing class.
+    fn open_generate(&mut self) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let crumbs = tab.state.breadcrumbs();
+        if !crumbs.iter().any(|(c, _)| !c.ends_with(')')) {
+            self.set_status("Generate: place the caret inside a class");
+            return;
+        }
+        let items = vec![
+            ("__init__".to_string(), "Constructor from annotated class attributes".to_string()),
+            ("__repr__".to_string(), "repr() from constructor fields".to_string()),
+            ("__str__".to_string(), "str()".to_string()),
+            ("__eq__".to_string(), "Equality (and __hash__)".to_string()),
+            ("__lt__".to_string(), "Ordering (__lt__, __le__, __gt__, __ge__)".to_string()),
+            ("property".to_string(), "Property getter/setter for a field".to_string()),
+            ("test".to_string(), "Test method".to_string()),
+        ];
+        self.choice = Some(ChoicePopup { kind: ChoiceKind::Generate, title: "Generate".into(), items, selected: 0 });
+    }
+
+    fn generate_member(&mut self, key: String) {
+        use rustpy_syntax::SyntaxKind;
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let caret = tab.state.primary().head();
+        let root = tab.state.syntax().syntax_node();
+        let Some(tok) = root.token_at_offset(caret).left_biased().or_else(|| root.token_at_offset(caret).right_biased()) else { return };
+        let Some(class) = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::CLASS_DEF) else { return };
+        let class_text = tab.state.doc.slice(class.text_range());
+        let class_line = tab.state.doc.line_of(class.text_range().start());
+        let class_indent: String = tab.state.doc.line_text(class_line).chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let ind = format!("{class_indent}    ");
+        // Fields: `self.x = ...` in the class, else annotated class attributes `x: T`.
+        let mut fields: Vec<String> = Vec::new();
+        for line in class_text.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("self.") {
+                if let Some(name) = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next() {
+                    if rest[name.len()..].trim_start().starts_with('=') && !rest[name.len()..].trim_start().starts_with("==") && !fields.iter().any(|f| f == name) {
+                        fields.push(name.to_string());
+                    }
+                }
+            }
+        }
+        let mut annotated: Vec<(String, String)> = Vec::new();
+        for line in class_text.lines().skip(1) {
+            let raw_indent = line.len() - line.trim_start().len();
+            if raw_indent != ind.len() {
+                continue;
+            }
+            let t = line.trim();
+            if t.starts_with('#') || t.starts_with("def ") || t.starts_with('@') {
+                continue;
+            }
+            if let Some((name, ty)) = t.split_once(':') {
+                let name = name.trim();
+                if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !ty.trim().is_empty() {
+                    annotated.push((name.to_string(), ty.split('=').next().unwrap_or("").trim().to_string()));
+                }
+            }
+        }
+        if fields.is_empty() {
+            fields = annotated.iter().map(|(n, _)| n.clone()).collect();
+        }
+        let body = match key.as_str() {
+            "__init__" => {
+                let params: Vec<String> = annotated.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+                let assigns: Vec<String> = annotated.iter().map(|(n, _)| format!("{ind}    self.{n} = {n}")).collect();
+                if annotated.is_empty() {
+                    format!("{ind}def __init__(self) -> None:\n{ind}    pass\n")
+                } else {
+                    format!("{ind}def __init__(self, {}) -> None:\n{}\n", params.join(", "), assigns.join("\n"))
+                }
+            }
+            "__repr__" => {
+                let parts: Vec<String> = fields.iter().map(|f| format!("{f}={{self.{f}!r}}")).collect();
+                format!("{ind}def __repr__(self) -> str:\n{ind}    return f\"{{type(self).__name__}}({})\"\n", parts.join(", "))
+            }
+            "__str__" => format!("{ind}def __str__(self) -> str:\n{ind}    return repr(self)\n"),
+            "__eq__" => {
+                let cmp: Vec<String> = fields.iter().map(|f| format!("self.{f} == other.{f}")).collect();
+                let hash: Vec<String> = fields.iter().map(|f| format!("self.{f}")).collect();
+                let cmp_expr = if cmp.is_empty() { "True".to_string() } else { cmp.join(" and ") };
+                format!("{ind}def __eq__(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {cmp_expr}\n\n{ind}def __hash__(self) -> int:\n{ind}    return hash(({}))\n", if hash.is_empty() { "()".to_string() } else { format!("{},", hash.join(", ")) })
+            }
+            "__lt__" => {
+                let key_expr = if fields.is_empty() { "()".to_string() } else { format!("({},)", fields.iter().map(|f| format!("self.{f}")).collect::<Vec<_>>().join(", ")) };
+                let other_expr = key_expr.replace("self.", "other.");
+                let mut out = String::new();
+                for (op, name) in [("<", "__lt__"), ("<=", "__le__"), (">", "__gt__"), (">=", "__ge__")] {
+                    out.push_str(&format!("{ind}def {name}(self, other: object) -> bool:\n{ind}    if not isinstance(other, type(self)):\n{ind}        return NotImplemented\n{ind}    return {key_expr} {op} {other_expr}\n\n"));
+                }
+                out.trim_end_matches('\n').to_string() + "\n"
+            }
+            "property" => {
+                let name = fields.first().cloned().unwrap_or_else(|| "value".into());
+                format!("{ind}@property\n{ind}def {name}(self):\n{ind}    return self._{name}\n\n{ind}@{name}.setter\n{ind}def {name}(self, value) -> None:\n{ind}    self._{name} = value\n")
+            }
+            _ => format!("{ind}def test_something(self) -> None:\n{ind}    self.assertTrue(True)\n"),
+        };
+        // Insert at the end of the class body.
+        let end_line = tab.state.doc.line_of(class.text_range().end().max(class.text_range().start()));
+        let mut insert_at_line = end_line + 1;
+        // Trim trailing blank lines of the class.
+        while insert_at_line > class_line + 1 && tab.state.doc.line_text(insert_at_line - 1).trim().is_empty() {
+            insert_at_line -= 1;
+        }
+        let at = if insert_at_line < tab.state.doc.line_count() { tab.state.doc.line_range(insert_at_line).start() } else { tab.state.doc.len() };
+        let needs_nl = at == tab.state.doc.len() && !tab.state.doc.text().ends_with('\n');
+        let text = format!("{}\n{body}", if needs_nl { "\n" } else { "" });
+        let new_caret = at + TextSize::new(text.len() as u32);
+        tab.state.apply(vec![rustpy_text::Edit::insert(at, text)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Generate"));
+        tab.state.last_op = crate::editor::state::LastOp::Other;
+        self.set_status(format!("Generated {key}"));
     }
 
     fn draw_choice(&mut self, ui: &mut egui::Ui, caret: Rect) {
@@ -977,9 +1562,15 @@ impl IdeApp {
         let theme = self.theme.clone();
         let pos = Pos2::new(caret.left(), caret.bottom() + 2.0);
         let mut clicked: Option<usize> = None;
-        egui::Area::new(ui.id().with("choice_popup")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+        let mut area = egui::Area::new(ui.id().with("choice_popup")).order(egui::Order::Foreground);
+        if choice.kind.centered() {
+            area = area.anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0));
+        } else {
+            area = area.fixed_pos(pos);
+        }
+        area.show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                ui.set_min_width(300.0);
+                ui.set_min_width(if choice.kind.centered() { 560.0 } else { 300.0 });
                 ui.label(egui::RichText::new(&choice.title).color(theme.text_dim).small());
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (i, (key, desc)) in choice.items.iter().enumerate() {
@@ -993,8 +1584,12 @@ impl IdeApp {
                         if i < 9 {
                             ui.painter().text(Pos2::new(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, format!("{}.", i + 1), egui::FontId::proportional(12.0), theme.text_dim);
                         }
-                        ui.painter().text(Pos2::new(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, key, egui::FontId::monospace(13.0), fg);
-                        ui.painter().text(Pos2::new(rect.left() + 120.0, rect.center().y), Align2::LEFT_CENTER, desc, egui::FontId::proportional(12.0), if i == choice.selected { Color32::WHITE } else { theme.text_dim });
+                        let key_w = if choice.kind.centered() { 180.0 } else { 92.0 };
+                        let key_galley = ui.fonts_mut(|f| f.layout_no_wrap(key.clone(), egui::FontId::monospace(13.0), fg));
+                        let key_x = rect.left() + 28.0;
+                        ui.painter().galley(Pos2::new(key_x, rect.center().y - key_galley.size().y / 2.0), key_galley.clone(), fg);
+                        let desc_x = key_x + key_galley.size().x.max(key_w - 10.0) + 10.0;
+                        ui.painter().text(Pos2::new(desc_x, rect.center().y), Align2::LEFT_CENTER, desc, egui::FontId::proportional(12.0), if i == choice.selected { Color32::WHITE } else { theme.text_dim });
                         if resp.clicked() {
                             clicked = Some(i);
                         }
@@ -1285,6 +1880,8 @@ impl IdeApp {
             interpreter: p.interpreter.as_ref().map(|i| i.path.clone()),
             breakpoints: self.breakpoints.iter().filter(|(_, l)| !l.is_empty()).map(|(p, l)| (p.clone(), l.iter().copied().collect())).collect(),
             watches: self.debug.as_ref().map(|d| d.watches.iter().map(|w| w.expression.clone()).collect()).unwrap_or_default(),
+            bookmarks: self.bookmarks.iter().map(|b| rustpy_settings::BookmarkState { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect(),
+            recent_files: self.recent_files.clone(),
         };
         if let Err(e) = ws.save(&p.root) {
             log::warn!("cannot save workspace: {e}");
@@ -1395,7 +1992,7 @@ impl IdeApp {
             GoToFile => self.open_everywhere(EverywhereTab::Files),
             GoToClass | GoToSymbol => self.open_everywhere(EverywhereTab::Symbols),
             FindAction => self.open_everywhere(EverywhereTab::Actions),
-            RecentFiles | Switcher => self.open_everywhere(EverywhereTab::Files),
+            Switcher => self.open_everywhere(EverywhereTab::Files),
             GoToDeclaration => {
                 if let Some(off) = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.primary().head()) {
                     self.go_to_declaration(off);
@@ -1411,11 +2008,7 @@ impl IdeApp {
                 self.update_param_info(true);
             }
             FindUsages => self.find_usages(),
-            HighlightUsagesInFile => {
-                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                    tab.state.usage_highlight_caret = None;
-                }
-            }
+            HighlightUsagesInFile => self.highlight_usages_sticky(),
             Rename => {
                 let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.doc.word_range_at(t.state.primary().head()).map(|r| t.state.doc.slice(r)));
                 match current {
@@ -1439,6 +2032,43 @@ impl IdeApp {
             ToggleFindView => self.toggle_bottom(BottomTool::Find),
             SurroundWith => self.open_surround_with(),
             InsertLiveTemplate => self.open_insert_live_template(),
+            PasteFromHistory => {
+                if self.clipboard_history.is_empty() {
+                    self.set_status("Clipboard history is empty");
+                } else {
+                    let items = self.clipboard_history.iter().enumerate().map(|(i, t)| (format!("{}", i + 1), preview_line(t))).collect();
+                    self.choice = Some(ChoicePopup { kind: ChoiceKind::PasteHistory, title: "Paste from History".into(), items, selected: 0 });
+                }
+            }
+            CopyPath => self.open_copy_path(),
+            CopyReference => self.open_copy_path(),
+            CompleteStatement => self.complete_statement(),
+            Unwrap => self.unwrap_statement(),
+            ContextInfo => {
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                    let crumbs = tab.state.breadcrumbs();
+                    let text = if crumbs.is_empty() { "(top level)".to_string() } else { crumbs.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(" › ") };
+                    self.context_info = Some((text, ctx.input(|i| i.time)));
+                }
+            }
+            QuickDefinition => self.quick_definition(),
+            HippieCompletion => self.hippie_complete(),
+            LastEditLocation => {
+                if let Some((path, off)) = self.last_edit_location.clone() {
+                    self.navigate_to(&path, TextRange::empty(off));
+                }
+            }
+            RecentFiles => self.open_recent_files(),
+            RecentLocations => self.open_recent_locations(),
+            ToggleBookmark => self.toggle_bookmark(None),
+            ToggleBookmarkWithMnemonic => self.dialog = Dialog::BookmarkDescription { index: usize::MAX, text: String::new() },
+            ShowBookmarks => self.open_bookmarks_popup(),
+            ToggleBookmarksView => {
+                self.left_tool = if self.left_tool == LeftTool::Bookmarks { LeftTool::Project } else { LeftTool::Bookmarks };
+                self.settings.appearance.show_tool_window_bars = true;
+            }
+            NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
+            Generate => self.open_generate(),
             Run => self.run_action(false),
             RunContext => self.run_action(true),
             Debug => self.debug_action(false),
@@ -1726,8 +2356,9 @@ impl IdeApp {
             if handled {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             }
-        } else if self.template_session.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.template_session = None;
+            self.sticky_highlights.clear();
         }
         if self.template_session.is_some() {
             self.sync_template_session();
@@ -2216,16 +2847,18 @@ impl IdeApp {
         let run_lines = self.run_lines(i);
         let tab_path = self.tabs[i].state.path.clone();
         let bp_lines = self.breakpoint_lines(tab_path.as_deref());
+        let bm_lines = self.bookmark_lines(tab_path.as_deref());
         let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
         let events;
         {
             let scheme = &self.scheme;
             let settings = &self.settings.editor;
-            let search_highlights = if self.find.visible { self.find.matches.clone() } else { Vec::new() };
+            let mut search_highlights = if self.find.visible { self.find.matches.clone() } else { Vec::new() };
+            search_highlights.extend(self.sticky_highlights.iter().copied());
             let tab = &mut self.tabs[i];
             let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
             let bp_lines = bp_lines.clone();
-            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line };
+            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
         let ctx = ui.ctx().clone();
@@ -2233,6 +2866,13 @@ impl IdeApp {
             match ev {
                 ViewEvent::Action(a) => self.handle_action(a, &ctx),
                 ViewEvent::Zoom(d) => self.zoom += d,
+                ViewEvent::Copied(text) => {
+                    if !text.is_empty() {
+                        self.clipboard_history.retain(|t| t != &text);
+                        self.clipboard_history.insert(0, text);
+                        self.clipboard_history.truncate(30);
+                    }
+                }
                 ViewEvent::GutterClick(line) => {
                     if let Some(path) = self.tabs[i].state.path.clone() {
                         if !path.starts_with("<typeshed>") {
@@ -2320,8 +2960,19 @@ impl IdeApp {
             }
         }
         if self.choice.is_some() {
-            if let Some(rect) = caret_rect {
-                self.draw_choice(ui, rect);
+            let rect = caret_rect.unwrap_or_else(|| Rect::from_min_size(ui.max_rect().left_top() + Vec2::new(40.0, 40.0), Vec2::new(2.0, 18.0)));
+            self.draw_choice(ui, rect);
+        }
+        if let Some((text, since)) = self.context_info.clone() {
+            if now - since < 3.0 {
+                let theme = self.theme.clone();
+                egui::Area::new(ui.id().with("context_info")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 8.0)).show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
+                        ui.label(egui::RichText::new(text).color(theme.text).monospace());
+                    });
+                });
+            } else {
+                self.context_info = None;
             }
         }
         // Hover documentation after the pointer rests on an identifier.
@@ -2974,6 +3625,90 @@ impl IdeApp {
                     self.dialog = Dialog::Breakpoints;
                 }
             }
+            Dialog::QuickDefinition { title, path, line, text } => {
+                let mut open = true;
+                let mut go = false;
+                let mut esc = false;
+                let theme = self.theme.clone();
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                egui::Window::new(format!("Quick Definition — {title}")).collapsible(false).resizable(true).default_width(640.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                        egui::Frame::new().fill(rgb(self.scheme.editor.background)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                            for (i, l) in text.lines().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!("{:>4}", line + i)).font(mono.clone()).color(theme.text_dim));
+                                    ui.label(egui::RichText::new(l).font(mono.clone()).color(rgb(self.scheme.editor.foreground)));
+                                });
+                            }
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Edit Source (F4)").clicked() || ui.input(|i| i.key_pressed(egui::Key::F4)) {
+                            go = true;
+                        }
+                        ui.label(egui::RichText::new(path.display().to_string()).color(theme.text_dim).small());
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        go = false;
+                        esc = true;
+                    }
+                });
+                if esc {
+                    open = false;
+                }
+                if go {
+                    self.open_file(&path);
+                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                        tab.state.go_to_line(line, None);
+                    }
+                    self.focus_editor = true;
+                } else if open {
+                    self.dialog = Dialog::QuickDefinition { title, path, line, text };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
+            Dialog::BookmarkDescription { index, mut text } => {
+                let mut open = true;
+                let mut done = false;
+                let mut esc = false;
+                let is_new = index == usize::MAX;
+                egui::Window::new(if is_new { "Add Mnemonic Bookmark" } else { "Bookmark Description" }).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    if is_new {
+                        ui.label("Type a digit or letter for the mnemonic bookmark:");
+                    } else {
+                        ui.label("Description:");
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(360.0));
+                    r.request_focus();
+                    if is_new && !text.is_empty() {
+                        done = true;
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        done = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        esc = true;
+                    }
+                });
+                if esc {
+                    open = false;
+                }
+                if done {
+                    if is_new {
+                        let m = text.chars().next().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase());
+                        self.toggle_bookmark(m);
+                    } else if let Some(b) = self.bookmarks.get_mut(index) {
+                        b.description = text.trim().to_string();
+                        self.save_workspace();
+                    }
+                    self.focus_editor = true;
+                } else if open {
+                    self.dialog = Dialog::BookmarkDescription { index, text };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::Rename { mut name, error } => {
                 let mut open = true;
                 let mut do_rename = false;
@@ -3436,6 +4171,20 @@ impl eframe::App for IdeApp {
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
         self.poll_debug(&ctx);
+        if let Some(text) = self.pending_copy.take() {
+            ctx.copy_text(text);
+        }
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
+            let v = tab.state.doc.version();
+            if v != self.last_seen_version {
+                self.last_seen_version = v;
+                if tab.state.doc.is_modified() {
+                    if let Some(p) = &tab.state.path {
+                        self.last_edit_location = Some((p.clone(), tab.state.primary().head()));
+                    }
+                }
+            }
+        }
         self.refresh_git(now);
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -3464,24 +4213,38 @@ impl eframe::App for IdeApp {
                     if ui.selectable_label(self.left_tool == LeftTool::Structure, egui::RichText::new("Structure").strong()).clicked() {
                         self.left_tool = LeftTool::Structure;
                     }
-                    if self.left_tool == LeftTool::Structure {
-                        return;
+                    if ui.selectable_label(self.left_tool == LeftTool::Bookmarks, egui::RichText::new("Bookmarks").strong()).clicked() {
+                        self.left_tool = LeftTool::Bookmarks;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                });
+                if self.left_tool == LeftTool::Project {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
                         if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
                         }
-                        if ui.small_button("⇤").on_hover_text("Select Opened File").clicked() {
+                        if ui.small_button("⊙").on_hover_text("Select Opened File").clicked() {
                             let ctx2 = ui.ctx().clone();
                             self.handle_action(Action::SelectInProjectView, &ctx2);
                         }
+                        if ui.small_button("⊟").on_hover_text("Collapse All").clicked() {
+                            if let Some(p) = &mut self.project {
+                                let root = p.root.clone();
+                                p.tree.expanded.clear();
+                                p.tree.expanded.insert(root);
+                            }
+                        }
                     });
-                });
+                }
                 ui.separator();
                 if self.left_tool == LeftTool::Structure {
                     self.structure_view(ui);
+                    return;
+                }
+                if self.left_tool == LeftTool::Bookmarks {
+                    self.bookmarks_view(ui);
                     return;
                 }
                 let mut action = None;
@@ -3675,6 +4438,16 @@ fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
     }
     out.sort();
     out
+}
+
+fn preview_line(t: &str) -> String {
+    let first = t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+    let n = t.lines().count();
+    let mut p: String = first.chars().take(80).collect();
+    if n > 1 {
+        p.push_str(&format!("  … ({n} lines)"));
+    }
+    p
 }
 
 fn load_templates() -> Vec<LiveTemplate> {

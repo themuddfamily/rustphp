@@ -217,6 +217,18 @@ pub struct Workspace {
     /// Line breakpoints per file (1-based lines).
     pub breakpoints: Vec<(PathBuf, Vec<usize>)>,
     pub watches: Vec<String>,
+    pub bookmarks: Vec<BookmarkState>,
+    pub recent_files: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct BookmarkState {
+    pub path: PathBuf,
+    /// 1-based line.
+    pub line: usize,
+    pub mnemonic: Option<char>,
+    pub description: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
