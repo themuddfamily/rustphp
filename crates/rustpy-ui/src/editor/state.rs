@@ -31,6 +31,8 @@ pub enum Language {
     Dockerfile,
     Requirements,
     Cython,
+    /// Jinja2 / Django templates.
+    Template,
     Other,
 }
 
@@ -48,6 +50,14 @@ impl Language {
         }
         if name.ends_with(".pyx") || name.ends_with(".pxd") || name.ends_with(".pxi") {
             return Language::Cython;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+        if matches!(ext.as_str(), "jinja" | "jinja2" | "j2" | "djhtml") {
+            return Language::Template;
+        }
+        // HTML/text files inside a `templates` folder are template files (Flask/Django convention).
+        if matches!(ext.as_str(), "html" | "htm" | "xml" | "txt") && path.ancestors().skip(1).any(|a| a.file_name().is_some_and(|n| n == "templates")) {
+            return Language::Template;
         }
         match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("py" | "pyi" | "pyw") => Language::Python,
@@ -86,6 +96,7 @@ impl Language {
             Language::Dockerfile => "Dockerfile",
             Language::Requirements => "Requirements",
             Language::Cython => "Cython",
+            Language::Template => "Jinja2 / Django Template",
             Language::Other => "Text",
         }
     }
@@ -396,6 +407,7 @@ impl EditorState {
                 Language::Rst => rustpy_highlight::highlight_for("rst", &self.doc.text()),
                 Language::Dockerfile => rustpy_highlight::highlight_for("dockerfile", &self.doc.text()),
                 Language::Requirements => rustpy_highlight::highlight_for("requirements", &self.doc.text()),
+                Language::Template => rustpy_highlight::highlight_for("jinja", &self.doc.text()),
                 Language::Cython => {
                     let text = self.doc.text();
                     let spans = rustpy_highlight::highlight_python(&text);

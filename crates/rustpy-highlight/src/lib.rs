@@ -13,6 +13,7 @@ pub mod dockerfile;
 pub mod html;
 pub mod ini;
 pub mod javascript;
+pub mod jinja;
 pub mod json;
 pub mod markdown;
 pub mod python;
@@ -29,6 +30,7 @@ pub use dockerfile::highlight_dockerfile;
 pub use html::highlight_html;
 pub use ini::highlight_ini;
 pub use javascript::highlight_javascript;
+pub use jinja::highlight_jinja;
 pub use json::highlight_json;
 pub use markdown::highlight_markdown;
 pub use python::highlight_python;
@@ -120,6 +122,7 @@ pub fn highlight_for(language: &str, src: &str) -> Vec<Span> {
         "ini" | "cfg" | "editorconfig" | "properties" => highlight_ini(src),
         "markdown" | "md" => highlight_markdown(src),
         "html" | "htm" | "xml" | "svg" | "xhtml" | "vue" => highlight_html(src),
+        "jinja" | "jinja2" | "j2" | "django" | "django-html" | "html+jinja" | "template" => highlight_jinja(src),
         "css" | "scss" | "less" => highlight_css(src),
         "javascript" | "js" | "jsx" | "mjs" | "cjs" | "typescript" | "ts" | "tsx" => highlight_javascript(src),
         "shell" | "sh" | "bash" | "zsh" | "shell script" => highlight_shell(src),
