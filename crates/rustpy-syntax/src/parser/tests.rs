@@ -119,7 +119,9 @@ fn match_statement() {
 
 #[test]
 fn error_recovery() {
-    assert_eq!(errors("def f(:\n  pass\n")[0], "expected parameter");
+    let e = errors("def f(:\n  pass\n");
+    assert!(e.contains(&"expected parameter".to_string()), "{e:?}");
+    assert!(e.contains(&"'(' was never closed".to_string()), "{e:?}");
     let e = errors("if x\n  y\n");
     assert!(e.iter().any(|m| m.contains("expected ':'")), "{e:?}");
     let e = errors("x = (1, 2\ny = 3\n");

@@ -132,8 +132,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
-        for row in first_row..last_row {
-            let line = rows[row];
+        for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
             let lr = state.doc.line_range(line);
             // Skip spans belonging to hidden lines before this one.
             while span_idx < spans.len() && spans[span_idx].range.end() <= lr.start() {
@@ -361,8 +360,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let num_font = FontId::new(font_size * 0.95, mono_family(false, false));
         let mut fold_clicks: Vec<usize> = Vec::new();
         let gutter_hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| gutter_rect.contains(p));
-        for row in first_row..last_row {
-            let line = rows[row];
+        for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
             let y = row_y(row) + line_h / 2.0;
             if cfg.settings.show_line_numbers {
                 let is_current = line == primary_line;
@@ -642,14 +640,14 @@ fn build_rows(line_count: usize, hidden: &[(usize, usize)]) -> (Vec<usize>, Vec<
     let mut rows = Vec::with_capacity(line_count);
     let mut line_to_row = vec![None; line_count];
     let mut h = 0;
-    for line in 0..line_count {
+    for (line, slot) in line_to_row.iter_mut().enumerate() {
         while h < hidden.len() && hidden[h].1 < line {
             h += 1;
         }
         if h < hidden.len() && hidden[h].0 <= line && line <= hidden[h].1 {
             continue;
         }
-        line_to_row[line] = Some(rows.len());
+        *slot = Some(rows.len());
         rows.push(line);
     }
     (rows, line_to_row)

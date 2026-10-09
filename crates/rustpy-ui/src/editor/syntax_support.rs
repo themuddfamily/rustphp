@@ -138,7 +138,7 @@ pub fn fold_regions(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<F
         let text = tok.text().trim_start_matches('#').trim();
         let lower = text.to_ascii_lowercase();
         if lower.starts_with("region") || lower.starts_with("<editor-fold") {
-            let desc = text.splitn(2, ' ').nth(1).unwrap_or("").trim().trim_start_matches("desc=").trim_matches('"').trim_end_matches('>').to_string();
+            let desc = text.split_once(' ').map(|(_, d)| d).unwrap_or("").trim().trim_start_matches("desc=").trim_matches('"').trim_end_matches('>').to_string();
             stack.push((line_of(tok.text_range().start()), tok.text_range().end(), desc));
         } else if lower.starts_with("endregion") || lower.starts_with("</editor-fold") {
             if let Some((first_line, start, desc)) = stack.pop() {

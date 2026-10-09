@@ -233,12 +233,15 @@ impl<'a> Lexer<'a> {
             return false;
         }
         let indent = next.bytes().take_while(|b| *b == b' ' || *b == b'\t').map(|b| if b == b'\t' { 8 } else { 1 }).sum::<usize>();
-        if indent > open_indent {
-            return false;
-        }
         let word: String = next.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-        const STMT_KW: &[&str] = &["def", "class", "return", "if", "elif", "else", "for", "while", "with", "try", "except", "finally", "import", "from", "pass", "raise", "break", "continue", "global", "nonlocal", "assert", "del", "async", "match", "case", "yield", "await"];
-        if !STMT_KW.contains(&word.as_str()) && !next.trim_start().starts_with('@') {
+        // Keywords that can never continue an expression inside brackets.
+        const ALWAYS: &[&str] = &["def", "class", "return", "elif", "while", "with", "try", "except", "finally", "import", "pass", "raise", "break", "continue", "global", "nonlocal", "assert", "del"];
+        // Keywords that may appear inside expressions; only trust them when the
+        // line is not indented deeper than the line that opened the bracket.
+        const DEDENTED_ONLY: &[&str] = &["if", "else", "for", "from", "async", "await", "yield", "not", "lambda", "match", "case"];
+        let is_decorator = next.trim_start().starts_with('@');
+        let recover = ALWAYS.contains(&word.as_str()) || (indent <= open_indent && (DEDENTED_ONLY.contains(&word.as_str()) || is_decorator));
+        if !recover {
             return false;
         }
         let ch = self.src.as_bytes()[open_pos] as char;
@@ -819,8 +822,13 @@ mod tests {
         assert!(diags.iter().any(|d| d.message == "'(' was never closed"), "{diags:?}");
         let kinds: Vec<SyntaxKind> = toks.iter().map(|t| t.kind).filter(|k| !k.is_trivia()).collect();
         // The newline after `x:` becomes a logical NEWLINE followed by INDENT.
-        assert!(kinds.windows(2).any(|w| w == [NEWLINE, INDENT]), "{kinds:?}");
+        assert_eq!(&kinds[..9], &[DEF_KW, IDENT, L_PAREN, IDENT, COLON, NEWLINE, INDENT, RETURN_KW, IDENT], "{kinds:?}");
         assert_eq!(kinds.iter().filter(|k| **k == DEF_KW).count(), 2);
+        // Expression keywords on deeper-indented lines do not trigger recovery.
+        let (_, diags) = tokenize("x = (a\n     if b else c)\n");
+        assert!(diags.is_empty(), "{diags:?}");
+        let (_, diags) = tokenize("y = [i\n     for i in z]\n");
+        assert!(diags.is_empty(), "{diags:?}");
         // Continuation lines deeper than the opening line stay inside the bracket.
         let (_, diags) = tokenize("x = foo(\n    a,\n    b)\n");
         assert!(diags.is_empty(), "{diags:?}");

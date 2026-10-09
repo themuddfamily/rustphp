@@ -1268,11 +1268,7 @@ impl SliceExpr {
         for el in self.0.children_with_tokens() {
             match el {
                 NodeOrToken::Token(t) if t.kind() == COLON => slot += 1,
-                NodeOrToken::Node(n) => {
-                    if slot < 3 {
-                        out[slot] = Expr::cast(n);
-                    }
-                }
+                NodeOrToken::Node(n) if slot < 3 => out[slot] = Expr::cast(n),
                 _ => {}
             }
         }
