@@ -195,11 +195,16 @@ impl GitRepo {
 
     /// Content of `path` in HEAD, if tracked.
     pub fn head_text(&self, path: &Path) -> Option<String> {
+        self.head_bytes(path).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// Raw content of `path` in HEAD (binary-safe), if tracked.
+    pub fn head_bytes(&self, path: &Path) -> Option<Vec<u8>> {
         let rel = self.rel(path)?;
         let head = self.repo.head().ok()?.peel_to_tree().ok()?;
         let entry = head.get_path(&rel).ok()?;
         let blob = self.repo.find_blob(entry.id()).ok()?;
-        Some(String::from_utf8_lossy(blob.content()).into_owned())
+        Some(blob.content().to_vec())
     }
 
     /// Gutter change markers: diff of HEAD vs `current` (LF-normalized text).
@@ -384,9 +389,9 @@ impl GitRepo {
 
     /// Reverts a file to its HEAD content (Rollback).
     pub fn rollback(&self, path: &Path) -> anyhow::Result<()> {
-        match self.head_text(path) {
-            Some(text) => {
-                std::fs::write(path, text)?;
+        match self.head_bytes(path) {
+            Some(bytes) => {
+                std::fs::write(path, bytes)?;
                 Ok(())
             }
             None => {
@@ -522,6 +527,18 @@ mod tests {
         std::fs::write(dir.path().join("a.py"), "line1\nline2\nline3\n").unwrap();
         r.commit(&[dir.path().join("a.py")], "initial", false).unwrap();
         (dir, r)
+    }
+
+    #[test]
+    fn rollback_restores_binary_files_byte_for_byte() {
+        let (dir, r) = repo();
+        let bytes: Vec<u8> = (0..=255u8).chain([0xff, 0xfe, 0x00, 0x80]).collect();
+        let file = dir.path().join("image.bin");
+        std::fs::write(&file, &bytes).unwrap();
+        r.commit(std::slice::from_ref(&file), "add binary", false).unwrap();
+        std::fs::write(&file, b"changed").unwrap();
+        r.rollback(&file).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
     }
 
     #[test]

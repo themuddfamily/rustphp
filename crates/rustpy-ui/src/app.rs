@@ -7583,7 +7583,12 @@ impl IdeApp {
                 let mut cancel = false;
                 egui::Window::new("Delete").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     ui.label(format!("Delete {}?", path.display()));
-                    ui.label(egui::RichText::new("A copy of its text files is kept in Local History (Local History › Show History on the parent folder).").small());
+                    let note = if path.is_file() && !crate::history_store::can_snapshot(&path) {
+                        "This file is binary or larger than 2 MB, so Local History cannot keep a copy."
+                    } else {
+                        "A copy of its text files is kept in Local History (Local History › Show History on the parent folder)."
+                    };
+                    ui.label(egui::RichText::new(note).small());
                     ui.horizontal(|ui| {
                         if ui.button("Delete").clicked() {
                             go = true;
@@ -8510,6 +8515,10 @@ impl eframe::App for IdeApp {
             self.startup_notices();
         }
         let ctx = ui.ctx().clone();
+        // Settings closed some other way (Escape, a dialog taking its place): that is Cancel.
+        if self.settings_ui.snapshot.is_some() && !matches!(self.dialog, Dialog::Settings) {
+            self.restore_settings_snapshot(&ctx);
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             if let Some(i) = self.tabs.iter().position(|t| t.state.doc.is_modified()) {
                 if !self.exit_requested {
@@ -8637,7 +8646,8 @@ impl eframe::App for IdeApp {
                 }
             }
         }
-        if !self.startup_tasks_done && !self.safe_mode && self.project.is_some() && self.frame_count > 5 {
+        // Startup tasks wait for interpreter discovery, so they run with the project's Python.
+        if !self.startup_tasks_done && !self.safe_mode && self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_none()) && self.frame_count > 5 {
             self.startup_tasks_done = true;
             let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
             let tasks = Workspace::load(&root).startup_tasks;

@@ -286,7 +286,7 @@ impl IdeApp {
     }
 
     /// Cancel: puts back everything the dialog changed in place.
-    fn restore_settings_snapshot(&mut self, ctx: &egui::Context) {
+    pub(super) fn restore_settings_snapshot(&mut self, ctx: &egui::Context) {
         let Some(snap) = self.settings_ui.snapshot.take() else { return };
         self.settings = snap.settings;
         self.scheme = snap.scheme;

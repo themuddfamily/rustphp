@@ -19,8 +19,13 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// Upper bounds for one [`snapshot_paths`] call (a huge folder delete stays fast).
 const MAX_FILES_PER_CALL: usize = 5000;
 const MAX_BYTES_PER_CALL: usize = 64 * 1024 * 1024;
-/// Directories never snapshotted (also when deleted themselves).
-const SKIP_DIRS: &[&str] = &[".git", ".hg", ".svn", ".venv", "venv", "env", "site-packages", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".rustpy"];
+/// Directories never snapshotted (also when deleted themselves); virtual
+/// environments are recognized by their `pyvenv.cfg` / `conda-meta`, not by name.
+const SKIP_DIRS: &[&str] = &[".git", ".hg", ".svn", "site-packages", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox"];
+
+fn is_skipped_dir(p: &Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n)) || p.join("pyvenv.cfg").is_file() || p.join("conda-meta").is_dir()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
@@ -163,7 +168,7 @@ fn collect_files(p: &Path, out: &mut Vec<PathBuf>) {
     if meta.is_file() {
         out.push(p.to_path_buf());
     } else if meta.is_dir() {
-        if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n)) {
+        if is_skipped_dir(p) {
             return;
         }
         let mut children: Vec<PathBuf> = std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
@@ -172,6 +177,11 @@ fn collect_files(p: &Path, out: &mut Vec<PathBuf>) {
             collect_files(&c, out);
         }
     }
+}
+
+/// Whether Local History can keep `p`'s content: a UTF-8 text file of at most 2 MB.
+pub fn can_snapshot(p: &Path) -> bool {
+    read_text(p).is_some()
 }
 
 /// Text content of a regular file, or None for binary, huge or unreadable files.
@@ -267,10 +277,15 @@ mod tests {
         std::fs::write(root.join("app/blob.bin"), [0u8, 1, 2, 3]).unwrap();
         let n = snapshot_paths(&base, Some(&root), &[root.join("app")], "Before delete", true);
         assert_eq!(n, 2, "text files only, caches skipped");
-        // Deleting a virtualenv itself does not copy it either.
+        // Deleting a virtualenv (recognized by pyvenv.cfg) does not copy it either…
         std::fs::create_dir_all(root.join(".venv/lib")).unwrap();
+        std::fs::write(root.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         std::fs::write(root.join(".venv/lib/x.py"), "x = 1\n").unwrap();
         assert_eq!(snapshot_paths(&base, Some(&root), &[root.join(".venv")], "Before delete", true), 0);
+        // …but a source package that is merely named like one is kept.
+        std::fs::create_dir_all(root.join("env")).unwrap();
+        std::fs::write(root.join("env/settings.py"), "DEBUG = True\n").unwrap();
+        assert_eq!(snapshot_paths(&base, Some(&root), &[root.join("env")], "Before delete", true), 1);
         std::fs::remove_dir_all(root.join("app")).unwrap();
         let files = files_under(&base, Some(&root), &root.join("app"));
         assert_eq!(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), vec![root.join("app/a.py"), root.join("app/sub/b.py")]);

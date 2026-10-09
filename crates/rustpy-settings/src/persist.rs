@@ -53,6 +53,10 @@ impl Baseline {
 /// Top-level lists merged entry by entry instead of as one value.
 const MERGED_LISTS: &[&str] = &["recent_projects", "trusted_projects", "trusted_locations"];
 
+/// Of [`MERGED_LISTS`], the ones that are sets rather than newest-first
+/// histories: a removal (revoked trust) always sticks.
+const MERGED_SETS: &[&str] = &["trusted_projects", "trusted_locations"];
+
 /// Serializes through text so numbers compare equal to what a file round trip gives.
 fn normalized(settings: &Settings) -> serde_json::Result<Value> {
     serde_json::from_str(&serde_json::to_string(settings)?)
@@ -166,7 +170,7 @@ pub fn merge3(base: Option<&Value>, ours: Option<&Value>, theirs: Option<&Value>
                 Some(Value::Array(b)) => b,
                 _ => &[],
             };
-            Some(Value::Array(merge_list(b, o, t)))
+            Some(Value::Array(if MERGED_SETS.contains(&key) { merge_set(b, o, t) } else { merge_list(b, o, t) }))
         }
         // Both sides changed the same value: this (newest) save wins.
         _ => ours.cloned(),
@@ -186,6 +190,19 @@ pub fn merge_list(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value
     }
     for v in base {
         if ours.contains(v) && theirs.contains(v) && !out.contains(v) {
+            out.push(v.clone());
+        }
+    }
+    out
+}
+
+/// Merges a set-like list: an entry either side removed stays removed, and
+/// entries either side added are kept (this side's order, then the other's
+/// additions).
+pub fn merge_set(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for v in ours.iter().filter(|v| !base.contains(v) || theirs.contains(v)).chain(theirs.iter().filter(|v| !base.contains(v))) {
+        if !out.contains(v) {
             out.push(v.clone());
         }
     }
@@ -294,6 +311,18 @@ mod tests {
         // A removal on one side sticks.
         let ours = paths(&["/a", "/c"]);
         assert_eq!(merge_list(&base, &ours, &theirs), paths(&["/y", "/a", "/c"]));
+    }
+
+    #[test]
+    fn revoked_trust_stays_revoked() {
+        let base = paths(&["/p", "/q"]);
+        // This process revoked /p; the other one trusted /r (appended).
+        let ours = paths(&["/q"]);
+        let theirs = paths(&["/p", "/q", "/r"]);
+        assert_eq!(merge_set(&base, &ours, &theirs), paths(&["/q", "/r"]));
+        assert_eq!(merge_set(&base, &theirs, &ours), paths(&["/q", "/r"]));
+        let m = merge3(Some(&json!({"trusted_projects": base})), Some(&json!({"trusted_projects": ours})), Some(&json!({"trusted_projects": theirs})), "").unwrap();
+        assert_eq!(m, json!({"trusted_projects": ["/q", "/r"]}));
     }
 
     #[test]

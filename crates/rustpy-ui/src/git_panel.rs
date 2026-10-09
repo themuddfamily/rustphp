@@ -64,6 +64,18 @@ impl Confirm {
     fn keeps_history(&self) -> bool {
         !matches!(self, Confirm::DropStash { .. } | Confirm::Rollback { deletes: true, delete_local: false, .. })
     }
+
+    /// What the dialog says about Local History (None: nothing is kept).
+    fn history_note(&self) -> Option<&'static str> {
+        if !self.keeps_history() {
+            return None;
+        }
+        Some(match self {
+            Confirm::Rollback { path, .. } | Confirm::DeleteUnversioned(path) if path.is_file() && !history_store::can_snapshot(path) => "This file is binary or larger than 2 MB, so Local History cannot keep a copy: its current content will be lost.",
+            Confirm::Rollback { .. } | Confirm::DeleteUnversioned(_) => "The current content is copied to Local History first.",
+            _ => "Changed text files are copied to Local History first (binary files and files over 2 MB are not).",
+        })
+    }
 }
 
 /// Copies the files Git reports as changed (and, with `untracked`, unversioned
@@ -131,13 +143,15 @@ pub struct GitPanel {
     pub branch_popup: bool,
     /// Destructive operation waiting for confirmation.
     confirm: Option<Confirm>,
+    /// Local History note of the pending confirmation, keyed by its message.
+    confirm_note: Option<(String, Option<&'static str>)>,
     /// Project root (Local History is kept per project).
     root: PathBuf,
 }
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, confirm: None, root: PathBuf::new() }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, confirm: None, confirm_note: None, root: PathBuf::new() }
     }
 }
 
@@ -259,12 +273,16 @@ impl GitPanel {
         let Some(mut c) = self.confirm.take() else { return };
         let mut decided: Option<bool> = None;
         egui::Window::new(c.title()).id(egui::Id::new("git_confirm")).collapsible(false).resizable(false).default_width(460.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
-            ui.label(c.message(&self.root));
+            let message = c.message(&self.root);
+            ui.label(&message);
             if let Confirm::Rollback { deletes: true, delete_local, .. } = &mut c {
                 ui.checkbox(delete_local, "Delete the local copy too");
             }
-            if c.keeps_history() {
-                ui.label(egui::RichText::new("The current content is copied to Local History first.").color(theme.text_dim).small());
+            if self.confirm_note.as_ref().is_none_or(|(m, _)| *m != message) {
+                self.confirm_note = Some((message.clone(), c.history_note()));
+            }
+            if let Some((_, Some(note))) = &self.confirm_note {
+                ui.label(egui::RichText::new(*note).color(theme.text_dim).small());
             }
             ui.horizontal(|ui| {
                 if ui.button(egui::RichText::new(c.button()).color(theme.error)).clicked() {
