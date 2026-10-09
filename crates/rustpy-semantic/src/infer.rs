@@ -15,6 +15,9 @@ use crate::db::{Analysis, FileInfo};
 use crate::scope::{BindingId, BindingKind, ScopeId, ScopeKind};
 use crate::types::{ClassRef, FunctionRef, LiteralValue, Param, ParamKind, Signature, Type};
 
+mod synth;
+pub use synth::{SynthKind, SynthSpec};
+
 /// Where a resolved name lives.
 #[derive(Clone, Debug)]
 pub struct Definition {
@@ -46,13 +49,14 @@ pub struct Inferer<'a> {
     class_cache: RefCell<FxHashMap<ClassRef, Arc<ClassInfo>>>,
     mro_cache: RefCell<FxHashMap<ClassRef, Arc<Vec<ClassRef>>>>,
     sig_cache: RefCell<FxHashMap<FunctionRef, Arc<Signature>>>,
+    synth_cache: RefCell<FxHashMap<ClassRef, Option<SynthSpec>>>,
 }
 
 const BUILTIN_SPECIAL: &[&str] = &["Any", "Union", "Optional", "List", "Dict", "Set", "FrozenSet", "Tuple", "Type", "Callable", "Literal", "Final", "ClassVar", "Annotated", "TypeAlias", "Self", "Never", "NoReturn", "Required", "NotRequired", "ReadOnly", "TypeGuard", "TypeIs", "Unpack", "Concatenate", "LiteralString", "DefaultDict", "OrderedDict", "Counter", "Deque", "ChainMap", "Awaitable", "Coroutine"];
 
 impl<'a> Inferer<'a> {
     pub fn new(db: &'a Analysis) -> Self {
-        Self { db, guard: RefCell::new(FxHashSet::default()), class_cache: RefCell::new(FxHashMap::default()), mro_cache: RefCell::new(FxHashMap::default()), sig_cache: RefCell::new(FxHashMap::default()) }
+        Self { db, guard: RefCell::new(FxHashSet::default()), class_cache: RefCell::new(FxHashMap::default()), mro_cache: RefCell::new(FxHashMap::default()), sig_cache: RefCell::new(FxHashMap::default()), synth_cache: RefCell::new(FxHashMap::default()) }
     }
 
     // ----- builtins helpers ---------------------------------------------------
@@ -901,27 +905,10 @@ impl<'a> Inferer<'a> {
     }
 
     /// The constructor to use for type-argument inference: the nearest
-    /// `__init__` or `__new__` in the MRO that is not `object`'s.
+    /// `__init__` or `__new__` in the MRO that is not `object`'s, or the
+    /// `__init__` generated for a dataclass-like class (see [`SynthKind`]).
     pub fn constructor(&self, c: &ClassRef) -> Option<Type> {
-        let receiver = Type::Instance(c.clone(), vec![]);
-        for (cls, cls_args) in self.mro_with_args(c, &[]) {
-            if cls.name == "object" && cls.file == self.builtin_class("object").map(|o| o.file).unwrap_or(FileId(u32::MAX)) {
-                break;
-            }
-            let Some(info) = self.class_info(&cls) else { continue };
-            for name in ["__init__", "__new__"] {
-                if let Some(m) = info.members.get(name) {
-                    let is_instance = name == "__init__";
-                    let params = info.type_params.clone();
-                    let args = cls_args.clone();
-                    let subst = move |n: &str| params.iter().position(|p| p == n).and_then(|i| args.get(i).cloned());
-                    if let Some(t) = self.member_type(&cls, m, is_instance, &receiver) {
-                        return Some(t.substitute(&subst));
-                    }
-                }
-            }
-        }
-        None
+        self.find_constructor(c).map(|(t, _)| t)
     }
 
     fn apply_signature(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> Type {
@@ -1139,6 +1126,11 @@ impl<'a> Inferer<'a> {
     /// not resolve to a class (an unresolved import, a call, a special form):
     /// the full set of attributes is then unknowable.
     pub fn has_unknown_base(&self, c: &ClassRef) -> bool {
+        self.has_unknown_base_ignoring(c, &[])
+    }
+
+    /// [`Self::has_unknown_base`], also accepting the special-form bases named in `ignore`.
+    pub fn has_unknown_base_ignoring(&self, c: &ClassRef, ignore: &[&str]) -> bool {
         self.mro(c).iter().any(|cls| {
             let (Some(info), Some(file)) = (self.class_info(cls), self.db.file(cls.file)) else { return false };
             let root = file.parse.syntax_node();
@@ -1149,7 +1141,8 @@ impl<'a> Inferer<'a> {
                     ast::Expr::Subscript(s) => s.object().map(|o| o.syntax().text().to_string()).unwrap_or_default(),
                     other => other.syntax().text().to_string(),
                 };
-                if matches!(head.rsplit('.').next(), Some("Generic" | "Protocol")) {
+                let last = head.rsplit('.').next().unwrap_or("");
+                if matches!(last, "Generic" | "Protocol") || ignore.contains(&last) {
                     return false;
                 }
                 !matches!(self.annotation_type(&file, &expr), Type::Instance(..) | Type::Class(..))
@@ -1256,6 +1249,10 @@ impl<'a> Inferer<'a> {
                 }
             }
             Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_) => {
+                // `@functools.cache` functions also have `cache_clear()` & co.
+                if let Some(found) = ty.signature().and_then(|s| self.function_wrapper(s)).and_then(|w| self.lookup_member(&w, name)) {
+                    return Some(found);
+                }
                 let f = self.db.module("types").and_then(|m| self.resolve_in_module(&m, "FunctionType", 0)).map(|d| self.type_of_binding(&d.file, d.binding));
                 match f {
                     Some(Type::Class(c, _)) => self.lookup_in_mro(&c, &[], name, true, ty),
@@ -1361,7 +1358,7 @@ impl<'a> Inferer<'a> {
                 if funcs.is_empty() {
                     return None;
                 }
-                let sigs: Vec<Arc<Signature>> = funcs.iter().map(|f| self.signature(&file, f, Some(cls))).collect();
+                let sigs: Vec<Arc<Signature>> = funcs.iter().map(|f| self.decorated_signature(&file, f, self.signature(&file, f, Some(cls)))).collect();
                 let bind = |sig: &Arc<Signature>, drop_first: bool| -> Arc<Signature> {
                     if drop_first && !sig.params.is_empty() {
                         Arc::new(Signature { params: sig.params[1..].to_vec(), ..(**sig).clone() })
@@ -1515,6 +1512,11 @@ impl<'a> Inferer<'a> {
             }
             Type::Tuple(_) => return self.all_members(&Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown])),
             Type::Literal(l) => return self.all_members(&self.instance_of(literal_class_name(l))),
+            Type::Function(sig) => {
+                if let Some(w) = self.function_wrapper(sig) {
+                    return self.all_members(&w);
+                }
+            }
             Type::Union(ts) => {
                 for t in ts {
                     if !t.is_none() {
@@ -1533,7 +1535,7 @@ impl<'a> Inferer<'a> {
 
     pub fn function_type(&self, file: &Arc<FileInfo>, f: &ast::FuncDef, class: Option<&ClassRef>) -> Type {
         let decos: Vec<String> = f.decorators().filter_map(|d| d.name_text()).collect();
-        let sig = self.signature(file, f, class);
+        let sig = self.decorated_signature(file, f, self.signature(file, f, class));
         if decos.iter().any(|d| d == "property" || d == "cached_property" || d == "functools.cached_property") {
             return sig.ret.clone();
         }
@@ -1550,7 +1552,8 @@ impl<'a> Inferer<'a> {
         let (ret, ret_inferred) = match f.return_annotation() {
             Some(r) => {
                 let t = self.annotation_type(file, &r);
-                (if f.is_async() { self.wrap_coroutine(t) } else { t }, false)
+                // `async def` returns a coroutine, except async generators (annotated `AsyncIterator[...]`).
+                (if f.is_async() && !has_own_yield(f) { self.wrap_coroutine(t) } else { t }, false)
             }
             None => (self.infer_return_type(file, f), true),
         };
@@ -2031,6 +2034,13 @@ fn parse_int(text: &str) -> Option<i64> {
         return i64::from_str_radix(b, 2).ok();
     }
     t.parse().ok()
+}
+
+/// Whether `f`'s own body (not nested functions, lambdas or classes) yields.
+fn has_own_yield(f: &ast::FuncDef) -> bool {
+    let Some(body) = f.body() else { return false };
+    let own = |n: &SyntaxNode| !n.ancestors().take_while(|a| a != f.syntax()).any(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF));
+    body.syntax().descendants().any(|n| matches!(n.kind(), SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR) && own(&n))
 }
 
 /// Whether a block always ends in return/raise (so no implicit `None`).

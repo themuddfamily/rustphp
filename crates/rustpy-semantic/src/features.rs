@@ -147,6 +147,12 @@ pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
                     }
                 }
             }
+            // Generated `__init__` (dataclass, NamedTuple, …): the field declaration.
+            if let Type::Class(c, args) = &ty {
+                if inf.generated_constructor(c).is_some() {
+                    return member_locations(db, &inf, &Type::Instance(c.clone(), args.clone()), name);
+                }
+            }
             Vec::new()
         }
         SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::GLOBAL_STMT | SyntaxKind::NONLOCAL_STMT | SyntaxKind::MATCH_CAPTURE_PATTERN => {
