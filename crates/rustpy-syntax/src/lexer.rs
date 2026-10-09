@@ -20,10 +20,65 @@ impl Token {
 
 /// Tokenizes `src`. Never fails: problems are reported as diagnostics and
 /// `ERROR_TOKEN`s so that the output always covers the whole input.
+///
+/// A bracket that is never closed would swallow the rest of the file, so the
+/// lexer can cut such a bracket off at the first following line that looks
+/// like the start of a new statement. That heuristic is only applied to
+/// brackets known to be unclosed (they are still open at the end of a
+/// previous pass), so valid code — whose brackets always balance — is never
+/// affected by it.
 pub fn tokenize(src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
-    let mut lx = Lexer::new(src);
-    lx.run();
-    (lx.tokens, lx.diags)
+    let mut recovery = Recovery { suspects: Vec::new(), all_from: usize::MAX };
+    loop {
+        let mut lx = Lexer::new(src, &recovery);
+        lx.run();
+        match lx.unclosed_at_eof {
+            Some(open) if open < recovery.all_from && !recovery.suspects.contains(&open) => {
+                if recovery.suspects.len() < MAX_SUSPECTS {
+                    recovery.suspects.push(open);
+                } else {
+                    // Badly broken file: recover every bracket from here on.
+                    recovery.all_from = open;
+                }
+            }
+            _ => return (lx.tokens, lx.diags),
+        }
+    }
+}
+
+/// Upper bound on the number of extra lexing passes for unclosed brackets.
+const MAX_SUSPECTS: usize = 8;
+
+/// Which top-level brackets may be cut off by the unclosed-bracket heuristic.
+struct Recovery {
+    /// Start offsets of brackets that a previous pass left open at EOF.
+    suspects: Vec<usize>,
+    /// Every bracket starting at or after this offset.
+    all_from: usize,
+}
+
+impl Recovery {
+    fn applies_to(&self, open: usize) -> bool {
+        open >= self.all_from || self.suspects.contains(&open)
+    }
+}
+
+/// Python identifiers: `XID_Start`/`_` followed by `XID_Continue` characters.
+pub fn is_ident_start(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphabetic() || c == '_'
+    } else {
+        unicode_ident::is_xid_start(c)
+    }
+}
+
+/// See [`is_ident_start`].
+pub fn is_ident_continue(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        unicode_ident::is_xid_continue(c)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -54,14 +109,23 @@ struct Lexer<'a> {
     line_has_tokens: bool,
     modes: Vec<Mode>,
     /// `(start offset, indentation column of the opening line)` of the
-    /// outermost currently open bracket in code mode, for error recovery.
+    /// outermost currently open top-level bracket, when the unclosed-bracket
+    /// heuristic applies to it (see [`tokenize`]).
     outer_bracket: Option<(usize, usize)>,
+    /// Start offset of the outermost currently open top-level bracket.
+    top_open: Option<usize>,
+    /// Set at EOF when a top-level bracket was never closed.
+    unclosed_at_eof: Option<usize>,
+    recovery: &'a Recovery,
     /// Indentation column of the current logical line.
     current_indent: usize,
+    /// Memo of [`Lexer::next_code_line`]: scanning from the first offset
+    /// found the next code line at the second one.
+    next_code_line: (usize, usize),
 }
 
 impl<'a> Lexer<'a> {
-    fn new(src: &'a str) -> Self {
+    fn new(src: &'a str, recovery: &'a Recovery) -> Self {
         Self {
             src,
             pos: 0,
@@ -72,7 +136,11 @@ impl<'a> Lexer<'a> {
             line_has_tokens: false,
             modes: vec![Mode::Code { nesting: 0, in_fstring_expr: false }],
             outer_bracket: None,
+            top_open: None,
+            unclosed_at_eof: None,
+            recovery,
             current_indent: 0,
+            next_code_line: (usize::MAX, 0),
         }
     }
 
@@ -91,6 +159,14 @@ impl<'a> Lexer<'a> {
         let c = self.peek()?;
         self.pos += c.len_utf8();
         Some(c)
+    }
+    /// Consumes a line break: `\r\n`, `\n` or a lone `\r`.
+    fn bump_newline(&mut self) {
+        if self.starts_with("\r\n") {
+            self.pos += 2;
+        } else {
+            self.bump();
+        }
     }
     fn emit(&mut self, kind: SyntaxKind, start: usize) {
         self.emit_range(kind, start, self.pos);
@@ -120,11 +196,21 @@ impl<'a> Lexer<'a> {
     // ----- main loop ------------------------------------------------------
 
     fn run(&mut self) {
+        // A UTF-8 byte order mark is not part of the program (CPython strips it).
+        if self.src.starts_with('\u{feff}') {
+            self.pos = '\u{feff}'.len_utf8();
+            self.emit(WHITESPACE, 0);
+        }
         while self.pos < self.src.len() {
             match self.modes.last().cloned().expect("mode stack never empty") {
                 Mode::Code { .. } => self.lex_code(),
                 Mode::StringMiddle(ctx) => self.lex_string_middle(ctx, false),
                 Mode::FormatSpec(ctx) => self.lex_string_middle(ctx, true),
+            }
+        }
+        if let Some(Mode::Code { nesting, .. }) = self.modes.first() {
+            if *nesting > 0 {
+                self.unclosed_at_eof = self.top_open;
             }
         }
         // Close unterminated f-strings.
@@ -163,11 +249,11 @@ impl<'a> Lexer<'a> {
             }
             '\\' => {
                 self.bump();
-                if self.starts_with("\r\n") {
-                    self.pos += 2;
-                    self.emit(WHITESPACE, start);
-                } else if matches!(self.peek(), Some('\n' | '\r')) {
-                    self.bump();
+                if matches!(self.peek(), Some('\n' | '\r')) {
+                    self.bump_newline();
+                    if self.pos == self.src.len() {
+                        self.error(start, self.pos, "unexpected end of file after line continuation");
+                    }
                     self.emit(WHITESPACE, start);
                 } else if self.peek().is_none() {
                     self.error(start, self.pos, "unexpected end of file after line continuation");
@@ -207,7 +293,7 @@ impl<'a> Lexer<'a> {
                 }
             }
             c if c.is_ascii_digit() || (c == '.' && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())) => self.lex_number(),
-            c if rustpy_core::is_ident_start(c) => self.lex_ident_or_string(),
+            c if is_ident_start(c) => self.lex_ident_or_string(),
             '"' | '\'' => self.lex_string(start, StringFlags::default()),
             _ => self.lex_punct(),
         }
@@ -216,19 +302,11 @@ impl<'a> Lexer<'a> {
     /// Called at a newline inside brackets: if the next non-blank line starts
     /// at an indentation no deeper than the line that opened the outermost
     /// bracket and begins with a statement keyword, the bracket is reported as
-    /// never closed and lexing resumes in statement mode.
+    /// never closed and lexing resumes in statement mode. Only brackets that
+    /// a previous pass found unclosed are candidates (see [`tokenize`]).
     fn unclosed_bracket_recovery(&mut self) -> bool {
         let Some((open_pos, open_indent)) = self.outer_bracket else { return false };
-        let rest = &self.src[self.pos..];
-        let mut lines = rest.split_inclusive(['\n', '\r']);
-        let mut next = "";
-        for l in lines.by_ref() {
-            let t = l.trim_start_matches([' ', '\t', '\x0c']);
-            if !t.is_empty() && !t.starts_with(['\n', '\r', '#']) {
-                next = l;
-                break;
-            }
-        }
+        let next = self.next_code_line();
         if next.is_empty() {
             return false;
         }
@@ -247,52 +325,84 @@ impl<'a> Lexer<'a> {
         let ch = self.src.as_bytes()[open_pos] as char;
         self.error(open_pos, open_pos + 1, format!("'{ch}' was never closed"));
         self.outer_bracket = None;
+        self.top_open = None;
         true
+    }
+
+    /// The next line at or after `self.pos` (a line start) that is neither
+    /// blank nor comment-only, with its line break; empty at the end of the
+    /// input. Memoized so that a long run of blank or comment lines inside an
+    /// unclosed bracket is scanned once instead of once per line.
+    fn next_code_line(&mut self) -> &'a str {
+        let (from, found) = self.next_code_line;
+        let start = if from <= self.pos && self.pos <= found {
+            found
+        } else {
+            let mut line_start = self.pos;
+            for line in self.src[self.pos..].split_inclusive(['\n', '\r']) {
+                let t = line.trim_start_matches([' ', '\t', '\x0c']);
+                if !t.is_empty() && !t.starts_with(['\n', '\r', '#']) {
+                    break;
+                }
+                line_start += line.len();
+            }
+            self.next_code_line = (self.pos, line_start);
+            line_start
+        };
+        let rest = &self.src[start..];
+        &rest[..rest.find(['\n', '\r']).map_or(rest.len(), |i| i + 1)]
     }
 
     fn lex_indentation(&mut self) {
         let start = self.pos;
         let (mut col, mut altcol) = (0usize, 0usize);
-        while let Some(c) = self.peek() {
-            match c {
-                ' ' => {
+        // Like CPython 3.12+, indentation may be continued over several
+        // physical lines with backslashes; the column of the first backslash
+        // found at a non-zero column is then the indentation of the line.
+        let mut continued_col = 0usize;
+        // End of the last backslash continuation inside the indentation.
+        let mut continued_end = start;
+        loop {
+            match self.peek() {
+                Some(' ') => {
                     col += 1;
                     altcol += 1;
                 }
-                '\t' => {
+                Some('\t') => {
                     col = (col / 8 + 1) * 8;
                     altcol += 1;
                 }
-                '\x0c' => {
+                Some('\x0c') => {
                     col = 0;
                     altcol = 0;
+                }
+                Some('\\') if matches!(self.peek_at(1), Some('\n' | '\r')) => {
+                    if continued_col == 0 {
+                        continued_col = col;
+                    }
+                    let backslash = self.pos;
+                    self.bump();
+                    self.bump_newline();
+                    continued_end = self.pos;
+                    if self.pos == self.src.len() {
+                        self.error(backslash, self.pos, "unexpected end of file after line continuation");
+                    }
+                    continue;
                 }
                 _ => break,
             }
             self.bump();
         }
         // Blank or comment-only lines do not affect indentation.
-        match self.peek() {
-            None => {
-                if self.pos > start {
-                    self.emit(WHITESPACE, start);
-                }
-                return;
+        if matches!(self.peek(), None | Some('\n' | '\r' | '#')) {
+            if self.pos > start {
+                self.emit(WHITESPACE, start);
             }
-            Some('\n' | '\r' | '#') => {
-                if self.pos > start {
-                    self.emit(WHITESPACE, start);
-                }
-                return;
-            }
-            Some('\\') if matches!(self.peek_at(1), Some('\n' | '\r')) => {
-                // Continuation on an otherwise blank line: treat as whitespace.
-                if self.pos > start {
-                    self.emit(WHITESPACE, start);
-                }
-                return;
-            }
-            _ => {}
+            return;
+        }
+        if continued_col > 0 {
+            col = continued_col;
+            altcol = continued_col;
         }
         self.current_indent = col;
         let (top, alttop) = *self.indents.last().unwrap();
@@ -301,7 +411,12 @@ impl<'a> Lexer<'a> {
                 self.error(start, self.pos, "inconsistent use of tabs and spaces in indentation");
             }
             self.indents.push((col, altcol));
-            self.emit(INDENT, start);
+            // The continuation lines are trivia; INDENT only covers the
+            // whitespace in front of the first token.
+            if continued_end > start {
+                self.emit_range(WHITESPACE, start, continued_end);
+            }
+            self.emit_range(INDENT, continued_end, self.pos);
         } else {
             if self.pos > start {
                 self.emit(WHITESPACE, start);
@@ -324,41 +439,73 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Consumes digits matching `pred` with single `_` separators between
+    /// them (and, if `leading_underscore`, before the first one: `0x_ff`).
+    fn digits(&mut self, pred: fn(char) -> bool, leading_underscore: bool) -> bool {
+        let mut any = false;
+        loop {
+            match self.peek() {
+                Some(c) if pred(c) => {
+                    self.bump();
+                    any = true;
+                }
+                Some('_') if (any || leading_underscore) && self.peek_at(1).is_some_and(pred) => {
+                    self.bump();
+                }
+                _ => break,
+            }
+        }
+        any
+    }
+
+    /// CPython accepts (with a warning) a number that is immediately followed
+    /// by a keyword which can follow a number in valid code: `1if x else y`,
+    /// `[0x1for x in y]`, `1or 2`.
+    fn keyword_follows(&self) -> bool {
+        let rest = &self.src[self.pos..];
+        ["and", "else", "for", "if", "in", "is", "not", "or"].iter().any(|kw| rest.starts_with(kw))
+    }
+
     fn lex_number(&mut self) {
         let start = self.pos;
         let mut kind = INT_NUMBER;
-        let digits = |lx: &mut Self, pred: fn(char) -> bool| {
-            let mut any = false;
-            loop {
-                match lx.peek() {
-                    Some(c) if pred(c) => {
-                        lx.bump();
-                        any = true;
-                    }
-                    Some('_') if lx.peek_at(1).is_some_and(pred) => {
-                        lx.bump();
-                    }
-                    _ => break,
-                }
-            }
-            any
-        };
+        let mut name = "decimal";
         if self.peek() == Some('0') && matches!(self.peek_at(1), Some('x' | 'X' | 'o' | 'O' | 'b' | 'B')) {
             self.bump();
-            let radix = self.bump().unwrap().to_ascii_lowercase();
-            let ok = match radix {
-                'x' => digits(self, |c| c.is_ascii_hexdigit()),
-                'o' => digits(self, |c| ('0'..='7').contains(&c)),
-                _ => digits(self, |c| c == '0' || c == '1'),
+            let radix = self.bump().map_or('x', |c| c.to_ascii_lowercase());
+            let any = match radix {
+                'x' => {
+                    name = "hexadecimal";
+                    self.digits(|c| c.is_ascii_hexdigit(), true)
+                }
+                'o' => {
+                    name = "octal";
+                    self.digits(|c| matches!(c, '0'..='7'), true)
+                }
+                _ => {
+                    name = "binary";
+                    self.digits(|c| matches!(c, '0' | '1'), true)
+                }
             };
-            if !ok {
-                self.error(start, self.pos, "invalid number literal");
+            if let Some(d) = self.peek().filter(char::is_ascii_digit) {
+                // `0o8`, `0b12`: keep the bad digits inside the token.
+                while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '_') {
+                    self.bump();
+                }
+                self.error(start, self.pos, format!("invalid digit '{d}' in {name} literal"));
+                self.emit(INT_NUMBER, start);
+                return;
+            }
+            if !any {
+                self.error(start, self.pos, format!("invalid {name} literal"));
             }
         } else {
-            digits(self, |c| c.is_ascii_digit());
-            if self.peek() == Some('.') && !self.starts_with("..") {
+            self.digits(|c| c.is_ascii_digit(), false);
+            let int_end = self.pos;
+            // `1.` is a float even when another `.` follows: `1..real`.
+            if self.peek() == Some('.') {
                 self.bump();
-                digits(self, |c| c.is_ascii_digit());
+                self.digits(|c| c.is_ascii_digit(), false);
                 kind = FLOAT_NUMBER;
             }
             if matches!(self.peek(), Some('e' | 'E')) {
@@ -367,20 +514,26 @@ impl<'a> Lexer<'a> {
                 if matches!(self.peek(), Some('+' | '-')) {
                     self.bump();
                 }
-                if digits(self, |c| c.is_ascii_digit()) {
+                if self.digits(|c| c.is_ascii_digit(), false) {
                     kind = FLOAT_NUMBER;
                 } else {
                     self.pos = save;
                 }
             }
+            if matches!(self.peek(), Some('j' | 'J')) {
+                self.bump();
+                kind = COMPLEX_NUMBER;
+                name = "imaginary";
+            } else if kind == INT_NUMBER {
+                let int = &self.src[start..int_end];
+                if int.starts_with('0') && int.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+                    self.error(start, int_end, "leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers");
+                }
+            }
         }
-        if matches!(self.peek(), Some('j' | 'J')) {
-            self.bump();
-            kind = COMPLEX_NUMBER;
-        }
-        // `1abc` → number followed by an identifier is invalid.
-        if self.peek().is_some_and(rustpy_core::is_ident_start) {
-            self.error(start, self.pos, "invalid decimal literal");
+        // `1abc`, `0x1g`, `1_`: a number directly followed by a name character.
+        if self.peek().is_some_and(|c| c.is_ascii() && is_ident_continue(c)) && !self.keyword_follows() {
+            self.error(start, self.pos, format!("invalid {name} literal"));
         }
         self.emit(kind, start);
     }
@@ -419,7 +572,7 @@ impl<'a> Lexer<'a> {
             self.lex_string(start, flags);
             return;
         }
-        while self.peek().is_some_and(rustpy_core::is_ident_continue) {
+        while self.peek().is_some_and(is_ident_continue) {
             self.bump();
         }
         let text = &self.src[start..self.pos];
@@ -493,21 +646,28 @@ impl<'a> Lexer<'a> {
                     self.modes.pop();
                     return;
                 }
-                Some('\\') if !ctx.raw => {
+                Some('\\') => {
+                    // In raw strings too, a backslash keeps the next character
+                    // (a quote, a backslash, a newline) from ending the string.
                     self.bump();
-                    if self.starts_with("N{") {
-                        // Named unicode escape: braces are literal.
-                        self.pos += 2;
-                        while !matches!(self.peek(), Some('}' | '\n' | '\r') | None) {
+                    match self.peek() {
+                        // `\{` / `\}`: the brace keeps its meaning (CPython warns
+                        // about the invalid escape in non-raw strings).
+                        Some('{' | '}') | None => {}
+                        Some('N') if !ctx.raw && self.peek_at(1) == Some('{') => {
+                            // Named unicode escape `\N{...}`: the braces are literal.
+                            self.pos += 2;
+                            while !matches!(self.peek(), Some('}' | '\n' | '\r') | None) {
+                                self.bump();
+                            }
+                            if self.peek() == Some('}') {
+                                self.bump();
+                            }
+                        }
+                        Some(_) if self.starts_with("\r\n") => self.pos += 2,
+                        Some(_) => {
                             self.bump();
                         }
-                        if self.peek() == Some('}') {
-                            self.bump();
-                        }
-                    } else if self.starts_with("\r\n") {
-                        self.pos += 2;
-                    } else {
-                        self.bump();
                     }
                 }
                 Some('{') => {
@@ -620,9 +780,8 @@ impl<'a> Lexer<'a> {
                 if *k == COLON_EQ && in_fstring_expr && self.nesting() == 0 {
                     break;
                 }
-                if *k == NOT_EQ && *s == "<>" {
-                    self.error(start, start + 2, "use '!=' instead of '<>'");
-                }
+                // `<>` is reported by the parser: it is valid after
+                // `from __future__ import barry_as_FLUFL`.
                 self.pos += 2;
                 self.emit(*k, start);
                 return;
@@ -638,7 +797,10 @@ impl<'a> Lexer<'a> {
                     *n += 1;
                 }
                 if was_zero && top_level {
-                    self.outer_bracket = Some((start, indent));
+                    self.top_open = Some(start);
+                    if self.recovery.applies_to(start) {
+                        self.outer_bracket = Some((start, indent));
+                    }
                 }
                 match c {
                     '(' => L_PAREN,
@@ -664,8 +826,9 @@ impl<'a> Lexer<'a> {
                         *n -= 1;
                         closed_all = *n == 0;
                     }
-                    if closed_all {
+                    if closed_all && self.modes.len() == 1 {
                         self.outer_bracket = None;
+                        self.top_open = None;
                     }
                 }
                 match c {
@@ -678,9 +841,11 @@ impl<'a> Lexer<'a> {
                 if in_fstring_expr && self.nesting() == 0 {
                     // Start of a format spec.
                     self.emit(COLON, start);
+                    // The enclosing string: a format spec carries the context
+                    // of its string, so the search stops right below.
                     let ctx = match self.modes.iter().rev().find_map(|m| match m {
-                        Mode::StringMiddle(c) => Some(*c),
-                        _ => None,
+                        Mode::StringMiddle(c) | Mode::FormatSpec(c) => Some(*c),
+                        Mode::Code { .. } => None,
                     }) {
                         Some(c) => c,
                         None => return,

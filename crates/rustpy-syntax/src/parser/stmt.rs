@@ -1,7 +1,7 @@
 //! Statement grammar: module, simple statements, compound statements,
 //! definitions, imports, decorators, parameters, type parameters.
 
-use super::{expr, pattern, Parser, TokenSet};
+use super::{expr, pattern, Parser, TokenSet, BLOCK_COST};
 use crate::syntax_kind::SyntaxKind::{self, *};
 
 const AUG_ASSIGN: TokenSet = TokenSet::new(&[PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_EQ, SLASH_SLASH_EQ, PERCENT_EQ, AT_EQ, AMP_EQ, PIPE_EQ, CARET_EQ, SHR_EQ, SHL_EQ, STAR_STAR_EQ]);
@@ -10,27 +10,61 @@ pub(super) fn module(p: &mut Parser<'_>) {
     let m = p.start();
     while !p.at(EOF) {
         p.step();
-        if p.at(NEWLINE) {
-            p.bump_any();
-            continue;
+        match p.current() {
+            NEWLINE | DEDENT => p.bump_any(),
+            INDENT => unexpected_indent(p),
+            _ => statement(p),
         }
-        if p.at(INDENT) {
-            p.error_and_bump("unexpected indent");
-            // Parse the indented statements anyway.
-            while !p.at(EOF) && !p.at(DEDENT) {
-                p.step();
-                statement(p);
-            }
-            p.eat(DEDENT);
-            continue;
-        }
-        if p.at(DEDENT) {
-            p.bump_any();
-            continue;
-        }
-        statement(p);
     }
     m.complete(p, MODULE);
+}
+
+/// Statements up to the DEDENT that closes the current indentation level
+/// (which is left for the caller).
+fn statements_until_dedent(p: &mut Parser<'_>) {
+    while !p.at(EOF) && !p.at(DEDENT) {
+        p.step();
+        match p.current() {
+            NEWLINE => p.bump_any(),
+            INDENT => unexpected_indent(p),
+            _ => statement(p),
+        }
+    }
+}
+
+/// An INDENT where no block can start: report it, then parse the
+/// over-indented statements as if they were not indented, up to and
+/// including the DEDENT that matches the INDENT.
+fn unexpected_indent(p: &mut Parser<'_>) {
+    p.push_error("unexpected indent");
+    if !p.enter(BLOCK_COST) {
+        skip_indented(p);
+        return;
+    }
+    p.bump(INDENT);
+    statements_until_dedent(p);
+    p.eat(DEDENT);
+    p.leave(BLOCK_COST);
+}
+
+/// Error recovery for blocks nested too deeply: skips everything up to and
+/// including the DEDENT that matches the INDENT at the current position.
+fn skip_indented(p: &mut Parser<'_>) {
+    let m = p.start();
+    let mut level = 0usize;
+    loop {
+        match p.current() {
+            EOF => break,
+            INDENT => level += 1,
+            DEDENT => level = level.saturating_sub(1),
+            _ => {}
+        }
+        p.bump_any();
+        if level == 0 {
+            break;
+        }
+    }
+    m.complete(p, ERROR);
 }
 
 /// Parses an indented block after `:` (or simple statements on the same line).
@@ -39,20 +73,14 @@ pub(super) fn block(p: &mut Parser<'_>) {
     if p.at(NEWLINE) {
         p.bump_any();
         if p.at(INDENT) {
-            p.bump_any();
-            while !p.at(EOF) && !p.at(DEDENT) {
-                p.step();
-                if p.at(NEWLINE) {
-                    p.bump_any();
-                    continue;
-                }
-                if p.at(INDENT) {
-                    p.error_and_bump("unexpected indent");
-                    continue;
-                }
-                statement(p);
+            if p.enter(BLOCK_COST) {
+                p.bump_any();
+                statements_until_dedent(p);
+                p.eat(DEDENT);
+                p.leave(BLOCK_COST);
+            } else {
+                skip_indented(p);
             }
-            p.eat(DEDENT);
         } else {
             p.push_error("expected an indented block");
         }
@@ -83,9 +111,15 @@ pub(super) fn statement(p: &mut Parser<'_>) {
         TRY_KW => try_stmt(p),
         WITH_KW => with_stmt(p),
         IDENT if p.nth_text(0) == "match" && looks_like_match(p) => pattern::match_stmt(p),
-        IDENT if p.nth_text(0) == "type" && p.nth_at(1, IDENT) && matches!(p.nth(2), EQ | L_BRACK) => type_alias_stmt(p),
         _ => simple_stmts(p),
     }
+}
+
+/// `type` is a soft keyword: `type X = ...` / `type X[T] = ...` is a type
+/// alias (a simple statement, so it can follow `;` or `class A:`), while
+/// `type(x)`, `type = 1` or `type.x` use `type` as a name.
+fn at_type_alias(p: &Parser<'_>) -> bool {
+    p.at_ident("type") && p.nth_at(1, IDENT) && matches!(p.nth(2), EQ | L_BRACK)
 }
 
 /// `match` is a soft keyword: try to parse a match statement, else fall back.
@@ -184,6 +218,10 @@ fn simple_stmt(p: &mut Parser<'_>) {
             p.bump_any();
             import_from_rest(p);
             m.complete(p, IMPORT_FROM_STMT);
+        }
+        IDENT if at_type_alias(p) => {
+            type_alias(p);
+            m.complete(p, TYPE_ALIAS_STMT);
         }
         _ => {
             expression_or_assignment(p, m);
@@ -289,6 +327,7 @@ fn import_names(p: &mut Parser<'_>) {
 }
 
 fn import_from_rest(p: &mut Parser<'_>) {
+    let future = p.at_ident("__future__") && p.nth_at(1, IMPORT_KW);
     // relative level: dots / ellipsis
     if p.at(DOT) || p.at(ELLIPSIS) {
         let m = p.start();
@@ -319,6 +358,9 @@ fn import_from_rest(p: &mut Parser<'_>) {
             m.abandon(p);
             p.push_error("expected imported name");
             break;
+        }
+        if future && p.nth_text(0) == "barry_as_FLUFL" {
+            p.barry_as_flufl = true;
         }
         p.bump_any();
         if p.eat(AS_KW) {
@@ -529,8 +571,8 @@ pub(super) fn type_params(p: &mut Parser<'_>) {
     m.complete(p, TYPE_PARAM_LIST);
 }
 
-fn type_alias_stmt(p: &mut Parser<'_>) {
-    let m = p.start();
+/// type_alias: "type" NAME [type_params] '=' expression
+fn type_alias(p: &mut Parser<'_>) {
     p.bump_as(TYPE_KW);
     p.expect(IDENT);
     if p.at(L_BRACK) {
@@ -538,15 +580,6 @@ fn type_alias_stmt(p: &mut Parser<'_>) {
     }
     p.expect(EQ);
     expr::expect_expression(p);
-    m.complete(p, TYPE_ALIAS_STMT);
-    end_of_simple_stmt(p);
-}
-
-fn end_of_simple_stmt(p: &mut Parser<'_>) {
-    if !p.eat(NEWLINE) && !p.at(EOF) && !p.at(DEDENT) {
-        p.error_recover("expected end of statement", TokenSet::new(&[NEWLINE, DEDENT]));
-        p.eat(NEWLINE);
-    }
 }
 
 fn if_stmt(p: &mut Parser<'_>) {
@@ -624,7 +657,23 @@ fn try_stmt(p: &mut Parser<'_>) {
         p.bump_any();
         p.eat(STAR);
         if !p.at(COLON) {
+            let types = p.start();
             expr::expect_expression(p);
+            if p.at(COMMA) {
+                // Python 3.14 (PEP 758): `except A, B:` without parentheses.
+                while p.eat(COMMA) {
+                    p.step();
+                    if matches!(p.current(), COLON | AS_KW) || !expr::expression(p) {
+                        break;
+                    }
+                }
+                types.complete(p, TUPLE_EXPR);
+                if p.at(AS_KW) {
+                    p.push_error("multiple exception types must be parenthesized when using 'as'");
+                }
+            } else {
+                types.abandon(p);
+            }
             if p.eat(AS_KW) {
                 p.expect(IDENT);
             }

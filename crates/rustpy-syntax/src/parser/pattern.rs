@@ -1,6 +1,6 @@
 //! `match` statement and pattern grammar (PEP 634).
 
-use super::{expr, stmt, Parser, TokenSet};
+use super::{expr, stmt, Parser, TokenSet, EXPR_COST};
 use crate::syntax_kind::SyntaxKind::*;
 
 pub(super) fn match_stmt(p: &mut Parser<'_>) {
@@ -68,6 +68,16 @@ fn patterns(p: &mut Parser<'_>) {
 
 /// pattern: or_pattern ['as' NAME]
 pub(super) fn pattern(p: &mut Parser<'_>) -> bool {
+    // Patterns nest through groups, sequences, mappings and class patterns.
+    if !p.enter_expr(EXPR_COST) {
+        return false;
+    }
+    let ok = as_pattern(p);
+    p.leave(EXPR_COST);
+    ok
+}
+
+fn as_pattern(p: &mut Parser<'_>) -> bool {
     let m = p.start();
     if !or_pattern(p) {
         m.abandon(p);
@@ -107,7 +117,7 @@ fn or_pattern(p: &mut Parser<'_>) -> bool {
 
 fn closed_pattern(p: &mut Parser<'_>) -> bool {
     match p.current() {
-        INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | FSTRING_START | MINUS => {
+        INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | FSTRING_START | TSTRING_START | MINUS => {
             let m = p.start();
             literal_number_or_string(p);
             m.complete(p, MATCH_VALUE_PATTERN);
@@ -194,7 +204,7 @@ fn closed_pattern(p: &mut Parser<'_>) -> bool {
 }
 
 fn literal_number_or_string(p: &mut Parser<'_>) {
-    if p.at(STRING) || p.at(FSTRING_START) {
+    if matches!(p.current(), STRING | FSTRING_START | TSTRING_START) {
         expr::strings(p);
         return;
     }
@@ -249,7 +259,7 @@ fn mapping_pattern(p: &mut Parser<'_>) {
             let item = p.start();
             // key: literal or value pattern
             match p.current() {
-                INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | FSTRING_START | MINUS => literal_number_or_string(p),
+                INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | FSTRING_START | TSTRING_START | MINUS => literal_number_or_string(p),
                 NONE_KW | TRUE_KW | FALSE_KW => p.bump_any(),
                 IDENT => {
                     p.bump_any();
