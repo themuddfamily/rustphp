@@ -302,6 +302,13 @@ fn attrs_and_dataclass_transform_constructors() {
 }
 
 #[test]
+fn aliased_special_forms_in_fields() {
+    let src = "from dataclasses import dataclass\nfrom typing import ClassVar as CV, TypedDict, NotRequired as Opt\n\n@dataclass\nclass Counter:\n    total: CV[int] = 0\n    step: int = 1\n\nclass Opts(TypedDict):\n    name: str\n    debug: Opt[bool]\n";
+    assert_eq!(param_info(&format!("{src}Counter(")), "Counter(step: int = 1) -> None");
+    assert_eq!(param_info(&format!("{src}Opts(")), "Opts(*, name: str, debug: bool = ...) -> None");
+}
+
+#[test]
 fn explicit_init_wins_over_generated_one() {
     let src = "from dataclasses import dataclass\n\n@dataclass\nclass Custom:\n    a: int\n\n    def __init__(self, raw: str) -> None:\n        self.a = int(raw)\n\n@dataclass(init=False)\nclass NoInit:\n    a: int\n\n@dataclass\nclass Child(NoInit):\n    b: int = 0\n";
     assert_eq!(param_info(&format!("{src}Custom(")), "Custom(raw: str) -> None");

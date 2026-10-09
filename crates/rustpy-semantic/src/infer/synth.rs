@@ -416,7 +416,12 @@ impl<'a> Inferer<'a> {
                 Some(other) => other.syntax().text().to_string(),
                 None => String::new(),
             };
-            let head = ann_head.rsplit('.').next().unwrap_or("").to_string();
+            // `typing` special forms are recognised through aliases too (`from typing import ClassVar as CV`).
+            let ann_object = match &annotation {
+                Some(ast::Expr::Subscript(s)) => s.object(),
+                other => other.clone(),
+            };
+            let head = ann_object.as_ref().and_then(|o| self.special_form_name(&file, o)).unwrap_or_else(|| ann_head.rsplit('.').next().unwrap_or("").to_string());
             if head == "ClassVar" {
                 continue;
             }
