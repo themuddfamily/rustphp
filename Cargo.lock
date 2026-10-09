@@ -3154,6 +3154,7 @@ dependencies = [
  "anyhow",
  "ignore",
  "log",
+ "rustpy-gherkin",
  "rustpy-syntax",
  "serde",
  "serde_json",

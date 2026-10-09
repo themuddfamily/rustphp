@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+use crate::behave::BehaveRun;
+use crate::trial::TrialRun;
+
 const REPORTER: &str = include_str!("reporter.py");
 const PREFIX: &str = "##rustpy-test## ";
 
@@ -18,6 +21,11 @@ const PREFIX: &str = "##rustpy-test## ";
 pub enum Framework {
     Pytest,
     Unittest,
+    /// behave (BDD): `python -m behave` with a JSON report; features are
+    /// suites, scenarios (and outline rows) tests.
+    Behave,
+    /// Twisted Trial: `python -m twisted.trial --reporter=timing`.
+    Trial,
 }
 
 impl Framework {
@@ -25,6 +33,8 @@ impl Framework {
         match self {
             Framework::Pytest => "pytest",
             Framework::Unittest => "unittest",
+            Framework::Behave => "behave",
+            Framework::Trial => "trial",
         }
     }
 }
@@ -32,6 +42,16 @@ impl Framework {
 /// True if `import pytest` succeeds in the interpreter (probe with a timeout).
 pub fn pytest_available(interpreter: &Path) -> bool {
     run_ok(interpreter, &["-c", "import pytest"], Duration::from_secs(15))
+}
+
+/// True if `import behave` succeeds in the interpreter (probe with a timeout).
+pub fn behave_available(interpreter: &Path) -> bool {
+    run_ok(interpreter, &["-c", "import behave"], Duration::from_secs(15))
+}
+
+/// True if `import twisted.trial` succeeds in the interpreter (probe with a timeout).
+pub fn trial_available(interpreter: &Path) -> bool {
+    run_ok(interpreter, &["-c", "import twisted.trial.unittest"], Duration::from_secs(15))
 }
 
 fn run_ok(program: &Path, args: &[&str], timeout: Duration) -> bool {
@@ -53,7 +73,7 @@ fn run_ok(program: &Path, args: &[&str], timeout: Duration) -> bool {
     }
 }
 
-fn file_contains(path: &Path, needle: &str) -> bool {
+pub(crate) fn file_contains(path: &Path, needle: &str) -> bool {
     std::fs::read_to_string(path).map(|s| s.contains(needle)).unwrap_or(false)
 }
 
@@ -78,6 +98,62 @@ pub fn detect_framework(root: &Path, interpreter: Option<&Path>) -> Framework {
         Some(p) if pytest_available(&p) => Framework::Pytest,
         _ => Framework::Unittest,
     }
+}
+
+/// True when the project has Python test modules and every one of them uses
+/// Twisted Trial (`twisted.trial` imports).
+pub fn project_uses_trial(root: &Path) -> bool {
+    all_use_trial(&crate::discover_project(root))
+}
+
+fn all_use_trial(modules: &[crate::TestItem]) -> bool {
+    !modules.is_empty() && modules.iter().all(|m| file_contains(&m.path, "twisted.trial"))
+}
+
+/// The framework to run `targets` (as for [`TestRun::start`]) with:
+///
+/// * [`Framework::Behave`] for `.feature` files / feature ids / `file:line`
+///   locations, for directories that contain feature files but no Python
+///   tests, and for whole-project runs of behave projects without Python tests;
+/// * [`Framework::Trial`] when the Python test files to run (all test
+///   modules of the project for no targets) use `twisted.trial` and the
+///   project is not configured for pytest;
+/// * otherwise [`detect_framework`].
+pub fn detect_framework_for(root: &Path, targets: &[String], interpreter: Option<&Path>) -> Framework {
+    let file_of = |t: &str| -> PathBuf {
+        let mut f = t.split("::").next().unwrap_or(t);
+        if let Some((path, line)) = f.rsplit_once(':') {
+            if !line.is_empty() && line.chars().all(|c| c.is_ascii_digit()) && path.len() > 1 {
+                f = path;
+            }
+        }
+        let p = Path::new(f);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    };
+    if targets.is_empty() {
+        let modules = crate::discover_project(root);
+        if modules.is_empty() && (crate::behave::project_uses_behave(root) || !crate::discover_features(root).is_empty()) {
+            return Framework::Behave;
+        }
+        if !project_uses_pytest(root) && all_use_trial(&modules) {
+            return Framework::Trial;
+        }
+        return detect_framework(root, interpreter);
+    }
+    let files: Vec<PathBuf> = targets.iter().map(|t| file_of(t)).collect();
+    let behave_target = |f: &PathBuf| crate::behave::is_feature_file(f) || (f.is_dir() && crate::discover_project(f).is_empty() && !crate::discover_features(f).is_empty());
+    if files.iter().any(behave_target) {
+        return Framework::Behave;
+    }
+    let python_files: Vec<PathBuf> = files.iter().flat_map(|f| if f.is_dir() { crate::discover_project(f).into_iter().map(|m| m.path).collect() } else { vec![f.clone()] }).filter(|f| f.extension().is_some_and(|e| e == "py")).collect();
+    if !python_files.is_empty() && !project_uses_pytest(root) && python_files.iter().all(|f| file_contains(f, "twisted.trial")) {
+        return Framework::Trial;
+    }
+    detect_framework(root, interpreter)
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -189,6 +265,16 @@ enum Raw {
     Exited(i32),
 }
 
+/// How the output of the test process is turned into events.
+enum Mode {
+    /// pytest / unittest through the embedded JSON-lines reporter.
+    Reporter,
+    /// behave: console lines for progress, the JSON report for results.
+    Behave(Box<BehaveRun>),
+    /// Twisted Trial: the `timing` reporter's console output.
+    Trial(Box<TrialRun>),
+}
+
 /// A running (or finished) test process.
 pub struct TestRun {
     pub id: u64,
@@ -196,8 +282,12 @@ pub struct TestRun {
     pub command_line: String,
     pub project_root: PathBuf,
     pub started: Instant,
+    interpreter: PathBuf,
     rx: Receiver<Raw>,
     child: Option<Arc<Mutex<Child>>>,
+    mode: Mode,
+    /// Events produced before the process printed anything (static collection).
+    pending: Vec<TestEvent>,
     eofs: u8,
     exit_code: Option<i32>,
     finished: bool,
@@ -222,28 +312,60 @@ fn relative_target(root: &Path, target: &str) -> String {
 impl TestRun {
     /// Starts a test run. `targets` are node ids (`tests/test_x.py::TestA::test_b`),
     /// file or directory paths (absolute or relative to `project_root`), or for
-    /// unittest dotted names; empty means the whole project. `extra_args` are
-    /// passed to pytest (any option) or unittest (`-k pattern`, `-f`).
+    /// unittest / trial dotted names; empty means the whole project. For
+    /// behave, targets are `.feature` files, directories, feature / scenario
+    /// ids (`features/x.feature::Feature::Scenario`) or `file:line` locations.
+    /// `extra_args` are passed to pytest (any option), unittest (`-k pattern`,
+    /// `-f`), behave (any option; `-k EXPR` becomes `--name EXPR`) or trial
+    /// (any option; `-k EXPR` selects the matching tests statically).
     pub fn start(id: u64, framework: Framework, interpreter: &Path, project_root: &Path, targets: &[String], extra_args: &[String], env: &[(String, String)]) -> anyhow::Result<TestRun> {
         let reporter_dir = tempfile::Builder::new().prefix("rustpy-test-").tempdir().context("cannot create temp dir for the test reporter")?;
-        let script = reporter_dir.path().join("rustpy_test_reporter.py");
-        std::fs::write(&script, REPORTER).context("cannot write the test reporter")?;
         let mut targets: Vec<String> = targets.iter().map(|t| relative_target(project_root, t)).collect();
-        if targets.is_empty() && framework == Framework::Unittest {
-            // unittest's own discovery skips directories without __init__.py; use ours.
-            targets = crate::discover_project(project_root).into_iter().map(|m| m.id).collect();
-        }
-        let mut args: Vec<String> = vec!["-u".into(), script.to_string_lossy().into_owned(), "--framework".into(), framework.label().into(), "--root".into(), project_root.to_string_lossy().into_owned(), "--".into()];
-        args.extend(extra_args.iter().cloned());
-        args.extend(targets);
+        let mut extra_pythonpath: Vec<PathBuf> = Vec::new();
+        let (args, mode, pending) = match framework {
+            Framework::Pytest | Framework::Unittest => {
+                let script = reporter_dir.path().join("rustpy_test_reporter.py");
+                std::fs::write(&script, REPORTER).context("cannot write the test reporter")?;
+                if targets.is_empty() && framework == Framework::Unittest {
+                    // unittest's own discovery skips directories without __init__.py; use ours.
+                    targets = crate::discover_project(project_root).into_iter().map(|m| m.id).collect();
+                }
+                let mut args: Vec<String> = vec!["-u".into(), script.to_string_lossy().into_owned(), "--framework".into(), framework.label().into(), "--root".into(), project_root.to_string_lossy().into_owned(), "--".into()];
+                args.extend(extra_args.iter().cloned());
+                args.extend(targets);
+                (args, Mode::Reporter, Vec::new())
+            }
+            Framework::Behave => {
+                let report = reporter_dir.path().join(crate::behave::BEHAVE_REPORT);
+                let plan = crate::behave::plan(project_root, &targets, extra_args, &report);
+                let (run, collected) = BehaveRun::new(project_root, report, &plan.items, plan.narrowed);
+                let mut args = vec!["-u".to_string()];
+                args.extend(plan.args);
+                (args, Mode::Behave(Box::new(run)), collected)
+            }
+            Framework::Trial => {
+                let plan = crate::trial::plan(project_root, &targets, extra_args);
+                extra_pythonpath = plan.pythonpath.clone();
+                let mut args = vec!["-u".to_string()];
+                args.extend(plan.args.iter().cloned());
+                let (run, collected) = TrialRun::new(plan);
+                (args, Mode::Trial(Box::new(run)), collected)
+            }
+        };
 
         let mut envs: BTreeMap<String, String> = BTreeMap::new();
         envs.insert("PYTHONUNBUFFERED".into(), "1".into());
         envs.insert("PYTHONIOENCODING".into(), "utf-8".into());
-        let mut pp = project_root.to_string_lossy().into_owned();
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let mut pp = String::new();
+        for dir in &extra_pythonpath {
+            pp.push_str(&dir.to_string_lossy());
+            pp.push(sep);
+        }
+        pp.push_str(&project_root.to_string_lossy());
         if let Ok(existing) = std::env::var("PYTHONPATH") {
             if !existing.is_empty() {
-                pp.push(if cfg!(windows) { ';' } else { ':' });
+                pp.push(sep);
                 pp.push_str(&existing);
             }
         }
@@ -286,80 +408,75 @@ impl TestRun {
             let code = status.code().unwrap_or(-1);
             let _ = tx.send(Raw::Exited(code));
         });
-        Ok(TestRun { id, framework, command_line, project_root: project_root.to_path_buf(), started: Instant::now(), rx, child: Some(child), eofs: 0, exit_code: None, finished: false, done_seen: false, failed_seen: false, _reporter_dir: reporter_dir })
+        Ok(TestRun { id, framework, command_line, project_root: project_root.to_path_buf(), started: Instant::now(), interpreter: interpreter.to_path_buf(), rx, child: Some(child), mode, pending, eofs: 0, exit_code: None, finished: false, done_seen: false, failed_seen: false, _reporter_dir: reporter_dir })
     }
 
     /// Drains pending events (non-blocking). After [`TestEvent::Exited`] has
     /// been returned nothing more follows.
     pub fn poll(&mut self) -> Vec<TestEvent> {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.pending);
         if self.finished {
             return events;
         }
         while let Ok(raw) = self.rx.try_recv() {
             match raw {
-                Raw::Line { text, is_stderr } => {
-                    if !is_stderr {
-                        if let Some(idx) = text.find(PREFIX) {
-                            let before = &text[..idx];
-                            if !before.trim().is_empty() {
-                                events.push(TestEvent::Output(before.to_string(), false));
-                            }
-                            match self.parse_event(&text[idx + PREFIX.len()..]) {
-                                Some(ev) => {
-                                    match &ev {
-                                        TestEvent::Done(_) => self.done_seen = true,
-                                        TestEvent::Failed(_) => self.failed_seen = true,
-                                        _ => {}
-                                    }
-                                    events.push(ev);
-                                }
-                                None => events.push(TestEvent::Output(text, false)),
-                            }
-                            continue;
+                Raw::Line { text, is_stderr } => match &mut self.mode {
+                    Mode::Reporter => reporter_line(text, is_stderr, &self.project_root, &mut events),
+                    Mode::Behave(run) => {
+                        if is_stderr {
+                            run.stderr_line(&text);
+                            events.push(TestEvent::Output(text, true));
+                        } else {
+                            let derived = run.stdout_line(&text);
+                            events.push(TestEvent::Output(text, false));
+                            events.extend(derived);
                         }
                     }
-                    events.push(TestEvent::Output(text, is_stderr));
-                }
+                    Mode::Trial(run) => {
+                        if is_stderr {
+                            run.stderr_line(&text);
+                            events.push(TestEvent::Output(text, true));
+                        } else {
+                            let derived = run.stdout_line(&text);
+                            events.push(TestEvent::Output(text, false));
+                            events.extend(derived);
+                        }
+                    }
+                },
                 Raw::Eof => self.eofs += 1,
                 Raw::Exited(code) => self.exit_code = Some(code),
             }
         }
+        if let Mode::Behave(run) = &mut self.mode {
+            events.extend(run.poll_report(false));
+        }
         if let Some(code) = self.exit_code {
             if self.eofs >= 2 {
                 self.finished = true;
+                match &mut self.mode {
+                    Mode::Reporter => {}
+                    Mode::Behave(run) => events.extend(run.finish(code, &self.interpreter)),
+                    Mode::Trial(run) => events.extend(run.finish(code, &self.interpreter)),
+                }
+                self.note_terminal_events(&events);
                 if !self.done_seen && !self.failed_seen {
                     events.push(TestEvent::Failed(format!("The test process exited with code {code} before reporting results")));
                 }
                 events.push(TestEvent::Exited(code));
+                return events;
             }
         }
+        self.note_terminal_events(&events);
         events
     }
 
-    fn parse_event(&self, json: &str) -> Option<TestEvent> {
-        let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
-        let kind = v.get("event")?.as_str()?;
-        let id = || v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
-        match kind {
-            "collected" => {
-                let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
-                let path = v.get("file").and_then(|f| f.as_str()).map(|f| {
-                    let p = Path::new(f);
-                    if p.is_absolute() {
-                        p.to_path_buf()
-                    } else {
-                        self.project_root.join(p)
-                    }
-                });
-                let line = v.get("line").and_then(|l| l.as_u64()).map(|l| l as usize);
-                Some(TestEvent::Collected { id: id(), name, path, line })
+    fn note_terminal_events(&mut self, events: &[TestEvent]) {
+        for e in events {
+            match e {
+                TestEvent::Done(_) => self.done_seen = true,
+                TestEvent::Failed(_) => self.failed_seen = true,
+                _ => {}
             }
-            "start" => Some(TestEvent::Started(id())),
-            "result" => serde_json::from_value::<TestResult>(v).ok().map(TestEvent::Result),
-            "done" => serde_json::from_value::<Summary>(v).ok().map(TestEvent::Done),
-            "error" => Some(TestEvent::Failed(v.get("message").and_then(|m| m.as_str()).unwrap_or("test run failed").to_string())),
-            _ => None,
         }
     }
 
@@ -401,6 +518,51 @@ impl Drop for TestRun {
         if !self.finished {
             self.stop();
         }
+    }
+}
+
+/// One output line of the embedded reporter (pytest / unittest): JSON events
+/// behind [`PREFIX`], anything else is program output.
+fn reporter_line(text: String, is_stderr: bool, project_root: &Path, events: &mut Vec<TestEvent>) {
+    if !is_stderr {
+        if let Some(idx) = text.find(PREFIX) {
+            let before = &text[..idx];
+            if !before.trim().is_empty() {
+                events.push(TestEvent::Output(before.to_string(), false));
+            }
+            match parse_reporter_event(&text[idx + PREFIX.len()..], project_root) {
+                Some(ev) => events.push(ev),
+                None => events.push(TestEvent::Output(text, false)),
+            }
+            return;
+        }
+    }
+    events.push(TestEvent::Output(text, is_stderr));
+}
+
+fn parse_reporter_event(json: &str, project_root: &Path) -> Option<TestEvent> {
+    let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+    let kind = v.get("event")?.as_str()?;
+    let id = || v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+    match kind {
+        "collected" => {
+            let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+            let path = v.get("file").and_then(|f| f.as_str()).map(|f| {
+                let p = Path::new(f);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    project_root.join(p)
+                }
+            });
+            let line = v.get("line").and_then(|l| l.as_u64()).map(|l| l as usize);
+            Some(TestEvent::Collected { id: id(), name, path, line })
+        }
+        "start" => Some(TestEvent::Started(id())),
+        "result" => serde_json::from_value::<TestResult>(v).ok().map(TestEvent::Result),
+        "done" => serde_json::from_value::<Summary>(v).ok().map(TestEvent::Done),
+        "error" => Some(TestEvent::Failed(v.get("message").and_then(|m| m.as_str()).unwrap_or("test run failed").to_string())),
+        _ => None,
     }
 }
 
@@ -721,6 +883,208 @@ class SampleCase(unittest.TestCase):
             .unwrap_or_else(|| panic!("{events:#?}"));
         assert!(err.message.contains("does_not_exist") || err.traceback.contains("does_not_exist"), "{err:?}");
         assert!(events.iter().any(|e| matches!(e, TestEvent::Done(s) if s.errors == 1)));
+    }
+
+    fn copy_dir(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap().flatten() {
+            let to = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                if entry.file_name() != "__pycache__" {
+                    copy_dir(&entry.path(), &to);
+                }
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+
+    /// A copy of `tests/fixtures/<kind>/project` in a temp dir.
+    fn fixture_project(kind: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(kind).join("project"), &root);
+        (dir, root)
+    }
+
+    /// `(id, outcome)` of the final result of every test, in first-result
+    /// order (live trial runs report problems twice: early, then with details).
+    fn results_of(events: &[TestEvent]) -> Vec<(String, Outcome)> {
+        let mut out: Vec<(String, Outcome)> = Vec::new();
+        for e in events {
+            if let TestEvent::Result(r) = e {
+                match out.iter_mut().find(|(id, _)| *id == r.id) {
+                    Some(prev) => prev.1 = r.outcome,
+                    None => out.push((r.id.clone(), r.outcome)),
+                }
+            }
+        }
+        out
+    }
+
+    fn last_result<'a>(events: &'a [TestEvent], id: &str) -> &'a TestResult {
+        events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                TestEvent::Result(r) if r.id == id => Some(r),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no result for {id}; events: {events:#?}"))
+    }
+
+    fn done_of(events: &[TestEvent]) -> Summary {
+        events
+            .iter()
+            .find_map(|e| match e {
+                TestEvent::Done(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no done event: {events:#?}"))
+    }
+
+    #[test]
+    fn trial_end_to_end() {
+        let Some(py) = python() else { return };
+        if !trial_available(&py) {
+            eprintln!("twisted not installed; skipping");
+            return;
+        }
+        let (_dir, root) = fixture_project("trial");
+        let mut run = TestRun::start(7, Framework::Trial, &py, &root, &[], &[], &[]).unwrap();
+        assert!(run.command_line.contains("-m twisted.trial --reporter=timing tests/test_broken.py tests/test_sample.py"), "{}", run.command_line);
+        let events = run_to_end(&mut run);
+        // Statically collected first, with locations.
+        assert!(matches!(&events[0], TestEvent::Collected { id, line: Some(6), .. } if id == "tests/test_broken.py::BrokenTest::test_x"), "{:?}", events[0]);
+        let sample = "tests/test_sample.py::SampleTest";
+        for t in ["test_pass", "test_fail", "test_error", "test_skip", "test_todo", "test_unexpected", "test_deferred_fail"] {
+            assert_started_before_result(&events, &format!("{sample}::{t}"));
+        }
+        let pass = last_result(&events, &format!("{sample}::test_pass"));
+        assert_eq!((pass.outcome, pass.stdout.as_str()), (Outcome::Passed, "hello from pass"));
+        let fail = last_result(&events, &format!("{sample}::test_fail"));
+        assert_eq!((fail.outcome, fail.message.as_str()), (Outcome::Failed, "FailTest: 1 != 2 : one is not two"));
+        assert_eq!(parse_failure_location(&fail.traceback, &root), Some((root.join("tests/test_sample.py"), 11)));
+        assert_eq!(last_result(&events, &format!("{sample}::test_skip")).message, "not today");
+        assert!(last_result(&events, "tests/test_sample.py::SlowTest::test_sleep").duration >= 0.04);
+        let broken = last_result(&events, "tests/test_broken.py");
+        assert_eq!((broken.outcome, broken.message.as_str()), (Outcome::Error, "ModuleNotFoundError: No module named 'does_not_exist'"));
+        let done = done_of(&events);
+        assert_eq!((done.passed, done.failed, done.skipped, done.errors, done.exit_code), (3, 2, 3, 2, Some(1)));
+        assert!(matches!(events.last(), Some(TestEvent::Exited(1))));
+        assert!(!events.iter().any(|e| matches!(e, TestEvent::Failed(_))));
+    }
+
+    #[test]
+    fn trial_runs_selected_tests() {
+        let Some(py) = python() else { return };
+        if !trial_available(&py) {
+            return;
+        }
+        let (_dir, root) = fixture_project("trial");
+        let target = root.join("tests/test_sample.py").to_string_lossy().into_owned() + "::SampleTest::test_pass";
+        let mut run = TestRun::start(8, Framework::Trial, &py, &root, &[target, "tests/test_sample.py::OtherTest".into()], &[], &[]).unwrap();
+        assert!(run.command_line.ends_with("--reporter=timing test_sample.SampleTest.test_pass test_sample.OtherTest"), "{}", run.command_line);
+        let events = run_to_end(&mut run);
+        assert_eq!(results_of(&events), vec![("tests/test_sample.py::SampleTest::test_pass".to_string(), Outcome::Passed), ("tests/test_sample.py::OtherTest::test_a".to_string(), Outcome::Skipped)]);
+        assert_eq!(last_result(&events, "tests/test_sample.py::OtherTest::test_a").message, "whole class skipped");
+        assert!(matches!(events.last(), Some(TestEvent::Exited(0))));
+        // `-k` selects by name (trial has no such option).
+        let mut run = TestRun::start(9, Framework::Trial, &py, &root, &["tests".into()], &["-k".into(), "sleep".into()], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(results_of(&events), vec![("tests/test_sample.py::SlowTest::test_sleep".to_string(), Outcome::Passed)]);
+    }
+
+    /// The interpreter for behave tests: `RUSTPY_BEHAVE_PYTHON` or python3.
+    fn behave_python() -> Option<PathBuf> {
+        let py = std::env::var_os("RUSTPY_BEHAVE_PYTHON").map(PathBuf::from).or_else(python)?;
+        if behave_available(&py) {
+            Some(py)
+        } else {
+            eprintln!("behave not installed for {}; skipping (set RUSTPY_BEHAVE_PYTHON)", py.display());
+            None
+        }
+    }
+
+    #[test]
+    fn behave_end_to_end() {
+        let Some(py) = behave_python() else { return };
+        let (_dir, root) = fixture_project("behave");
+        let mut run = TestRun::start(10, Framework::Behave, &py, &root, &[], &[], &[]).unwrap();
+        assert!(run.command_line.contains("-m behave --format json.pretty --outfile"), "{}", run.command_line);
+        let events = run_to_end(&mut run);
+        let calc = "features/calculator.feature::Calculator";
+        assert!(matches!(&events[0], TestEvent::Collected { id, line: Some(2), .. } if id == calc));
+        for s in ["Add two numbers", "Failing addition", "Exploding step", "Undefined step", "Add 2 and 2 -- @1.2 Small numbers"] {
+            assert_started_before_result(&events, &format!("{calc}::{s}"));
+        }
+        assert_eq!(results_of(&events).len(), 9, "{events:#?}");
+        assert_eq!(last_result(&events, &format!("{calc}::Add two numbers")).outcome, Outcome::Passed);
+        let fail = last_result(&events, &format!("{calc}::Failing addition"));
+        assert_eq!(fail.outcome, Outcome::Failed);
+        assert!(fail.message.ends_with("expected 5 but got 4"), "{fail:?}");
+        assert_eq!(fail.stdout, "adding 2 2");
+        let boom = last_result(&events, &format!("{calc}::Exploding step"));
+        assert!(boom.outcome.is_problem() && boom.message == "ZeroDivisionError: division by zero", "{boom:?}");
+        assert_eq!(parse_failure_location(&boom.traceback, &root), Some((root.join("features/steps/calc_steps.py"), 17)));
+        assert_eq!(last_result(&events, &format!("{calc}::Undefined step")).outcome, Outcome::Error);
+        assert_eq!(last_result(&events, &format!("{calc}::Skipped scenario")).outcome, Outcome::Skipped);
+        assert_eq!(last_result(&events, "features/rules.feature::Rules::Positive").outcome, Outcome::Passed);
+        let done = done_of(&events);
+        assert_eq!((done.skipped, done.exit_code), (1, Some(1)));
+        assert_eq!(done.total(), 9);
+        assert!(matches!(events.last(), Some(TestEvent::Exited(1))));
+        assert!(!events.iter().any(|e| matches!(e, TestEvent::Failed(_))));
+    }
+
+    #[test]
+    fn behave_runs_selected_scenarios() {
+        let Some(py) = behave_python() else { return };
+        let (_dir, root) = fixture_project("behave");
+        let calc = "features/calculator.feature::Calculator";
+        let targets = vec![format!("{calc}::Add two numbers"), "features/calculator.feature:29".to_string()];
+        let mut run = TestRun::start(11, Framework::Behave, &py, &root, &targets, &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        let results = results_of(&events);
+        assert_eq!(results, vec![(format!("{calc}::Add two numbers"), Outcome::Passed), (format!("{calc}::Add 1 and 2 -- @1.1 Small numbers"), Outcome::Passed), (format!("{calc}::Add 2 and 2 -- @1.2 Small numbers"), Outcome::Failed)]);
+        assert!(matches!(events.last(), Some(TestEvent::Exited(1))));
+        // A keyword becomes behave's --name filter.
+        let mut run = TestRun::start(12, Framework::Behave, &py, &root, &[], &["-k".into(), "Positive".into()], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(results_of(&events), vec![("features/rules.feature::Rules::Positive".to_string(), Outcome::Passed)]);
+        assert!(matches!(events.last(), Some(TestEvent::Exited(0))));
+    }
+
+    #[test]
+    fn behave_edge_cases_end_to_end() {
+        let Some(py) = behave_python() else { return };
+        let (_dir, root) = fixture_project("behave/edge");
+        let mut run = TestRun::start(14, Framework::Behave, &py, &root, &[], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        let f = "features/edge.feature::Edge cases";
+        // Scenarios after a hook error are still followed live.
+        for s in ["Hook explodes", "Pending step", "Noisy failure", "Empty scenario", "Fine"] {
+            assert_started_before_result(&events, &format!("{f}::{s}"));
+        }
+        assert_eq!(last_result(&events, &format!("{f}::Hook explodes")).message, "HOOK-ERROR in before_scenario: RuntimeError: hook boom");
+        let noisy = last_result(&events, &format!("{f}::Noisy failure"));
+        assert_eq!((noisy.outcome, noisy.stdout.as_str()), (Outcome::Failed, "to stdout"));
+        assert!(noisy.stderr.starts_with("to stderr"), "{noisy:?}");
+        let done = done_of(&events);
+        assert_eq!((done.passed, done.failed + done.errors, done.exit_code), (2, 3, Some(1)));
+    }
+
+    #[test]
+    fn behave_missing_is_reported() {
+        let Some(py) = python() else { return };
+        if behave_available(&py) {
+            return;
+        }
+        let (_dir, root) = fixture_project("behave");
+        let mut run = TestRun::start(13, Framework::Behave, &py, &root, &[], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert!(events.iter().any(|e| matches!(e, TestEvent::Failed(m) if m.starts_with("behave is not installed"))), "{events:#?}");
+        assert_eq!(events.iter().filter(|e| matches!(e, TestEvent::Failed(_))).count(), 1);
     }
 
     #[test]

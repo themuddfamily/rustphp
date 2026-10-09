@@ -46,7 +46,7 @@ impl TestItem {
     }
 }
 
-const SKIP_DIRS: &[&str] = &["__pycache__", "node_modules", ".git", ".hg", ".svn", "venv", ".venv", "env", ".env", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "build", "dist", "target", ".idea", ".rustpy", "site-packages", ".eggs"];
+pub(crate) const SKIP_DIRS: &[&str] = &["__pycache__", "node_modules", ".git", ".hg", ".svn", "venv", ".venv", "env", ".env", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "build", "dist", "target", ".idea", ".rustpy", "site-packages", ".eggs"];
 
 /// Whether a path (relative to the project root) looks like a test module:
 /// `test_*.py`, `*_test.py`, `tests.py`, or any `.py` file under a
