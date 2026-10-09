@@ -1,0 +1,754 @@
+//! Framework detection, the test process, and failure-location parsing.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+
+const REPORTER: &str = include_str!("reporter.py");
+const PREFIX: &str = "##rustpy-test## ";
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Framework {
+    Pytest,
+    Unittest,
+}
+
+impl Framework {
+    pub fn label(self) -> &'static str {
+        match self {
+            Framework::Pytest => "pytest",
+            Framework::Unittest => "unittest",
+        }
+    }
+}
+
+/// True if `import pytest` succeeds in the interpreter (probe with a timeout).
+pub fn pytest_available(interpreter: &Path) -> bool {
+    run_ok(interpreter, &["-c", "import pytest"], Duration::from_secs(15))
+}
+
+fn run_ok(program: &Path, args: &[&str], timeout: Duration) -> bool {
+    let Ok(mut child) = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+fn file_contains(path: &Path, needle: &str) -> bool {
+    std::fs::read_to_string(path).map(|s| s.contains(needle)).unwrap_or(false)
+}
+
+/// Config-file evidence that the project is set up for pytest.
+pub fn project_uses_pytest(root: &Path) -> bool {
+    root.join("pytest.ini").is_file()
+        || root.join("conftest.py").is_file()
+        || file_contains(&root.join("pyproject.toml"), "[tool.pytest")
+        || file_contains(&root.join("tox.ini"), "[pytest]")
+        || file_contains(&root.join("setup.cfg"), "[tool:pytest]")
+}
+
+/// pytest if the project is configured for it or the interpreter can import
+/// it (falls back to `python3`/`python` on PATH when no interpreter is given);
+/// otherwise unittest.
+pub fn detect_framework(root: &Path, interpreter: Option<&Path>) -> Framework {
+    if project_uses_pytest(root) {
+        return Framework::Pytest;
+    }
+    let python = interpreter.map(Path::to_path_buf).or_else(|| which::which("python3").ok()).or_else(|| which::which("python").ok());
+    match python {
+        Some(p) if pytest_available(&p) => Framework::Pytest,
+        _ => Framework::Unittest,
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Passed,
+    Failed,
+    Skipped,
+    Error,
+}
+
+impl Outcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Outcome::Passed => "passed",
+            Outcome::Failed => "failed",
+            Outcome::Skipped => "skipped",
+            Outcome::Error => "error",
+        }
+    }
+    pub fn is_problem(self) -> bool {
+        matches!(self, Outcome::Failed | Outcome::Error)
+    }
+}
+
+/// The result of one test.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TestResult {
+    pub id: String,
+    pub outcome: Outcome,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub traceback: String,
+    #[serde(default)]
+    pub stdout: String,
+    #[serde(default)]
+    pub stderr: String,
+    /// pytest xfail/xpass marker.
+    #[serde(default)]
+    pub xfail: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Summary {
+    #[serde(default)]
+    pub passed: usize,
+    #[serde(default)]
+    pub failed: usize,
+    #[serde(default)]
+    pub skipped: usize,
+    #[serde(default)]
+    pub errors: usize,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+}
+
+impl Summary {
+    pub fn total(&self) -> usize {
+        self.passed + self.failed + self.skipped + self.errors
+    }
+    pub fn is_success(&self) -> bool {
+        self.failed == 0 && self.errors == 0
+    }
+    /// `3 passed, 1 failed, 1 skipped in 0.12s`
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.passed > 0 {
+            parts.push(format!("{} passed", self.passed));
+        }
+        if self.failed > 0 {
+            parts.push(format!("{} failed", self.failed));
+        }
+        if self.errors > 0 {
+            parts.push(format!("{} error{}", self.errors, if self.errors == 1 { "" } else { "s" }));
+        }
+        if self.skipped > 0 {
+            parts.push(format!("{} skipped", self.skipped));
+        }
+        if parts.is_empty() {
+            parts.push("no tests ran".into());
+        }
+        format!("{} in {:.2}s", parts.join(", "), self.duration)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TestEvent {
+    /// A test was collected (before it runs). `path` is absolute when known.
+    Collected { id: String, name: String, path: Option<PathBuf>, line: Option<usize> },
+    Started(String),
+    Result(TestResult),
+    /// A raw output line (`is_stderr`), without the trailing newline.
+    Output(String, bool),
+    Done(Summary),
+    /// The run could not be performed (e.g. pytest missing); the process ends afterwards.
+    Failed(String),
+    /// The process has exited with this code; no more events follow.
+    Exited(i32),
+}
+
+enum Raw {
+    Line { text: String, is_stderr: bool },
+    Eof,
+    Exited(i32),
+}
+
+/// A running (or finished) test process.
+pub struct TestRun {
+    pub id: u64,
+    pub framework: Framework,
+    pub command_line: String,
+    pub project_root: PathBuf,
+    pub started: Instant,
+    rx: Receiver<Raw>,
+    child: Option<Arc<Mutex<Child>>>,
+    eofs: u8,
+    exit_code: Option<i32>,
+    finished: bool,
+    done_seen: bool,
+    failed_seen: bool,
+    _reporter_dir: tempfile::TempDir,
+}
+
+fn relative_target(root: &Path, target: &str) -> String {
+    let (file_part, rest) = match target.split_once("::") {
+        Some((f, r)) => (f, Some(r)),
+        None => (target, None),
+    };
+    let p = Path::new(file_part);
+    let file_part = if p.is_absolute() { p.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| file_part.to_string()) } else { file_part.to_string() };
+    match rest {
+        Some(r) => format!("{file_part}::{r}"),
+        None => file_part,
+    }
+}
+
+impl TestRun {
+    /// Starts a test run. `targets` are node ids (`tests/test_x.py::TestA::test_b`),
+    /// file or directory paths (absolute or relative to `project_root`), or for
+    /// unittest dotted names; empty means the whole project. `extra_args` are
+    /// passed to pytest (any option) or unittest (`-k pattern`, `-f`).
+    pub fn start(id: u64, framework: Framework, interpreter: &Path, project_root: &Path, targets: &[String], extra_args: &[String], env: &[(String, String)]) -> anyhow::Result<TestRun> {
+        let reporter_dir = tempfile::Builder::new().prefix("rustpy-test-").tempdir().context("cannot create temp dir for the test reporter")?;
+        let script = reporter_dir.path().join("rustpy_test_reporter.py");
+        std::fs::write(&script, REPORTER).context("cannot write the test reporter")?;
+        let mut targets: Vec<String> = targets.iter().map(|t| relative_target(project_root, t)).collect();
+        if targets.is_empty() && framework == Framework::Unittest {
+            // unittest's own discovery skips directories without __init__.py; use ours.
+            targets = crate::discover_project(project_root).into_iter().map(|m| m.id).collect();
+        }
+        let mut args: Vec<String> = vec!["-u".into(), script.to_string_lossy().into_owned(), "--framework".into(), framework.label().into(), "--root".into(), project_root.to_string_lossy().into_owned(), "--".into()];
+        args.extend(extra_args.iter().cloned());
+        args.extend(targets);
+
+        let mut envs: BTreeMap<String, String> = BTreeMap::new();
+        envs.insert("PYTHONUNBUFFERED".into(), "1".into());
+        envs.insert("PYTHONIOENCODING".into(), "utf-8".into());
+        let mut pp = project_root.to_string_lossy().into_owned();
+        if let Ok(existing) = std::env::var("PYTHONPATH") {
+            if !existing.is_empty() {
+                pp.push(if cfg!(windows) { ';' } else { ':' });
+                pp.push_str(&existing);
+            }
+        }
+        envs.insert("PYTHONPATH".into(), pp);
+        for (k, v) in env {
+            envs.insert(k.clone(), v.clone());
+        }
+        let command_line = std::iter::once(interpreter.to_string_lossy().into_owned()).chain(args.iter().cloned()).map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a }).collect::<Vec<_>>().join(" ");
+
+        let mut cmd = Command::new(interpreter);
+        cmd.args(&args).current_dir(project_root).envs(&envs).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd.spawn().with_context(|| format!("Cannot run program \"{}\"", interpreter.display()))?;
+        let (tx, rx) = channel();
+        if let Some(out) = child.stdout.take() {
+            spawn_reader(out, false, tx.clone());
+        } else {
+            let _ = tx.send(Raw::Eof);
+        }
+        if let Some(err) = child.stderr.take() {
+            spawn_reader(err, true, tx.clone());
+        } else {
+            let _ = tx.send(Raw::Eof);
+        }
+        let child = Arc::new(Mutex::new(child));
+        let watcher = child.clone();
+        std::thread::spawn(move || {
+            let status = loop {
+                let r = watcher.lock().map(|mut c| c.try_wait().ok().flatten());
+                match r {
+                    Ok(Some(s)) => break s,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+                    Err(_) => return,
+                }
+            };
+            let code = status.code().unwrap_or(-1);
+            let _ = tx.send(Raw::Exited(code));
+        });
+        Ok(TestRun { id, framework, command_line, project_root: project_root.to_path_buf(), started: Instant::now(), rx, child: Some(child), eofs: 0, exit_code: None, finished: false, done_seen: false, failed_seen: false, _reporter_dir: reporter_dir })
+    }
+
+    /// Drains pending events (non-blocking). After [`TestEvent::Exited`] has
+    /// been returned nothing more follows.
+    pub fn poll(&mut self) -> Vec<TestEvent> {
+        let mut events = Vec::new();
+        if self.finished {
+            return events;
+        }
+        while let Ok(raw) = self.rx.try_recv() {
+            match raw {
+                Raw::Line { text, is_stderr } => {
+                    if !is_stderr {
+                        if let Some(idx) = text.find(PREFIX) {
+                            let before = &text[..idx];
+                            if !before.trim().is_empty() {
+                                events.push(TestEvent::Output(before.to_string(), false));
+                            }
+                            match self.parse_event(&text[idx + PREFIX.len()..]) {
+                                Some(ev) => {
+                                    match &ev {
+                                        TestEvent::Done(_) => self.done_seen = true,
+                                        TestEvent::Failed(_) => self.failed_seen = true,
+                                        _ => {}
+                                    }
+                                    events.push(ev);
+                                }
+                                None => events.push(TestEvent::Output(text, false)),
+                            }
+                            continue;
+                        }
+                    }
+                    events.push(TestEvent::Output(text, is_stderr));
+                }
+                Raw::Eof => self.eofs += 1,
+                Raw::Exited(code) => self.exit_code = Some(code),
+            }
+        }
+        if let Some(code) = self.exit_code {
+            if self.eofs >= 2 {
+                self.finished = true;
+                if !self.done_seen && !self.failed_seen {
+                    events.push(TestEvent::Failed(format!("The test process exited with code {code} before reporting results")));
+                }
+                events.push(TestEvent::Exited(code));
+            }
+        }
+        events
+    }
+
+    fn parse_event(&self, json: &str) -> Option<TestEvent> {
+        let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+        let kind = v.get("event")?.as_str()?;
+        let id = || v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+        match kind {
+            "collected" => {
+                let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+                let path = v.get("file").and_then(|f| f.as_str()).map(|f| {
+                    let p = Path::new(f);
+                    if p.is_absolute() {
+                        p.to_path_buf()
+                    } else {
+                        self.project_root.join(p)
+                    }
+                });
+                let line = v.get("line").and_then(|l| l.as_u64()).map(|l| l as usize);
+                Some(TestEvent::Collected { id: id(), name, path, line })
+            }
+            "start" => Some(TestEvent::Started(id())),
+            "result" => serde_json::from_value::<TestResult>(v).ok().map(TestEvent::Result),
+            "done" => serde_json::from_value::<Summary>(v).ok().map(TestEvent::Done),
+            "error" => Some(TestEvent::Failed(v.get("message").and_then(|m| m.as_str()).unwrap_or("test run failed").to_string())),
+            _ => None,
+        }
+    }
+
+    /// True until the process has exited and all output was drained.
+    pub fn is_running(&self) -> bool {
+        !self.finished
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Terminates the test process (and its process group on Unix).
+    pub fn stop(&mut self) {
+        if let Some(child) = &self.child {
+            if let Ok(mut c) = child.lock() {
+                #[cfg(unix)]
+                {
+                    let pid = c.id() as i32;
+                    // SAFETY: plain libc call with a valid pid and signal number.
+                    unsafe {
+                        kill(-pid, 15);
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                let _ = c.kill();
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+impl Drop for TestRun {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.stop();
+        }
+    }
+}
+
+fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, is_stderr: bool, tx: Sender<Raw>) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let mut text = String::from_utf8_lossy(&buf).into_owned();
+                    while text.ends_with('\n') || text.ends_with('\r') {
+                        text.pop();
+                    }
+                    if tx.send(Raw::Line { text, is_stderr }).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = tx.send(Raw::Eof);
+    });
+}
+
+const LIBRARY_MARKERS: &[&str] = &["site-packages", "dist-packages", ".venv", "venv", "lib/python", "lib64/python"];
+
+fn project_path(path: &str, root: &Path) -> Option<PathBuf> {
+    if path.starts_with('<') || path.is_empty() {
+        return None;
+    }
+    let p = Path::new(path);
+    let abs = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+    if !abs.starts_with(root) {
+        return None;
+    }
+    let s = abs.to_string_lossy().replace('\\', "/");
+    if LIBRARY_MARKERS.iter().any(|m| s.contains(&format!("/{m}/"))) {
+        return None;
+    }
+    Some(abs)
+}
+
+/// Finds the deepest project-file frame in a Python traceback or a pytest
+/// failure report. Returns the absolute path and 1-based line.
+pub fn parse_failure_location(traceback: &str, project_root: &Path) -> Option<(PathBuf, usize)> {
+    let mut best: Option<(PathBuf, usize)> = None;
+    for raw in traceback.lines() {
+        let line = raw.trim();
+        let mut cand: Option<(String, usize)> = None;
+        if let Some(rest) = line.strip_prefix("File \"") {
+            // File "path", line N, in name
+            if let Some((path, rest)) = rest.split_once('"') {
+                if let Some(rest) = rest.trim_start_matches(',').trim_start().strip_prefix("line ") {
+                    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(n) = digits.parse::<usize>() {
+                        cand = Some((path.to_string(), n));
+                    }
+                }
+            }
+        } else if let Some(idx) = line.find(".py:") {
+            // pytest: path.py:N: Error   /   path.py:N: in func
+            let path = &line[..idx + 3];
+            let rest = &line[idx + 4..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let after = &rest[digits.len()..];
+            if !digits.is_empty() && (after.is_empty() || after.starts_with(':')) && !path.contains(' ') {
+                if let Ok(n) = digits.parse::<usize>() {
+                    cand = Some((path.to_string(), n));
+                }
+            }
+        }
+        if let Some((path, n)) = cand {
+            if let Some(abs) = project_path(&path, project_root) {
+                best = Some((abs, n));
+            }
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"import unittest
+
+
+def test_plain():
+    print("plain output")
+    assert True
+
+
+class SampleCase(unittest.TestCase):
+    def test_pass(self):
+        print("hello from pass")
+        self.assertEqual(1 + 1, 2)
+
+    def test_fail(self):
+        self.assertEqual(1, 2, "one is not two")
+
+    @unittest.skip("not today")
+    def test_skip(self):
+        pass
+
+    def test_error(self):
+        raise RuntimeError("boom")
+"#;
+
+    fn python() -> Option<PathBuf> {
+        which::which("python3").ok().or_else(|| which::which("python").ok())
+    }
+
+    fn run_to_end(run: &mut TestRun) -> Vec<TestEvent> {
+        let start = Instant::now();
+        let mut events = Vec::new();
+        while run.is_running() {
+            events.extend(run.poll());
+            if start.elapsed() > Duration::from_secs(90) {
+                run.stop();
+                panic!("test run timed out; events so far: {events:#?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        events
+    }
+
+    fn result<'a>(events: &'a [TestEvent], id: &str) -> &'a TestResult {
+        events
+            .iter()
+            .find_map(|e| match e {
+                TestEvent::Result(r) if r.id == id => Some(r),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no result for {id}; events: {events:#?}"))
+    }
+
+    fn assert_started_before_result(events: &[TestEvent], id: &str) {
+        let s = events.iter().position(|e| matches!(e, TestEvent::Started(i) if i == id)).unwrap_or_else(|| panic!("no start for {id}"));
+        let r = events.iter().position(|e| matches!(e, TestEvent::Result(r) if r.id == id)).unwrap();
+        assert!(s < r, "start of {id} must precede its result");
+    }
+
+    #[test]
+    fn unittest_end_to_end() {
+        let Some(py) = python() else {
+            eprintln!("python3 not found; skipping");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_sample.py"), SAMPLE).unwrap();
+        let mut run = TestRun::start(1, Framework::Unittest, &py, &root, &[], &[], &[]).unwrap();
+        assert!(run.is_running());
+        let events = run_to_end(&mut run);
+        let collected: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                TestEvent::Collected { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(collected, vec!["test_sample.py::SampleCase::test_error", "test_sample.py::SampleCase::test_fail", "test_sample.py::SampleCase::test_pass", "test_sample.py::SampleCase::test_skip"]);
+        if let Some(TestEvent::Collected { path, line, .. }) = events.iter().find(|e| matches!(e, TestEvent::Collected { id, .. } if id.ends_with("test_fail"))) {
+            assert_eq!(path.as_deref(), Some(root.join("test_sample.py").as_path()));
+            assert_eq!(*line, Some(14));
+        }
+        for id in ["test_pass", "test_fail", "test_skip", "test_error"] {
+            assert_started_before_result(&events, &format!("test_sample.py::SampleCase::{id}"));
+        }
+        let pass = result(&events, "test_sample.py::SampleCase::test_pass");
+        assert_eq!(pass.outcome, Outcome::Passed);
+        assert!(pass.stdout.contains("hello from pass"), "{pass:?}");
+        let fail = result(&events, "test_sample.py::SampleCase::test_fail");
+        assert_eq!(fail.outcome, Outcome::Failed);
+        assert!(fail.message.contains("one is not two"), "{fail:?}");
+        assert!(fail.traceback.contains("test_fail"));
+        assert_eq!(parse_failure_location(&fail.traceback, &root), Some((root.join("test_sample.py"), 15)));
+        let skip = result(&events, "test_sample.py::SampleCase::test_skip");
+        assert_eq!(skip.outcome, Outcome::Skipped);
+        assert_eq!(skip.message, "not today");
+        let err = result(&events, "test_sample.py::SampleCase::test_error");
+        assert_eq!(err.outcome, Outcome::Error);
+        assert!(err.message.contains("RuntimeError: boom"), "{err:?}");
+        let done = events
+            .iter()
+            .find_map(|e| match e {
+                TestEvent::Done(s) => Some(s.clone()),
+                _ => None,
+            })
+            .expect("done event");
+        assert_eq!((done.passed, done.failed, done.skipped, done.errors), (1, 1, 1, 1));
+        assert_eq!(done.exit_code, Some(1));
+        assert!(!done.is_success());
+        assert!(matches!(events.last(), Some(TestEvent::Exited(1))), "{:?}", events.last());
+        assert!(!events.iter().any(|e| matches!(e, TestEvent::Failed(_))));
+        assert!(!run.is_running());
+        assert!(run.poll().is_empty());
+    }
+
+    #[test]
+    fn pytest_end_to_end() {
+        let Some(py) = python() else {
+            eprintln!("python3 not found; skipping");
+            return;
+        };
+        if !pytest_available(&py) {
+            eprintln!("pytest not installed; skipping");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_sample.py"), SAMPLE).unwrap();
+        // Absolute file target: ids must still be relative to the root.
+        let target = root.join("test_sample.py").to_string_lossy().into_owned();
+        let mut run = TestRun::start(2, Framework::Pytest, &py, &root, &[target], &["-q".into()], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        let collected: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                TestEvent::Collected { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        // unittest.TestCase methods are collected in alphabetical order (unittest semantics).
+        assert_eq!(collected, vec!["test_sample.py::test_plain", "test_sample.py::SampleCase::test_error", "test_sample.py::SampleCase::test_fail", "test_sample.py::SampleCase::test_pass", "test_sample.py::SampleCase::test_skip"]);
+        if let Some(TestEvent::Collected { path, line, .. }) = events.iter().find(|e| matches!(e, TestEvent::Collected { id, .. } if id.ends_with("test_plain"))) {
+            assert_eq!(path.as_deref(), Some(root.join("test_sample.py").as_path()));
+            assert_eq!(*line, Some(4));
+        }
+        for id in ["test_plain", "SampleCase::test_pass", "SampleCase::test_fail", "SampleCase::test_skip", "SampleCase::test_error"] {
+            assert_started_before_result(&events, &format!("test_sample.py::{id}"));
+        }
+        let plain = result(&events, "test_sample.py::test_plain");
+        assert_eq!(plain.outcome, Outcome::Passed);
+        assert!(plain.stdout.contains("plain output"), "{plain:?}");
+        let fail = result(&events, "test_sample.py::SampleCase::test_fail");
+        assert_eq!(fail.outcome, Outcome::Failed);
+        assert!(fail.message.contains("one is not two"), "{fail:?}");
+        assert_eq!(parse_failure_location(&fail.traceback, &root), Some((root.join("test_sample.py"), 15)));
+        let skip = result(&events, "test_sample.py::SampleCase::test_skip");
+        assert_eq!(skip.outcome, Outcome::Skipped);
+        assert!(skip.message.contains("not today"), "{skip:?}");
+        let err = result(&events, "test_sample.py::SampleCase::test_error");
+        assert_eq!(err.outcome, Outcome::Failed);
+        assert!(err.message.contains("boom"), "{err:?}");
+        let done = events
+            .iter()
+            .find_map(|e| match e {
+                TestEvent::Done(s) => Some(s.clone()),
+                _ => None,
+            })
+            .expect("done event");
+        assert_eq!((done.passed, done.failed, done.skipped, done.errors), (2, 2, 1, 0));
+        assert_eq!(done.exit_code, Some(1));
+        assert!(matches!(events.last(), Some(TestEvent::Exited(1))));
+        // pytest's own summary line is forwarded as raw output.
+        assert!(events.iter().any(|e| matches!(e, TestEvent::Output(l, false) if l.contains("failed"))), "{events:#?}");
+    }
+
+    #[test]
+    fn pytest_selects_single_test_by_node_id() {
+        let Some(py) = python() else { return };
+        if !pytest_available(&py) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_sample.py"), SAMPLE).unwrap();
+        let mut run = TestRun::start(3, Framework::Pytest, &py, &root, &["test_sample.py::SampleCase::test_pass".into()], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        let results: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                TestEvent::Result(r) => Some(r.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, vec!["test_sample.py::SampleCase::test_pass"]);
+        assert!(matches!(events.last(), Some(TestEvent::Exited(0))));
+    }
+
+    #[test]
+    fn unittest_selects_single_test_by_node_id() {
+        let Some(py) = python() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(root.join("tests/test_sample.py"), SAMPLE).unwrap();
+        let mut run = TestRun::start(4, Framework::Unittest, &py, &root, &["tests/test_sample.py::SampleCase::test_skip".into()], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        let results: Vec<(&str, Outcome)> = events
+            .iter()
+            .filter_map(|e| match e {
+                TestEvent::Result(r) => Some((r.id.as_str(), r.outcome)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, vec![("tests/test_sample.py::SampleCase::test_skip", Outcome::Skipped)]);
+        assert!(matches!(events.last(), Some(TestEvent::Exited(0))));
+    }
+
+    #[test]
+    fn broken_module_reports_an_error_result() {
+        let Some(py) = python() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_broken.py"), "import does_not_exist\n\ndef test_x():\n    pass\n").unwrap();
+        let mut run = TestRun::start(5, Framework::Unittest, &py, &root, &[], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        let err = events
+            .iter()
+            .find_map(|e| match e {
+                TestEvent::Result(r) if r.outcome == Outcome::Error => Some(r),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{events:#?}"));
+        assert!(err.message.contains("does_not_exist") || err.traceback.contains("does_not_exist"), "{err:?}");
+        assert!(events.iter().any(|e| matches!(e, TestEvent::Done(s) if s.errors == 1)));
+    }
+
+    #[test]
+    fn failure_location_from_python_traceback() {
+        let root = Path::new("/proj");
+        let tb = "Traceback (most recent call last):\n  File \"/proj/.venv/lib/python3.12/site-packages/_pytest/runner.py\", line 340, in from_call\n    result = func()\n  File \"/proj/tests/test_a.py\", line 12, in test_x\n    helper()\n  File \"/proj/src/helper.py\", line 4, in helper\n    raise ValueError(\"x\")\nValueError: x\n";
+        assert_eq!(parse_failure_location(tb, root), Some((PathBuf::from("/proj/src/helper.py"), 4)));
+        let pytest_repr = "    def test_x():\n>       helper()\n\ntests/test_a.py:12: \n_ _ _ _\n\n    def helper():\n>       raise ValueError(\"x\")\nE       ValueError: x\n\nsrc/helper.py:4: ValueError\n";
+        assert_eq!(parse_failure_location(pytest_repr, root), Some((PathBuf::from("/proj/src/helper.py"), 4)));
+        let lib_only = "  File \"/usr/lib/python3.12/unittest/case.py\", line 58, in testPartExecutor\n    yield\n";
+        assert_eq!(parse_failure_location(lib_only, root), None);
+        assert_eq!(parse_failure_location("", root), None);
+    }
+
+    #[test]
+    fn summary_label() {
+        let s = Summary { passed: 3, failed: 1, skipped: 1, errors: 0, duration: 0.123, exit_code: Some(1) };
+        assert_eq!(s.label(), "3 passed, 1 failed, 1 skipped in 0.12s");
+        assert_eq!(s.total(), 5);
+        assert_eq!(Summary::default().label(), "no tests ran in 0.00s");
+    }
+
+    #[test]
+    fn relative_targets() {
+        let root = Path::new("/proj");
+        assert_eq!(relative_target(root, "/proj/tests/test_a.py::TestA::test_b"), "tests/test_a.py::TestA::test_b");
+        assert_eq!(relative_target(root, "tests/test_a.py"), "tests/test_a.py");
+        assert_eq!(relative_target(root, "/other/test_a.py"), "/other/test_a.py");
+        assert_eq!(relative_target(root, "pkg.mod.Case"), "pkg.mod.Case");
+    }
+}

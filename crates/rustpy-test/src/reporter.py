@@ -1,0 +1,502 @@
+"""RustPy test reporter.
+
+Runs pytest or unittest and streams one JSON event per line to stdout, each
+prefixed with ``##rustpy-test## `` so the IDE can separate them from normal
+program output.  Usage (invoked by the IDE):
+
+    python -u reporter.py --framework pytest|unittest --root DIR -- [args...] [targets...]
+
+Events: collected, start, result, done, error (see the Rust side for fields).
+"""
+import inspect
+import io
+import json
+import os
+import sys
+import time
+import traceback
+import unittest
+
+PREFIX = "##rustpy-test## "
+REAL_STDOUT = sys.stdout
+
+
+def emit(**event):
+    REAL_STDOUT.write(PREFIX + json.dumps(event, ensure_ascii=False, default=str) + "\n")
+    REAL_STDOUT.flush()
+
+
+def rel(path, root):
+    try:
+        p = os.path.abspath(path)
+        r = os.path.abspath(root)
+        if p == r or p.startswith(r + os.sep):
+            return os.path.relpath(p, r).replace(os.sep, "/")
+    except Exception:
+        pass
+    return str(path).replace(os.sep, "/")
+
+
+def first_line(text):
+    for line in (text or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+# --------------------------------------------------------------------------
+# pytest
+# --------------------------------------------------------------------------
+
+
+class PytestReporter:
+    def __init__(self, root):
+        self.root = root
+        self.counts = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
+        self.started = time.time()
+        self.reported = set()
+
+    def pytest_itemcollected(self, item):
+        try:
+            path, line, _ = item.location
+        except Exception:
+            path, line = None, None
+        emit(
+            event="collected",
+            id=item.nodeid,
+            name=item.name,
+            file=rel(os.path.join(self.root, path), self.root) if path else None,
+            line=(line + 1) if isinstance(line, int) else None,
+        )
+
+    def pytest_collectreport(self, report):
+        if report.failed:
+            self.counts["errors"] += 1
+            text = report.longreprtext
+            emit(
+                event="result",
+                id=report.nodeid or "<collection>",
+                outcome="error",
+                duration=0.0,
+                message=first_line(text),
+                traceback=text,
+                stdout="",
+                stderr="",
+            )
+
+    def pytest_runtest_logstart(self, nodeid, location):
+        emit(event="start", id=nodeid)
+
+    def _message(self, report):
+        longrepr = getattr(report, "longrepr", None)
+        if report.outcome == "skipped":
+            if isinstance(longrepr, tuple) and len(longrepr) == 3:
+                return str(longrepr[2])
+            if hasattr(report, "wasxfail"):
+                return "xfail: " + str(report.wasxfail)
+        crash = getattr(longrepr, "reprcrash", None)
+        if crash is not None and getattr(crash, "message", None):
+            return crash.message
+        return first_line(report.longreprtext)
+
+    def pytest_runtest_logreport(self, report):
+        nodeid = report.nodeid
+        when = report.when
+        outcome = report.outcome
+        if when == "call":
+            pass
+        elif when == "setup" and outcome != "passed":
+            if outcome == "failed":
+                outcome = "error"
+        elif when == "teardown" and outcome == "failed":
+            outcome = "error"
+        else:
+            return
+        if nodeid in self.reported and when != "teardown":
+            return
+        self.reported.add(nodeid)
+        key = outcome if outcome != "error" else "errors"
+        self.counts[key] = self.counts.get(key, 0) + 1
+        message = self._message(report)
+        if when == "teardown":
+            message = "teardown failed: " + message
+        emit(
+            event="result",
+            id=nodeid,
+            outcome=outcome,
+            duration=float(getattr(report, "duration", 0.0) or 0.0),
+            message=message,
+            traceback=report.longreprtext if outcome in ("failed", "error") else "",
+            stdout=getattr(report, "capstdout", "") or "",
+            stderr=getattr(report, "capstderr", "") or "",
+            xfail=hasattr(report, "wasxfail"),
+        )
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        try:
+            code = int(exitstatus)
+        except Exception:
+            code = -1
+        emit(event="done", duration=time.time() - self.started, exit_code=code, **self.counts)
+
+
+def run_pytest(root, args):
+    try:
+        import pytest
+    except ImportError:
+        emit(
+            event="error",
+            message="pytest is not installed for %s. Install it with: %s -m pip install pytest"
+            % (sys.executable, sys.executable),
+        )
+        return 2
+    full = ["--rootdir", root, "--capture=sys"] + list(args)
+    code = pytest.main(full, plugins=[PytestReporter(root)])
+    try:
+        return int(code)
+    except Exception:
+        return 1
+
+
+# --------------------------------------------------------------------------
+# unittest
+# --------------------------------------------------------------------------
+
+
+def unittest_node_id(test, root):
+    cls = type(test)
+    method = getattr(test, "_testMethodName", None) or "runTest"
+    if cls.__module__ == "unittest.loader":
+        # _FailedTest / ModuleImportFailure: the method name is the failed target.
+        return method
+    module = sys.modules.get(cls.__module__)
+    file = getattr(module, "__file__", None)
+    if not file:
+        try:
+            file = inspect.getfile(cls)
+        except Exception:
+            file = cls.__module__.replace(".", "/") + ".py"
+    return "%s::%s::%s" % (rel(file, root), cls.__qualname__.replace(".", "::"), method)
+
+
+def test_line(test):
+    try:
+        fn = getattr(type(test), test._testMethodName)
+        fn = inspect.unwrap(fn)
+        code = getattr(fn, "__code__", None)
+        return code.co_firstlineno if code else None
+    except Exception:
+        return None
+
+
+def iter_tests(suite):
+    for t in suite:
+        if isinstance(t, unittest.TestSuite):
+            yield from iter_tests(t)
+        else:
+            yield t
+
+
+class UnittestReporter(unittest.TestResult):
+    def __init__(self, root):
+        super().__init__()
+        self.root = root
+        self.counts = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
+        self._current = None
+        self._t0 = 0.0
+        self._bufs = None
+        self._orig = None
+
+    def startTest(self, test):
+        super().startTest(test)
+        self._current = {"outcome": "passed", "message": "", "traceback": ""}
+        self._t0 = time.time()
+        self._orig = (sys.stdout, sys.stderr)
+        self._bufs = (io.StringIO(), io.StringIO())
+        sys.stdout, sys.stderr = self._bufs
+        emit(event="start", id=unittest_node_id(test, self.root))
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        if self._orig:
+            sys.stdout, sys.stderr = self._orig
+        out, err = (b.getvalue() for b in self._bufs) if self._bufs else ("", "")
+        cur = self._current or {"outcome": "passed", "message": "", "traceback": ""}
+        key = cur["outcome"] if cur["outcome"] != "error" else "errors"
+        self.counts[key] = self.counts.get(key, 0) + 1
+        emit(
+            event="result",
+            id=unittest_node_id(test, self.root),
+            outcome=cur["outcome"],
+            duration=time.time() - self._t0,
+            message=cur["message"],
+            traceback=cur["traceback"],
+            stdout=out,
+            stderr=err,
+        )
+        self._current = None
+        self._bufs = None
+        self._orig = None
+
+    def _set(self, outcome, message, tb=""):
+        cur = self._current
+        if cur is None:
+            return
+        # Keep the most severe outcome; append messages for subtests.
+        rank = {"passed": 0, "skipped": 1, "failed": 2, "error": 3}
+        if rank.get(outcome, 0) >= rank.get(cur["outcome"], 0):
+            cur["outcome"] = outcome
+        cur["message"] = (cur["message"] + "\n" + message).strip() if cur["message"] else message
+        if tb:
+            cur["traceback"] = (cur["traceback"] + "\n" + tb).strip() if cur["traceback"] else tb
+
+    def _exc_message(self, err):
+        try:
+            exc = err[1]
+            text = "%s: %s" % (type(exc).__name__, exc) if str(exc) else type(exc).__name__
+            return text.splitlines()[0] if text else type(exc).__name__
+        except Exception:
+            return "error"
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self._set("error", self._exc_message(err), self._exc_info_to_string(err, test))
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self._set("failed", self._exc_message(err), self._exc_info_to_string(err, test))
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            outcome = "failed" if issubclass(err[0], test.failureException) else "error"
+            self._set(outcome, "%s: %s" % (subtest.id(), self._exc_message(err)), self._exc_info_to_string(err, test))
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self._set("skipped", str(reason))
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self._set("skipped", "expected failure: " + self._exc_message(err))
+
+    def addUnexpectedSuccess(self, test):
+        super().addUnexpectedSuccess(test)
+        self._set("failed", "unexpected success")
+
+
+SKIP_DIRS = {
+    "__pycache__", "node_modules", ".git", ".hg", ".svn", "venv", ".venv", "env", ".env", ".mypy_cache",
+    ".pytest_cache", ".ruff_cache", ".tox", "build", "dist", "target", ".idea", ".rustpy", "site-packages", ".eggs",
+}
+
+
+def is_test_file(relpath):
+    name = os.path.basename(relpath)
+    if not name.endswith(".py") or name in ("conftest.py", "__init__.py"):
+        return False
+    if name.startswith("test_") or name.endswith("_test.py") or name == "tests.py":
+        return True
+    parts = relpath.replace("\\", "/").split("/")[:-1]
+    return any(p in ("tests", "test", "testing") for p in parts)
+
+
+def walk_test_files(directory, root):
+    out = []
+    for dirpath, dirnames, filenames in os.walk(directory):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+        for f in sorted(filenames):
+            full = os.path.join(dirpath, f)
+            if is_test_file(rel(full, root)):
+                out.append(full)
+    return out
+
+
+def import_test_file(path):
+    """Imports a test module by file path the way pytest's ``prepend`` mode does:
+    the first ancestor directory without ``__init__.py`` is put on ``sys.path``
+    and the module is imported by its package-qualified name."""
+    import importlib
+
+    path = os.path.abspath(path)
+    directory = os.path.dirname(path)
+    parts = [os.path.splitext(os.path.basename(path))[0]]
+    while os.path.isfile(os.path.join(directory, "__init__.py")):
+        parts.insert(0, os.path.basename(directory))
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    if parts[-1] == "__init__":
+        parts.pop()
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    modname = ".".join(parts)
+    existing = sys.modules.get(modname)
+    if existing is not None and os.path.abspath(getattr(existing, "__file__", "") or "") != path:
+        del sys.modules[modname]
+    return importlib.import_module(modname)
+
+
+def to_unittest_target(target, root):
+    """Returns ("dir", path), ("file", path, rest) or ("name", dotted_name)."""
+    file_part, _sep, rest = target.partition("::")
+    file_part = file_part.replace("\\", "/")
+    if file_part.endswith(".py") or "/" in file_part or os.path.exists(os.path.join(root, file_part)):
+        p = file_part if os.path.isabs(file_part) else os.path.join(root, file_part)
+        p = os.path.abspath(p)
+        if os.path.isdir(p):
+            return ("dir", p, None)
+        return ("file", p, rest.replace("::", ".") if rest else None)
+    mod = file_part
+    if rest:
+        mod = mod + "." + rest.replace("::", ".")
+    return ("name", mod, None)
+
+
+def load_error(target, message):
+    emit(
+        event="result",
+        id=target,
+        outcome="error",
+        duration=0.0,
+        message=message,
+        traceback=traceback.format_exc(),
+        stdout="",
+        stderr="",
+    )
+
+
+def load_file_tests(loader, path, rest, target, root, suites):
+    try:
+        module = import_test_file(path)
+    except BaseException as e:  # noqa: BLE001 - report any import-time failure
+        load_error(target, "cannot import %s: %s: %s" % (rel(path, root), type(e).__name__, e))
+        return 1
+    try:
+        if rest:
+            suites.append(loader.loadTestsFromName(rest, module))
+        else:
+            suites.append(loader.loadTestsFromModule(module))
+    except Exception as e:
+        load_error(target, "cannot load %s: %s: %s" % (target, type(e).__name__, e))
+        return 1
+    return 0
+
+
+def run_unittest(root, args):
+    targets = []
+    pattern = None
+    failfast = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-k", "--pattern") and i + 1 < len(args):
+            pattern = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("-k") and len(a) > 2:
+            pattern = a[2:]
+        elif a in ("-f", "--failfast"):
+            failfast = True
+        elif a.startswith("-"):
+            pass  # verbosity and other flags do not affect the JSON stream
+        else:
+            targets.append(a)
+        i += 1
+    loader = unittest.TestLoader()
+    if pattern:
+        loader.testNamePatterns = [pattern if any(ch in pattern for ch in "*?[") else "*%s*" % pattern]
+    suites = []
+    load_errors = 0
+    if not targets:
+        targets = [root]
+    for t in targets:
+        kind, value, rest = to_unittest_target(t, root)
+        if kind == "dir":
+            for f in walk_test_files(value, root):
+                load_errors += load_file_tests(loader, f, None, rel(f, root), root, suites)
+        elif kind == "file":
+            load_errors += load_file_tests(loader, value, rest, t, root, suites)
+        else:
+            try:
+                suites.append(loader.loadTestsFromName(value))
+            except Exception as e:
+                load_error(t, "cannot load %s: %s: %s" % (value, type(e).__name__, e))
+                load_errors += 1
+    seen = set()
+    tests = []
+    for s in suites:
+        for test in iter_tests(s):
+            key = test.id()
+            if key in seen:
+                continue
+            seen.add(key)
+            tests.append(test)
+    for test in tests:
+        if type(test).__module__ == "unittest.loader":
+            continue
+        try:
+            file = inspect.getfile(type(test))
+        except Exception:
+            file = None
+        emit(
+            event="collected",
+            id=unittest_node_id(test, root),
+            name=getattr(test, "_testMethodName", str(test)),
+            file=rel(file, root) if file else None,
+            line=test_line(test),
+        )
+    result = UnittestReporter(root)
+    result.failfast = failfast
+    started = time.time()
+    suite = unittest.TestSuite(tests)
+    suite.run(result)
+    counts = dict(result.counts)
+    counts["errors"] += load_errors
+    ok = result.wasSuccessful() and load_errors == 0
+    emit(event="done", duration=time.time() - started, exit_code=0 if ok else 1, **counts)
+    return 0 if ok else 1
+
+
+def main(argv):
+    framework = "pytest"
+    root = os.getcwd()
+    rest = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--framework" and i + 1 < len(argv):
+            framework = argv[i + 1]
+            i += 2
+        elif a == "--root" and i + 1 < len(argv):
+            root = argv[i + 1]
+            i += 2
+        elif a == "--":
+            rest = argv[i + 1 :]
+            break
+        else:
+            rest.append(a)
+            i += 1
+    root = os.path.abspath(root)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        os.chdir(root)
+    except OSError:
+        pass
+    if framework == "unittest":
+        return run_unittest(root, rest)
+    return run_pytest(root, rest)
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else 1
+    except BaseException:
+        emit(event="error", message=traceback.format_exc())
+        code = 3
+    sys.stdout.flush()
+    sys.exit(code)
