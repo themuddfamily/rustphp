@@ -25,7 +25,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev xvfb python3-pip
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgtk-3-dev xvfb python3-pip libgl1-mesa-dri libegl1 libxcursor1 libxrandr2 libxi6
       - name: Python test dependencies
         run: python3 -m pip install --break-system-packages debugpy pytest coverage
       - name: Format

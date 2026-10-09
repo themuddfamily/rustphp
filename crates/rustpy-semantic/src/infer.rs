@@ -353,10 +353,94 @@ impl<'a> Inferer<'a> {
             _ => match b.value {
                 Some(v) => {
                     let t = self.widen(self.type_of_range(file, v));
-                    if t.is_none() { Type::Unknown } else { t }
+                    if t.is_none() { self.runtime_param_type(file, b.scope, &b.name).unwrap_or(Type::Unknown) } else { t }
                 }
-                None => Type::Unknown,
+                None => self.runtime_param_type(file, b.scope, &b.name).unwrap_or(Type::Unknown),
             },
+        }
+    }
+
+    /// Python-style `__qualname__` of the function owning `scope`.
+    fn scope_qualname(&self, file: &Arc<FileInfo>, scope: ScopeId) -> Option<String> {
+        let s = file.scopes.scope(scope);
+        if s.kind != ScopeKind::Function {
+            return None;
+        }
+        let mut parts = vec![s.name.clone()?.to_string()];
+        let mut parent = s.parent;
+        while let Some(p) = parent {
+            let ps = file.scopes.scope(p);
+            match ps.kind {
+                ScopeKind::Class => parts.push(ps.name.clone()?.to_string()),
+                ScopeKind::Function => parts.push(format!("{}.<locals>", ps.name.clone()?)),
+                ScopeKind::TypeParams => {}
+                _ => break,
+            }
+            parent = ps.parent;
+        }
+        parts.reverse();
+        Some(parts.join("."))
+    }
+
+    /// Type of an unannotated parameter observed at run time, if collected.
+    fn runtime_param_type(&self, file: &Arc<FileInfo>, scope: ScopeId, name: &str) -> Option<Type> {
+        let rt = self.db.runtime_types();
+        if rt.is_empty() || file.is_stub {
+            return None;
+        }
+        let qual = self.scope_qualname(file, scope)?;
+        let names = rt.function(&file.path, &qual)?.params.get(name)?.clone();
+        self.type_from_runtime_names(&names)
+    }
+
+    /// Return type observed at run time for function `f`, if collected.
+    fn runtime_return_type(&self, file: &Arc<FileInfo>, f: &ast::FuncDef) -> Option<Type> {
+        let rt = self.db.runtime_types();
+        if rt.is_empty() {
+            return None;
+        }
+        let range = f.syntax().text_range();
+        let mut cur = Some(file.scopes.scope_at(f.body()?.syntax().text_range().start()));
+        let mut scope = None;
+        while let Some(sid) = cur {
+            let sc = file.scopes.scope(sid);
+            if sc.kind == ScopeKind::Function && sc.range == range {
+                scope = Some(sid);
+                break;
+            }
+            cur = sc.parent;
+        }
+        let scope = scope?;
+        let qual = self.scope_qualname(file, scope)?;
+        let names = rt.function(&file.path, &qual)?.returns.clone();
+        self.type_from_runtime_names(&names)
+    }
+
+    fn type_from_runtime_names(&self, names: &[String]) -> Option<Type> {
+        let mut types = Vec::new();
+        for n in names {
+            let t = match n.as_str() {
+                "NoneType" => Type::None,
+                simple if !simple.contains('.') => self.instance_of(simple),
+                dotted => {
+                    let (module, class) = dotted.rsplit_once('.')?;
+                    let m = self.db.module(module);
+                    m.and_then(|m| {
+                        let scope = m.scopes.module_scope();
+                        let id = *m.scopes.bindings_in(scope, class).iter().find(|id| matches!(m.scopes.binding(**id).kind, BindingKind::Class))?;
+                        Some(Type::Instance(ClassRef { file: m.id, range: m.scopes.binding(id).node_range, name: SmolStr::new(class) }, Vec::new()))
+                    })
+                    .unwrap_or(Type::Unknown)
+                }
+            };
+            if !matches!(t, Type::Unknown) && !types.contains(&t) {
+                types.push(t);
+            }
+        }
+        match types.len() {
+            0 => None,
+            1 => types.pop(),
+            _ => Some(Type::union(types)),
         }
     }
 
@@ -1432,6 +1516,16 @@ impl<'a> Inferer<'a> {
     }
 
     fn infer_return_type(&self, file: &Arc<FileInfo>, f: &ast::FuncDef) -> Type {
+        let t = self.infer_return_type_static(file, f);
+        if matches!(t, Type::Unknown) {
+            if let Some(rt) = self.runtime_return_type(file, f) {
+                return rt;
+            }
+        }
+        t
+    }
+
+    fn infer_return_type_static(&self, file: &Arc<FileInfo>, f: &ast::FuncDef) -> Type {
         if file.is_stub {
             return Type::Unknown;
         }
@@ -1861,6 +1955,35 @@ mod tests {
         let last = module.statements().last().unwrap();
         let ast::Stmt::Expr(e) = last else { panic!("last statement must be an expression") };
         inf.type_of_expr(&file, &e.expr().unwrap()).to_string()
+    }
+
+    #[test]
+    fn runtime_types_fill_unannotated_parameters_and_returns() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let src = "class Box:\n    def scale(self, factor):\n        return factor\n\n\ndef area(w, h=None):\n    w\n    return compute(w, h)\n\n\nBox().scale(2)\narea(1)\n";
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let json = r#"{"functions":{"/proj/m.py::area":{"params":{"w":["int","float"],"h":["NoneType"]},"return":["float"]},"/proj/m.py::Box.scale":{"params":{"factor":["int"]},"return":["int"]}}}"#;
+        db.set_runtime_types(crate::runtime_types::RuntimeTypes::from_json(json));
+        let file = db.file(id).unwrap();
+        let inf = Inferer::new(&db);
+        let module = ast::Module::cast(file.parse.syntax_node()).unwrap();
+        let stmts: Vec<ast::Stmt> = module.statements().collect();
+        let ty = |e: &ast::Stmt| match e {
+            ast::Stmt::Expr(x) => inf.type_of_expr(&file, &x.expr().unwrap()).to_string(),
+            _ => panic!("expression expected"),
+        };
+        // `area(1)`: unknown static return → the observed float.
+        assert_eq!(ty(stmts.last().unwrap()), "float");
+        // `Box().scale(2)` returns `factor`, typed from the run-time int.
+        assert_eq!(ty(&stmts[stmts.len() - 2]), "int");
+        // Without collected data nothing changes.
+        db.set_runtime_types(Default::default());
+        let inf2 = Inferer::new(&db);
+        let last = match stmts.last().unwrap() {
+            ast::Stmt::Expr(x) => inf2.type_of_expr(&file, &x.expr().unwrap()).to_string(),
+            _ => unreachable!(),
+        };
+        assert_ne!(last, "float");
     }
 
     #[test]

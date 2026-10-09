@@ -380,6 +380,9 @@ impl IdeApp {
                         ui.label(egui::RichText::new("Tools → Open in Browser (Alt+F2) opens the current file with this command.").color(self.theme.text_dim).small());
                     }
                     SettingsPage::PythonTools => {
+                        ui.heading("Debugger and code insight");
+                        ui.checkbox(&mut self.settings.collect_runtime_types, "Collect run-time types information for code insight").on_hover_text("Runs Python scripts and modules under a profiler hook that records argument and return types into .rustpy/runtime_types.json; unannotated code then gets those types in completion, hints and inspections. Slows the program down while enabled.");
+                        ui.add_space(8.0);
                         ui.heading("Docstrings");
                         ui.horizontal(|ui| {
                             ui.label("Docstring format");

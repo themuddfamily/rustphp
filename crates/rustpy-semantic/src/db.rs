@@ -50,16 +50,26 @@ pub struct Analysis {
     pub resolver: ModuleResolver,
     files: RwLock<Files>,
     ids: FileIdAllocator,
+    runtime_types: RwLock<Arc<crate::runtime_types::RuntimeTypes>>,
 }
 
 impl Analysis {
     pub fn new(resolver: ModuleResolver) -> Self {
-        Self { resolver, files: RwLock::new(Files::default()), ids: FileIdAllocator::new() }
+        Self { resolver, files: RwLock::new(Files::default()), ids: FileIdAllocator::new(), runtime_types: RwLock::new(Arc::default()) }
     }
 
     /// Convenience: a project rooted at `root` targeting Python 3.12.
     pub fn for_project(root: &Path) -> Self {
         Self::new(ModuleResolver::new(vec![root.to_path_buf()], Vec::new(), (3, 12)))
+    }
+
+    /// Replaces the collected run-time types (see `runtime_types`).
+    pub fn set_runtime_types(&self, rt: crate::runtime_types::RuntimeTypes) {
+        *self.runtime_types.write() = Arc::new(rt);
+    }
+
+    pub fn runtime_types(&self) -> Arc<crate::runtime_types::RuntimeTypes> {
+        self.runtime_types.read().clone()
     }
 
     /// Registers or updates the text of a file (open editor content).

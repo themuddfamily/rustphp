@@ -314,6 +314,8 @@ pub struct Settings {
     pub learned_lessons: Vec<String>,
     /// Docker CLI used by the Services tool window (empty = `docker` on PATH).
     pub docker_path: String,
+    /// Run Python scripts/modules under the type collector (feeds code insight).
+    pub collect_runtime_types: bool,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
     pub recent_projects: Vec<PathBuf>,

@@ -113,12 +113,17 @@ impl RunSession {
     /// Spawns the configuration's process.
     pub fn spawn(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> RunSession {
         let (program, args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
+        Self::spawn_command(id, &cfg.name, &program, &args, &cwd, &env)
+    }
+
+    /// Spawns an explicit command line as a run session.
+    pub fn spawn_command(id: u64, name: &str, program: &Path, args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> RunSession {
         let command_line = std::iter::once(program.to_string_lossy().into_owned()).chain(args.iter().cloned()).map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a }).collect::<Vec<_>>().join(" ");
         let (tx, rx) = unbounded();
         let (status_tx, status_rx) = unbounded();
-        let mut session = RunSession { id, name: cfg.name.clone(), command_line: command_line.clone(), started: Instant::now(), status: SessionStatus::Running, output: Vec::new(), finished_at: None, child: None, rx, status_rx, stdin: None };
-        let mut cmd = Command::new(&program);
-        cmd.args(&args).current_dir(&cwd).envs(&env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut session = RunSession { id, name: name.to_string(), command_line: command_line.clone(), started: Instant::now(), status: SessionStatus::Running, output: Vec::new(), finished_at: None, child: None, rx, status_rx, stdin: None };
+        let mut cmd = Command::new(program);
+        cmd.args(args).current_dir(cwd).envs(env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

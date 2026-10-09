@@ -2,6 +2,7 @@
 //! index, typeshed stubs and type inference (roadmap §2.2).
 
 pub mod endpoints;
+pub mod runtime_types;
 pub mod classes;
 pub mod completion2;
 pub mod db;

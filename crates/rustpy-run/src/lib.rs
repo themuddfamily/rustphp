@@ -7,6 +7,7 @@ pub mod coverage;
 pub mod interpreter;
 pub mod process;
 pub mod profile;
+pub mod typecollect;
 mod streamed;
 
 pub use config::{RunConfig, RunConfigKind, RunConfigStore};
