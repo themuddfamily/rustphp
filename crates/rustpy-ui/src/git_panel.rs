@@ -26,6 +26,8 @@ pub enum GitEvent {
     FilesChanged,
     /// "Generate with AI" in the commit message box.
     GenerateCommitMessage,
+    /// Push the current branch (run in the background by the app).
+    Push,
 }
 
 pub struct GitPanel {
@@ -159,10 +161,7 @@ impl GitPanel {
                     events.push(GitEvent::FilesChanged);
                 }
                 if ui.button("Push").clicked() {
-                    events.push(GitEvent::Status(match repo.run_git(&["push"]) {
-                        Ok(o) => format!("Push: {}", o.lines().last().unwrap_or("done")),
-                        Err(e) => format!("{e}"),
-                    }));
+                    events.push(GitEvent::Push);
                 }
             });
         });
@@ -230,10 +229,7 @@ impl GitPanel {
                         Ok(_) => {
                             self.message.clear();
                             self.refresh(repo, now);
-                            events.push(GitEvent::Status(match repo.run_git(&["push"]) {
-                                Ok(o) => format!("Pushed: {}", o.lines().last().unwrap_or("done")),
-                                Err(e) => format!("{e}"),
-                            }));
+                            events.push(GitEvent::Push);
                         }
                         Err(e) => events.push(GitEvent::Status(format!("Commit failed: {e}"))),
                     }

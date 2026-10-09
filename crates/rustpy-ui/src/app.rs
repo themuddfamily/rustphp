@@ -1561,6 +1561,31 @@ impl IdeApp {
         }
     }
 
+    /// `git push` (setting the upstream on a first push) on a worker thread.
+    fn push_in_background(&mut self) {
+        let Some((root, args)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), g.push_args()))) else {
+            self.set_status("Not a Git repository");
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let msg = match rustpy_vcs::GitRepo::run_git_in(&root, &args) {
+                Ok(o) => format!("Pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
+                Err(e) => {
+                    let text = e.to_string();
+                    if text.contains("could not read Username") || text.contains("Permission denied") || text.contains("Authentication failed") {
+                        format!("Push failed: authentication required (configure an SSH key or a credential helper): {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
+                    } else {
+                        format!("Push failed: {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
+                    }
+                }
+            };
+            let _ = tx.send(msg);
+        });
+        self.background_status.push(rx);
+        self.set_status("Pushing…");
+    }
+
     /// Re-scans the project's Python files for HTTP routes.
     fn scan_endpoints(&mut self) {
         let files: Vec<PathBuf> = self.project_files().into_iter().filter(|p| p.extension().is_some_and(|e| e == "py")).take(5000).collect();
@@ -4749,15 +4774,7 @@ impl IdeApp {
                     }
                 }
             }
-            Push => {
-                let msg = self.project.as_ref().and_then(|p| p.git.as_ref()).map(|g| match g.run_git(&["push"]) {
-                    Ok(o) => format!("Pushed: {}", o.lines().last().unwrap_or("done")),
-                    Err(e) => e.to_string(),
-                });
-                if let Some(m) = msg {
-                    self.set_status(m);
-                }
-            }
+            Push => self.push_in_background(),
             UpdateProject => {
                 let msg = self.project.as_ref().and_then(|p| p.git.as_ref()).map(|g| match g.run_git(&["pull", "--ff-only"]) {
                     Ok(o) => format!("Updated: {}", o.lines().last().unwrap_or("done")),
@@ -6438,6 +6455,7 @@ impl IdeApp {
                             self.reload_changed_files();
                             refresh = true;
                         }
+                        GitEvent::Push => self.push_in_background(),
                         GitEvent::GenerateCommitMessage => {
                             let (diff, recent) = {
                                 let git = self.project.as_ref().and_then(|p| p.git.as_ref());
@@ -8746,6 +8764,9 @@ impl eframe::App for IdeApp {
             });
             if !done.is_empty() {
                 self.services_panel.docker.force_refresh = true;
+                if let Some(p) = &mut self.project {
+                    p.git_refreshed = -100.0;
+                }
             }
             for m in done {
                 self.set_status(m);

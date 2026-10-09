@@ -428,6 +428,41 @@ impl GitRepo {
     pub fn remotes(&self) -> Vec<String> {
         self.repo.remotes().map(|r| (0..r.len()).filter_map(|i| r.get(i).ok().flatten()).map(str::to_owned).collect()).unwrap_or_default()
     }
+
+    /// Upstream (`origin/main`) of the current branch, if one is configured.
+    pub fn upstream_of_current(&self) -> Option<String> {
+        let head = self.repo.head().ok()?;
+        let name = head.shorthand().ok()?.to_string();
+        let branch = self.repo.find_branch(&name, git2::BranchType::Local).ok()?;
+        let up = branch.upstream().ok()?;
+        up.name().ok().flatten().map(str::to_owned)
+    }
+
+    /// `git push` arguments: sets the upstream on the first push of a branch
+    /// (to `origin`, or the only remote) instead of failing.
+    pub fn push_args(&self) -> Vec<String> {
+        if self.upstream_of_current().is_some() {
+            return vec!["push".into()];
+        }
+        let remotes = self.remotes();
+        let remote = if remotes.iter().any(|r| r == "origin") { Some("origin".to_string()) } else { remotes.first().cloned() };
+        match (remote, self.current_branch()) {
+            (Some(r), Some(b)) => vec!["push".into(), "--set-upstream".into(), r, b],
+            _ => vec!["push".into()],
+        }
+    }
+
+    /// Runs `git <args>` in `root` without terminal prompts (for background threads).
+    pub fn run_git_in(root: &std::path::Path, args: &[String]) -> anyhow::Result<String> {
+        let out = std::process::Command::new("git").args(args).current_dir(root).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output()?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        if out.status.success() {
+            Ok(format!("{stdout}{stderr}"))
+        } else {
+            anyhow::bail!("git {} failed:\n{stderr}{stdout}", args.join(" "))
+        }
+    }
 }
 
 /// Line-level diff between `old` and `new` texts (for gutter markers).
@@ -516,5 +551,40 @@ mod tests {
     fn pure_deletion_change() {
         let c = line_changes("a\nb\nc\n", "a\nc\n");
         assert_eq!(c, vec![LineChange { kind: ChangeKind::Deleted, start: 1, count: 0, removed: 1, old_text: "b\n".into() }]);
+    }
+}
+
+#[cfg(test)]
+mod push_args_tests {
+    use super::*;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let ok = std::process::Command::new("git").args(args).current_dir(dir).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@e").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@e").output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn first_push_sets_the_upstream() {
+        if std::process::Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("rustpy-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (bare, work) = (root.join("bare.git"), root.join("work"));
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        git(&bare, &["init", "--bare", "-q"]);
+        git(&work, &["init", "-q", "-b", "main"]);
+        std::fs::write(work.join("a.txt"), "x").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "init"]);
+        git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let repo = GitRepo::discover(&work).unwrap();
+        assert_eq!(repo.push_args(), vec!["push", "--set-upstream", "origin", "main"]);
+        GitRepo::run_git_in(&work, &repo.push_args()).expect("first push");
+        let repo = GitRepo::discover(&work).unwrap();
+        assert_eq!(repo.upstream_of_current().as_deref(), Some("origin/main"));
+        assert_eq!(repo.push_args(), vec!["push"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
