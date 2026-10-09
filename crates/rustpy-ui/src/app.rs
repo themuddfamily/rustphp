@@ -10,6 +10,7 @@ use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo}
 use rustpy_semantic::Analysis;
 
 use crate::run_panel::{RunPanel, RunPanelEvent};
+use crate::terminal_panel::TerminalPanel;
 use rustpy_highlight::ColorScheme;
 use rustpy_settings::{OpenFileState, Settings, Workspace};
 use rustpy_text::Document;
@@ -125,6 +126,7 @@ pub struct IdeApp {
     hover: HoverState,
     quick_doc: Option<HoverInfo>,
     run_panel: RunPanel,
+    terminal_panel: TerminalPanel,
     next_session_id: u64,
     back_stack: Vec<(PathBuf, TextSize)>,
     forward_stack: Vec<(PathBuf, TextSize)>,
@@ -137,6 +139,8 @@ pub struct IdeApp {
     pub screenshot_path: Option<PathBuf>,
     /// Smoke test: run the opened file on startup.
     pub run_on_start: bool,
+    /// Smoke test: open the terminal and type this command.
+    pub terminal_on_start: Option<String>,
     frame_count: u64,
 }
 
@@ -144,7 +148,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -712,7 +716,15 @@ impl IdeApp {
                     v.show_tool_window_bars = !v.show_tool_window_bars;
                 }
             }
-            ToggleTerminal => self.toggle_bottom(BottomTool::Terminal),
+            ToggleTerminal => {
+                if self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused {
+                    self.bottom = None;
+                    self.focus_editor = true;
+                } else {
+                    self.bottom = Some(BottomTool::Terminal);
+                    self.terminal_panel.request_focus();
+                }
+            }
             ToggleProblemsView => self.toggle_bottom(BottomTool::Problems),
             ToggleTodoView => self.toggle_bottom(BottomTool::Todo),
             TogglePythonConsole => self.toggle_bottom(BottomTool::PythonConsole),
@@ -839,9 +851,13 @@ impl IdeApp {
                 .collect()
         });
         let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
+        let terminal_focused = self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused;
         for (key, mods) in pressed {
             let chord = KeyChord::new(key, mods);
             let Some(action) = self.keymap.lookup(chord) else { continue };
+            if terminal_focused && !matches!(action, Action::ToggleTerminal | Action::HideAllToolWindows | Action::ToggleProjectView | Action::Switcher | Action::SearchEverywhere | Action::FindAction | Action::Exit | Action::Settings | Action::Run | Action::Stop | Action::NextTab | Action::PreviousTab) {
+                continue; // let the shell see the key (Terminal → "Override IDE shortcuts")
+            }
             if view::is_editor_action(action) && editor_focused {
                 continue; // the editor handles it
             }
@@ -1541,6 +1557,12 @@ impl IdeApp {
                     }
                 }
             }
+            BottomTool::Terminal => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
+                self.terminal_panel.ui(ui, &theme, mono, &cwd, &env);
+            }
             other => {
                 ui.label(egui::RichText::new(format!("{} tool window — coming soon (roadmap §6)", other.title())).color(theme.text_dim));
             }
@@ -2017,6 +2039,11 @@ impl eframe::App for IdeApp {
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        if self.terminal_panel.poll() {
+            ctx.request_repaint();
+        } else if self.bottom == Some(BottomTool::Terminal) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
         self.sync_analysis(now);
 
         egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
@@ -2075,6 +2102,19 @@ impl eframe::App for IdeApp {
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
             self.run_action(true);
+        }
+        if let Some(cmd) = self.terminal_on_start.clone() {
+            if self.frame_count == 3 {
+                self.bottom = Some(BottomTool::Terminal);
+                let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let _ = self.terminal_panel.open(&cwd, &[]);
+            }
+            if self.frame_count == 30 {
+                if let Some(t) = self.terminal_panel.tabs.first_mut() {
+                    t.terminal.write(format!("{cmd}\n").as_bytes());
+                }
+                self.terminal_on_start = None;
+            }
         }
         if let Some(path) = self.screenshot_path.clone() {
             ctx.request_repaint();

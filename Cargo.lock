@@ -2645,6 +2645,7 @@ dependencies = [
  "rustpy-semantic",
  "rustpy-settings",
  "rustpy-syntax",
+ "rustpy-terminal",
  "rustpy-text",
  "serde",
  "serde_json",

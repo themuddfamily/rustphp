@@ -5,6 +5,7 @@ pub mod app;
 pub mod editor;
 pub mod project_tree;
 pub mod run_panel;
+pub mod terminal_panel;
 pub mod theme;
 
 use std::path::PathBuf;
@@ -15,12 +16,14 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut screenshot: Option<PathBuf> = None;
     let mut open_file: Option<PathBuf> = None;
     let mut run_on_start = false;
+    let mut terminal_cmd: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--screenshot" => screenshot = it.next().map(PathBuf::from),
             "--open-file" => open_file = it.next().map(PathBuf::from),
             "--run" => run_on_start = true,
+            "--terminal" => terminal_cmd = it.next().cloned(),
             _ if !a.starts_with('-') => open_path = Some(PathBuf::from(a)),
             _ => {}
         }
@@ -41,6 +44,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             }
             app.screenshot_path = screenshot;
             app.run_on_start = run_on_start;
+            app.terminal_on_start = terminal_cmd;
             Ok(Box::new(app))
         }),
     )
