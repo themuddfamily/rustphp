@@ -25,6 +25,8 @@ pub enum Language {
     Html,
     Css,
     JavaScript,
+    Http,
+    Sql,
     Other,
 }
 
@@ -42,6 +44,8 @@ impl Language {
             Some("html" | "htm" | "xml") => Language::Html,
             Some("css" | "scss") => Language::Css,
             Some("js" | "ts" | "jsx" | "tsx" | "mjs") => Language::JavaScript,
+            Some("http" | "rest") => Language::Http,
+            Some("sql") => Language::Sql,
             Some("txt" | "rst" | "log") | None if !name.starts_with("Dockerfile") => Language::PlainText,
             _ => Language::Other,
         }
@@ -60,6 +64,8 @@ impl Language {
             Language::Html => "HTML",
             Language::Css => "CSS",
             Language::JavaScript => "JavaScript",
+            Language::Http => "HTTP Request",
+            Language::Sql => "SQL",
             Language::Other => "Text",
         }
     }

@@ -25,6 +25,8 @@ use crate::debug_panel::{DebugEvent, DebugPanel};
 use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
 use crate::packages_panel::{PackagesEvent, PackagesPanel};
 use crate::coverage_panel::{CoverageEvent, CoveragePanel};
+use crate::db_panel::{DbEvent, DbPanel};
+use crate::http_panel::{HttpEvent, HttpPanel};
 use crate::profiler_panel::{ProfilerEvent, ProfilerPanel};
 use crate::services_panel::{ProcessRow, ServicesEvent, ServicesInput, ServicesPanel};
 use rustpy_semantic::hierarchy;
@@ -184,6 +186,8 @@ enum BottomTool {
     Services,
     Coverage,
     Profiler,
+    HttpClient,
+    Database,
     Problems,
     Todo,
     PythonConsole,
@@ -208,6 +212,8 @@ impl BottomTool {
             BottomTool::Services => "Services",
             BottomTool::Coverage => "Coverage",
             BottomTool::Profiler => "Profiler",
+            BottomTool::HttpClient => "HTTP Client",
+            BottomTool::Database => "Database",
         }
     }
 }
@@ -299,6 +305,8 @@ pub struct IdeApp {
     services_panel: ServicesPanel,
     coverage_panel: CoveragePanel,
     profiler_panel: ProfilerPanel,
+    http_panel: HttpPanel,
+    db_panel: DbPanel,
     split: Option<SplitDir>,
     settings_ui: settings_ui::SettingsUi,
     shortcuts_applied: bool,
@@ -382,7 +390,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -775,6 +783,10 @@ impl IdeApp {
     /// Lines of the active editor that show a ▶ gutter icon.
     fn run_lines(&mut self, i: usize) -> Vec<usize> {
         let tab = &mut self.tabs[i];
+        if tab.state.language == Language::Http {
+            let text = tab.state.doc.text();
+            return rustpy_http::parse(&text).iter().map(|r| r.line.saturating_sub(1)).collect();
+        }
         if tab.state.language != Language::Python || tab.state.path.as_ref().is_some_and(|p| p.starts_with("<typeshed>")) {
             return Vec::new();
         }
@@ -1470,6 +1482,24 @@ impl IdeApp {
         let line = tab.state.doc.line_of(def.text_range().start()) + 1;
         let params = self.signature_params(&name, line);
         self.dialog = Dialog::ChangeSignature { func_name: name, line, params, new_name: String::new(), new_default: String::new(), error: None };
+    }
+
+    /// Sends the HTTP request whose block contains `line` of tab `i`.
+    fn run_http_at(&mut self, i: usize, line: usize) {
+        let tab = &self.tabs[i];
+        if tab.state.language != Language::Http {
+            self.set_status("Run HTTP Request works in .http files");
+            return;
+        }
+        let text = tab.state.doc.text();
+        let path = tab.state.path.clone().unwrap_or_else(|| PathBuf::from("untitled.http"));
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        self.http_panel.set_file(&path, &text);
+        if self.http_panel.run_at_line(&text, line, &root).is_none() && self.http_panel.is_running() {
+            self.bottom = Some(BottomTool::HttpClient);
+        } else {
+            self.set_status("No request at this line");
+        }
     }
 
     /// Code → Code Cleanup: safe quick fixes, optimize imports, reformat.
@@ -3057,6 +3087,14 @@ impl IdeApp {
             ToggleHierarchyView => self.toggle_bottom(BottomTool::Hierarchy),
             ToggleServicesView => self.toggle_bottom(BottomTool::Services),
             ToggleCoverageView => self.toggle_bottom(BottomTool::Coverage),
+            ToggleHttpClientView => self.toggle_bottom(BottomTool::HttpClient),
+            ToggleDatabaseView => self.toggle_bottom(BottomTool::Database),
+            RunHttpRequest => {
+                if let Some(i) = self.active {
+                    let line = self.tabs[i].state.doc.line_of(self.tabs[i].state.primary().head());
+                    self.run_http_at(i, line);
+                }
+            }
             ToggleProfilerView => self.toggle_bottom(BottomTool::Profiler),
             RunWithCoverage | ProfileRun => {
                 let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"));
@@ -3677,7 +3715,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Tools", |ui| {
-                for a in [Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages] {
+                for a in [Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunHttpRequest] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -4198,6 +4236,9 @@ impl IdeApp {
                             self.toggle_breakpoint(&path, line);
                         }
                     }
+                }
+                ViewEvent::GutterRun(line) if self.tabs[i].state.language == Language::Http => {
+                    self.run_http_at(i, line);
                 }
                 ViewEvent::GutterRun(line) => {
                     let path = self.tabs[i].state.path.clone();
@@ -4753,6 +4794,42 @@ impl IdeApp {
                             }
                         }
                         DebugEvent::Status(m) => self.set_status(m),
+                    }
+                }
+            }
+            BottomTool::HttpClient => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
+                    if tab.state.language == Language::Http {
+                        if let Some(p) = tab.state.path.clone() {
+                            if self.http_panel.requests_path.as_deref() != Some(p.as_path()) || self.http_panel.requests.is_empty() {
+                                let text = tab.state.doc.text();
+                                self.http_panel.set_file(&p, &text);
+                            }
+                        }
+                    }
+                }
+                let events = self.http_panel.ui(ui, &theme, mono, &root);
+                for ev in events {
+                    match ev {
+                        HttpEvent::Status(m) => self.set_status(m),
+                        HttpEvent::Navigate(p, line) => {
+                            self.open_file(&p);
+                            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                tab.state.go_to_line(line, None);
+                            }
+                        }
+                    }
+                }
+            }
+            BottomTool::Database => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let events = self.db_panel.ui(ui, &theme, mono, &root);
+                for ev in events {
+                    match ev {
+                        DbEvent::Status(m) => self.set_status(m),
                     }
                 }
             }
@@ -6214,6 +6291,12 @@ impl eframe::App for IdeApp {
         if self.packages_panel.poll() {
             ctx.request_repaint();
         }
+        {
+            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+            if self.http_panel.poll(&root) {
+                ctx.request_repaint();
+            }
+        }
         if self.coverage_panel.poll() || self.profiler_panel.poll() || self.coverage_panel.is_running() || self.profiler_panel.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
@@ -6472,6 +6555,8 @@ impl eframe::App for IdeApp {
                 "hierarchy" => Some(BottomTool::Hierarchy),
                 "services" => Some(BottomTool::Services),
                 "coverage" => Some(BottomTool::Coverage),
+                "http" => Some(BottomTool::HttpClient),
+                "database" => Some(BottomTool::Database),
                 "profiler" => Some(BottomTool::Profiler),
                 "gitlog" => {
                     self.git_panel.tab = crate::git_panel::GitTab::Log;
