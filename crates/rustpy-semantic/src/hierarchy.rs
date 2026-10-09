@@ -327,7 +327,7 @@ pub fn callees(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Hie
         if out.iter().any(|n| n.path == loc.path && n.range == loc.range) {
             continue;
         }
-        let detail = format!("{}", loc.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let detail = loc.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         out.push(HierarchyNode { name, path: loc.path.clone(), range: loc.range, detail, children: Vec::new() });
     }
     out

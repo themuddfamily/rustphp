@@ -84,6 +84,9 @@ struct CompletionPopup {
     explicit: bool,
 }
 
+/// `(path, document version, per-line annotations)` for the Annotate gutter.
+type BlameCache = (PathBuf, u64, Vec<(String, u8, String)>);
+
 /// Active live-template editing session (tab stops).
 struct TemplateSession {
     tab_id: egui::Id,
@@ -300,7 +303,7 @@ pub struct IdeApp {
     /// Dialog to open after the current one closes (set from inside a dialog closure).
     pending_dialog: Option<Dialog>,
     /// Blame annotations for the active tab: `(path, doc version, lines)`.
-    blame: Option<(PathBuf, u64, Vec<(String, u8, String)>)>,
+    blame: Option<BlameCache>,
     annotate_enabled: bool,
     /// Action to run on the next frame (from popups that cannot call `handle_action`).
     pending_action: Option<Action>,
