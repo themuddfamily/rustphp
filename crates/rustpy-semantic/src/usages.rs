@@ -284,7 +284,10 @@ pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, projec
 }
 
 /// Text edits for renaming the symbol at `offset`, grouped by file.
-pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf]) -> Result<Vec<(PathBuf, Vec<(TextRange, String)>)>, String> {
+/// Rename edits grouped by file: `(path, [(range, new text)])`.
+pub type RenameEdits = Vec<(PathBuf, Vec<(TextRange, String)>)>;
+
+pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf]) -> Result<RenameEdits, String> {
     if !rustpy_core::is_ident_start(new_name.chars().next().unwrap_or(' ')) || !new_name.chars().all(rustpy_core::is_ident_continue) {
         return Err(format!("'{new_name}' is not a valid Python identifier"));
     }
@@ -295,7 +298,7 @@ pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &
     if usages.is_empty() {
         return Err("Cannot find a symbol to rename".into());
     }
-    let mut by_file: Vec<(PathBuf, Vec<(TextRange, String)>)> = Vec::new();
+    let mut by_file: RenameEdits = Vec::new();
     for u in usages {
         match by_file.iter_mut().find(|(p, _)| *p == u.path) {
             Some((_, edits)) => edits.push((u.range, new_name.to_string())),

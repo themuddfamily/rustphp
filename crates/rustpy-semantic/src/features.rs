@@ -377,11 +377,10 @@ pub fn signature_help(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> 
                 }
             }
             _ => {
-                if r.end() < offset || !r.contains_inclusive(offset) {
-                    if r.end() <= offset {
+                if (r.end() < offset || !r.contains_inclusive(offset))
+                    && r.end() <= offset {
                         positional_before += 1;
                     }
-                }
             }
         }
     }

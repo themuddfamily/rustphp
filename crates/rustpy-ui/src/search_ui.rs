@@ -21,6 +21,7 @@ pub enum NavEvent {
 }
 
 /// Find in Files / Replace in Files state.
+#[derive(Default)]
 pub struct FindInFiles {
     pub visible: bool,
     pub replace_mode: bool,
@@ -36,11 +37,6 @@ pub struct FindInFiles {
     cancel: Option<Arc<AtomicBool>>,
 }
 
-impl Default for FindInFiles {
-    fn default() -> Self {
-        Self { visible: false, replace_mode: false, query: String::new(), replacement: String::new(), options: SearchOptions::default(), results: SearchResults::default(), last_query: String::new(), last_options: SearchOptions::default(), selected: 0, focus_query: false, error: None, cancel: None }
-    }
-}
 
 impl FindInFiles {
     pub fn open(&mut self, replace: bool, seed: Option<String>) {
@@ -309,7 +305,7 @@ impl SearchEverywhere {
                 }
             }
         }
-        items.sort_by(|a, b| b.score().cmp(&a.score()));
+        items.sort_by_key(|i| std::cmp::Reverse(i.score()));
         items.truncate(80);
         self.items = items;
         self.selected = 0;
