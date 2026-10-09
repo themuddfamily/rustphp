@@ -5,6 +5,7 @@
 
 pub mod editorconfig;
 pub mod tasks;
+pub mod bundle;
 
 use std::path::{Path, PathBuf};
 

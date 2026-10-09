@@ -281,6 +281,8 @@ enum Dialog {
     /// Very large clipboard paste awaiting confirmation.
     ConfirmPaste(String),
     OpenTask(Box<tasks_ui::OpenTaskState>),
+    /// File › Manage IDE Settings: 0 = export, 1 = import, 2 = restore defaults.
+    ManageSettings { mode: u8, path: String, result: Option<Result<String, String>> },
     SaveContext(String),
     /// SciView data table.
     DataView { title: String, columns: Vec<String>, rows: Vec<Vec<String>>, total: usize, offset: usize, filter: String },
@@ -510,6 +512,7 @@ impl IdeApp {
             p.tree.excluded = ws.excluded_dirs.iter().cloned().collect();
         }
         self.recent_files = ws.recent_files.clone();
+        self.tasks = Some(rustpy_settings::tasks::TaskStore::load(&root));
         let trusted = ws.trusted || std::env::var("RUSTPY_TRUST_ALL").is_ok() || self.settings.trusted_projects.iter().any(|t| t == &root);
         self.safe_mode = !trusted;
         self.startup_tasks_done = false;
@@ -3728,6 +3731,16 @@ impl IdeApp {
                 };
             }
             OpenTask => self.open_task_dialog(),
+            ExportSettings | ImportSettings | RestoreDefaultSettings => {
+                let home = dirs::home_dir().unwrap_or_default();
+                let mode = match action {
+                    ExportSettings => 0,
+                    ImportSettings => 1,
+                    _ => 2,
+                };
+                let path = if mode == 2 { String::new() } else { home.join("rustpy-settings.json").display().to_string() };
+                self.dialog = Dialog::ManageSettings { mode, path, result: None };
+            }
             SwitchTask => self.open_switch_task_popup(),
             CloseActiveTask => self.close_active_task(),
             SaveContext => self.dialog = Dialog::SaveContext(String::new()),
@@ -4295,6 +4308,17 @@ impl IdeApp {
         }
     }
 
+    /// Re-reads settings from disk and re-applies theme, scheme, keymap and templates.
+    fn reload_settings(&mut self, ctx: &egui::Context) {
+        self.settings = Settings::load();
+        self.theme = UiTheme::for_name(&self.settings.appearance.theme);
+        self.scheme = settings_ui::scheme_by_name(&self.settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
+        self.theme.apply(ctx);
+        self.keymap = Keymap::default_keymap();
+        self.shortcuts_applied = false;
+        self.templates = load_templates();
+    }
+
     fn toggle_theme(&mut self, ctx: &egui::Context) {
         let dark = !self.theme.dark;
         self.theme = if dark { UiTheme::dark() } else { UiTheme::light() };
@@ -4528,6 +4552,11 @@ impl IdeApp {
                 item(ui, &mut pending, Action::TrustProject);
                 item(ui, &mut pending, Action::CloseProject);
                 item(ui, &mut pending, Action::InvalidateCaches);
+                ui.menu_button("Manage IDE Settings", |ui| {
+                    for a in [Action::ExportSettings, Action::ImportSettings, Action::RestoreDefaultSettings] {
+                        item(ui, &mut pending, a);
+                    }
+                });
                 ui.menu_button("Recent Projects", |ui| {
                     let recents = self.settings.recent_projects.clone();
                     if recents.is_empty() {
@@ -7360,6 +7389,55 @@ impl IdeApp {
                 }
             }
             Dialog::OpenTask(st) => self.draw_open_task(ctx, st),
+            Dialog::ManageSettings { mode, mut path, mut result } => {
+                let theme = self.theme.clone();
+                let title = ["Export Settings", "Import Settings", "Restore Default Settings"][mode.min(2) as usize];
+                let mut open = true;
+                let mut close = false;
+                let mut reload = false;
+                egui::Window::new(title).collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    let config = Settings::config_dir();
+                    if mode == 2 {
+                        ui.label("Settings, keymap overrides and user live templates are moved to a backup folder and defaults are restored.");
+                    } else {
+                        ui.label(if mode == 0 { "Export the IDE configuration (settings, color schemes, templates, macros) to a file:" } else { "Import an exported settings bundle (current files are backed up first):" });
+                        ui.add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
+                    }
+                    ui.label(egui::RichText::new(format!("Configuration directory: {}", config.display())).color(theme.text_dim).small());
+                    match &result {
+                        Some(Ok(m)) => {
+                            ui.colored_label(theme.success, m);
+                        }
+                        Some(Err(e)) => {
+                            ui.colored_label(theme.error, e);
+                        }
+                        None => {}
+                    }
+                    ui.horizontal(|ui| {
+                        let label = ["Export", "Import", "Restore Defaults"][mode.min(2) as usize];
+                        if result.as_ref().is_none_or(|r| r.is_err()) && ui.button(label).clicked() {
+                            let p = PathBuf::from(path.trim());
+                            result = Some(match mode {
+                                0 => rustpy_settings::bundle::export_bundle(&config, &p).map(|f| format!("Exported {} file(s) to {}", f.len(), p.display())).map_err(|e| e.to_string()),
+                                1 => rustpy_settings::bundle::import_bundle(&config, &p).map(|f| format!("Imported {} file(s); settings reloaded", f.len())).map_err(|e| e.to_string()),
+                                _ => rustpy_settings::bundle::reset_to_defaults(&config).map(|b| format!("Defaults restored (previous files in {})", b.display())).map_err(|e| e.to_string()),
+                            });
+                            reload = mode != 0 && result.as_ref().is_some_and(|r| r.is_ok());
+                        }
+                        if ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        }
+                    });
+                });
+                if reload {
+                    self.reload_settings(ctx);
+                }
+                if open && !close {
+                    self.dialog = Dialog::ManageSettings { mode, path, result };
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::SaveContext(mut name) => {
                 let mut done: Option<bool> = None;
                 egui::Window::new("Save Context").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0)).show(ctx, |ui| {

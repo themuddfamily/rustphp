@@ -1,0 +1,172 @@
+//! File › Manage IDE Settings: export/import the configuration directory as a
+//! single JSON bundle (text files only; logs, local history, caches and
+//! machine-specific interpreter wrappers are skipped).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context};
+
+const FORMAT: &str = "rustpy-settings";
+const MAX_FILE: u64 = 5 * 1024 * 1024;
+const SKIP_DIRS: &[&str] = &["log", "local_history", "caches", "interpreters", "backups"];
+
+fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> anyhow::Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let path = e.path();
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let ft = e.file_type()?;
+        if ft.is_dir() {
+            if dir == root && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()) {
+                continue;
+            }
+            collect(root, &path, out)?;
+        } else if ft.is_file() && e.metadata().map(|m| m.len() <= MAX_FILE).unwrap_or(false) {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                out.push((rel, text));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes the bundle to `out`; returns the exported relative paths.
+pub fn export_bundle(config_dir: &Path, out: &Path) -> anyhow::Result<Vec<String>> {
+    let mut files = Vec::new();
+    if config_dir.is_dir() {
+        collect(config_dir, config_dir, &mut files)?;
+    }
+    if files.is_empty() {
+        bail!("nothing to export in {}", config_dir.display());
+    }
+    let map: serde_json::Map<String, serde_json::Value> = files.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
+    let doc = serde_json::json!({ "format": FORMAT, "version": 1, "files": map });
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(out, serde_json::to_string_pretty(&doc)?).with_context(|| format!("cannot write {}", out.display()))?;
+    Ok(files.into_iter().map(|(k, _)| k).collect())
+}
+
+/// Rejects absolute paths and `..` components inside a bundle.
+fn safe_relative(rel: &str) -> Option<PathBuf> {
+    let p = Path::new(rel);
+    if rel.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    Some(p.to_path_buf())
+}
+
+/// Imports a bundle; files that would be overwritten are first copied to
+/// `<config>/backups/<timestamp>/`. Returns the imported relative paths.
+pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<String>> {
+    let text = std::fs::read_to_string(bundle).with_context(|| format!("cannot read {}", bundle.display()))?;
+    let doc: serde_json::Value = serde_json::from_str(&text).context("not a JSON settings bundle")?;
+    if doc["format"].as_str() != Some(FORMAT) {
+        bail!("{} is not a RustPy settings bundle", bundle.display());
+    }
+    let files = doc["files"].as_object().context("bundle has no files")?;
+    let stamp = crate::tasks::now_secs();
+    let backup_root = config_dir.join("backups").join(stamp.to_string());
+    // Validate everything before touching the configuration.
+    let mut plan = Vec::new();
+    for (rel, content) in files {
+        let Some(relp) = safe_relative(rel) else { bail!("unsafe path in bundle: {rel}") };
+        if SKIP_DIRS.iter().any(|d| relp.starts_with(d)) {
+            continue;
+        }
+        if let Some(content) = content.as_str() {
+            plan.push((rel.clone(), relp, content));
+        }
+    }
+    let mut imported = Vec::new();
+    for (rel, relp, content) in plan {
+        let dest = config_dir.join(&relp);
+        if dest.is_file() {
+            let b = backup_root.join(&relp);
+            if let Some(parent) = b.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&dest, &b)?;
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest, content)?;
+        imported.push(rel);
+    }
+    Ok(imported)
+}
+
+/// Moves settings.json (and user keymaps/templates) aside so defaults apply;
+/// returns the backup directory.
+pub fn reset_to_defaults(config_dir: &Path) -> anyhow::Result<PathBuf> {
+    let backup = config_dir.join("backups").join(format!("reset-{}", crate::tasks::now_secs()));
+    std::fs::create_dir_all(&backup)?;
+    for name in ["settings.json", "live_templates.json", "keymap.json"] {
+        let p = config_dir.join(name);
+        if p.is_file() {
+            std::fs::rename(&p, backup.join(name))?;
+        }
+    }
+    Ok(backup)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rustpy-bundle-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn export_skips_logs_and_import_backs_up() {
+        let src = tmp("src");
+        std::fs::write(src.join("settings.json"), "{\"a\":1}").unwrap();
+        std::fs::create_dir_all(src.join("colors")).unwrap();
+        std::fs::write(src.join("colors/My.json"), "{}").unwrap();
+        std::fs::create_dir_all(src.join("log")).unwrap();
+        std::fs::write(src.join("log/rustpy.log"), "noise").unwrap();
+        let out = src.join("export.json");
+        let files = export_bundle(&src, &out).unwrap();
+        assert_eq!(files, vec!["colors/My.json".to_string(), "settings.json".to_string()]);
+
+        let dst = tmp("dst");
+        std::fs::write(dst.join("settings.json"), "{\"old\":true}").unwrap();
+        let imported = import_bundle(&dst, &out).unwrap();
+        assert_eq!(imported.len(), 2);
+        assert_eq!(std::fs::read_to_string(dst.join("settings.json")).unwrap(), "{\"a\":1}");
+        let backups: Vec<_> = std::fs::read_dir(dst.join("backups")).unwrap().flatten().collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read_to_string(backups[0].path().join("settings.json")).unwrap(), "{\"old\":true}");
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn rejects_foreign_files_and_path_traversal() {
+        let d = tmp("bad");
+        std::fs::write(d.join("x.json"), "{\"format\":\"other\"}").unwrap();
+        assert!(import_bundle(&d, &d.join("x.json")).is_err());
+        std::fs::write(d.join("y.json"), "{\"format\":\"rustpy-settings\",\"files\":{\"a.json\":\"1\",\"../evil\":\"x\"}}").unwrap();
+        assert!(import_bundle(&d, &d.join("y.json")).is_err());
+        assert!(!d.join("a.json").exists(), "nothing is written when any path is unsafe");
+        assert!(!d.parent().unwrap().join("evil").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reset_moves_settings_aside() {
+        let d = tmp("reset");
+        std::fs::write(d.join("settings.json"), "{}").unwrap();
+        let b = reset_to_defaults(&d).unwrap();
+        assert!(!d.join("settings.json").exists());
+        assert!(b.join("settings.json").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
