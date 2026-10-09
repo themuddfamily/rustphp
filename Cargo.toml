@@ -18,6 +18,7 @@ rustpy-settings = { path = "crates/rustpy-settings" }
 rustpy-semantic = { path = "crates/rustpy-semantic" }
 rustpy-run = { path = "crates/rustpy-run" }
 rustpy-terminal = { path = "crates/rustpy-terminal" }
+rustpy-vcs = { path = "crates/rustpy-vcs" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"
@@ -46,6 +47,9 @@ walkdir = "2"
 which = "8"
 portable-pty = "0.9"
 vt100 = "0.16"
+git2 = "0.21"
+similar = "3"
+chrono = "0.4"
 egui = "0.36"
 eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "persistence"] }
 egui_extras = { version = "0.36", features = ["syntect"] }

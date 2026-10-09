@@ -1,0 +1,514 @@
+//! RustPy IDE — Git integration via libgit2 (roadmap §4.1).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use git2::{BranchType, Repository, StatusOptions};
+use serde::{Deserialize, Serialize};
+
+/// Working-tree status of a file (PyCharm "file status colors").
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FileStatus {
+    Unmodified,
+    Untracked,
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Conflicted,
+    Ignored,
+}
+
+impl FileStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            FileStatus::Unmodified => "Unmodified",
+            FileStatus::Untracked => "Unversioned",
+            FileStatus::Added => "Added",
+            FileStatus::Modified => "Modified",
+            FileStatus::Deleted => "Deleted",
+            FileStatus::Renamed => "Renamed",
+            FileStatus::Conflicted => "Merge conflict",
+            FileStatus::Ignored => "Ignored",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusEntry {
+    pub path: PathBuf,
+    pub status: FileStatus,
+    pub staged: bool,
+}
+
+/// A changed region relative to HEAD, in current-document line numbers (0-based).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineChange {
+    pub kind: ChangeKind,
+    /// First changed line in the current text.
+    pub start: usize,
+    /// Number of lines in the current text (0 for pure deletions).
+    pub count: usize,
+    /// Lines removed from HEAD at this position.
+    pub removed: usize,
+    /// Original text of the removed/modified lines (for "Show Diff"/"Rollback").
+    pub old_text: String,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitInfo {
+    pub id: String,
+    pub short_id: String,
+    pub summary: String,
+    pub message: String,
+    pub author: String,
+    pub email: String,
+    /// Seconds since the epoch.
+    pub time: i64,
+    pub parents: Vec<String>,
+    pub refs: Vec<String>,
+}
+
+impl CommitInfo {
+    pub fn date_string(&self) -> String {
+        chrono::DateTime::from_timestamp(self.time, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchInfo {
+    pub name: String,
+    pub is_remote: bool,
+    pub is_current: bool,
+    pub upstream: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitFile {
+    pub path: PathBuf,
+    pub status: FileStatus,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+/// A git repository containing the project.
+pub struct GitRepo {
+    repo: Repository,
+    root: PathBuf,
+}
+
+impl GitRepo {
+    /// Finds the repository containing `path` (walking up).
+    pub fn discover(path: &Path) -> Option<GitRepo> {
+        let repo = Repository::discover(path).ok()?;
+        let root = repo.workdir()?.to_path_buf();
+        Some(GitRepo { repo, root })
+    }
+
+    pub fn init(path: &Path) -> anyhow::Result<GitRepo> {
+        let repo = Repository::init(path)?;
+        let root = repo.workdir().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf());
+        Ok(GitRepo { repo, root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn rel(&self, path: &Path) -> Option<PathBuf> {
+        path.strip_prefix(&self.root).ok().map(Path::to_path_buf)
+    }
+
+    /// Status of every changed/untracked file (ignored files excluded).
+    pub fn status(&self) -> anyhow::Result<Vec<StatusEntry>> {
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false).renames_head_to_index(true).renames_index_to_workdir(true);
+        let statuses = self.repo.statuses(Some(&mut opts))?;
+        let mut out = Vec::new();
+        for e in statuses.iter() {
+            let s = e.status();
+            let path = match e.path() {
+                Ok(p) => self.root.join(p),
+                Err(_) => continue,
+            };
+            let (status, staged) = if s.is_conflicted() {
+                (FileStatus::Conflicted, false)
+            } else if s.is_wt_new() || s.is_index_new() {
+                (if s.is_index_new() { FileStatus::Added } else { FileStatus::Untracked }, s.is_index_new())
+            } else if s.is_wt_deleted() || s.is_index_deleted() {
+                (FileStatus::Deleted, s.is_index_deleted() && !s.is_wt_deleted())
+            } else if s.is_wt_renamed() || s.is_index_renamed() {
+                (FileStatus::Renamed, s.is_index_renamed())
+            } else if s.is_wt_modified() || s.is_index_modified() || s.is_wt_typechange() || s.is_index_typechange() {
+                (FileStatus::Modified, s.is_index_modified() && !s.is_wt_modified())
+            } else if s.is_ignored() {
+                (FileStatus::Ignored, false)
+            } else {
+                continue;
+            };
+            out.push(StatusEntry { path, status, staged });
+        }
+        Ok(out)
+    }
+
+    /// Status per path plus propagated status for parent directories
+    /// (a directory shows Modified when any descendant changed).
+    pub fn status_map(&self) -> HashMap<PathBuf, FileStatus> {
+        let mut map: HashMap<PathBuf, FileStatus> = HashMap::new();
+        for e in self.status().unwrap_or_default() {
+            let mut parent = e.path.parent();
+            map.insert(e.path.clone(), e.status);
+            while let Some(d) = parent {
+                if !d.starts_with(&self.root) || d == self.root {
+                    break;
+                }
+                let cur = map.get(d).copied();
+                let next = match (cur, e.status) {
+                    (None, FileStatus::Untracked) => FileStatus::Untracked,
+                    (Some(FileStatus::Untracked), FileStatus::Untracked) => FileStatus::Untracked,
+                    _ => FileStatus::Modified,
+                };
+                map.insert(d.to_path_buf(), next);
+                parent = d.parent();
+            }
+        }
+        map
+    }
+
+    /// Whether `path` is ignored by `.gitignore`.
+    pub fn is_ignored(&self, path: &Path) -> bool {
+        self.rel(path).map(|r| self.repo.is_path_ignored(r).unwrap_or(false)).unwrap_or(false)
+    }
+
+    /// Content of `path` in HEAD, if tracked.
+    pub fn head_text(&self, path: &Path) -> Option<String> {
+        let rel = self.rel(path)?;
+        let head = self.repo.head().ok()?.peel_to_tree().ok()?;
+        let entry = head.get_path(&rel).ok()?;
+        let blob = self.repo.find_blob(entry.id()).ok()?;
+        Some(String::from_utf8_lossy(blob.content()).into_owned())
+    }
+
+    /// Gutter change markers: diff of HEAD vs `current` (LF-normalized text).
+    pub fn line_changes(&self, path: &Path, current: &str) -> Vec<LineChange> {
+        match self.head_text(path) {
+            Some(old) => line_changes(&old, current),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn current_branch(&self) -> Option<String> {
+        let head = self.repo.head().ok()?;
+        if head.is_branch() {
+            head.shorthand().ok().map(str::to_owned)
+        } else {
+            let oid = head.target()?;
+            Some(format!("HEAD detached at {}", &oid.to_string()[..7]))
+        }
+    }
+
+    pub fn branches(&self) -> Vec<BranchInfo> {
+        let current = self.current_branch();
+        let mut out = Vec::new();
+        for ty in [BranchType::Local, BranchType::Remote] {
+            if let Ok(iter) = self.repo.branches(Some(ty)) {
+                for (b, _) in iter.flatten() {
+                    let Some(name) = b.name().ok().flatten() else { continue };
+                    if name.ends_with("/HEAD") {
+                        continue;
+                    }
+                    let upstream = b.upstream().ok().and_then(|u| u.name().ok().flatten().map(str::to_owned));
+                    out.push(BranchInfo { name: name.to_string(), is_remote: ty == BranchType::Remote, is_current: current.as_deref() == Some(name), upstream });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.is_remote.cmp(&b.is_remote).then_with(|| a.name.cmp(&b.name)));
+        out
+    }
+
+    pub fn create_branch(&self, name: &str, checkout: bool) -> anyhow::Result<()> {
+        let head = self.repo.head()?.peel_to_commit()?;
+        self.repo.branch(name, &head, false)?;
+        if checkout {
+            self.checkout_branch(name)?;
+        }
+        Ok(())
+    }
+
+    pub fn checkout_branch(&self, name: &str) -> anyhow::Result<()> {
+        let (object, reference) = self.repo.revparse_ext(name)?;
+        self.repo.checkout_tree(&object, Some(git2::build::CheckoutBuilder::new().safe()))?;
+        match reference {
+            Some(r) => self.repo.set_head(r.name().unwrap_or(name))?,
+            None => self.repo.set_head_detached(object.id())?,
+        }
+        Ok(())
+    }
+
+    /// Recent commits reachable from HEAD, newest first.
+    pub fn log(&self, limit: usize) -> anyhow::Result<Vec<CommitInfo>> {
+        let mut walk = self.repo.revwalk()?;
+        walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+        if walk.push_head().is_err() {
+            return Ok(Vec::new());
+        }
+        // Decorations: branch/tag names per commit.
+        let mut refs: HashMap<git2::Oid, Vec<String>> = HashMap::new();
+        if let Ok(iter) = self.repo.references() {
+            for r in iter.flatten() {
+                if let (Ok(name), Some(oid)) = (r.shorthand(), r.target()) {
+                    if name != "HEAD" {
+                        refs.entry(oid).or_default().push(name.to_string());
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for oid in walk.take(limit).flatten() {
+            let c = self.repo.find_commit(oid)?;
+            let id = oid.to_string();
+            out.push(CommitInfo {
+                short_id: id[..7.min(id.len())].to_string(),
+                id,
+                summary: c.summary().ok().flatten().unwrap_or("").to_string(),
+                message: c.message().unwrap_or("").to_string(),
+                author: c.author().name().unwrap_or("").to_string(),
+                email: c.author().email().unwrap_or("").to_string(),
+                time: c.time().seconds(),
+                parents: c.parent_ids().map(|p| p.to_string()).collect(),
+                refs: refs.get(&oid).cloned().unwrap_or_default(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Files changed by a commit, with line counts.
+    pub fn commit_files(&self, id: &str) -> anyhow::Result<Vec<CommitFile>> {
+        let oid = git2::Oid::from_str(id)?;
+        let commit = self.repo.find_commit(oid)?;
+        let tree = commit.tree()?;
+        let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+        let diff = self.repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
+        let mut out = Vec::new();
+        for (i, d) in diff.deltas().enumerate() {
+            let path = d.new_file().path().or_else(|| d.old_file().path()).map(|p| self.root.join(p)).unwrap_or_default();
+            let status = match d.status() {
+                git2::Delta::Added => FileStatus::Added,
+                git2::Delta::Deleted => FileStatus::Deleted,
+                git2::Delta::Renamed => FileStatus::Renamed,
+                _ => FileStatus::Modified,
+            };
+            let (mut additions, mut deletions) = (0, 0);
+            if let Ok(Some(patch)) = git2::Patch::from_diff(&diff, i) {
+                if let Ok((_, a, dl)) = patch.line_stats() {
+                    additions = a;
+                    deletions = dl;
+                }
+            }
+            out.push(CommitFile { path, status, additions, deletions });
+        }
+        Ok(out)
+    }
+
+    /// Unified diff text of one file in a commit.
+    pub fn commit_file_diff(&self, id: &str, path: &Path) -> anyhow::Result<String> {
+        let oid = git2::Oid::from_str(id)?;
+        let commit = self.repo.find_commit(oid)?;
+        let tree = commit.tree()?;
+        let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+        let rel = self.rel(path).unwrap_or_else(|| path.to_path_buf());
+        let mut opts = git2::DiffOptions::new();
+        opts.pathspec(rel);
+        let diff = self.repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))?;
+        let mut text = String::new();
+        diff.print(git2::DiffFormat::Patch, |_, _, line| {
+            let prefix = match line.origin() {
+                '+' | '-' | ' ' => line.origin().to_string(),
+                _ => String::new(),
+            };
+            text.push_str(&prefix);
+            text.push_str(&String::from_utf8_lossy(line.content()));
+            true
+        })?;
+        Ok(text)
+    }
+
+    /// Stages the given paths (adds/removes) and commits with `message`.
+    pub fn commit(&self, paths: &[PathBuf], message: &str, amend: bool) -> anyhow::Result<String> {
+        let mut index = self.repo.index()?;
+        for p in paths {
+            let Some(rel) = self.rel(p) else { continue };
+            if p.exists() {
+                index.add_path(&rel)?;
+            } else {
+                let _ = index.remove_path(&rel);
+            }
+        }
+        index.write()?;
+        let tree_oid = index.write_tree()?;
+        let tree = self.repo.find_tree(tree_oid)?;
+        let sig = self.signature()?;
+        let head = self.repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let oid = if amend {
+            let head = head.ok_or_else(|| anyhow::anyhow!("nothing to amend"))?;
+            head.amend(Some("HEAD"), Some(&sig), Some(&sig), None, Some(message), Some(&tree))?
+        } else {
+            let parents: Vec<git2::Commit> = head.into_iter().collect();
+            let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
+            self.repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parent_refs)?
+        };
+        Ok(oid.to_string())
+    }
+
+    fn signature(&self) -> anyhow::Result<git2::Signature<'static>> {
+        if let Ok(sig) = self.repo.signature() {
+            return Ok(sig.to_owned());
+        }
+        let name = std::env::var("GIT_AUTHOR_NAME").unwrap_or_else(|_| "RustPy User".into());
+        let email = std::env::var("GIT_AUTHOR_EMAIL").unwrap_or_else(|_| "rustpy@localhost".into());
+        Ok(git2::Signature::now(&name, &email)?)
+    }
+
+    /// Reverts a file to its HEAD content (Rollback).
+    pub fn rollback(&self, path: &Path) -> anyhow::Result<()> {
+        match self.head_text(path) {
+            Some(text) => {
+                std::fs::write(path, text)?;
+                Ok(())
+            }
+            None => {
+                // Untracked / added: delete.
+                if path.exists() {
+                    std::fs::remove_file(path)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Last commit message (for the commit dialog's history / amend).
+    pub fn head_message(&self) -> Option<String> {
+        self.repo.head().ok()?.peel_to_commit().ok()?.message().ok().map(str::to_owned)
+    }
+
+    /// Remote tracking info: `(ahead, behind)` relative to upstream.
+    pub fn ahead_behind(&self) -> Option<(usize, usize)> {
+        let head = self.repo.head().ok()?;
+        let local = head.target()?;
+        let branch = self.repo.find_branch(head.shorthand().ok()?, BranchType::Local).ok()?;
+        let upstream = branch.upstream().ok()?.get().target()?;
+        self.repo.graph_ahead_behind(local, upstream).ok()
+    }
+
+    /// Runs the `git` CLI in the repository (for push/pull/fetch/stash…).
+    pub fn run_git(&self, args: &[&str]) -> anyhow::Result<String> {
+        let out = std::process::Command::new("git").args(args).current_dir(&self.root).output()?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        if out.status.success() {
+            Ok(format!("{stdout}{stderr}"))
+        } else {
+            anyhow::bail!("git {} failed:\n{stderr}{stdout}", args.join(" "))
+        }
+    }
+
+    pub fn remotes(&self) -> Vec<String> {
+        self.repo.remotes().map(|r| (0..r.len()).filter_map(|i| r.get(i).ok().flatten()).map(str::to_owned).collect()).unwrap_or_default()
+    }
+}
+
+/// Line-level diff between `old` and `new` texts (for gutter markers).
+pub fn line_changes(old: &str, new: &str) -> Vec<LineChange> {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    let mut out = Vec::new();
+    for group in diff.grouped_ops(0) {
+        for op in group {
+            let (removed, added): (Vec<_>, Vec<_>) = diff.iter_changes(&op).fold((Vec::new(), Vec::new()), |(mut r, mut a), c| {
+                match c.tag() {
+                    ChangeTag::Delete => r.push(c),
+                    ChangeTag::Insert => a.push(c),
+                    ChangeTag::Equal => {}
+                }
+                (r, a)
+            });
+            if removed.is_empty() && added.is_empty() {
+                continue;
+            }
+            let old_text: String = removed.iter().map(|c| c.to_string_lossy().into_owned()).collect();
+            let start = added.first().and_then(|c| c.new_index()).or_else(|| match op {
+                similar::DiffOp::Delete { new_index, .. } => Some(new_index),
+                _ => None,
+            }).unwrap_or(0);
+            let kind = if added.is_empty() { ChangeKind::Deleted } else if removed.is_empty() { ChangeKind::Added } else { ChangeKind::Modified };
+            out.push(LineChange { kind, start, count: added.len(), removed: removed.len(), old_text });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo() -> (tempfile::TempDir, GitRepo) {
+        let dir = tempfile::tempdir().unwrap();
+        let r = GitRepo::init(dir.path()).unwrap();
+        r.repo.config().unwrap().set_str("user.name", "Test").unwrap();
+        r.repo.config().unwrap().set_str("user.email", "t@example.com").unwrap();
+        std::fs::write(dir.path().join("a.py"), "line1\nline2\nline3\n").unwrap();
+        r.commit(&[dir.path().join("a.py")], "initial", false).unwrap();
+        (dir, r)
+    }
+
+    #[test]
+    fn status_commit_log_and_branches() {
+        let (dir, r) = repo();
+        assert_eq!(r.status().unwrap().len(), 0);
+        std::fs::write(dir.path().join("a.py"), "line1\nchanged\nline3\nline4\n").unwrap();
+        std::fs::write(dir.path().join("b.py"), "new\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/c.py"), "x\n").unwrap();
+        let st = r.status().unwrap();
+        let find = |n: &str| st.iter().find(|e| e.path.ends_with(n)).map(|e| e.status);
+        assert_eq!(find("a.py"), Some(FileStatus::Modified));
+        assert_eq!(find("b.py"), Some(FileStatus::Untracked));
+        let map = r.status_map();
+        assert_eq!(map.get(&dir.path().join("sub")).copied(), Some(FileStatus::Untracked));
+        let changes = r.line_changes(&dir.path().join("a.py"), "line1\nchanged\nline3\nline4\n");
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0], LineChange { kind: ChangeKind::Modified, start: 1, count: 1, removed: 1, old_text: "line2\n".into() });
+        assert_eq!(changes[1].kind, ChangeKind::Added);
+        assert_eq!(changes[1].start, 3);
+        let id = r.commit(&[dir.path().join("a.py"), dir.path().join("b.py")], "second\n\nbody", false).unwrap();
+        let log = r.log(10).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].summary, "second");
+        assert_eq!(log[0].id, id);
+        assert!(log[0].refs.iter().any(|r| r == "master" || r == "main"));
+        let files = r.commit_files(&id).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(r.commit_file_diff(&id, &dir.path().join("a.py")).unwrap().contains("+changed"));
+        assert!(r.current_branch().is_some());
+        r.create_branch("feature", true).unwrap();
+        assert_eq!(r.current_branch().as_deref(), Some("feature"));
+        let branches = r.branches();
+        assert!(branches.iter().any(|b| b.name == "feature" && b.is_current));
+        r.rollback(&dir.path().join("sub/c.py")).unwrap();
+        assert!(!dir.path().join("sub/c.py").exists());
+        assert!(r.head_message().unwrap().starts_with("second"));
+    }
+
+    #[test]
+    fn pure_deletion_change() {
+        let c = line_changes("a\nb\nc\n", "a\nc\n");
+        assert_eq!(c, vec![LineChange { kind: ChangeKind::Deleted, start: 1, count: 0, removed: 1, old_text: "b\n".into() }]);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "rustpy-vcs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: Git integration"
+
+[dependencies]
+git2.workspace = true
+similar.workspace = true
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
