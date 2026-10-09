@@ -69,6 +69,10 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 }
 
 impl TerminalPanel {
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
     /// Opens a new shell tab in `cwd` with extra environment variables.
     pub fn open(&mut self, cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
         let t = Terminal::spawn(self.shell.as_deref().filter(|s| !s.trim().is_empty()), cwd, env, 120, 30)?;

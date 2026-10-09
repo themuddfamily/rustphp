@@ -32,13 +32,15 @@ pub struct EditorView {
     pub focused: bool,
     /// Characters typed in the last frame (for completion auto-popup).
     pub typed: String,
+    /// A click landed on a sticky header line this frame (ignore it for caret placement).
+    pub sticky_consumed_click: bool,
     /// Soft-wrap cache: (doc version, wrap columns, visual rows per line).
     pub wrap_cache: Option<(u64, usize, Vec<u32>)>,
 }
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), wrap_cache: None }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None }
     }
 }
 
@@ -94,6 +96,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     view.ctrl_click = None;
     view.hovered_offset = None;
     view.typed.clear();
+    view.sticky_consumed_click = false;
     let font_size = cfg.font_size;
     let font_id = FontId::new(font_size, mono_family(false, false));
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font_id, 'M'), f.row_height(&font_id)));
@@ -621,6 +624,88 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
+        // ---- sticky lines (enclosing scopes pinned at the top) ----------------
+        if cfg.settings.show_sticky_lines && cfg.settings.sticky_lines_limit > 0 && state.language == super::Language::Python && first_row > 0 {
+            let first_line = rows.get(first_row).copied().unwrap_or(0);
+            // Probe the first non-blank visible line at its first code character.
+            let mut probe_line = first_line.min(line_count.saturating_sub(1));
+            while probe_line + 1 < line_count && probe_line < first_line + 5 && state.doc.line_text(probe_line).trim().is_empty() {
+                probe_line += 1;
+            }
+            let probe_text = state.doc.line_text(probe_line);
+            let indent = probe_text.len() - probe_text.trim_start().len();
+            let probe = state.doc.line_range(probe_line).start() + TextSize::new(indent as u32);
+            let crumbs = super::syntax_support::breadcrumbs(state.syntax(), probe);
+            let mut header_lines: Vec<usize> = crumbs
+                .iter()
+                .map(|(_, r)| {
+                    // Skip decorator lines so the `class`/`def` line is shown.
+                    let mut l = state.doc.line_of(r.start());
+                    while l + 1 < line_count && state.doc.line_text(l).trim_start().starts_with('@') {
+                        l += 1;
+                    }
+                    l
+                })
+                .filter(|l| *l < first_line)
+                .collect();
+            header_lines.dedup();
+            let limit = cfg.settings.sticky_lines_limit;
+            if header_lines.len() > limit {
+                let skip = header_lines.len() - limit;
+                header_lines.drain(0..skip);
+            }
+            if !header_lines.is_empty() {
+                let sticky_bg = rgb(cfg.scheme.editor.sticky_lines_bg);
+                let spans = state.highlight_spans().to_vec();
+                let top = clip.top();
+                let total_h = header_lines.len() as f32 * line_h;
+                painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), top), Pos2::new(clip.right(), top + total_h)), 0.0, sticky_bg);
+                painter.line_segment([Pos2::new(clip.left(), top + total_h), Pos2::new(clip.right(), top + total_h)], Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)));
+                for (k, &line) in header_lines.iter().enumerate() {
+                    let y = top + k as f32 * line_h;
+                    let lr = state.doc.line_range(line);
+                    let text = state.doc.line_text(line);
+                    let line_start = usize::from(lr.start());
+                    let mut job = LayoutJob::default();
+                    job.wrap.max_width = f32::INFINITY;
+                    let mut pos = 0usize;
+                    let si = spans.partition_point(|s| s.range.end() <= lr.start());
+                    for s in spans[si..].iter().take_while(|s| usize::from(s.range.start()) < line_start + text.len()) {
+                        let a = (usize::from(s.range.start()).max(line_start) - line_start).min(text.len());
+                        let b = (usize::from(s.range.end()).min(line_start + text.len()) - line_start).min(text.len());
+                        if a > pos {
+                            job.append(&expand_tabs_simple(&text[pos..a], tab_size), 0.0, TextFormat { font_id: font_id.clone(), color: default_color, line_height: Some(line_h), ..Default::default() });
+                        }
+                        if a < b {
+                            let style = cfg.scheme.style(s.tag);
+                            let color = style.fg.map(rgb).unwrap_or(default_color);
+                            job.append(&expand_tabs_simple(&text[a..b], tab_size), 0.0, TextFormat { font_id: FontId::new(font_size, mono_family(style.bold, false)), color, italics: style.italic, line_height: Some(line_h), ..Default::default() });
+                            pos = b;
+                        }
+                    }
+                    if pos < text.len() {
+                        job.append(&expand_tabs_simple(&text[pos..], tab_size), 0.0, TextFormat { font_id: font_id.clone(), color: default_color, line_height: Some(line_h), ..Default::default() });
+                    }
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let gutter_bg = rgb(cfg.scheme.editor.gutter_background);
+                    painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.left() + gutter_w - 6.0, y + line_h)), 0.0, gutter_bg);
+                    if cfg.settings.show_line_numbers {
+                        painter.text(Pos2::new(clip.left() + gutter_w - 6.0 - 18.0, y + line_h / 2.0), Align2::RIGHT_CENTER, (line + 1).to_string(), FontId::new(font_size * 0.95, mono_family(false, false)), rgb(cfg.scheme.editor.line_number));
+                    }
+                    let text_x = clip.left() + gutter_w + (text_origin.x - content_rect.left() - gutter_w);
+                    let clip_painter = painter.with_clip_rect(Rect::from_min_max(Pos2::new(clip.left() + gutter_w - 6.0, y), Pos2::new(clip.right(), y + line_h)));
+                    clip_painter.galley(Pos2::new(text_x, y), galley, default_color);
+                    // Click on a sticky line jumps to it.
+                    let row_rect = Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + line_h));
+                    if ui.input(|i| i.pointer.primary_clicked()) && ui.input(|i| i.pointer.interact_pos().is_some_and(|p| row_rect.contains(p))) {
+                        state.set_carets(vec![Caret::at(lr.start())]);
+                        state.scroll_to_caret = true;
+                        view.sticky_consumed_click = true;
+                    }
+                }
+            }
+        }
+
         // ---- input ------------------------------------------------------------
         let pos_from_pointer = |pointer: Pos2| -> Position {
             let row = (((pointer.y - text_origin.y) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
@@ -669,7 +754,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
 
         let mods = ui.input(|i| i.modifiers);
-        if resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary) {
+        if !view.sticky_consumed_click && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
             if let Some(pointer) = resp.interact_pointer_pos() {
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);

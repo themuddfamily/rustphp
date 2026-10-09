@@ -23,6 +23,7 @@ use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 use crate::debug_panel::{DebugEvent, DebugPanel};
 use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
 use crate::packages_panel::{PackagesEvent, PackagesPanel};
+use crate::services_panel::{ProcessRow, ServicesEvent, ServicesInput, ServicesPanel};
 use rustpy_semantic::hierarchy;
 use crate::test_panel::{TestPanel, TestPanelEvent};
 use crate::git_panel::{GitEvent, GitPanel};
@@ -175,6 +176,7 @@ enum BottomTool {
     Tests,
     Packages,
     Hierarchy,
+    Services,
     Problems,
     Todo,
     PythonConsole,
@@ -196,6 +198,7 @@ impl BottomTool {
             BottomTool::Tests => "Tests",
             BottomTool::Packages => "Python Packages",
             BottomTool::Hierarchy => "Hierarchy",
+            BottomTool::Services => "Services",
         }
     }
 }
@@ -274,6 +277,7 @@ pub struct IdeApp {
     test_panel: TestPanel,
     packages_panel: PackagesPanel,
     hierarchy_panel: HierarchyPanel,
+    services_panel: ServicesPanel,
     split: Option<SplitDir>,
     settings_ui: settings_ui::SettingsUi,
     shortcuts_applied: bool,
@@ -345,7 +349,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -639,6 +643,11 @@ impl IdeApp {
                 return;
             }
         };
+        self.debug_config(cfg);
+    }
+
+    /// Starts a debug session for a specific configuration.
+    fn debug_config(&mut self, cfg: RunConfig) {
         self.save_all();
         let Some(p) = &mut self.project else { return };
         p.run_configs.upsert(cfg.clone());
@@ -2623,6 +2632,7 @@ impl IdeApp {
             ToggleTestsView => self.toggle_bottom(BottomTool::Tests),
             TogglePythonPackages => self.toggle_bottom(BottomTool::Packages),
             ToggleHierarchyView => self.toggle_bottom(BottomTool::Hierarchy),
+            ToggleServicesView => self.toggle_bottom(BottomTool::Services),
             TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
             MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
             CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
@@ -4100,7 +4110,7 @@ impl IdeApp {
         let Some(current) = self.bottom else { return };
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Packages, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo] {
+            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Packages, BottomTool::Services, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -4210,6 +4220,56 @@ impl IdeApp {
                             }
                         }
                         DebugEvent::Status(m) => self.set_status(m),
+                    }
+                }
+            }
+            BottomTool::Services => {
+                let configs: Vec<RunConfig> = self.project.as_ref().map(|p| p.run_configs.configs.clone()).unwrap_or_default();
+                let selected = self.project.as_ref().and_then(|p| p.run_configs.selected.clone());
+                let processes: Vec<ProcessRow> = self.run_panel.sessions.iter().map(|s| ProcessRow { id: s.id, name: s.name.clone(), status: s.status.clone(), elapsed: s.elapsed() }).collect();
+                let debug_state = self.debug.as_ref().filter(|d| d.is_active()).map(|d| if d.is_stopped() { "suspended".to_string() } else { "running".to_string() });
+                let tests_running = self.test_panel.is_running();
+                let tests_summary = if self.test_panel.has_run() && !tests_running { Some("finished".to_string()) } else { None };
+                let terminals = self.terminal_panel.tab_count();
+                let input = ServicesInput { configs: &configs, selected: selected.as_deref(), processes, debug_state, tests_running, tests_summary, terminals };
+                let events = self.services_panel.ui(ui, &theme, input);
+                for ev in events {
+                    match ev {
+                        ServicesEvent::Run(cfg) => self.run_config(cfg),
+                        ServicesEvent::Debug(cfg) => self.debug_config(cfg),
+                        ServicesEvent::Edit(cfg) => {
+                            if let Some(p) = &mut self.project {
+                                p.run_configs.selected = Some(cfg.name.clone());
+                            }
+                            self.dialog = Dialog::RunConfigurations;
+                        }
+                        ServicesEvent::Delete(name) => {
+                            if let Some(p) = &mut self.project {
+                                p.run_configs.configs.retain(|c| c.name != name);
+                                if p.run_configs.selected.as_deref() == Some(name.as_str()) {
+                                    p.run_configs.selected = None;
+                                }
+                                let _ = p.run_configs.save(&p.root);
+                            }
+                        }
+                        ServicesEvent::StopSession(id) => {
+                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
+                                s.stop();
+                            }
+                        }
+                        ServicesEvent::ShowSession(id) => {
+                            self.run_panel.active = Some(id);
+                            self.bottom = Some(BottomTool::Run);
+                        }
+                        ServicesEvent::StopDebug => {
+                            if let Some(d) = &mut self.debug {
+                                d.stop();
+                            }
+                        }
+                        ServicesEvent::ShowDebug => self.bottom = Some(BottomTool::Debug),
+                        ServicesEvent::StopTests => self.test_panel.stop(),
+                        ServicesEvent::ShowTests => self.bottom = Some(BottomTool::Tests),
+                        ServicesEvent::ShowTerminal => self.bottom = Some(BottomTool::Terminal),
                     }
                 }
             }
@@ -5459,6 +5519,7 @@ impl eframe::App for IdeApp {
                 "tests" => Some(BottomTool::Tests),
                 "packages" => Some(BottomTool::Packages),
                 "hierarchy" => Some(BottomTool::Hierarchy),
+                "services" => Some(BottomTool::Services),
                 "gitlog" => {
                     self.git_panel.tab = crate::git_panel::GitTab::Log;
                     Some(BottomTool::Git)
