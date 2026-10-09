@@ -31,6 +31,7 @@ rustpy-regex = { path = "crates/rustpy-regex" }
 rustpy-console = { path = "crates/rustpy-console" }
 rustpy-grammar = { path = "crates/rustpy-grammar" }
 rustpy-docker = { path = "crates/rustpy-docker" }
+rustpy-ai = { path = "crates/rustpy-ai" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"
