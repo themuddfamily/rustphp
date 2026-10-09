@@ -29,6 +29,7 @@ rustpy-http = { path = "crates/rustpy-http" }
 rustpy-db = { path = "crates/rustpy-db" }
 rustpy-regex = { path = "crates/rustpy-regex" }
 rustpy-console = { path = "crates/rustpy-console" }
+rustpy-spell = { path = "crates/rustpy-spell" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"

@@ -3100,6 +3100,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-spell"
+version = "0.1.0"
+dependencies = [
+ "rustpy-core",
+ "rustpy-syntax",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "rustpy-syntax"
 version = "0.1.0"
 dependencies = [
