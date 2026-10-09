@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 use git2::{BranchType, Repository, StatusOptions};
 use serde::{Deserialize, Serialize};
 
+mod graph;
+mod ops;
+
+pub use graph::GraphCommit;
+pub use ops::{add_to_gitignore, BlameLine, FileDiff, MergeOutcome, ResetMode, StashEntry};
+
 /// Working-tree status of a file (PyCharm "file status colors").
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FileStatus {
