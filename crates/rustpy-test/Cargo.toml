@@ -4,10 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "RustPy IDE: test discovery and pytest/unittest runner with streamed results"
+description = "RustPy IDE: test discovery and pytest/unittest/behave/Twisted Trial runner with streamed results"
 
 [dependencies]
 rustpy-syntax.workspace = true
+rustpy-gherkin.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
