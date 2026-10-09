@@ -1,0 +1,1572 @@
+//! RustPy IDE — Python code formatter (roadmap §2.9 "Reformat Code").
+//!
+//! Pipeline: tokenize + parse (lossless CST) → scan the token stream into
+//! logical items (statement lines, standalone comments, blank-line runs and
+//! verbatim regions), classifying operators with the CST parent kinds →
+//! emit with normalized whitespace, indentation, quotes and blank lines,
+//! splitting over-long lines at brackets (Black's right-hand split with
+//! "magic" trailing commas).
+
+use rustpy_core::{TextRange, TextSize};
+use rustpy_syntax::ast::decode_string_literal;
+use rustpy_syntax::lexer::Token;
+use rustpy_syntax::rowan::NodeOrToken;
+use rustpy_syntax::SyntaxKind::{self, *};
+use rustpy_syntax::SyntaxNode;
+
+/// Preferred string quote style.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum QuoteStyle {
+    Double,
+    Single,
+    Preserve,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatOptions {
+    pub indent: usize,
+    pub max_line_length: usize,
+    pub quote: QuoteStyle,
+    /// A trailing comma inside brackets forces one element per line.
+    pub magic_trailing_comma: bool,
+    pub blank_lines_top_level: usize,
+    pub blank_lines_in_class: usize,
+}
+
+impl FormatOptions {
+    /// Black defaults: 88 columns, double quotes, magic trailing commas.
+    pub fn black() -> Self {
+        Self {
+            indent: 4,
+            max_line_length: 88,
+            quote: QuoteStyle::Double,
+            magic_trailing_comma: true,
+            blank_lines_top_level: 2,
+            blank_lines_in_class: 1,
+        }
+    }
+
+    /// PEP 8 / PyCharm-like defaults: 120 columns, quotes preserved.
+    pub fn pep8() -> Self {
+        Self {
+            indent: 4,
+            max_line_length: 120,
+            quote: QuoteStyle::Preserve,
+            magic_trailing_comma: true,
+            blank_lines_top_level: 2,
+            blank_lines_in_class: 1,
+        }
+    }
+}
+
+impl Default for FormatOptions {
+    fn default() -> Self {
+        Self::black()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FormatError {
+    #[error("cannot format: {0}")]
+    SyntaxError(String),
+}
+
+/// Formats a whole module. Files with syntax errors are left untouched (`Err`).
+pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
+    let src = normalize_newlines(src);
+    let parse = rustpy_syntax::parse(&src);
+    if let Some(e) = parse.errors().first() {
+        let start = usize::from(e.range.start()).min(src.len());
+        let line = src[..start].matches('\n').count() + 1;
+        return Err(FormatError::SyntaxError(format!(
+            "line {line}: {}",
+            e.message
+        )));
+    }
+    let (tokens, _) = rustpy_syntax::tokenize(&src);
+    let root = parse.syntax_node();
+    let items = Scanner::new(&src, &tokens, &root, opts).scan();
+    Ok(Emitter::new(opts).emit(&items))
+}
+
+/// Formats the file and returns the minimal single edit that turns `src` into
+/// the formatted text (empty when nothing changes). The `range` only has to
+/// intersect the file; whole-file semantics keep blank-line rules consistent.
+pub fn format_range(
+    src: &str,
+    range: TextRange,
+    opts: &FormatOptions,
+) -> Result<Vec<(TextRange, String)>, FormatError> {
+    let _ = range;
+    let formatted = format_source(src, opts)?;
+    let src = normalize_newlines(src);
+    if formatted == src {
+        return Ok(Vec::new());
+    }
+    let prefix = src
+        .bytes()
+        .zip(formatted.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let prefix = floor_char_boundary(&src, prefix);
+    let max_suffix = src.len().min(formatted.len()) - prefix;
+    let suffix = src
+        .bytes()
+        .rev()
+        .zip(formatted.bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(max_suffix);
+    let suffix = suffix_char_boundary(&src, suffix);
+    let old_end = src.len() - suffix;
+    let new_end = formatted.len() - suffix;
+    Ok(vec![(
+        TextRange::new(TextSize::new(prefix as u32), TextSize::new(old_end as u32)),
+        formatted[prefix..new_end].to_string(),
+    )])
+}
+
+fn floor_char_boundary(s: &str, mut i: usize) -> usize {
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn suffix_char_boundary(s: &str, mut n: usize) -> usize {
+    while n > 0 && !s.is_char_boundary(s.len() - n) {
+        n -= 1;
+    }
+    n
+}
+
+fn normalize_newlines(src: &str) -> String {
+    if src.contains('\r') {
+        src.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        src.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scanning: tokens → logical items
+
+/// Role of a `:` token (decides the whitespace around it).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ColonRole {
+    /// Opens a block (`if x:`); statements after it on the same line are split off.
+    Block,
+    /// Slice colon with simple operands: no spaces (`a[1:2]`).
+    Slice,
+    /// Slice colon with complex operands: spaces like a binary operator (`a[x + 1 :]`).
+    SliceSpaced,
+    /// Dict item, annotation, lambda, …: no space before, one after.
+    Other,
+}
+
+#[derive(Clone, Debug)]
+struct Tok {
+    text: String,
+    kind: SyntaxKind,
+    parent: SyntaxKind,
+    colon: ColonRole,
+    /// Prefix operator (unary minus, star unpacking, decorator `@`): no space after.
+    prefix: bool,
+    /// `=` without surrounding spaces (keyword argument / unannotated default).
+    tight_eq: bool,
+    /// `**` hugging simple operands (`x**2`).
+    hug_power: bool,
+    space_before: bool,
+    /// A trailing comma may be added when this opening bracket is exploded.
+    comma_ok: bool,
+    /// The source has a trailing comma before this bracket's closing token.
+    magic: bool,
+    /// Physical source line (for comment-preserving rendering).
+    src_line: usize,
+    is_comment: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct LineAttrs {
+    is_def: bool,
+    is_decorator: bool,
+    block_opener: bool,
+    /// `def f(): ...` one-liner.
+    is_stub: bool,
+    is_docstring: bool,
+    is_import: bool,
+    is_class: bool,
+    /// `else`, `elif`, `except`, `finally`, `case` header.
+    is_continuation_clause: bool,
+    /// Name of the defined function/class (overload stubs are kept together).
+    def_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+enum Item {
+    Line {
+        level: usize,
+        toks: Vec<Tok>,
+        trailing_comment: Option<String>,
+        attrs: LineAttrs,
+        /// Keep the physical line structure (comments inside brackets).
+        preserve: bool,
+    },
+    Comment {
+        level: usize,
+        text: String,
+    },
+    Verbatim {
+        level: usize,
+        text: String,
+    },
+    Blank {
+        count: usize,
+    },
+}
+
+struct Scanner<'a> {
+    src: &'a str,
+    tokens: &'a [Token],
+    root: &'a SyntaxNode,
+    opts: &'a FormatOptions,
+    line_starts: Vec<usize>,
+    level: usize,
+    indent_cols: Vec<usize>,
+    /// Extra levels for statements after a block colon on the same line (`if x: y`).
+    virtual_levels: usize,
+    depth: usize,
+    cur: Vec<Tok>,
+    cur_trailing: Option<String>,
+    cur_preserve: bool,
+    cur_skip: bool,
+    /// Part of the current logical line was already flushed (`;` or `if x: y`).
+    partial_line: bool,
+    pending_blank: usize,
+    after_comment_nl: bool,
+    items: Vec<Item>,
+}
+
+fn token_line(line_starts: &[usize], offset: usize) -> usize {
+    match line_starts.binary_search(&offset) {
+        Ok(i) => i,
+        Err(i) => i - 1,
+    }
+}
+
+fn indent_width(text: &str) -> usize {
+    let mut col = 0;
+    for c in text.chars() {
+        match c {
+            '\t' => col = (col / 8 + 1) * 8,
+            _ => col += 1,
+        }
+    }
+    col
+}
+
+const BLOCK_PARENTS: &[SyntaxKind] = &[
+    FUNC_DEF,
+    CLASS_DEF,
+    IF_STMT,
+    ELIF_CLAUSE,
+    ELSE_CLAUSE,
+    WHILE_STMT,
+    FOR_STMT,
+    TRY_STMT,
+    EXCEPT_CLAUSE,
+    FINALLY_CLAUSE,
+    WITH_STMT,
+    MATCH_STMT,
+    CASE_CLAUSE,
+];
+
+impl<'a> Scanner<'a> {
+    fn new(
+        src: &'a str,
+        tokens: &'a [Token],
+        root: &'a SyntaxNode,
+        opts: &'a FormatOptions,
+    ) -> Self {
+        let mut line_starts = vec![0];
+        for (i, b) in src.bytes().enumerate() {
+            if b == b'\n' {
+                line_starts.push(i + 1);
+            }
+        }
+        Self {
+            src,
+            tokens,
+            root,
+            opts,
+            line_starts,
+            level: 0,
+            indent_cols: vec![0],
+            virtual_levels: 0,
+            depth: 0,
+            cur: Vec::new(),
+            cur_trailing: None,
+            cur_preserve: false,
+            cur_skip: false,
+            partial_line: false,
+            pending_blank: 0,
+            after_comment_nl: false,
+            items: Vec::new(),
+        }
+    }
+
+    /// Tree token kind (soft keywords become `MATCH_KW` etc.), parent kind and parent node.
+    fn tree_info(&self, t: &Token) -> (SyntaxKind, SyntaxKind, SyntaxKind, Option<SyntaxNode>) {
+        let (kind, parent) = match self.root.covering_element(t.range) {
+            NodeOrToken::Token(tok) => (tok.kind(), tok.parent()),
+            NodeOrToken::Node(n) => (t.kind, Some(n)),
+        };
+        let (pk, gk) = match &parent {
+            Some(p) => (p.kind(), p.parent().map(|g| g.kind()).unwrap_or(MODULE)),
+            None => (MODULE, MODULE),
+        };
+        (kind, pk, gk, parent)
+    }
+
+    fn text(&self, t: &Token) -> &'a str {
+        &self.src[t.range]
+    }
+
+    fn line_of(&self, t: &Token) -> usize {
+        token_line(&self.line_starts, t.range.start().into())
+    }
+
+    fn line_end(&self, line: usize) -> usize {
+        if line + 1 < self.line_starts.len() {
+            self.line_starts[line + 1]
+        } else {
+            self.src.len()
+        }
+    }
+
+    fn next_significant(&self, mut i: usize) -> Option<usize> {
+        while i < self.tokens.len() {
+            if !matches!(self.tokens[i].kind, WHITESPACE | COMMENT | NL) {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Indentation level of the standalone comment at token `i` (column `col`).
+    /// Comments take the level of the following line; before a dedent the
+    /// column decides which of the closing blocks the comment belongs to.
+    fn comment_level(&self, i: usize, col: usize) -> usize {
+        let mut j = i + 1;
+        while j < self.tokens.len() && matches!(self.tokens[j].kind, COMMENT | NL | WHITESPACE) {
+            j += 1;
+        }
+        match self.tokens.get(j).map(|t| t.kind) {
+            Some(INDENT) => self.level + 1,
+            Some(DEDENT) | Some(EOF) | None => {
+                let dedents = self.tokens[j.min(self.tokens.len())..]
+                    .iter()
+                    .take_while(|t| t.kind == DEDENT)
+                    .count();
+                let by_column = self
+                    .indent_cols
+                    .iter()
+                    .skip(1)
+                    .filter(|c| **c <= col)
+                    .count();
+                by_column.clamp(self.level.saturating_sub(dedents), self.level)
+            }
+            _ => self.level,
+        }
+    }
+
+    fn comment_column(&self, t: &Token) -> usize {
+        let line = self.line_of(t);
+        indent_width(&self.src[self.line_starts[line]..usize::from(t.range.start())])
+    }
+
+    fn make_tok(&self, t: &Token, text: String, kind: SyntaxKind, parent: SyntaxKind) -> Tok {
+        Tok {
+            text,
+            kind,
+            parent,
+            colon: ColonRole::Other,
+            prefix: false,
+            tight_eq: false,
+            hug_power: false,
+            space_before: false,
+            comma_ok: false,
+            magic: false,
+            src_line: self.line_of(t),
+            is_comment: false,
+        }
+    }
+
+    fn scan(mut self) -> Vec<Item> {
+        let tokens = self.tokens;
+        let mut i = 0;
+        while i < tokens.len() {
+            let t = &tokens[i];
+            match t.kind {
+                WHITESPACE | EOF => {}
+                COMMENT => {
+                    if self.cur.is_empty() && self.depth == 0 {
+                        if is_fmt_off(self.text(t)) {
+                            i = self.scan_verbatim_region(i);
+                            continue;
+                        }
+                        let level = self.comment_level(i, self.comment_column(t));
+                        let text =
+                            normalize_comment(self.text(t), t.range.start() == TextSize::new(0));
+                        self.flush_blank();
+                        self.items.push(Item::Comment { level, text });
+                        self.after_comment_nl = true;
+                    } else if self.depth == 0 {
+                        if is_fmt_skip(self.text(t)) {
+                            self.cur_skip = true;
+                        }
+                        self.cur_trailing = Some(normalize_comment(self.text(t), false));
+                    } else {
+                        self.cur_preserve = true;
+                        let mut tok = self.make_tok(
+                            t,
+                            normalize_comment(self.text(t), false),
+                            COMMENT,
+                            MODULE,
+                        );
+                        tok.is_comment = true;
+                        self.cur.push(tok);
+                    }
+                }
+                NL => {
+                    if self.depth == 0 && self.cur.is_empty() {
+                        if self.after_comment_nl {
+                            self.after_comment_nl = false;
+                        } else {
+                            self.pending_blank += 1;
+                        }
+                    }
+                }
+                NEWLINE => {
+                    self.flush_line();
+                    self.virtual_levels = 0;
+                    self.depth = 0;
+                    self.partial_line = false;
+                }
+                INDENT => {
+                    self.level += 1;
+                    self.indent_cols.push(indent_width(self.text(t)));
+                }
+                DEDENT => {
+                    self.level = self.level.saturating_sub(1);
+                    self.indent_cols.pop();
+                }
+                SEMICOLON if self.depth == 0 => {
+                    self.partial_line = true;
+                    self.flush_line();
+                }
+                FSTRING_START | TSTRING_START => {
+                    let end_kind = if t.kind == FSTRING_START {
+                        FSTRING_END
+                    } else {
+                        TSTRING_END
+                    };
+                    let mut nest = 0usize;
+                    let mut j = i;
+                    let mut end = t.range.end();
+                    while j < tokens.len() {
+                        let k = tokens[j].kind;
+                        if k == t.kind {
+                            nest += 1;
+                        } else if k == end_kind {
+                            nest -= 1;
+                            if nest == 0 {
+                                end = tokens[j].range.end();
+                                break;
+                            }
+                        }
+                        j += 1;
+                    }
+                    let (_, parent, _, _) = self.tree_info(t);
+                    let text = self.src[usize::from(t.range.start())..usize::from(end)].to_string();
+                    let tok = self.make_tok(t, text, STRING, parent);
+                    self.cur.push(tok);
+                    i = j + 1;
+                    continue;
+                }
+                _ => {
+                    let (kind, parent, _, pnode) = self.tree_info(t);
+                    let text = self.text(t);
+                    let mut tok = self.make_tok(t, text.to_string(), kind, parent);
+                    match kind {
+                        L_PAREN | L_BRACK | L_BRACE => self.depth += 1,
+                        R_PAREN | R_BRACK | R_BRACE => self.depth = self.depth.saturating_sub(1),
+                        COLON => {
+                            tok.colon = if BLOCK_PARENTS.contains(&parent) {
+                                ColonRole::Block
+                            } else if parent == SLICE_EXPR {
+                                if pnode.as_ref().map(slice_is_complex).unwrap_or(false) {
+                                    ColonRole::SliceSpaced
+                                } else {
+                                    ColonRole::Slice
+                                }
+                            } else {
+                                ColonRole::Other
+                            };
+                        }
+                        STRING => tok.text = normalize_string(text, self.opts.quote),
+                        INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER => {
+                            tok.text = normalize_number(text)
+                        }
+                        MINUS | PLUS | TILDE => {
+                            tok.prefix = matches!(parent, UNARY_EXPR | MATCH_VALUE_PATTERN);
+                        }
+                        STAR | STAR_STAR => {
+                            tok.prefix = matches!(
+                                parent,
+                                STAR_EXPR
+                                    | DOUBLE_STAR_EXPR
+                                    | STAR_ARG
+                                    | STAR_STAR_ARG
+                                    | STAR_PARAM
+                                    | STAR_STAR_PARAM
+                                    | STAR_SEPARATOR
+                                    | DICT_UNPACK
+                                    | MATCH_STAR_PATTERN
+                                    | MATCH_MAPPING_REST
+                                    | TYPE_VAR_TUPLE_PARAM
+                                    | PARAM_SPEC_PARAM
+                                    | IMPORT_FROM_STMT
+                            );
+                            if kind == STAR_STAR && parent == BINARY_EXPR {
+                                tok.hug_power =
+                                    pnode.as_ref().map(power_is_simple).unwrap_or(false);
+                            }
+                        }
+                        AT => tok.prefix = parent == DECORATOR,
+                        EQ => {
+                            tok.tight_eq = parent == KEYWORD_ARG
+                                || parent == MATCH_KEYWORD_PATTERN
+                                || (parent == PARAM
+                                    && !pnode.as_ref().map(param_has_annotation).unwrap_or(false));
+                        }
+                        _ => {}
+                    }
+                    let is_block_colon = tok.colon == ColonRole::Block && self.depth == 0;
+                    self.cur.push(tok);
+                    if is_block_colon {
+                        if let Some(ni) = self.next_significant(i + 1) {
+                            let nk = tokens[ni].kind;
+                            if !matches!(nk, NEWLINE | EOF) {
+                                // `def f(): ...` / `class A: ...` stubs stay on one line.
+                                let is_def = matches!(
+                                    self.cur.first().map(|f| f.kind),
+                                    Some(DEF_KW | CLASS_KW | ASYNC_KW)
+                                );
+                                let stub = is_def
+                                    && nk == ELLIPSIS
+                                    && self
+                                        .next_significant(ni + 1)
+                                        .map(|m| matches!(tokens[m].kind, NEWLINE | EOF))
+                                        .unwrap_or(true);
+                                if !stub {
+                                    self.partial_line = true;
+                                    self.flush_line();
+                                    self.virtual_levels += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        self.flush_line();
+        self.flush_blank();
+        self.items
+    }
+
+    /// Copies everything from the `# fmt: off` line through the `# fmt: on`
+    /// line verbatim; returns the index of the first token after the region.
+    fn scan_verbatim_region(&mut self, i: usize) -> usize {
+        let start_line = self.line_of(&self.tokens[i]);
+        let level = self.comment_level(i, self.comment_column(&self.tokens[i]));
+        let mut j = i + 1;
+        let mut end_line = self.line_starts.len() - 1;
+        let mut found = None;
+        while j < self.tokens.len() {
+            let tj = &self.tokens[j];
+            match tj.kind {
+                INDENT => {
+                    self.level += 1;
+                    self.indent_cols.push(indent_width(self.text(tj)));
+                }
+                DEDENT => {
+                    self.level = self.level.saturating_sub(1);
+                    self.indent_cols.pop();
+                }
+                COMMENT if is_fmt_on(self.text(tj)) => {
+                    end_line = self.line_of(tj);
+                    found = Some(j);
+                    break;
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        let start = self.line_starts[start_line];
+        let end = self.line_end(end_line);
+        self.flush_blank();
+        let mut text = self.src[start..end].to_string();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        self.items.push(Item::Verbatim { level, text });
+        self.after_comment_nl = true;
+        found.map(|f| f + 1).unwrap_or(self.tokens.len())
+    }
+
+    fn flush_blank(&mut self) {
+        if self.pending_blank > 0 {
+            self.items.push(Item::Blank {
+                count: self.pending_blank,
+            });
+            self.pending_blank = 0;
+        }
+    }
+
+    fn flush_line(&mut self) {
+        let trailing = self.cur_trailing.take();
+        let preserve = std::mem::take(&mut self.cur_preserve);
+        let skip = std::mem::take(&mut self.cur_skip);
+        if self.cur.is_empty() {
+            return;
+        }
+        self.flush_blank();
+        let toks = std::mem::take(&mut self.cur);
+        let level = self.level + self.virtual_levels;
+        let first = &toks[0];
+        let last = toks.last().unwrap();
+        if skip && !self.partial_line {
+            // `# fmt: skip`: keep the statement as written (re-indented).
+            let start = self.line_starts[first.src_line];
+            let end = self.line_end(last.src_line);
+            let mut text = " ".repeat(level * self.opts.indent);
+            text.push_str(self.src[start..end].trim_start());
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            self.items.push(Item::Verbatim { level, text });
+            return;
+        }
+        let mut attrs = LineAttrs::default();
+        attrs.is_decorator = first.kind == AT && first.parent == DECORATOR;
+        attrs.is_def = matches!(first.kind, DEF_KW | CLASS_KW)
+            || (first.kind == ASYNC_KW && toks.get(1).map(|t| t.kind == DEF_KW).unwrap_or(false));
+        attrs.is_continuation_clause = matches!(
+            first.kind,
+            ELSE_KW | ELIF_KW | EXCEPT_KW | FINALLY_KW | CASE_KW
+        );
+        attrs.is_import = matches!(first.kind, IMPORT_KW | FROM_KW);
+        attrs.is_class = first.kind == CLASS_KW;
+        attrs.block_opener = last.kind == COLON && last.colon == ColonRole::Block;
+        attrs.is_stub = attrs.is_def && last.kind == ELLIPSIS;
+        if attrs.is_def {
+            attrs.def_name = toks
+                .iter()
+                .skip_while(|t| !matches!(t.kind, DEF_KW | CLASS_KW))
+                .nth(1)
+                .map(|t| t.text.clone());
+        }
+        attrs.is_docstring = toks.len() == 1 && first.kind == STRING && first.parent == STRING_EXPR;
+        let toks = prepare_line(toks, self.opts);
+        self.items.push(Item::Line {
+            level,
+            toks,
+            trailing_comment: trailing,
+            attrs,
+            preserve,
+        });
+    }
+}
+
+/// Black's "simple" slice operand: names, literals and unary operators thereof.
+fn slice_is_complex(slice: &SyntaxNode) -> bool {
+    fn simple(n: &SyntaxNode) -> bool {
+        match n.kind() {
+            NAME_EXPR | LITERAL_EXPR | STRING_EXPR => true,
+            UNARY_EXPR => n.children().all(|c| simple(&c)),
+            _ => false,
+        }
+    }
+    slice.children().any(|c| !simple(&c))
+}
+
+/// Black's "simple power operand": names, numbers, attribute chains, unary minus of those.
+fn power_is_simple(binary: &SyntaxNode) -> bool {
+    fn simple(n: &SyntaxNode) -> bool {
+        match n.kind() {
+            NAME_EXPR | LITERAL_EXPR => true,
+            ATTRIBUTE_EXPR | UNARY_EXPR => n.children().all(|c| simple(&c)),
+            _ => false,
+        }
+    }
+    binary.children().all(|c| simple(&c))
+}
+
+fn param_has_annotation(param: &SyntaxNode) -> bool {
+    param.children().any(|c| c.kind() == ANNOTATION)
+}
+
+fn fmt_directive(text: &str) -> &str {
+    text.trim_start_matches('#').trim()
+}
+
+fn is_fmt_off(text: &str) -> bool {
+    matches!(
+        fmt_directive(text),
+        "fmt: off" | "fmt:off" | "yapf: disable"
+    )
+}
+
+fn is_fmt_on(text: &str) -> bool {
+    matches!(fmt_directive(text), "fmt: on" | "fmt:on" | "yapf: enable")
+}
+
+fn is_fmt_skip(text: &str) -> bool {
+    matches!(fmt_directive(text), "fmt: skip" | "fmt:skip")
+}
+
+/// `#comment` → `# comment`, trailing whitespace removed; shebangs, `#!`,
+/// `#:` and `##` style comments are kept as written.
+fn normalize_comment(text: &str, at_file_start: bool) -> String {
+    let text = text.trim_end();
+    if at_file_start && text.starts_with("#!") {
+        return text.to_string();
+    }
+    let body = &text[1..];
+    if body.is_empty() || body.starts_with([' ', '!', ':', '#']) {
+        return text.to_string();
+    }
+    format!("# {body}")
+}
+
+/// Normalizes the quotes and prefix of a (non-f) string literal.
+fn normalize_string(text: &str, style: QuoteStyle) -> String {
+    let target = match style {
+        QuoteStyle::Double => '"',
+        QuoteStyle::Single => '\'',
+        QuoteStyle::Preserve => return text.to_string(),
+    };
+    let other = if target == '"' { '\'' } else { '"' };
+    let prefix_len = text.chars().take_while(|c| c.is_ascii_alphabetic()).count();
+    let (prefix, body) = text.split_at(prefix_len);
+    // Black: lowercase prefixes (except `R`), drop the redundant `u`.
+    let prefix: String = prefix
+        .chars()
+        .filter(|c| !matches!(c, 'u' | 'U'))
+        .map(|c| if c == 'R' { c } else { c.to_ascii_lowercase() })
+        .collect();
+    let triple = body.starts_with("'''") || body.starts_with("\"\"\"");
+    let quote_len = if triple { 3 } else { 1 };
+    if body.len() < 2 * quote_len {
+        return text.to_string();
+    }
+    let q = body.chars().next().unwrap();
+    if q == target {
+        return format!("{prefix}{body}");
+    }
+    let inner = &body[quote_len..body.len() - quote_len];
+    let raw = prefix.contains(['r', 'R']);
+    if triple || raw {
+        // Escapes cannot be rewritten here: only swap when the body has no target quote.
+        if inner.contains(target) || inner.ends_with('\\') {
+            return format!("{prefix}{body}");
+        }
+        let quotes: String = std::iter::repeat_n(target, quote_len).collect();
+        return format!("{prefix}{quotes}{inner}{quotes}");
+    }
+    let mut new_inner = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    let mut unescaped_target = 0usize;
+    let mut escaped_other = 0usize;
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(n) if n == other => {
+                    escaped_other += 1;
+                    new_inner.push(other);
+                }
+                Some(n) => {
+                    new_inner.push('\\');
+                    new_inner.push(n);
+                }
+                None => new_inner.push('\\'),
+            }
+        } else if c == target {
+            unescaped_target += 1;
+            new_inner.push('\\');
+            new_inner.push(c);
+        } else {
+            new_inner.push(c);
+        }
+    }
+    // Prefer the target quote unless it would add more escapes than it removes.
+    if unescaped_target > escaped_other {
+        return format!("{prefix}{body}");
+    }
+    format!("{prefix}{target}{new_inner}{target}")
+}
+
+/// Lowercase radix prefixes / exponent / imaginary suffix, uppercase hex digits.
+fn normalize_number(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("0x") {
+        return format!("0x{}", rest.to_ascii_uppercase());
+    }
+    lower
+}
+
+// ---------------------------------------------------------------------------
+// Whitespace model & bracket pairing
+
+const OPEN: &[SyntaxKind] = &[L_PAREN, L_BRACK, L_BRACE];
+const CLOSE: &[SyntaxKind] = &[R_PAREN, R_BRACK, R_BRACE];
+
+fn is_atom_end(k: SyntaxKind) -> bool {
+    matches!(
+        k,
+        IDENT
+            | MATCH_KW
+            | CASE_KW
+            | TYPE_KW
+            | UNDERSCORE_KW
+            | INT_NUMBER
+            | FLOAT_NUMBER
+            | COMPLEX_NUMBER
+            | STRING
+            | R_PAREN
+            | R_BRACK
+            | R_BRACE
+            | NONE_KW
+            | TRUE_KW
+            | FALSE_KW
+            | ELLIPSIS
+    )
+}
+
+/// Keywords that take a space on both sides (soft keywords only in keyword position).
+fn is_kw(t: &Tok) -> bool {
+    match t.kind {
+        MATCH_KW => t.parent == MATCH_STMT,
+        CASE_KW => t.parent == CASE_CLAUSE,
+        TYPE_KW => t.parent == TYPE_ALIAS_STMT,
+        UNDERSCORE_KW | NONE_KW | TRUE_KW | FALSE_KW => false,
+        k => k.is_keyword(),
+    }
+}
+
+fn is_binary_op(k: SyntaxKind) -> bool {
+    matches!(
+        k,
+        PLUS | MINUS
+            | STAR
+            | SLASH
+            | SLASH_SLASH
+            | PERCENT
+            | AT
+            | STAR_STAR
+            | SHL
+            | SHR
+            | AMP
+            | PIPE
+            | CARET
+            | LT
+            | GT
+            | LT_EQ
+            | GT_EQ
+            | EQ_EQ
+            | NOT_EQ
+            | COLON_EQ
+            | ARROW
+            | EQ
+    ) || k.is_augmented_assign_op()
+}
+
+/// Whether a space goes between two adjacent tokens of a logical line.
+fn space_between(prev: &Tok, cur: &Tok) -> bool {
+    if cur.is_comment {
+        return true;
+    }
+    if prev.is_comment {
+        return false;
+    }
+    let (pk, ck) = (prev.kind, cur.kind);
+    if CLOSE.contains(&ck) || OPEN.contains(&pk) {
+        return false;
+    }
+    if matches!(ck, COMMA | SEMICOLON) {
+        return false;
+    }
+    if pk == COMMA {
+        return true;
+    }
+    if ck == STAR && cur.parent == EXCEPT_CLAUSE {
+        return false; // except*
+    }
+    if pk == STAR && prev.parent == EXCEPT_CLAUSE {
+        return true;
+    }
+    if ck == DOT {
+        return is_kw(prev) || pk == INT_NUMBER; // `from . import`, `1 .real`
+    }
+    if pk == DOT {
+        return is_kw(cur); // `from . import x`
+    }
+    if ck == COLON {
+        return cur.colon == ColonRole::SliceSpaced && pk != COLON;
+    }
+    if pk == COLON {
+        return prev.colon != ColonRole::Slice;
+    }
+    if (ck == EQ && cur.tight_eq) || (pk == EQ && prev.tight_eq) {
+        return false;
+    }
+    if (ck == STAR_STAR && cur.hug_power) || (pk == STAR_STAR && prev.hug_power) {
+        return false;
+    }
+    if prev.prefix {
+        return false;
+    }
+    if ck == L_PAREN || ck == L_BRACK {
+        return is_kw(prev) || !is_atom_end(pk);
+    }
+    if ck == L_BRACE {
+        return pk != DOT;
+    }
+    if is_binary_op(ck) || is_binary_op(pk) {
+        return true;
+    }
+    true
+}
+
+/// Computes inter-token spacing, bracket pairing and trailing-comma eligibility.
+fn prepare_line(mut toks: Vec<Tok>, opts: &FormatOptions) -> Vec<Tok> {
+    for i in 1..toks.len() {
+        let sb = space_between(&toks[i - 1], &toks[i]);
+        toks[i].space_before = sb;
+    }
+    let mut stack: Vec<usize> = Vec::new();
+    for i in 0..toks.len() {
+        if OPEN.contains(&toks[i].kind) {
+            stack.push(i);
+        } else if CLOSE.contains(&toks[i].kind) {
+            let Some(o) = stack.pop() else { continue };
+            let inner = i - o - 1;
+            let mut commas = 0usize;
+            let mut has_for = false;
+            let mut d = 0usize;
+            for t in &toks[o + 1..i] {
+                if OPEN.contains(&t.kind) {
+                    d += 1;
+                } else if CLOSE.contains(&t.kind) {
+                    d = d.saturating_sub(1);
+                } else if d == 0 && t.kind == COMMA {
+                    commas += 1;
+                } else if d == 0 && t.kind == FOR_KW {
+                    has_for = true;
+                }
+            }
+            let last_is_comma = inner > 0 && toks[i - 1].kind == COMMA;
+            let comma_ok = inner > 0
+                && match toks[o].parent {
+                    ARG_LIST
+                    | PARAM_LIST
+                    | LIST_EXPR
+                    | SET_EXPR
+                    | DICT_EXPR
+                    | IMPORT_FROM_STMT
+                    | MATCH_SEQUENCE_PATTERN
+                    | MATCH_MAPPING_PATTERN
+                    | MATCH_CLASS_PATTERN => !(has_for && commas == 0),
+                    // A one-tuple's comma is syntax, not a trailing comma.
+                    TUPLE_EXPR => commas >= 2 || (commas == 1 && !last_is_comma),
+                    _ => false,
+                };
+            let magic = opts.magic_trailing_comma && comma_ok && last_is_comma;
+            toks[o].comma_ok = comma_ok;
+            toks[o].magic = magic;
+            toks[i].magic = magic;
+        }
+    }
+    toks
+}
+
+// ---------------------------------------------------------------------------
+// Emission
+
+struct PrevLine {
+    level: usize,
+    block_opener: bool,
+    is_def: bool,
+    is_class: bool,
+    is_decorator: bool,
+    is_stub: bool,
+    /// Module or class docstring: exactly one blank line follows.
+    is_docstring: bool,
+    is_import: bool,
+    is_comment: bool,
+    /// Comment block directly attached to the following def/class.
+    attached: bool,
+    def_name: Option<String>,
+}
+
+impl PrevLine {
+    fn plain(level: usize) -> Self {
+        Self {
+            level,
+            block_opener: false,
+            is_def: false,
+            is_class: false,
+            is_decorator: false,
+            is_stub: false,
+            is_docstring: false,
+            is_import: false,
+            is_comment: false,
+            attached: false,
+            def_name: None,
+        }
+    }
+}
+
+struct Emitter<'a> {
+    opts: &'a FormatOptions,
+    out: String,
+    prev: Option<PrevLine>,
+    pending_blank: usize,
+    /// Levels of the def/class headers whose bodies are still open.
+    def_stack: Vec<usize>,
+    seen_statement: bool,
+}
+
+impl<'a> Emitter<'a> {
+    fn new(opts: &'a FormatOptions) -> Self {
+        Self {
+            opts,
+            out: String::new(),
+            prev: None,
+            pending_blank: 0,
+            def_stack: Vec::new(),
+            seen_statement: false,
+        }
+    }
+
+    fn def_required(&self, level: usize) -> usize {
+        if level == 0 {
+            self.opts.blank_lines_top_level
+        } else {
+            self.opts.blank_lines_in_class
+        }
+    }
+
+    fn cap(&self, level: usize) -> usize {
+        if level == 0 {
+            self.opts.blank_lines_top_level.max(1)
+        } else {
+            1
+        }
+    }
+
+    /// Pops the defs/classes whose body ends before a line at `level` and
+    /// returns the blank lines they require after them (Black's `previous_defs`).
+    fn pop_defs(&mut self, level: usize, attrs: &LineAttrs) -> Option<usize> {
+        let mut required = None;
+        while let Some(&top) = self.def_stack.last() {
+            if top < level {
+                break;
+            }
+            self.def_stack.pop();
+            // A dependent clause (`else:` / `except:`) after an indented def
+            // is not really top-level: one blank line.
+            required = Some(if level > 0 || (top > 0 && attrs.is_continuation_clause) {
+                1
+            } else {
+                2
+            });
+        }
+        required
+    }
+
+    /// Number of blank lines to emit before an item at `level`.
+    fn blank_lines_before(&mut self, level: usize, attrs: &LineAttrs, for_comment: bool) -> usize {
+        let popped = self.pop_defs(level, attrs);
+        let Some(prev) = &self.prev else { return 0 };
+        if prev.is_decorator && prev.level == level {
+            return 0;
+        }
+        if prev.block_opener && prev.level + 1 == level {
+            // Start of a block: no blank lines in def/class bodies; a nested
+            // def/class under another opener keeps its separation
+            // (`if TYPE_CHECKING:` + blank + `def ...`).
+            if prev.is_def {
+                return 0;
+            }
+            if (attrs.is_def || attrs.is_decorator) && !for_comment {
+                return self.def_required(level);
+            }
+            return self.pending_blank.min(1);
+        }
+        if prev.is_comment && prev.attached {
+            return 0;
+        }
+        let cap = self.cap(level);
+        let mut required = popped.unwrap_or(0);
+        if attrs.is_def || attrs.is_decorator {
+            required = required.max(self.def_required(level));
+        }
+        if prev.is_docstring && prev.level == level {
+            required = required.max(1);
+        }
+        if prev.is_import && !attrs.is_import && prev.level == level {
+            required = required.max(1);
+        }
+        // Black: dummy implementations (overload stubs) directly followed by a
+        // decorator or by a def of the same name stay together.
+        if prev.is_stub && prev.level == level && self.pending_blank == 0 {
+            let same_name =
+                attrs.is_def && attrs.def_name.is_some() && attrs.def_name == prev.def_name;
+            if attrs.is_decorator || same_name {
+                return 0;
+            }
+        }
+        required.max(self.pending_blank.min(cap))
+    }
+
+    fn push_blank_lines(&mut self, n: usize) {
+        if self.prev.is_some() {
+            for _ in 0..n {
+                self.out.push('\n');
+            }
+        }
+        self.pending_blank = 0;
+    }
+
+    fn emit(mut self, items: &[Item]) -> String {
+        for (idx, item) in items.iter().enumerate() {
+            match item {
+                Item::Blank { count } => self.pending_blank += count,
+                Item::Verbatim { level, text } => {
+                    let n = self.blank_lines_before(*level, &LineAttrs::default(), false);
+                    self.push_blank_lines(n);
+                    self.out.push_str(text);
+                    self.prev = Some(PrevLine::plain(*level));
+                    self.seen_statement = true;
+                }
+                Item::Comment { level, text } => {
+                    // A comment block directly followed by a def/class at the
+                    // same level belongs to it: blank lines go before the block.
+                    let attached = items[idx + 1..]
+                        .iter()
+                        .find(|it| !matches!(it, Item::Comment { .. }))
+                        .map(|it| match it {
+                            Item::Line {
+                                level: l, attrs, ..
+                            } => (attrs.is_def || attrs.is_decorator) && *l == *level,
+                            _ => false,
+                        })
+                        .unwrap_or(false);
+                    let prev_same_level_comment = self
+                        .prev
+                        .as_ref()
+                        .map(|p| p.is_comment && p.level == *level)
+                        .unwrap_or(false);
+                    let n = if prev_same_level_comment && self.pending_blank == 0 {
+                        0
+                    } else {
+                        let attrs = LineAttrs {
+                            is_def: attached,
+                            ..LineAttrs::default()
+                        };
+                        self.blank_lines_before(*level, &attrs, true)
+                    };
+                    self.push_blank_lines(n);
+                    self.out.push_str(&" ".repeat(level * self.opts.indent));
+                    self.out.push_str(text);
+                    self.out.push('\n');
+                    self.prev = Some(PrevLine {
+                        is_comment: true,
+                        attached,
+                        ..PrevLine::plain(*level)
+                    });
+                }
+                Item::Line {
+                    level,
+                    toks,
+                    trailing_comment,
+                    attrs,
+                    preserve,
+                } => {
+                    let n = self.blank_lines_before(*level, attrs, false);
+                    self.push_blank_lines(n);
+                    let lines = if *preserve {
+                        render_preserved(toks, *level, self.opts)
+                    } else {
+                        split_line(toks, *level * self.opts.indent, self.opts, false)
+                    };
+                    let count = lines.len();
+                    for (i, l) in lines.into_iter().enumerate() {
+                        self.out.push_str(&l);
+                        if i + 1 == count {
+                            if let Some(c) = trailing_comment {
+                                self.out.push_str("  ");
+                                self.out.push_str(c);
+                            }
+                        }
+                        self.out.push('\n');
+                    }
+                    if attrs.is_def {
+                        self.def_stack.push(*level);
+                    }
+                    let is_docstring = attrs.is_docstring
+                        && ((*level == 0 && !self.seen_statement)
+                            || self
+                                .prev
+                                .as_ref()
+                                .map(|p| p.is_class && p.block_opener && p.level + 1 == *level)
+                                .unwrap_or(false));
+                    self.seen_statement = true;
+                    self.prev = Some(PrevLine {
+                        level: *level,
+                        block_opener: attrs.block_opener,
+                        is_def: attrs.is_def,
+                        is_class: attrs.is_class,
+                        is_decorator: attrs.is_decorator,
+                        is_stub: attrs.is_stub,
+                        is_docstring,
+                        is_import: attrs.is_import,
+                        is_comment: false,
+                        attached: false,
+                        def_name: attrs.def_name.clone(),
+                    });
+                }
+            }
+        }
+        while self.out.ends_with("\n\n") {
+            self.out.pop();
+        }
+        if !self.out.is_empty() && !self.out.ends_with('\n') {
+            self.out.push('\n');
+        }
+        self.out
+    }
+}
+
+/// Renders tokens on one line (no indentation).
+fn render(toks: &[Tok]) -> String {
+    let mut s = String::new();
+    for (i, t) in toks.iter().enumerate() {
+        if i > 0 && t.space_before {
+            s.push(' ');
+        }
+        s.push_str(&t.text);
+    }
+    s
+}
+
+/// A rendered line fits when its first and last physical lines are short
+/// enough (multi-line strings in between don't count).
+fn fits(s: &str, max: usize) -> bool {
+    let first = s.split('\n').next().unwrap_or("");
+    let last = s.rsplit('\n').next().unwrap_or("");
+    first.chars().count() <= max && last.chars().count() <= max
+}
+
+/// Lines containing comments inside brackets keep their physical line
+/// structure; only indentation and spacing are normalized.
+fn render_preserved(toks: &[Tok], level: usize, opts: &FormatOptions) -> Vec<String> {
+    let base = level * opts.indent;
+    let mut lines = Vec::new();
+    let mut cur = " ".repeat(base);
+    let mut cur_line = toks[0].src_line;
+    let mut depth = 0usize;
+    let mut first_in_line = true;
+    for t in toks {
+        if t.src_line != cur_line {
+            lines.push(cur.trim_end().to_string());
+            let d = if CLOSE.contains(&t.kind) {
+                depth.saturating_sub(1)
+            } else {
+                depth
+            };
+            cur = " ".repeat(base + d * opts.indent);
+            cur_line = t.src_line;
+            first_in_line = true;
+        }
+        if !first_in_line {
+            if t.is_comment {
+                cur.push_str("  ");
+            } else if t.space_before {
+                cur.push(' ');
+            }
+        }
+        cur.push_str(&t.text);
+        first_in_line = false;
+        if OPEN.contains(&t.kind) {
+            depth += 1;
+        } else if CLOSE.contains(&t.kind) {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    lines.push(cur.trim_end().to_string());
+    lines
+}
+
+/// Matching bracket pairs at depth 0 of `toks` (non-empty bodies only).
+fn top_level_pairs(toks: &[Tok]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    let mut stack = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        if OPEN.contains(&t.kind) {
+            stack.push(i);
+        } else if CLOSE.contains(&t.kind) {
+            if let Some(o) = stack.pop() {
+                if stack.is_empty() && i > o + 1 {
+                    pairs.push((o, i));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Black-style split of an over-long (or magic-comma) line: content inside
+/// brackets is split at delimiters first (commas, then comprehension
+/// keywords, ternaries, boolean/comparison/arithmetic operators), otherwise
+/// the rightmost bracket is exploded ("right-hand split").
+fn split_line(toks: &[Tok], indent_cols: usize, opts: &FormatOptions, inside: bool) -> Vec<String> {
+    let pad = " ".repeat(indent_cols);
+    let one = format!("{pad}{}", render(toks));
+    let has_magic = toks.iter().any(|t| t.magic && OPEN.contains(&t.kind));
+    if fits(&one, opts.max_line_length) && !has_magic {
+        return vec![one];
+    }
+    if inside {
+        if let Some(lines) = delimiter_split(toks, indent_cols, opts, false) {
+            return lines;
+        }
+    }
+    let pairs = top_level_pairs(toks);
+    if pairs.is_empty() {
+        return vec![one];
+    }
+    // Prefer a magic-comma bracket, otherwise the rightmost bracket whose head fits.
+    let (o, c) = pairs
+        .iter()
+        .rev()
+        .find(|(o, _)| toks[*o].magic)
+        .copied()
+        .or_else(|| {
+            pairs
+                .iter()
+                .rev()
+                .find(|(o, _)| {
+                    fits(
+                        &format!("{pad}{}", render(&toks[..=*o])),
+                        opts.max_line_length,
+                    )
+                })
+                .copied()
+        })
+        .unwrap_or(*pairs.last().unwrap());
+    let head = format!("{pad}{}", render(&toks[..=o]));
+    let body = &toks[o + 1..c];
+    let tail = &toks[c..];
+    let inner = indent_cols + opts.indent;
+    let mut lines = vec![head];
+    let body_has_magic = body.iter().any(|t| t.magic && OPEN.contains(&t.kind));
+    let body_toks = if toks[o].comma_ok && body.last().map(|t| t.kind == COMMA).unwrap_or(false) {
+        &body[..body.len() - 1]
+    } else {
+        body
+    };
+    let body_line = format!("{}{}", " ".repeat(inner), render(body_toks));
+    if !toks[o].magic && !body_has_magic && fits(&body_line, opts.max_line_length) {
+        lines.push(body_line);
+    } else if let Some(body_lines) = delimiter_split(body, inner, opts, toks[o].comma_ok) {
+        lines.extend(body_lines);
+    } else {
+        lines.extend(split_line(body, inner, opts, true));
+    }
+    // The closing bracket and whatever follows it (`) -> int:`, `).method(...)`).
+    let tail_line = format!("{pad}{}", render(tail));
+    if fits(&tail_line, opts.max_line_length) || tail.len() <= 1 {
+        lines.push(tail_line);
+    } else {
+        lines.extend(split_line(tail, indent_cols, opts, inside));
+    }
+    lines
+}
+
+/// Splits bracket contents one element per line: at depth-0 commas (adding
+/// a trailing comma where the grammar allows it), else at the loosest
+/// delimiter class present. `None` when there is nothing to split at.
+fn delimiter_split(
+    body: &[Tok],
+    indent_cols: usize,
+    opts: &FormatOptions,
+    comma_ok: bool,
+) -> Option<Vec<String>> {
+    let elements = split_elements(body);
+    let ends_with_comma = body.last().map(|t| t.kind == COMMA).unwrap_or(false);
+    if elements.len() > 1 || ends_with_comma {
+        let n = elements.len();
+        let mut lines = Vec::new();
+        for (i, el) in elements.iter().enumerate() {
+            let had_comma = el.last().map(|t| t.kind == COMMA).unwrap_or(false);
+            let core = if had_comma { &el[..el.len() - 1] } else { el };
+            if core.is_empty() {
+                continue;
+            }
+            let mut el_lines = split_line(core, indent_cols, opts, true);
+            if had_comma || i + 1 < n || comma_ok {
+                el_lines.last_mut().unwrap().push(',');
+            }
+            lines.extend(el_lines);
+        }
+        return Some(lines);
+    }
+    let chunks = split_delimiters(body);
+    if chunks.len() > 1 {
+        return Some(
+            chunks
+                .into_iter()
+                .flat_map(|c| split_line(c, indent_cols, opts, true))
+                .collect(),
+        );
+    }
+    None
+}
+
+/// Black's delimiter priorities (lower splits first), for a split *before* `t`.
+fn delimiter_rank(prev: Option<&Tok>, t: &Tok) -> Option<u8> {
+    let prev_kind = prev.map(|p| p.kind);
+    let prev_parent = prev.map(|p| p.parent);
+    match t.kind {
+        // Comprehension clauses: `for` / `async for` / `if`.
+        FOR_KW if t.parent == COMP_FOR && prev_kind != Some(ASYNC_KW) => Some(0),
+        ASYNC_KW if t.parent == COMP_FOR => Some(0),
+        IF_KW if t.parent == COMP_IF => Some(0),
+        // Ternary.
+        IF_KW | ELSE_KW if t.parent == CONDITIONAL_EXPR => Some(1),
+        // Boolean operators.
+        AND_KW | OR_KW if t.parent == BOOL_OP_EXPR => Some(2),
+        // Implicit string concatenation.
+        STRING if prev_kind == Some(STRING) => Some(3),
+        // Comparisons (`not in` / `is not` split before their first token).
+        _ if t.parent == COMPARE_OP && prev_parent != Some(COMPARE_OP) => Some(4),
+        PIPE | CARET | AMP | SHL | SHR if t.parent == BINARY_EXPR => Some(5),
+        PLUS | MINUS if t.parent == BINARY_EXPR => Some(6),
+        STAR | SLASH | SLASH_SLASH | PERCENT | AT if t.parent == BINARY_EXPR => Some(7),
+        STAR_STAR if t.parent == BINARY_EXPR => Some(8),
+        _ => None,
+    }
+}
+
+/// Splits `body` before every depth-0 delimiter of the loosest class present.
+fn split_delimiters(body: &[Tok]) -> Vec<&[Tok]> {
+    let mut depth = 0usize;
+    let mut positions: Vec<(usize, u8)> = Vec::new();
+    for (i, t) in body.iter().enumerate() {
+        if OPEN.contains(&t.kind) {
+            depth += 1;
+            continue;
+        }
+        if CLOSE.contains(&t.kind) {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth != 0 || i == 0 {
+            continue;
+        }
+        if let Some(rank) = delimiter_rank(body.get(i - 1), t) {
+            positions.push((i, rank));
+        }
+    }
+    let Some(best) = positions.iter().map(|(_, r)| *r).min() else {
+        return vec![body];
+    };
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    for (i, r) in positions {
+        if r == best && i > start {
+            chunks.push(&body[start..i]);
+            start = i;
+        }
+    }
+    chunks.push(&body[start..]);
+    chunks
+}
+
+/// Splits bracket contents at depth-0 commas, keeping each comma with its element.
+fn split_elements(body: &[Tok]) -> Vec<&[Tok]> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, t) in body.iter().enumerate() {
+        if OPEN.contains(&t.kind) {
+            depth += 1;
+        } else if CLOSE.contains(&t.kind) {
+            depth = depth.saturating_sub(1);
+        } else if t.kind == COMMA && depth == 0 {
+            out.push(&body[start..=i]);
+            start = i + 1;
+        }
+    }
+    if start < body.len() {
+        out.push(&body[start..]);
+    }
+    out
+}
+
+/// Code tokens with normalized texts (strings decoded, numbers normalized),
+/// used to verify that formatting preserves the program.
+pub fn significant_tokens(src: &str) -> Vec<(SyntaxKind, String)> {
+    let (tokens, _) = rustpy_syntax::tokenize(src);
+    let all: Vec<(SyntaxKind, String)> = tokens
+        .iter()
+        .filter(|t| {
+            !matches!(
+                t.kind,
+                WHITESPACE | NL | COMMENT | NEWLINE | INDENT | DEDENT | SEMICOLON
+            )
+        })
+        .map(|t| {
+            let text = &src[t.range];
+            let norm = match t.kind {
+                STRING => decode_string_literal(text),
+                INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER => normalize_number(text),
+                _ => text.to_string(),
+            };
+            (t.kind, norm)
+        })
+        .collect();
+    // Trailing commas before a closing bracket are optional syntax (the
+    // formatter adds and removes them); one-tuples are covered by unit tests.
+    let mut out = Vec::with_capacity(all.len());
+    for (i, tok) in all.iter().enumerate() {
+        if tok.0 == COMMA
+            && all
+                .get(i + 1)
+                .map(|n| CLOSE.contains(&n.0))
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        out.push(tok.clone());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

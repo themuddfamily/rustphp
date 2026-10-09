@@ -2631,6 +2631,7 @@ dependencies = [
 ]
 
 [[package]]
+<<<<<<< HEAD
 name = "rustpy-debug"
 version = "0.1.0"
 dependencies = [
@@ -2642,6 +2643,15 @@ dependencies = [
  "serde_json",
  "tempfile",
  "which",
+=======
+name = "rustpy-format"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "rustpy-core",
+ "rustpy-syntax",
+ "thiserror 2.0.21",
+>>>>>>> worktree-agent-a6d50d436fd92d22a
 ]
 
 [[package]]
