@@ -326,6 +326,142 @@ pub fn describe(inf: &Inferer<'_>, name: &str, ty: &Type) -> (String, &'static s
     }
 }
 
+/// Parameter Info (Ctrl+P): the signature of the call enclosing `offset`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignatureHelp {
+    /// Full signature text, e.g. `greet(name: str, excited: bool = False) -> str`.
+    pub label: String,
+    /// Byte ranges of each parameter inside `label`.
+    pub params: Vec<(usize, usize)>,
+    pub active: Option<usize>,
+    pub docstring: Option<String>,
+    pub overloads: usize,
+}
+
+pub fn signature_help(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<SignatureHelp> {
+    let inf = Inferer::new(db);
+    let root = file.parse.syntax_node();
+    // Find the innermost ARG_LIST whose parentheses enclose the caret.
+    let mut tok = root.token_at_offset(offset).left_biased().or_else(|| root.token_at_offset(offset).right_biased())?;
+    // Trivia (spaces, newlines) attaches to the enclosing statement; step back to code.
+    while tok.kind().is_trivia() || matches!(tok.kind(), SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT) {
+        tok = tok.prev_token()?;
+    }
+    let arg_list = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::ARG_LIST && n.first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN && t.text_range().end() <= offset) && n.last_token().map(|t| t.kind() != SyntaxKind::R_PAREN || t.text_range().start() >= offset).unwrap_or(true))?;
+    let call = arg_list.parent()?;
+    let callee_ty = match call.kind() {
+        SyntaxKind::CALL_EXPR => inf.type_of_expr(file, &ast::CallExpr::cast(call.clone())?.callee()?),
+        SyntaxKind::CLASS_DEF => return None,
+        _ => return None,
+    };
+    let name = ast::CallExpr::cast(call.clone()).and_then(|c| c.callee()).map(|c| match c {
+        ast::Expr::Name(n) => n.name_text(),
+        ast::Expr::Attribute(a) => a.attr_text(),
+        other => other.syntax().text().to_string(),
+    }).unwrap_or_default();
+    // Collect argument positions typed so far.
+    let args = ast::ArgList::cast(arg_list.clone())?;
+    let mut positional_before = 0usize;
+    let mut keyword_at_caret: Option<String> = None;
+    let mut in_kw = false;
+    for a in args.args() {
+        let r = a.syntax().text_range();
+        if r.start() > offset {
+            break;
+        }
+        match &a {
+            ast::AnyArg::Keyword(k) => {
+                if r.contains_inclusive(offset) {
+                    keyword_at_caret = Some(k.name_text());
+                    in_kw = true;
+                }
+            }
+            _ => {
+                if r.end() < offset || !r.contains_inclusive(offset) {
+                    if r.end() <= offset {
+                        positional_before += 1;
+                    }
+                }
+            }
+        }
+    }
+    // Count commas before the caret directly from tokens for robustness.
+    let commas = arg_list.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::COMMA && t.text_range().end() <= offset).count();
+    let active_pos = commas.max(positional_before.saturating_sub(if in_kw { 1 } else { 0 }));
+    let sigs: Vec<Arc<crate::types::Signature>> = match &callee_ty {
+        Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => vec![s.clone()],
+        Type::Overloaded(v) => v.clone(),
+        Type::Class(c, _) => match inf.constructor(c) {
+            Some(Type::Overloaded(v)) => v,
+            Some(t) => t.signature().cloned().into_iter().collect(),
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let sig = sigs.first()?.clone();
+    let mut label = format!("{name}(");
+    let mut params = Vec::new();
+    let mut seen_kw_sep = false;
+    for (i, p) in sig.params.iter().enumerate() {
+        if i > 0 {
+            label.push_str(", ");
+        }
+        if p.kind == crate::types::ParamKind::KeywordOnly && !seen_kw_sep && !sig.params[..i].iter().any(|q| q.kind == crate::types::ParamKind::VarArgs) {
+            label.push_str("*, ");
+            seen_kw_sep = true;
+        }
+        let start = label.len();
+        let mut text = match p.kind {
+            crate::types::ParamKind::VarArgs => format!("*{}", p.name),
+            crate::types::ParamKind::KwArgs => format!("**{}", p.name),
+            _ => p.name.to_string(),
+        };
+        if !p.ty.is_unknown() {
+            text.push_str(&format!(": {}", p.ty));
+        }
+        if let Some(d) = &p.default_text {
+            text.push_str(if p.ty.is_unknown() { "=" } else { " = " });
+            text.push_str(d);
+        }
+        label.push_str(&text);
+        params.push((start, label.len()));
+        if p.kind == crate::types::ParamKind::PositionalOnly && sig.params.get(i + 1).map(|q| q.kind != crate::types::ParamKind::PositionalOnly).unwrap_or(true) {
+            label.push_str(", /");
+        }
+    }
+    label.push(')');
+    if !sig.ret.is_unknown() {
+        label.push_str(&format!(" -> {}", sig.ret));
+    }
+    let active = match keyword_at_caret {
+        Some(k) => sig.params.iter().position(|p| p.name == k).or_else(|| sig.params.iter().position(|p| p.kind == crate::types::ParamKind::KwArgs)),
+        None => {
+            let mut idx = None;
+            let mut seen = 0;
+            for (i, p) in sig.params.iter().enumerate() {
+                match p.kind {
+                    crate::types::ParamKind::VarArgs => {
+                        if active_pos >= seen {
+                            idx = Some(i);
+                        }
+                        break;
+                    }
+                    crate::types::ParamKind::KeywordOnly | crate::types::ParamKind::KwArgs => break,
+                    _ => {
+                        if seen == active_pos {
+                            idx = Some(i);
+                            break;
+                        }
+                        seen += 1;
+                    }
+                }
+            }
+            idx
+        }
+    };
+    Some(SignatureHelp { label, params, active, docstring: sig.docstring.as_ref().map(|d| d.lines().next().unwrap_or("").to_string()), overloads: sigs.len() })
+}
+
 /// Semantic diagnostics: syntax errors plus unresolved references.
 pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
     let inf = Inferer::new(db);
@@ -756,6 +892,25 @@ mod tests {
         let (db, f) = setup(src5);
         let items = complete(&db, &f, TextSize::new(src5.len() as u32 - 1));
         assert!(items.iter().any(|i| i.label == "getcwd"));
+    }
+
+    #[test]
+    fn parameter_info() {
+        let src = "def greet(name: str, excited: bool = False, *, loud=1) -> str: ...\ngreet('a', loud=2)\ngreet('a', ex\n";
+        let (db, f) = setup(src);
+        let off = TextSize::new(src.find("'a', ex").unwrap() as u32 + 5);
+        let h = signature_help(&db, &f, off).unwrap();
+        assert_eq!(h.label, "greet(name: str, excited: bool = False, *, loud: int = 1) -> str");
+        assert_eq!(h.active, Some(1));
+        assert_eq!(h.params.len(), 3);
+        let off2 = TextSize::new(src.find("loud=2").unwrap() as u32 + 3);
+        let h2 = signature_help(&db, &f, off2).unwrap();
+        assert_eq!(h2.active, Some(2));
+        let src3 = "import os\nos.path.join('a', \n";
+        let (db, f) = setup(src3);
+        let h3 = signature_help(&db, &f, TextSize::new(src3.len() as u32 - 1)).unwrap();
+        assert!(h3.label.starts_with("join("), "{}", h3.label);
+        assert!(h3.overloads >= 2);
     }
 
     #[test]

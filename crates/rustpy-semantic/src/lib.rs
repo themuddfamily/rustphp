@@ -5,6 +5,7 @@ pub mod classes;
 pub mod db;
 pub mod features;
 pub mod infer;
+pub mod inspections;
 pub mod module;
 pub mod scope;
 pub mod typeshed;
