@@ -161,6 +161,8 @@ pub struct EditorState {
     pub carets: Vec<Caret>,
     pub overwrite_mode: bool,
     pub column_mode: bool,
+    /// Rainbow identifiers (set from settings each frame; changes invalidate the highlight cache).
+    pub semantic_highlighting: bool,
     /// Set by commands when the view should scroll to the primary caret.
     pub scroll_to_caret: bool,
     pub last_op: LastOp,
@@ -193,7 +195,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
@@ -343,6 +345,11 @@ impl EditorState {
                     let mut spans = rustpy_highlight::highlight_python(&text);
                     // Language injections: regex patterns inside `re.*` calls.
                     let parse = rustpy_syntax::parse(&text);
+                    if self.semantic_highlighting {
+                        for s in Self::rainbow_spans(&parse) {
+                            spans = overlay_spans(spans, s.range, vec![s]);
+                        }
+                    }
                     for inj in rustpy_regex::injections(&text, &parse) {
                         let (vs, ve) = (usize::from(inj.value_range.start()), usize::from(inj.value_range.end()));
                         if vs >= ve || ve > text.len() {
@@ -406,6 +413,43 @@ impl EditorState {
 
     pub fn is_large_file(&self) -> bool {
         usize::from(self.doc.len()) > Self::LARGE_FILE_BYTES
+    }
+
+    pub fn invalidate_highlight(&mut self) {
+        self.highlight = None;
+    }
+
+    /// Rainbow spans for local variables and parameters (semantic highlighting).
+    fn rainbow_spans(parse: &rustpy_syntax::Parse) -> Vec<Span> {
+        use rustpy_semantic::scope::{BindingKind, ScopeKind};
+        let model = rustpy_semantic::scope::build(parse);
+        let mut out = Vec::new();
+        let tags = [HighlightTag::Rainbow1, HighlightTag::Rainbow2, HighlightTag::Rainbow3, HighlightTag::Rainbow4, HighlightTag::Rainbow5, HighlightTag::Rainbow6];
+        for (bi, b) in model.bindings.iter().enumerate() {
+            let scope = model.scope(b.scope);
+            if !matches!(scope.kind, ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Comprehension) {
+                continue;
+            }
+            if !matches!(b.kind, BindingKind::Assignment | BindingKind::AugAssignment | BindingKind::Annotation | BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam | BindingKind::For | BindingKind::With | BindingKind::Walrus | BindingKind::Except) {
+                continue;
+            }
+            if b.name.as_str() == "self" || b.name.as_str() == "cls" || b.name.starts_with('_') {
+                continue;
+            }
+            // Stable color per name within the scope.
+            let mut h: u32 = 2166136261;
+            for c in b.name.bytes() {
+                h = (h ^ c as u32).wrapping_mul(16777619);
+            }
+            let tag = tags[(h as usize) % tags.len()];
+            out.push(Span { range: b.range, tag });
+            for r in model.references_to(rustpy_semantic::scope::BindingId(bi as u32)) {
+                out.push(Span { range: r.range, tag });
+            }
+        }
+        out.sort_by_key(|s| s.range.start());
+        out.dedup_by_key(|s| s.range.start());
+        out
     }
 
     fn ensure_syntax(&mut self) {

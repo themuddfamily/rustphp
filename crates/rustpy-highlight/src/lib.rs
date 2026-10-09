@@ -91,6 +91,13 @@ pub enum HighlightTag {
     Strong,
     /// Shell / Dockerfile / YAML / SQL variables, anchors and parameters.
     Variable,
+    /// Semantic highlighting of local variables / parameters (rainbow).
+    Rainbow1,
+    Rainbow2,
+    Rainbow3,
+    Rainbow4,
+    Rainbow5,
+    Rainbow6,
 }
 
 /// A highlighted byte range.

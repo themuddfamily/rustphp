@@ -21,6 +21,12 @@ pub(super) enum SettingsPage {
     Inspections,
     CodeCompletion,
     PythonTools,
+    Intentions,
+    Refactoring,
+    ExternalTools,
+    FileWatchers,
+    StartupTasks,
+    WebBrowsers,
     LiveTemplates,
     Interpreter,
     Terminal,
@@ -39,6 +45,12 @@ impl SettingsPage {
             SettingsPage::CodeStyle => "Editor › Code Style › Python",
             SettingsPage::InlayHints => "Editor › Inlay Hints",
             SettingsPage::CodeCompletion => "Editor › General › Code Completion",
+            SettingsPage::Intentions => "Editor › Intentions",
+            SettingsPage::Refactoring => "Editor › Refactoring",
+            SettingsPage::ExternalTools => "Tools › External Tools",
+            SettingsPage::FileWatchers => "Tools › File Watchers",
+            SettingsPage::StartupTasks => "Tools › Startup Tasks",
+            SettingsPage::WebBrowsers => "Tools › Web Browsers and Preview",
             SettingsPage::PythonTools => "Tools › Python Integrated Tools",
             SettingsPage::Inspections => "Editor › Inspections",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
@@ -53,10 +65,10 @@ impl SettingsPage {
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
+    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
-    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools)]),
+    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers)]),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
@@ -116,6 +128,8 @@ fn tag_label(tag: HighlightTag) -> String {
     }
     out
 }
+
+const KNOWN_INTENTIONS: &[&str] = &["Insert documentation string stub", "Optimize imports", "Invert 'if' condition", "Split 'if'", "Merge nested 'if's", "Flip '=='", "Negate comparison", "Remove redundant parentheses", "Convert to f-string", "Convert to single quotes", "Convert to double quotes", "Convert to triple-quoted string", "Convert dict() call to dict literal", "Convert to list comprehension", "Convert comprehension to for loop", "Convert lambda to function", "Convert method to property", "Make method static", "Add 'self' parameter", "Convert to 'return expr'", "Convert to conditional expression", "Convert to 'import'", "Convert to 'from import'", "Move import to top"];
 
 const PREVIEW: &str = r#"import os
 from dataclasses import dataclass
@@ -249,6 +263,121 @@ impl IdeApp {
                         ui.checkbox(&mut c.hide_used, "Hide suggestions already typed");
                         ui.checkbox(&mut c.insert_parentheses, "Insert parentheses when completing callables");
                         ui.label(egui::RichText::new("Ctrl+Space: basic completion (press twice for names from other modules with auto-import). Ctrl+Shift+Space: smart type completion.").color(self.theme.text_dim).small());
+                    }
+                    SettingsPage::Intentions => {
+                        ui.heading("Intention Actions");
+                        ui.label(egui::RichText::new("Uncheck an intention to hide it from the Alt+Enter popup.").color(self.theme.text_dim).small());
+                        let known: Vec<String> = KNOWN_INTENTIONS.iter().map(|s| s.to_string()).chain(self.settings.disabled_intentions.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                        for name in known {
+                            let mut on = !self.settings.disabled_intentions.contains(&name);
+                            if ui.checkbox(&mut on, &name).changed() {
+                                if on {
+                                    self.settings.disabled_intentions.retain(|d| d != &name);
+                                } else {
+                                    self.settings.disabled_intentions.push(name.clone());
+                                }
+                            }
+                        }
+                    }
+                    SettingsPage::Refactoring => {
+                        let r = &mut self.settings.refactoring;
+                        ui.heading("Refactorings");
+                        ui.checkbox(&mut r.rename_in_place, "Enable in-place mode for Rename (multi-caret editing when all usages are in the current file)");
+                        ui.checkbox(&mut r.search_in_comments, "Search in comments and strings when renaming");
+                        ui.checkbox(&mut r.prefer_from_imports, "Prefer `from module import name` when adding imports");
+                    }
+                    SettingsPage::ExternalTools => {
+                        ui.heading("External Tools");
+                        ui.label(egui::RichText::new("Macros: $FilePath$ $FileDir$ $FileName$ $FileNameWithoutExtension$ $ProjectFileDir$ $LineNumber$ $PyInterpreterDirectory$").color(self.theme.text_dim).small());
+                        if ui.button("+ Add tool").clicked() {
+                            self.settings.external_tools.push(rustpy_settings::ExternalTool { name: format!("Tool {}", self.settings.external_tools.len() + 1), group: "External Tools".into(), program: "echo".into(), arguments: "$FilePath$".into(), working_dir: "$ProjectFileDir$".into(), show_console: true });
+                        }
+                        let mut remove: Option<usize> = None;
+                        for (i, t) in self.settings.external_tools.iter_mut().enumerate() {
+                            egui::Frame::new().fill(self.theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(4).show(ui, |ui| {
+                                egui::Grid::new(("ext_tool", i)).num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                                    ui.label("Name");
+                                    ui.text_edit_singleline(&mut t.name);
+                                    ui.end_row();
+                                    ui.label("Program");
+                                    ui.text_edit_singleline(&mut t.program);
+                                    ui.end_row();
+                                    ui.label("Arguments");
+                                    ui.text_edit_singleline(&mut t.arguments);
+                                    ui.end_row();
+                                    ui.label("Working directory");
+                                    ui.text_edit_singleline(&mut t.working_dir);
+                                    ui.end_row();
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut t.show_console, "Open console");
+                                    if ui.button("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                            });
+                        }
+                        if let Some(i) = remove {
+                            self.settings.external_tools.remove(i);
+                        }
+                    }
+                    SettingsPage::FileWatchers => {
+                        ui.heading("File Watchers");
+                        ui.label(egui::RichText::new("Run a program when a file matching the pattern is saved (e.g. `black $FilePath$`).").color(self.theme.text_dim).small());
+                        if ui.button("+ Add watcher").clicked() {
+                            self.settings.file_watchers.push(rustpy_settings::FileWatcher { name: "Black".into(), pattern: "*.py".into(), program: "python3".into(), arguments: "-m black -q $FilePath$".into(), enabled: true });
+                        }
+                        let mut remove: Option<usize> = None;
+                        for (i, w) in self.settings.file_watchers.iter_mut().enumerate() {
+                            egui::Frame::new().fill(self.theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(4).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut w.enabled, "");
+                                    ui.add(egui::TextEdit::singleline(&mut w.name).desired_width(120.0).hint_text("Name"));
+                                    ui.add(egui::TextEdit::singleline(&mut w.pattern).desired_width(80.0).hint_text("*.py"));
+                                    ui.add(egui::TextEdit::singleline(&mut w.program).desired_width(120.0).hint_text("program"));
+                                    ui.add(egui::TextEdit::singleline(&mut w.arguments).desired_width(220.0).hint_text("arguments"));
+                                    if ui.button("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                            });
+                        }
+                        if let Some(i) = remove {
+                            self.settings.file_watchers.remove(i);
+                        }
+                    }
+                    SettingsPage::StartupTasks => {
+                        ui.heading("Startup Tasks");
+                        ui.label(egui::RichText::new("Run configurations started when this project opens.").color(self.theme.text_dim).small());
+                        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                            let mut ws = Workspace::load(&root);
+                            let names: Vec<String> = self.project.as_ref().map(|p| p.run_configs.configs.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
+                            let mut changed = false;
+                            for n in names {
+                                let mut on = ws.startup_tasks.contains(&n);
+                                if ui.checkbox(&mut on, &n).changed() {
+                                    if on {
+                                        ws.startup_tasks.push(n.clone());
+                                    } else {
+                                        ws.startup_tasks.retain(|t| t != &n);
+                                    }
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                let _ = ws.save(&root);
+                            }
+                        } else {
+                            ui.label("Open a project first.");
+                        }
+                    }
+                    SettingsPage::WebBrowsers => {
+                        ui.heading("Web Browsers and Preview");
+                        ui.horizontal(|ui| {
+                            ui.label("Browser command");
+                            ui.add(egui::TextEdit::singleline(&mut self.settings.browser).hint_text("system default (xdg-open / open)").desired_width(300.0));
+                        });
+                        ui.label(egui::RichText::new("Tools → Open in Browser (Alt+F2) opens the current file with this command.").color(self.theme.text_dim).small());
                     }
                     SettingsPage::PythonTools => {
                         ui.heading("Docstrings");

@@ -263,6 +263,8 @@ enum Dialog {
     KeymapReference,
     HelpTopics,
     ExternalChange(PathBuf),
+    TrustProject(PathBuf),
+    ManageTask(String),
     CheckRegex { pattern: String, flags: String, sample: String, result: Option<rustpy_regex::MatchResult>, error: Option<String>, rx: Option<crossbeam_channel::Receiver<anyhow::Result<rustpy_regex::MatchResult>>> },
     Macros { selected: usize, new_name: String },
     Structural(Box<structural_ui::StructuralState>),
@@ -367,6 +369,10 @@ pub struct IdeApp {
     copy_source: Option<PathBuf>,
     /// Tab shown in a separate OS window (Window → Detach Tab).
     detached: Option<usize>,
+    /// Safe mode: the project is not trusted, so nothing is executed.
+    safe_mode: bool,
+    pending_tool: Option<rustpy_settings::ExternalTool>,
+    startup_tasks_done: bool,
     macro_playing: bool,
     /// Blame annotations for the active tab: `(path, doc version, lines)`.
     blame: Option<BlameCache>,
@@ -411,7 +417,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, pending_tool: None, startup_tasks_done: false, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -469,6 +475,12 @@ impl IdeApp {
             p.tree.excluded = ws.excluded_dirs.iter().cloned().collect();
         }
         self.recent_files = ws.recent_files.clone();
+        let trusted = ws.trusted || self.settings.trusted_projects.iter().any(|t| t == &root) || self.settings.recent_projects.iter().skip(1).any(|r| r == &root);
+        self.safe_mode = !trusted;
+        self.startup_tasks_done = false;
+        if !trusted {
+            self.dialog = Dialog::TrustProject(root.clone());
+        }
         for f in &ws.open_files {
             if f.path.is_file() {
                 self.open_file(&f.path);
@@ -671,6 +683,10 @@ impl IdeApp {
     /// Runs a configuration, opening the Run tool window.
     /// Runs tests through the Test Runner tool window (pytest when available, unittest otherwise).
     fn run_tests(&mut self, targets: Vec<String>, keywords: &str) {
+        if self.safe_mode {
+            self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
+            return;
+        }
         self.save_all();
         let Some(p) = &self.project else { return };
         let Some(interp) = p.interpreter.as_ref().map(|i| i.path.clone()) else {
@@ -716,6 +732,10 @@ impl IdeApp {
     }
 
     fn run_config(&mut self, mut cfg: RunConfig) {
+        if self.safe_mode {
+            self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
+            return;
+        }
         if !cfg.env.contains_key("PYTHONPATH") {
             if let Some(pp) = self.pythonpath_for(&cfg) {
                 cfg.env.insert("PYTHONPATH".into(), pp);
@@ -804,6 +824,10 @@ impl IdeApp {
 
     /// Starts a debug session for a specific configuration.
     fn debug_config(&mut self, cfg: RunConfig) {
+        if self.safe_mode {
+            self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
+            return;
+        }
         self.save_all();
         let Some(p) = &mut self.project else { return };
         p.run_configs.upsert(cfg.clone());
@@ -1905,6 +1929,56 @@ impl IdeApp {
         }
     }
 
+    /// Expands `$FilePath$`-style macros of External Tools / File Watchers.
+    fn expand_macros(&self, text: &str, file: Option<&Path>) -> String {
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let line = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.doc.line_of(t.state.primary().head()) + 1).unwrap_or(1);
+        let interp_dir = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).and_then(|i| i.path.parent().map(|d| d.display().to_string())).unwrap_or_default();
+        let f = file.map(|p| p.to_path_buf()).unwrap_or_default();
+        text.replace("$FilePath$", &f.display().to_string())
+            .replace("$FileDir$", &f.parent().map(|d| d.display().to_string()).unwrap_or_default())
+            .replace("$FileNameWithoutExtension$", &f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .replace("$FileName$", &f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .replace("$ProjectFileDir$", &root.display().to_string())
+            .replace("$LineNumber$", &line.to_string())
+            .replace("$PyInterpreterDirectory$", &interp_dir)
+    }
+
+    /// Runs an external tool (or file watcher command) in the Run tool window via a shell script.
+    fn run_external(&mut self, name: &str, program: &str, arguments: &str, working_dir: &str, file: Option<&Path>, show_console: bool) {
+        if self.safe_mode {
+            self.set_status("Safe mode: external tools are disabled until the project is trusted");
+            return;
+        }
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let program = self.expand_macros(program, file);
+        let args = self.expand_macros(arguments, file);
+        let cwd = self.expand_macros(working_dir, file);
+        let cwd = if cwd.trim().is_empty() { root.clone() } else { PathBuf::from(cwd.trim()) };
+        let dir = Settings::config_dir().join("tools");
+        let _ = std::fs::create_dir_all(&dir);
+        let safe: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        let script = dir.join(format!("{safe}.sh"));
+        if std::fs::write(&script, format!("#!/bin/sh\nexec {program} {args}\n")).is_err() {
+            self.set_status("Cannot write the tool script");
+            return;
+        }
+        let cfg = RunConfig { name: name.to_string(), kind: rustpy_run::RunConfigKind::ShellScript { script }, working_dir: Some(cwd), temporary: true, ..Default::default() };
+        let prev = self.bottom;
+        self.run_config(cfg);
+        if !show_console {
+            self.bottom = prev;
+        }
+    }
+
+    fn run_file_watchers(&mut self, path: &Path) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let watchers: Vec<rustpy_settings::FileWatcher> = self.settings.file_watchers.iter().filter(|w| w.enabled && rustpy_settings::editorconfig::glob_match(&w.pattern, &name)).cloned().collect();
+        for w in watchers {
+            self.run_external(&format!("File watcher: {}", w.name), &w.program, &w.arguments, "", Some(path), false);
+        }
+    }
+
     /// Code → Code Cleanup: safe quick fixes, optimize imports, reformat.
     fn code_cleanup(&mut self) {
         let Some(i) = self.active else { return };
@@ -2859,6 +2933,7 @@ impl IdeApp {
                 fixes.push(QuickFix { title: "Optimize imports".into(), edits });
             }
         }
+        fixes.retain(|f| !self.settings.disabled_intentions.contains(&f.title));
         if fixes.is_empty() {
             self.set_status("No context actions available at this location");
         } else {
@@ -3075,6 +3150,7 @@ impl IdeApp {
                 if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
                     self.disk_mtimes.insert(path.clone(), m);
                 }
+                self.run_file_watchers(&path);
                 self.set_status(format!("Saved {}", path.display()));
                 if let Some(p) = &mut self.project {
                     p.git_refreshed = -100.0;
@@ -3152,6 +3228,8 @@ impl IdeApp {
             bookmarks: self.bookmarks.iter().map(|b| rustpy_settings::BookmarkState { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect(),
             source_roots: p.tree.source_roots.iter().cloned().collect(),
             excluded_dirs: p.tree.excluded.iter().cloned().collect(),
+            startup_tasks: Workspace::load(&p.root).startup_tasks,
+            trusted: !self.safe_mode,
             recent_files: self.recent_files.clone(),
         };
         if let Err(e) = ws.save(&p.root) {
@@ -3311,7 +3389,30 @@ impl IdeApp {
             Rename => {
                 let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.doc.word_range_at(t.state.primary().head()).map(|r| t.state.doc.slice(r)));
                 match current {
-                    Some(name) => self.dialog = Dialog::Rename { name, error: None },
+                    Some(name) => {
+                        // In-place rename when every usage is in this file: multi-caret editing of all occurrences.
+                        let in_place: Option<Vec<TextRange>> = if self.settings.refactoring.rename_in_place {
+                            self.active.and_then(|i| self.analysis_file(i).map(|(a, f)| (a, f, self.tabs[i].state.primary().head()))).and_then(|(a, f, caret)| {
+                                let files = self.project_files();
+                                let all = usages::find_usages(&a, &f, caret, &files);
+                                let local: Vec<TextRange> = all.iter().filter(|u| u.path == f.path).map(|u| u.range).collect();
+                                if !all.is_empty() && local.len() == all.len() { Some(local) } else { None }
+                            })
+                        } else {
+                            None
+                        };
+                        match in_place {
+                            Some(ranges) if !ranges.is_empty() => {
+                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    let carets: Vec<crate::editor::Caret> = ranges.iter().map(|r| crate::editor::Caret::new(r.start(), r.end())).collect();
+                                    tab.state.set_carets(carets);
+                                    tab.state.last_op = crate::editor::state::LastOp::Other;
+                                }
+                                self.set_status(format!("Rename in place: type the new name for `{name}` ({} occurrence(s)), Esc to finish", ranges.len()));
+                            }
+                            _ => self.dialog = Dialog::Rename { name, error: None },
+                        }
+                    }
                     None => self.set_status("Place the caret on a symbol to rename"),
                 }
             }
@@ -3490,6 +3591,56 @@ impl IdeApp {
                     MarkdownMode::Split => MarkdownMode::PreviewOnly,
                     MarkdownMode::PreviewOnly => MarkdownMode::EditorOnly,
                 };
+            }
+            TrustProject => {
+                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                    if !self.settings.trusted_projects.contains(&root) {
+                        self.settings.trusted_projects.push(root.clone());
+                        let _ = self.settings.save();
+                    }
+                    self.safe_mode = false;
+                    self.save_workspace();
+                    self.set_status("Project trusted");
+                }
+            }
+            ToggleSemanticHighlighting => {
+                self.settings.semantic_highlighting = !self.settings.semantic_highlighting;
+                let _ = self.settings.save();
+            }
+            OpenInBrowser => {
+                if let Some(p) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
+                    let browser = self.settings.browser.trim().to_string();
+                    let cmd = if browser.is_empty() { if cfg!(target_os = "macos") { "open".to_string() } else if cfg!(windows) { "cmd".to_string() } else { "xdg-open".to_string() } } else { browser };
+                    let mut command = std::process::Command::new(&cmd);
+                    if cfg!(windows) && cmd == "cmd" {
+                        command.args(["/C", "start", ""]);
+                    }
+                    match command.arg(&p).spawn() {
+                        Ok(_) => self.set_status(format!("Opened {} in browser", p.display())),
+                        Err(e) => self.set_status(format!("Cannot open browser: {e}")),
+                    }
+                }
+            }
+            BuildSphinxDocs => {
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let docs = ["docs", "doc", "."].iter().map(|d| root.join(d)).find(|d| d.join("conf.py").exists());
+                match docs {
+                    Some(d) => {
+                        let rel = d.strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or_else(|_| d.display().to_string());
+                        let rel = if rel.is_empty() { ".".to_string() } else { rel };
+                        let cfg = RunConfig { name: "Sphinx docs".into(), kind: rustpy_run::RunConfigKind::PythonModule { module: "sphinx".into() }, parameters: format!("-M html {rel} {rel}/_build"), working_dir: Some(root.clone()), temporary: true, ..Default::default() };
+                        self.run_config(cfg);
+                    }
+                    None => self.set_status("No Sphinx project found (docs/conf.py). Install sphinx and run sphinx-quickstart."),
+                }
+            }
+            RunManageTask => {
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                if root.join("manage.py").exists() {
+                    self.dialog = Dialog::ManageTask(String::new());
+                } else {
+                    self.set_status("No manage.py in the project root (Django)");
+                }
             }
             OpenProject => {
                 let start = self.project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
@@ -4123,6 +4274,7 @@ impl IdeApp {
                 item(ui, &mut pending, Action::OpenProject);
                 item(ui, &mut pending, Action::GetFromVcs);
                 item(ui, &mut pending, Action::CopyFile);
+                item(ui, &mut pending, Action::TrustProject);
                 item(ui, &mut pending, Action::CloseProject);
                 item(ui, &mut pending, Action::InvalidateCaches);
                 ui.menu_button("Recent Projects", |ui| {
@@ -4179,7 +4331,7 @@ impl IdeApp {
             });
             ui.menu_button("View", |ui| {
                 ui.menu_button("Inlay Hints", |ui| {
-                    for a in [Action::ToggleInlayParameterHints, Action::ToggleInlayTypeHints, Action::ToggleMarkdownPreview] {
+                    for a in [Action::ToggleInlayParameterHints, Action::ToggleInlayTypeHints, Action::ToggleMarkdownPreview, Action::ToggleSemanticHighlighting] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -4246,6 +4398,21 @@ impl IdeApp {
             ui.menu_button("Tools", |ui| {
                 for a in [Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleHttpClientView, Action::ToggleDatabaseView, Action::RunHttpRequest] {
                     item(ui, &mut pending, a);
+                }
+                ui.separator();
+                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask] {
+                    item(ui, &mut pending, a);
+                }
+                let tools = self.settings.external_tools.clone();
+                if !tools.is_empty() {
+                    ui.menu_button("External Tools", |ui| {
+                        for t in tools {
+                            if ui.button(&t.name).clicked() {
+                                self.pending_tool = Some(t.clone());
+                                ui.close();
+                            }
+                        }
+                    });
                 }
             });
             ui.menu_button("Git", |ui| {
@@ -4702,7 +4869,7 @@ impl IdeApp {
             self.image_viewer(ui, i);
             return;
         }
-        if self.tabs[i].state.language == Language::Markdown && self.markdown_preview(ui, i) {
+        if matches!(self.tabs[i].state.language, Language::Markdown | Language::Rst) && self.markdown_preview(ui, i) {
             return;
         }
         if self.settings.editor.show_breadcrumbs && self.tabs[i].state.language == Language::Python {
@@ -6705,6 +6872,69 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            Dialog::TrustProject(root) => {
+                let mut open = true;
+                let mut decided = false;
+                let theme = self.theme.clone();
+                egui::Window::new("Trust and Open Project?").collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label(format!("{}", root.display()));
+                    ui.label(egui::RichText::new("Opening a project executes nothing by itself, but running configurations, tests, the console, file watchers and external tools can run code from the project. Trust the project if you know its source.").color(theme.text_dim));
+                    ui.horizontal(|ui| {
+                        if ui.button("Trust Project").clicked() {
+                            if !self.settings.trusted_projects.contains(&root) {
+                                self.settings.trusted_projects.push(root.clone());
+                                let _ = self.settings.save();
+                            }
+                            self.safe_mode = false;
+                            decided = true;
+                        }
+                        if ui.button("Preview in Safe Mode").clicked() {
+                            self.safe_mode = true;
+                            decided = true;
+                        }
+                    });
+                });
+                if decided || !open {
+                    self.save_workspace();
+                    self.focus_editor = true;
+                } else {
+                    self.dialog = Dialog::TrustProject(root);
+                }
+            }
+            Dialog::ManageTask(mut task) => {
+                let mut open = true;
+                let mut go = false;
+                let mut cancel = false;
+                egui::Window::new("Run manage.py Task").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    ui.label("Task (e.g. runserver, migrate, makemigrations, shell, test):");
+                    let r = ui.add(egui::TextEdit::singleline(&mut task).desired_width(360.0).hint_text("runserver 0.0.0.0:8000"));
+                    r.request_focus();
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Run").clicked() {
+                            go = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                });
+                if go && !task.trim().is_empty() {
+                    let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                    let cfg = RunConfig { name: format!("manage.py {}", task.trim()), kind: rustpy_run::RunConfigKind::Python { script: root.join("manage.py") }, parameters: task.trim().to_string(), working_dir: Some(root), temporary: true, ..Default::default() };
+                    self.run_config(cfg);
+                    self.focus_editor = true;
+                } else if open && !cancel {
+                    self.dialog = Dialog::ManageTask(task);
+                } else {
+                    self.focus_editor = true;
+                }
+            }
             Dialog::KeymapReference => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -6979,8 +7209,30 @@ impl eframe::App for IdeApp {
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);
         }
+        if let Some(t) = self.pending_tool.take() {
+            let file = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
+            self.run_external(&t.name, &t.program, &t.arguments, &t.working_dir, file.as_deref(), t.show_console);
+        }
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
+        {
+            let on = self.settings.semantic_highlighting;
+            for t in &mut self.tabs {
+                if t.state.semantic_highlighting != on {
+                    t.state.semantic_highlighting = on;
+                    t.state.invalidate_highlight();
+                }
+            }
+        }
+        if !self.startup_tasks_done && !self.safe_mode && self.project.is_some() && self.frame_count > 5 {
+            self.startup_tasks_done = true;
+            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+            let tasks = Workspace::load(&root).startup_tasks;
+            let cfgs: Vec<RunConfig> = self.project.as_ref().map(|p| p.run_configs.configs.iter().filter(|c| tasks.contains(&c.name)).cloned().collect()).unwrap_or_default();
+            for cfg in cfgs {
+                self.run_config(cfg);
+            }
+        }
         let now_t = ctx.input(|i| i.time);
         self.poll_fs_events(now_t);
         if self.fs_dirty_since.is_some() {

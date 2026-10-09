@@ -191,6 +191,45 @@ impl Default for CodeStyleSettings {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct RefactoringSettings {
+    pub rename_in_place: bool,
+    pub search_in_comments: bool,
+    pub prefer_from_imports: bool,
+}
+
+impl Default for RefactoringSettings {
+    fn default() -> Self {
+        Self { rename_in_place: true, search_in_comments: true, prefer_from_imports: true }
+    }
+}
+
+/// Settings › Tools › External Tools entry. Macros: `$FilePath$`, `$FileDir$`, `$FileName$`,
+/// `$FileNameWithoutExtension$`, `$ProjectFileDir$`, `$LineNumber$`, `$PyInterpreterDirectory$`.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExternalTool {
+    pub name: String,
+    pub group: String,
+    pub program: String,
+    pub arguments: String,
+    pub working_dir: String,
+    pub show_console: bool,
+}
+
+/// Settings › Tools › File Watchers entry: runs a program when a matching file is saved.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileWatcher {
+    pub name: String,
+    /// Glob on the file name, e.g. `*.py`.
+    pub pattern: String,
+    pub program: String,
+    pub arguments: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CompletionPrefs {
     pub show_as_you_type: bool,
     pub case_sensitive: bool,
@@ -254,6 +293,14 @@ pub struct Settings {
     pub code_style: CodeStyleSettings,
     pub copyright: CopyrightSettings,
     pub completion: CompletionPrefs,
+    pub disabled_intentions: Vec<String>,
+    pub refactoring: RefactoringSettings,
+    pub external_tools: Vec<ExternalTool>,
+    pub file_watchers: Vec<FileWatcher>,
+    /// Browser command for "Open in Browser" (empty = system default).
+    pub browser: String,
+    /// Semantic highlighting of local variables and parameters ("rainbow").
+    pub semantic_highlighting: bool,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
     pub recent_projects: Vec<PathBuf>,
@@ -332,6 +379,9 @@ pub struct Workspace {
     pub source_roots: Vec<PathBuf>,
     /// Directories excluded from the project view, search and analysis.
     pub excluded_dirs: Vec<PathBuf>,
+    /// Run configurations started when the project opens (Startup Tasks).
+    pub startup_tasks: Vec<String>,
+    pub trusted: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

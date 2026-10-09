@@ -103,6 +103,7 @@ impl ColorScheme {
         use HighlightTag as T;
         let styles = [
             (T::Default, TextStyle::fg(0xA9B7C6)),
+            (T::Rainbow1, TextStyle::fg(0x9ACD68)), (T::Rainbow2, TextStyle::fg(0x6AB7FF)), (T::Rainbow3, TextStyle::fg(0xE2A96B)), (T::Rainbow4, TextStyle::fg(0xD28CDB)), (T::Rainbow5, TextStyle::fg(0x5BD4C8)), (T::Rainbow6, TextStyle::fg(0xF2D96B)),
             (T::Keyword, TextStyle::fg(0xCC7832)),
             (T::SoftKeyword, TextStyle::fg(0xCC7832)),
             (T::Builtin, TextStyle::fg(0x8888C6)),
@@ -186,6 +187,7 @@ impl ColorScheme {
         use HighlightTag as T;
         let styles = [
             (T::Default, TextStyle::fg(0x080808)),
+            (T::Rainbow1, TextStyle::fg(0x3C8C2E)), (T::Rainbow2, TextStyle::fg(0x1F6FBF)), (T::Rainbow3, TextStyle::fg(0xB0581E)), (T::Rainbow4, TextStyle::fg(0x8A3FA8)), (T::Rainbow5, TextStyle::fg(0x1B8C84)), (T::Rainbow6, TextStyle::fg(0x9A7A00)),
             (T::Keyword, TextStyle::fg(0x0033B3)),
             (T::SoftKeyword, TextStyle::fg(0x0033B3)),
             (T::Builtin, TextStyle::fg(0x000080)),
@@ -300,6 +302,7 @@ impl ColorScheme {
             (T::Heading, TextStyle::fg(0xFFFF00).bold()),
             (T::Link, TextStyle { fg: Some(Rgb::hex(0x4FC3F7)), underline: true, ..Default::default() }),
             (T::Variable, TextStyle::fg(0xC792EA)),
+            (T::Rainbow1, TextStyle::fg(0xB4FF7A)), (T::Rainbow2, TextStyle::fg(0x7AC8FF)), (T::Rainbow3, TextStyle::fg(0xFFB37A)), (T::Rainbow4, TextStyle::fg(0xE59AFF)), (T::Rainbow5, TextStyle::fg(0x7AFFF0)), (T::Rainbow6, TextStyle::fg(0xFFF27A)),
         ];
         for (t, s) in overrides {
             scheme.styles.insert(t, s);
