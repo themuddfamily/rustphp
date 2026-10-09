@@ -21,6 +21,7 @@ rustpy-terminal = { path = "crates/rustpy-terminal" }
 rustpy-vcs = { path = "crates/rustpy-vcs" }
 rustpy-search = { path = "crates/rustpy-search" }
 rustpy-debug = { path = "crates/rustpy-debug" }
+rustpy-templates = { path = "crates/rustpy-templates" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"

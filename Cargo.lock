@@ -2728,6 +2728,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-templates"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "once_cell",
+ "rustpy-core",
+ "rustpy-syntax",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rustpy-terminal"
 version = "0.1.0"
 dependencies = [
