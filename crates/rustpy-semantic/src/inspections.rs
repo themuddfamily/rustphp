@@ -1,11 +1,22 @@
 //! Inspections with quick fixes (roadmap §2.5, §2.6): unused imports and
-//! variables, a PEP 8 subset, and import helpers (Optimize Imports, Add Import).
+//! variables, a PEP 8 subset, import helpers (Optimize Imports, Add Import),
+//! create-from-usage fixes, call/type checking, version compatibility, code
+//! smells, security and naming checks.
+
+#[cfg(test)]
+mod batch2_tests;
+mod compat;
+mod create_from_usage;
+mod naming;
+mod security;
+mod smells;
+mod type_check;
 
 use std::sync::Arc;
 
 use rustpy_core::{Diagnostic, Severity, TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
-use rustpy_syntax::SyntaxKind;
+use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::db::{Analysis, FileInfo};
 use crate::scope::{BindingKind, ScopeKind};
@@ -33,20 +44,126 @@ pub struct InspectionOptions {
     pub unused_variables: bool,
     /// Project symbol index `(name, module)` for "Add import" fixes.
     pub project_symbols: Vec<(String, String)>,
+    /// Call argument / type compatibility checks (`PyArgumentList`, `PyTypeChecker`, …).
+    pub type_checker: bool,
+    /// `PySecurity*` weak warnings.
+    pub security: bool,
+    /// Python version compatibility and Python 2 syntax (`PyCompatibility`).
+    pub compatibility: bool,
+    /// Code smells: redeclarations, unreachable code, mutable defaults, … .
+    pub code_smells: bool,
+    /// PEP 8 naming conventions (`PyPep8Naming`).
+    pub naming: bool,
+    /// Missing docstrings (`PyMissingOrEmptyDocstring`); off by default.
+    pub missing_docstrings: bool,
+    /// Target interpreter version for compatibility checks.
+    pub python_version: (u32, u32),
 }
 
 impl Default for InspectionOptions {
     fn default() -> Self {
-        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new() }
+        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, python_version: (3, 12) }
     }
 }
 
-fn ts(n: usize) -> TextSize {
+pub(crate) fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
 }
 
-fn line_of(text: &str, off: TextSize) -> usize {
+pub(crate) fn line_of(text: &str, off: TextSize) -> usize {
     text[..usize::from(off).min(text.len())].matches('\n').count()
+}
+
+/// Byte offset of the start of the line containing `off`.
+pub(crate) fn line_start(text: &str, off: usize) -> usize {
+    text[..off.min(text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0)
+}
+
+/// Byte offset just after the newline ending the line containing `off`
+/// (or the text length).
+pub(crate) fn line_end_incl(text: &str, off: usize) -> usize {
+    let off = off.min(text.len());
+    text[off..].find('\n').map(|i| off + i + 1).unwrap_or(text.len())
+}
+
+/// Leading whitespace of the line containing `off`.
+pub(crate) fn indent_at(text: &str, off: usize) -> String {
+    let ls = line_start(text, off);
+    text[ls..].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+}
+
+/// Range of the whole line(s) spanned by `range`, including the final newline.
+pub(crate) fn full_lines(text: &str, range: TextRange) -> TextRange {
+    let s = line_start(text, usize::from(range.start()));
+    let last = usize::from(range.end()).max(usize::from(range.start()));
+    let e = line_end_incl(text, last.saturating_sub(1).max(s));
+    TextRange::new(ts(s), ts(e.max(s)))
+}
+
+/// The smallest statement node containing `node` (including itself).
+pub(crate) fn enclosing_stmt(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.ancestors().find(|n| ast::Stmt::can_cast(n.kind()))
+}
+
+/// Scope owning `node`, found through the syntax tree (robust at block
+/// boundaries where offsets are ambiguous).
+pub(crate) fn scope_of_node(file: &FileInfo, node: &SyntaxNode) -> crate::scope::ScopeId {
+    for anc in node.ancestors().skip(1) {
+        if matches!(anc.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF | SyntaxKind::LIST_COMP | SyntaxKind::SET_COMP | SyntaxKind::DICT_COMP | SyntaxKind::GENERATOR_EXPR | SyntaxKind::MODULE) {
+            if let Some(s) = file.scopes.scope_for_node(anc.text_range()) {
+                return s;
+            }
+        }
+    }
+    file.scopes.module_scope()
+}
+
+/// Token exactly at `range`, if any.
+pub(crate) fn token_at(root: &SyntaxNode, range: TextRange) -> Option<rustpy_syntax::SyntaxToken> {
+    root.token_at_offset(range.start()).right_biased().filter(|t| t.text_range() == range).or_else(|| root.token_at_offset(range.start()).left_biased().filter(|t| t.text_range() == range))
+}
+
+/// Where a statement can be inserted at the start of a block (after the
+/// docstring): byte offset of a line start plus the block indentation.
+/// `None` for single-line bodies (`def f(): pass`).
+pub(crate) fn body_insert_point(text: &str, block: &ast::Block) -> Option<(usize, String)> {
+    let mut stmts = block.statements();
+    let first = stmts.next()?;
+    let first_start: usize = first.text_range().start().into();
+    let ls = line_start(text, first_start);
+    if !text[ls..first_start].trim().is_empty() {
+        // Statement shares a line with the header (`def f(): pass`).
+        return None;
+    }
+    let indent = indent_at(text, first_start);
+    if block.docstring().is_some() {
+        if let Some(second) = stmts.next() {
+            let s: usize = second.text_range().start().into();
+            return Some((line_start(text, s), indent));
+        }
+        let end = line_end_incl(text, usize::from(first.text_range().end()).saturating_sub(1).max(first_start));
+        return Some((end, indent));
+    }
+    Some((ls, indent))
+}
+
+/// Collects problems, honoring `# noqa` / `# noinspection` comments.
+pub(crate) struct Sink<'a> {
+    text: &'a str,
+    pub out: Vec<Problem>,
+}
+
+impl<'a> Sink<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self { text, out: Vec::new() }
+    }
+    pub(crate) fn push(&mut self, range: TextRange, severity: Severity, code: &str, message: impl Into<String>, fixes: Vec<QuickFix>) {
+        let line = line_of(self.text, range.start());
+        if has_noqa(self.text, line, code) {
+            return;
+        }
+        self.out.push(Problem { diagnostic: Diagnostic::new(range, severity, code, message), fixes });
+    }
 }
 
 fn has_noqa(text: &str, line: usize, code: &str) -> bool {
@@ -69,11 +186,37 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
             let name = d.message.trim_start_matches("Unresolved reference '").trim_end_matches('\'');
             fixes.extend(import_fixes(db, file, name, &opts.project_symbols));
         }
+        if !file.is_stub && d.code == "PyUnresolvedReferences" {
+            fixes.extend(create_from_usage::fixes_for(file, &d));
+        }
+        if d.code == "syntax" && d.message == "use '!=' instead of '<>'" {
+            fixes.push(QuickFix { title: "Replace with '!='".into(), edits: vec![(d.range, "!=".into())] });
+        }
         out.push(Problem { diagnostic: d, fixes });
     }
     if file.is_stub {
         return out;
     }
+    let mut sink = Sink::new(text);
+    if opts.type_checker {
+        type_check::run(db, file, &mut sink);
+    }
+    if opts.compatibility {
+        compat::run(file, opts.python_version, &mut sink);
+    }
+    if opts.code_smells {
+        smells::run(db, file, &mut sink);
+    }
+    if opts.security {
+        security::run(file, &mut sink);
+    }
+    if opts.naming {
+        naming::run(file, &mut sink);
+    }
+    if opts.missing_docstrings {
+        naming::docstrings(file, &mut sink);
+    }
+    out.extend(sink.out);
     if opts.unused_imports && !file.is_package_init() {
         out.extend(unused_imports(file));
     }
@@ -329,7 +472,7 @@ fn pep8(file: &Arc<FileInfo>, max_len: usize) -> Vec<Problem> {
 }
 
 /// Position of an inline `#` comment (outside strings), if any.
-fn find_inline_comment(line: &str) -> Option<usize> {
+pub(crate) fn find_inline_comment(line: &str) -> Option<usize> {
     let mut quote: Option<char> = None;
     let mut prev = '\0';
     for (i, c) in line.char_indices() {
