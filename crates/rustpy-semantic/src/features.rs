@@ -16,6 +16,8 @@ use crate::infer::Inferer;
 use crate::scope::{BindingKind, ScopeKind};
 use crate::types::Type;
 
+pub use crate::completion_ctx::{completion_context, insert_text_for, CompletionContext};
+
 /// A navigation target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
@@ -227,6 +229,16 @@ fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -
             }
         }
         Type::SelfType(c) => return member_locations(db, inf, &Type::Instance(c.clone(), vec![]), name),
+        Type::Super { after, receiver } => {
+            for (cls, _) in inf.super_mro(after, receiver).map(|(classes, _)| classes).unwrap_or_default() {
+                if let Some(m) = inf.class_info(&cls).and_then(|info| info.members.get(name).cloned()) {
+                    if let Some(f) = db.file(m.file) {
+                        push(&f, m.range);
+                    }
+                    break;
+                }
+            }
+        }
         Type::Union(ts) => {
             for t in ts {
                 for l in member_locations(db, inf, t, name) {
@@ -491,6 +503,9 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
     }
     // Unresolved attributes on known types and unresolved imports.
     let root = file.parse.syntax_node();
+    // Classes whose hierarchy is fully known and has no `__getattr__` (memoized per class).
+    let mut checkable_classes: std::collections::HashMap<crate::types::ClassRef, bool> = std::collections::HashMap::new();
+    let mut checkable = |c: &crate::types::ClassRef| *checkable_classes.entry(c.clone()).or_insert_with(|| !has_dynamic_getattr(&inf, c) && !inf.has_unknown_base(c));
     for node in root.descendants() {
         match node.kind() {
             SyntaxKind::ATTRIBUTE_EXPR => {
@@ -499,7 +514,8 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                 let base = inf.type_of_expr(file, &obj);
                 let check = match &base {
                     Type::Module(_) => true,
-                    Type::Instance(c, _) | Type::Class(c, _) => !has_dynamic_getattr(&inf, c),
+                    Type::Instance(c, _) | Type::Class(c, _) => checkable(c),
+                    Type::Super { receiver, .. } => receiver.class_ref().is_some_and(&mut checkable),
                     _ => false,
                 };
                 if !check {
@@ -515,6 +531,11 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                         Type::Module(fid) => format!("Cannot find reference '{}' in '{}'", name_tok.text(), db.file(*fid).and_then(|m| m.module_name.clone()).unwrap_or_default()),
                         Type::Class(c, _) => format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), c.name),
                         Type::Instance(c, _) => format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), c.name),
+                        // `super().x`: name the class the lookup starts from.
+                        Type::Super { after, receiver } => {
+                            let next = inf.super_mro(after, receiver).and_then(|(classes, _)| classes.first().map(|(c, _)| c.name.to_string())).unwrap_or_else(|| "object".into());
+                            format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), next)
+                        }
                         _ => continue,
                     };
                     out.push(Diagnostic::new(name_tok.text_range(), Severity::Warning, "PyUnresolvedReferences", what));
@@ -582,8 +603,15 @@ fn has_module_getattr(m: &FileInfo) -> bool {
 }
 
 /// Code completion at `offset`. `prefix` is the identifier typed so far.
+/// Comments, string literals, numbers and new-name positions get no items
+/// (after `def` in a class body: the overridable base-class methods).
 pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
+    match completion_context(&file.text, offset) {
+        CompletionContext::Code => {}
+        CompletionContext::DefinitionName => return crate::completion_ctx::override_completions(db, file, offset),
+        _ => return Vec::new(),
+    }
     let inf = Inferer::new(db);
     let text = &file.text;
     let off = usize::from(offset).min(text.len());
@@ -778,7 +806,7 @@ fn short_detail(ty: &Type) -> String {
     }
 }
 
-fn finish(mut items: Vec<CompletionItem>, prefix: &str) -> Vec<CompletionItem> {
+pub(crate) fn finish(mut items: Vec<CompletionItem>, prefix: &str) -> Vec<CompletionItem> {
     let lower = prefix.to_lowercase();
     items.retain(|i| matches_prefix(&i.label, &lower));
     items.sort_by(|a, b| {

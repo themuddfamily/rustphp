@@ -610,6 +610,11 @@ impl<'a> Inferer<'a> {
                                 return Type::TypeVar(SmolStr::new(s.value()));
                             }
                         }
+                        "super" => {
+                            if let Some(t) = self.super_call_type(file, c, &callee_ty) {
+                                return t;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1130,6 +1135,28 @@ impl<'a> Inferer<'a> {
         Some(info)
     }
 
+    /// Whether some class in `c`'s hierarchy has a base expression that does
+    /// not resolve to a class (an unresolved import, a call, a special form):
+    /// the full set of attributes is then unknowable.
+    pub fn has_unknown_base(&self, c: &ClassRef) -> bool {
+        self.mro(c).iter().any(|cls| {
+            let (Some(info), Some(file)) = (self.class_info(cls), self.db.file(cls.file)) else { return false };
+            let root = file.parse.syntax_node();
+            info.base_exprs.iter().any(|r| {
+                let Some(expr) = node_with_range(&root, *r, |a| ast::Expr::can_cast(a.kind())).and_then(ast::Expr::cast) else { return false };
+                // `Generic[T]` / `Protocol[T]` markers are declared as special forms in typeshed.
+                let head = match &expr {
+                    ast::Expr::Subscript(s) => s.object().map(|o| o.syntax().text().to_string()).unwrap_or_default(),
+                    other => other.syntax().text().to_string(),
+                };
+                if matches!(head.rsplit('.').next(), Some("Generic" | "Protocol")) {
+                    return false;
+                }
+                !matches!(self.annotation_type(&file, &expr), Type::Instance(..) | Type::Class(..))
+            })
+        })
+    }
+
     /// Direct bases as `(class, type args)`; unknown bases are skipped.
     fn direct_bases(&self, c: &ClassRef) -> Vec<(ClassRef, Vec<Type>)> {
         let Some(info) = self.class_info(c) else { return Vec::new() };
@@ -1240,12 +1267,78 @@ impl<'a> Inferer<'a> {
                 if found.is_empty() { None } else { Some(Type::union(found)) }
             }
             Type::Any => Some(Type::Any),
+            Type::Super { after, receiver } => {
+                let (classes, is_instance) = self.super_mro(after, receiver)?;
+                self.lookup_in_classes(classes, name, is_instance, receiver)
+            }
             Type::TypeVar(_) | Type::Unknown | Type::Never => None,
         }
     }
 
     fn lookup_in_mro(&self, c: &ClassRef, args: &[Type], name: &str, is_instance: bool, receiver: &Type) -> Option<Type> {
-        for (cls, cls_args) in self.mro_with_args(c, args) {
+        self.lookup_in_classes(self.mro_with_args(c, args), name, is_instance, receiver)
+    }
+
+    /// The classes a `super()` proxy searches (the receiver's MRO after
+    /// `after`, or `after`'s own bases when the receiver does not derive
+    /// from it) and whether the receiver is an instance.
+    pub fn super_mro(&self, after: &ClassRef, receiver: &Type) -> Option<(Vec<(ClassRef, Vec<Type>)>, bool)> {
+        let (c, args, is_instance) = match receiver {
+            Type::Instance(c, a) => (c, a.as_slice(), true),
+            Type::SelfType(c) => (c, &[][..], true),
+            Type::Class(c, a) => (c, a.as_slice(), false),
+            _ => return None,
+        };
+        let mro = self.mro_with_args(c, args);
+        let tail = match mro.iter().position(|(cls, _)| cls == after) {
+            Some(i) => mro[i + 1..].to_vec(),
+            None => self.mro_with_args(after, &[]).into_iter().skip(1).collect(),
+        };
+        Some((tail, is_instance))
+    }
+
+    /// The type of `super()` / `super(C, obj)` at `call`, when the callee is
+    /// the builtin `super` and the class and receiver are known.
+    fn super_call_type(&self, file: &Arc<FileInfo>, call: &ast::CallExpr, callee_ty: &Type) -> Option<Type> {
+        let Type::Class(sc, _) = callee_ty else { return None };
+        if sc.name != "super" || self.builtin_class("super").as_ref() != Some(sc) {
+            return None;
+        }
+        let args: Vec<ast::Expr> = call.arg_list().map(|a| a.positional().collect()).unwrap_or_default();
+        let receiver_of = |t: Type| matches!(t, Type::Instance(..) | Type::Class(..) | Type::SelfType(_)).then_some(t);
+        match args.as_slice() {
+            [] => {
+                // Zero-argument form: the class enclosing the innermost function
+                // (comprehensions are transparent) and that function's first parameter.
+                let mut scope = self.scope_of(file, call.syntax());
+                loop {
+                    let s = file.scopes.scope(scope);
+                    match s.kind {
+                        ScopeKind::Comprehension => scope = s.parent?,
+                        ScopeKind::Function => break,
+                        _ => return None,
+                    }
+                }
+                let after = self.enclosing_class(file, scope)?;
+                let first = *file.scopes.scope(scope).bindings.values().flatten().next()?;
+                if file.scopes.binding(first).kind != BindingKind::Param {
+                    return None;
+                }
+                let receiver = receiver_of(self.type_of_binding(file, first))?;
+                Some(Type::Super { after, receiver: Box::new(receiver) })
+            }
+            [class, obj] => {
+                let Type::Class(after, _) = self.type_of_expr(file, class) else { return None };
+                let receiver = receiver_of(self.type_of_expr(file, obj)).unwrap_or_else(|| Type::Instance(after.clone(), Vec::new()));
+                Some(Type::Super { after, receiver: Box::new(receiver) })
+            }
+            _ => None,
+        }
+    }
+
+    /// First definition of `name` in `classes` (an MRO or a tail of one).
+    fn lookup_in_classes(&self, classes: Vec<(ClassRef, Vec<Type>)>, name: &str, is_instance: bool, receiver: &Type) -> Option<Type> {
+        for (cls, cls_args) in classes {
             let Some(info) = self.class_info(&cls) else { continue };
             if let Some(m) = info.members.get(name) {
                 if !is_instance && m.kind == MemberKind::InstanceVar && m.value.is_none() {
@@ -1406,6 +1499,20 @@ impl<'a> Inferer<'a> {
                 }
             }
             Type::SelfType(c) => return self.all_members(&Type::Instance(c.clone(), vec![])),
+            Type::Super { after, receiver } => {
+                if let Some((classes, is_instance)) = self.super_mro(after, receiver) {
+                    for (cls, _) in &classes {
+                        let Some(info) = self.class_info(cls) else { continue };
+                        for name in info.members.keys() {
+                            if !out.contains_key(name) {
+                                if let Some(t) = self.lookup_in_classes(classes.clone(), name, is_instance, receiver) {
+                                    out.insert(name.clone(), t);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Type::Tuple(_) => return self.all_members(&Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown])),
             Type::Literal(l) => return self.all_members(&self.instance_of(literal_class_name(l))),
             Type::Union(ts) => {

@@ -124,6 +124,10 @@ pub enum Type {
     TypeVar(SmolStr),
     /// `typing.Self` inside a class body.
     SelfType(ClassRef),
+    /// The proxy returned by `super()` / `super(after, receiver)`: attribute
+    /// lookups search the MRO of `receiver`'s class after `after` and bind
+    /// methods to `receiver` (an instance, or a class in class methods).
+    Super { after: ClassRef, receiver: Box<Type> },
 }
 
 impl Type {
@@ -173,10 +177,12 @@ impl Type {
         }
     }
 
-    /// Class of an instance-like type, if any.
+    /// Class of an instance-like type, if any (for a `super()` proxy: the
+    /// class of the bound receiver).
     pub fn class_ref(&self) -> Option<&ClassRef> {
         match self {
             Type::Instance(c, _) | Type::Class(c, _) | Type::SelfType(c) => Some(c),
+            Type::Super { receiver, .. } => receiver.class_ref(),
             _ => None,
         }
     }
@@ -204,6 +210,7 @@ impl Type {
             Type::Function(sig) | Type::Callable(sig) => Type::Function(Arc::new(sig.substitute(subst))),
             Type::BoundMethod(sig, recv) => Type::BoundMethod(Arc::new(sig.substitute(subst)), Box::new(recv.substitute(subst))),
             Type::Overloaded(sigs) => Type::Overloaded(sigs.iter().map(|s| Arc::new(s.substitute(subst))).collect()),
+            Type::Super { after, receiver } => Type::Super { after: after.clone(), receiver: Box::new(receiver.substitute(subst)) },
             other => other.clone(),
         }
     }
@@ -269,6 +276,7 @@ impl fmt::Display for Type {
                 LiteralValue::Bool(b) => write!(f, "Literal[{}]", if *b { "True" } else { "False" }),
             },
             Type::TypeVar(n) => write!(f, "{n}"),
+            Type::Super { after, .. } => write!(f, "super[{}]", after.name),
         }
     }
 }
