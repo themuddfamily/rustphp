@@ -36,11 +36,15 @@ pub struct EditorView {
     pub sticky_consumed_click: bool,
     /// Soft-wrap cache: (doc version, wrap columns, visual rows per line).
     pub wrap_cache: Option<(u64, usize, Vec<u32>)>,
+    /// Drag-and-drop of the selection in progress: the dragged source range.
+    dnd: Option<TextRange>,
+    /// Where the dragged text would be dropped.
+    dnd_target: Option<TextSize>,
 }
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
     }
 }
 
@@ -80,7 +84,12 @@ pub enum ViewEvent {
     GutterClick(usize),
     /// Text was copied or cut to the clipboard.
     Copied(String),
+    /// A paste larger than [`LARGE_PASTE_BYTES`] waits for confirmation.
+    LargePaste(String),
 }
+
+/// Pastes above this size ask for confirmation first.
+pub const LARGE_PASTE_BYTES: usize = 2 * 1024 * 1024;
 
 struct LineLayout {
     line: usize,
@@ -485,6 +494,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 painter.rect_filled(rect, 0.0, rgb(cfg.scheme.editor.caret));
             }
         }
+        if let (Some(_), Some(t)) = (view.dnd, view.dnd_target) {
+            let p = state.doc.offset_to_position(t);
+            let line = p.line as usize;
+            if let Some(row) = line_row(line) {
+                let mut y = row_y(row);
+                let x = match layouts.iter().find(|l| l.line == line) {
+                    Some(ll) => {
+                        let pc = pos_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size);
+                        y = ll.origin.y + pc.y;
+                        ll.origin.x + pc.x
+                    }
+                    None => text_origin.x + p.column as f32 * char_w,
+                };
+                painter.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, y), Vec2::new(2.0, line_h)), 0.0, rgb(cfg.scheme.editor.caret).gamma_multiply(0.7));
+            }
+        }
         if focused && cfg.settings.caret_blinking {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(cfg.settings.caret_blink_period_ms));
         }
@@ -773,7 +798,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
 
         let mods = ui.input(|i| i.modifiers);
-        if !view.sticky_consumed_click && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
+        // Drag-and-drop: a drag that starts inside the (single) selection moves it (Ctrl copies).
+        if resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {
+            if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                if origin.x >= text_origin.x - 2.0 {
+                    let off = state.doc.position_to_offset(pos_from_pointer(origin));
+                    let r = state.primary().range();
+                    if off > r.start() && off < r.end() {
+                        view.dnd = Some(r);
+                        view.dnd_target = None;
+                    }
+                }
+            }
+        }
+        if !view.sticky_consumed_click && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
             if let Some(pointer) = resp.interact_pointer_pos() {
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);
@@ -832,7 +870,34 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 state.scroll_to_caret = false;
             }
         }
-        if resp.dragged_by(egui::PointerButton::Primary) && view.click_count <= 1 {
+        if let Some(src) = view.dnd {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                view.dnd_target = Some(state.doc.position_to_offset(pos_from_pointer(pointer)));
+                ui.ctx().set_cursor_icon(if mods.ctrl || mods.command { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
+            }
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                if let Some(t) = view.dnd_target.take() {
+                    if t >= src.start() && t <= src.end() {
+                        state.set_carets(vec![Caret::at(t)]);
+                    } else {
+                        let text = state.doc.slice(src);
+                        let copy = mods.ctrl || mods.command;
+                        let mut edits = vec![(TextRange::empty(t), text.clone())];
+                        if !copy {
+                            edits.push((src, String::new()));
+                        }
+                        if state.apply_text_edits(edits, if copy { "Copy text" } else { "Move text" }) {
+                            let len = TextSize::of(text.as_str());
+                            let start = if !copy && t > src.end() { t - src.len() } else { t };
+                            state.set_carets(vec![Caret::new(start, start + len)]);
+                        }
+                    }
+                }
+                view.dnd = None;
+                view.drag_anchor = None;
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) && view.click_count <= 1 && view.dnd.is_none() {
             if let (Some(anchor), Some(pointer)) = (view.drag_anchor, ui.input(|i| i.pointer.interact_pos())) {
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);
@@ -882,6 +947,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
                         state.insert_text(&t, cfg.opts);
                     }
+                    egui::Event::Paste(t) if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
                     egui::Event::Paste(t) => state.paste(&t, cfg.opts),
                     egui::Event::Copy => {
                         let t = state.copy_text();

@@ -26,11 +26,13 @@ pub struct TerminalPanel {
     pub shell: Option<String>,
     /// Custom command for the "+" button (None = default shell).
     pub new_tab_command: Option<(String, String, Vec<String>)>,
+    /// Multi-line paste waiting for confirmation.
+    pending_paste: Option<String>,
 }
 
 impl Default for TerminalPanel {
     fn default() -> Self {
-        Self { tabs: Vec::new(), active: 0, next_id: 0, focused: false, want_focus: false, auto_shell: true, shell: None, new_tab_command: None }
+        Self { tabs: Vec::new(), active: 0, next_id: 0, focused: false, want_focus: false, auto_shell: true, shell: None, new_tab_command: None, pending_paste: None }
     }
 }
 
@@ -171,6 +173,31 @@ impl TerminalPanel {
         }
         ui.separator();
         let idx = self.active.min(self.tabs.len() - 1);
+        if let Some(text) = self.pending_paste.clone() {
+            let lines = text.trim_end_matches('\n').lines().count();
+            let mut done = false;
+            egui::Frame::new().fill(theme.panel_bg_darker).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Paste {lines} lines? The shell may run each line as a command.")).color(theme.warning));
+                    if ui.button("Paste").clicked() {
+                        self.tabs[idx].terminal.paste(&text);
+                        done = true;
+                    }
+                    if ui.button("Paste as one line").clicked() {
+                        let one = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+                        self.tabs[idx].terminal.paste(&one);
+                        done = true;
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        done = true;
+                    }
+                });
+            });
+            if done {
+                self.pending_paste = None;
+                self.want_focus = true;
+            }
+        }
         let id = ui.id().with(("terminal", self.tabs[idx].id));
         let avail = ui.available_rect_before_wrap();
         let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&mono, 'M'), f.row_height(&mono) + 1.0));
@@ -178,7 +205,10 @@ impl TerminalPanel {
         let rows = ((avail.height() - 4.0) / row_h).floor().max(3.0) as u16;
         let tab = &mut self.tabs[idx];
         tab.terminal.resize(cols, rows);
-        let resp = ui.allocate_rect(avail, Sense::click_and_drag());
+        // Register the area under the focus id so egui keeps keyboard focus on it
+        // (focus on an id that no widget uses is dropped after one frame).
+        ui.allocate_rect(avail, Sense::hover());
+        let resp = ui.interact(avail, id, Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(avail);
         painter.rect_filled(avail, 0.0, if theme.dark { Color32::from_rgb(0x1E, 0x1F, 0x22) } else { Color32::from_rgb(0xFF, 0xFF, 0xFF) });
         if resp.clicked() || self.want_focus {
@@ -277,6 +307,7 @@ impl TerminalPanel {
             }
         }
         // Keyboard input.
+        let mut pending_paste: Option<String> = None;
         if focused {
             let events = ui.input(|i| i.events.clone());
             for ev in events {
@@ -285,7 +316,13 @@ impl TerminalPanel {
                         tab.terminal.write(t.as_bytes());
                         tab.terminal.scroll_to_bottom();
                     }
-                    egui::Event::Paste(t) => tab.terminal.paste(&t),
+                    egui::Event::Paste(t) => {
+                        if t.trim_end_matches('\n').contains('\n') && !tab.terminal.bracketed_paste_enabled() {
+                            pending_paste = Some(t);
+                        } else {
+                            tab.terminal.paste(&t);
+                        }
+                    }
                     egui::Event::Copy => {
                         let text = tab.terminal.contents();
                         ui.ctx().copy_text(text);
@@ -342,6 +379,20 @@ impl TerminalPanel {
         }
         if !tab.terminal.is_alive() {
             painter.text(avail.center(), Align2::CENTER_CENTER, "[Process exited — press + for a new session]", egui::FontId::proportional(13.0), theme.text_dim);
+        }
+        if pending_paste.is_some() {
+            self.pending_paste = pending_paste;
+        }
+    }
+
+    /// Smoke tests: simulate a paste into the active session.
+    pub fn simulate_paste(&mut self, text: &str) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            if text.trim_end_matches('\n').contains('\n') && !tab.terminal.bracketed_paste_enabled() {
+                self.pending_paste = Some(text.to_string());
+            } else {
+                tab.terminal.paste(text);
+            }
         }
     }
 }

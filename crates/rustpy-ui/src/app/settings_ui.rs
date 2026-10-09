@@ -648,6 +648,10 @@ impl IdeApp {
     fn page_color_scheme(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
+            ui.checkbox(&mut self.settings.semantic_highlighting, "Semantic highlighting (rainbow locals)");
+            ui.checkbox(&mut self.settings.editor.rainbow_brackets, "Rainbow brackets");
+        });
+        ui.horizontal(|ui| {
             ui.label("Scheme:");
             let mut names: Vec<String> = ColorScheme::builtin_names().iter().map(|s| s.to_string()).collect();
             names.extend(user_scheme_names());

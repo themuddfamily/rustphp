@@ -2,6 +2,9 @@
 # Runs the IDE headlessly on a virtual X display (never shows a window on the
 # user's desktop) and captures a screenshot. Usage:
 #   scripts/smoke.sh <project-dir> --open-file f.py --screenshot out.png [--run] [--tool git] [--terminal "cmd"]
+#   [--input-script steps.txt]   replay mouse/keyboard input (see crates/rustpy-ui/src/input_script.rs:
+#                                wait/move/click/dclick/down/up/drag/key/type/paste, coordinates in px)
+#   RUSTPY_SMOKE_DELAY=<s>       seconds before the screenshot is taken
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export WAYLAND_DISPLAY=

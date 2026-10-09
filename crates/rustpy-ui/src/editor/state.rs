@@ -30,6 +30,7 @@ pub enum Language {
     Rst,
     Dockerfile,
     Requirements,
+    Cython,
     Other,
 }
 
@@ -45,8 +46,11 @@ impl Language {
         if name.ends_with(".rst") {
             return Language::Rst;
         }
+        if name.ends_with(".pyx") || name.ends_with(".pxd") || name.ends_with(".pxi") {
+            return Language::Cython;
+        }
         match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
-            Some("py" | "pyi" | "pyw" | "pyx" | "pxd") => Language::Python,
+            Some("py" | "pyi" | "pyw") => Language::Python,
             Some("md" | "markdown") => Language::Markdown,
             Some("json" | "ipynb") => Language::Json,
             Some("toml") => Language::Toml,
@@ -81,13 +85,14 @@ impl Language {
             Language::Rst => "reStructuredText",
             Language::Dockerfile => "Dockerfile",
             Language::Requirements => "Requirements",
+            Language::Cython => "Cython",
             Language::Other => "Text",
         }
     }
 
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Language::Python | Language::Toml | Language::Yaml | Language::Shell | Language::Ini => Some("#"),
+            Language::Python | Language::Cython | Language::Toml | Language::Yaml | Language::Shell | Language::Ini => Some("#"),
             Language::JavaScript => Some("//"),
             _ => None,
         }
@@ -163,6 +168,7 @@ pub struct EditorState {
     pub column_mode: bool,
     /// Rainbow identifiers (set from settings each frame; changes invalidate the highlight cache).
     pub semantic_highlighting: bool,
+    pub rainbow_brackets: bool,
     /// Set by commands when the view should scroll to the primary caret.
     pub scroll_to_caret: bool,
     pub last_op: LastOp,
@@ -195,7 +201,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
@@ -346,9 +352,7 @@ impl EditorState {
                     // Language injections: regex patterns inside `re.*` calls.
                     let parse = rustpy_syntax::parse(&text);
                     if self.semantic_highlighting {
-                        for s in Self::rainbow_spans(&parse) {
-                            spans = overlay_spans(spans, s.range, vec![s]);
-                        }
+                        spans = apply_overlay(spans, Self::rainbow_spans(&parse));
                     }
                     for inj in rustpy_regex::injections(&text, &parse) {
                         let (vs, ve) = (usize::from(inj.value_range.start()), usize::from(inj.value_range.end()));
@@ -392,8 +396,14 @@ impl EditorState {
                 Language::Rst => rustpy_highlight::highlight_for("rst", &self.doc.text()),
                 Language::Dockerfile => rustpy_highlight::highlight_for("dockerfile", &self.doc.text()),
                 Language::Requirements => rustpy_highlight::highlight_for("requirements", &self.doc.text()),
+                Language::Cython => {
+                    let text = self.doc.text();
+                    let spans = rustpy_highlight::highlight_python(&text);
+                    apply_overlay(spans, cython_keyword_spans(&text))
+                }
                 _ => Vec::new(),
             };
+            let spans = if self.rainbow_brackets && !self.is_large_file() { with_rainbow_brackets(spans, &self.doc.text()) } else { spans };
             self.highlight = Some((version, spans));
         }
         &self.highlight.as_ref().unwrap().1
@@ -685,4 +695,133 @@ fn overlay_spans(spans: Vec<Span>, range: TextRange, overlay: Vec<Span>) -> Vec<
     }
     out.sort_by_key(|s| s.range.start());
     out
+}
+
+
+/// Cython-only keywords and C types layered over Python highlighting.
+fn cython_keyword_spans(text: &str) -> Vec<Span> {
+    const KEYWORDS: &[&str] = &["cdef", "cpdef", "ctypedef", "cimport", "nogil", "gil", "inline", "extern", "struct", "union", "enum", "readonly", "public", "api", "packed", "fused", "include", "DEF", "IF", "ELIF", "ELSE", "noexcept", "sizeof", "NULL", "cppclass", "namespace", "const", "volatile"];
+    const TYPES: &[&str] = &["int", "long", "short", "char", "double", "float", "bint", "size_t", "Py_ssize_t", "unsigned", "signed", "void", "object", "list", "dict", "str", "bytes", "complex", "Py_UCS4", "Py_UNICODE", "Py_hash_t", "ssize_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t"];
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut in_comment = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\n' {
+            in_comment = false;
+            i += 1;
+            continue;
+        }
+        if c == b'#' {
+            in_comment = true;
+        }
+        if in_comment || !(c.is_ascii_alphabetic() || c == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let word = &text[start..i];
+        let tag = if KEYWORDS.contains(&word) { Some(HighlightTag::Keyword) } else if TYPES.contains(&word) && word != "object" { Some(HighlightTag::Builtin) } else { None };
+        if let Some(tag) = tag {
+            out.push(Span { range: TextRange::new(TextSize::new(start as u32), TextSize::new(i as u32)), tag });
+        }
+    }
+    out
+}
+
+/// Recolors bracket tokens by nesting depth (outside strings and comments).
+fn with_rainbow_brackets(spans: Vec<Span>, text: &str) -> Vec<Span> {
+    let tags = [HighlightTag::Rainbow1, HighlightTag::Rainbow2, HighlightTag::Rainbow3, HighlightTag::Rainbow4, HighlightTag::Rainbow5, HighlightTag::Rainbow6];
+    // Offsets covered by strings/comments are skipped.
+    let mut skip: Vec<(usize, usize)> = spans.iter().filter(|s| matches!(s.tag, HighlightTag::String | HighlightTag::Bytes | HighlightTag::FString | HighlightTag::FStringBrace | HighlightTag::EscapeSequence | HighlightTag::Docstring | HighlightTag::Comment | HighlightTag::TodoComment)).map(|s| (usize::from(s.range.start()), usize::from(s.range.end()))).collect();
+    skip.sort();
+    let mut depth: usize = 0;
+    let mut overlay = Vec::new();
+    let mut k = 0;
+    for (i, b) in text.bytes().enumerate() {
+        while k < skip.len() && skip[k].1 <= i {
+            k += 1;
+        }
+        if k < skip.len() && skip[k].0 <= i && i < skip[k].1 {
+            continue;
+        }
+        let tag = match b {
+            b'(' | b'[' | b'{' => {
+                let t = tags[depth % tags.len()];
+                depth += 1;
+                t
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                tags[depth % tags.len()]
+            }
+            _ => continue,
+        };
+        overlay.push(Span { range: TextRange::new(TextSize::new(i as u32), TextSize::new(i as u32 + 1)), tag });
+    }
+    apply_overlay(spans, overlay)
+}
+
+/// Layers `overlay` (non-overlapping spans) over sorted, non-overlapping `base`
+/// spans: base spans are cut where an overlay covers them, and overlays in
+/// uncolored gaps are inserted as well.
+fn apply_overlay(base: Vec<Span>, mut overlay: Vec<Span>) -> Vec<Span> {
+    if overlay.is_empty() {
+        return base;
+    }
+    overlay.sort_by_key(|s| s.range.start());
+    let mut out = Vec::with_capacity(base.len() + overlay.len() * 2);
+    let mut j = 0;
+    for s in base {
+        while j < overlay.len() && overlay[j].range.end() <= s.range.start() {
+            j += 1;
+        }
+        let mut cursor = s.range.start();
+        let mut k = j;
+        while k < overlay.len() && overlay[k].range.start() < s.range.end() {
+            let o = overlay[k].range;
+            if o.start() > cursor {
+                out.push(Span { range: TextRange::new(cursor, o.start()), tag: s.tag });
+            }
+            cursor = cursor.max(o.end());
+            k += 1;
+        }
+        if cursor < s.range.end() {
+            out.push(Span { range: TextRange::new(cursor, s.range.end()), tag: s.tag });
+        }
+    }
+    out.extend(overlay);
+    out.sort_by_key(|s| s.range.start());
+    out
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    fn sp(a: u32, b: u32, tag: HighlightTag) -> Span {
+        Span { range: TextRange::new(TextSize::new(a), TextSize::new(b)), tag }
+    }
+
+    #[test]
+    fn overlay_fills_gaps_and_splits_base() {
+        let base = vec![sp(0, 4, HighlightTag::Keyword), sp(10, 20, HighlightTag::String)];
+        let over = vec![sp(5, 6, HighlightTag::Rainbow1), sp(12, 13, HighlightTag::Rainbow2), sp(19, 22, HighlightTag::Rainbow3)];
+        let out = apply_overlay(base, over);
+        let got: Vec<(u32, u32, HighlightTag)> = out.iter().map(|s| (u32::from(s.range.start()), u32::from(s.range.end()), s.tag)).collect();
+        assert_eq!(got, vec![(0, 4, HighlightTag::Keyword), (5, 6, HighlightTag::Rainbow1), (10, 12, HighlightTag::String), (12, 13, HighlightTag::Rainbow2), (13, 19, HighlightTag::String), (19, 22, HighlightTag::Rainbow3)]);
+    }
+
+    #[test]
+    fn rainbow_brackets_skip_strings() {
+        let text = "f(a[1], '(')";
+        let base = vec![sp(8, 11, HighlightTag::String)];
+        let out = with_rainbow_brackets(base, text);
+        let brackets: Vec<(u32, HighlightTag)> = out.iter().filter(|s| s.tag != HighlightTag::String).map(|s| (u32::from(s.range.start()), s.tag)).collect();
+        assert_eq!(brackets, vec![(1, HighlightTag::Rainbow1), (3, HighlightTag::Rainbow2), (5, HighlightTag::Rainbow2), (11, HighlightTag::Rainbow1)]);
+    }
 }

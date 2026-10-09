@@ -4,6 +4,15 @@ fn main() -> anyhow::Result<()> {
     // Log to stderr and to <config>/log/rustpy.log (the idea.log equivalent).
     let log_dir = rustpy_settings::Settings::config_dir().join("log");
     let _ = std::fs::create_dir_all(&log_dir);
+    // Rotate: rustpy.log -> rustpy.1.log -> ... -> rustpy.3.log once it exceeds 5 MB.
+    let current = log_dir.join("rustpy.log");
+    if std::fs::metadata(&current).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false) {
+        for i in (1..3).rev() {
+            let _ = std::fs::rename(log_dir.join(format!("rustpy.{i}.log")), log_dir.join(format!("rustpy.{}.log", i + 1)));
+        }
+        let _ = std::fs::rename(&current, log_dir.join("rustpy.1.log"));
+    }
+    let verbose = std::env::args().any(|a| a == "--verbose");
     let file = std::fs::OpenOptions::new().create(true).append(true).open(log_dir.join("rustpy.log")).ok();
     struct Tee(Option<std::fs::File>);
     impl std::io::Write for Tee {
@@ -21,6 +30,6 @@ fn main() -> anyhow::Result<()> {
             std::io::stderr().flush()
         }
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).target(env_logger::Target::Pipe(Box::new(Tee(file)))).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose { "debug" } else { "info" })).target(env_logger::Target::Pipe(Box::new(Tee(file)))).init();
     rustpy_ui::run(std::env::args().skip(1).collect())
 }

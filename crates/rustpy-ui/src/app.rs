@@ -275,6 +275,8 @@ enum Dialog {
     /// Member chooser for Pull Up / Push Down / Extract Superclass.
     Members { kind: MemberRefactoring, class_offset: TextSize, members: Vec<(String, bool)>, bases: Vec<String>, target: String, new_name: String, error: Option<String> },
     MoveSymbolPick(Box<FileBrowser>),
+    /// Very large clipboard paste awaiting confirmation.
+    ConfirmPaste(String),
     /// SciView data table.
     DataView { title: String, columns: Vec<String>, rows: Vec<Vec<String>>, total: usize, offset: usize, filter: String },
     RemoteInterpreter { kind: String, target: String, python: String, error: Option<String> },
@@ -386,6 +388,8 @@ pub struct IdeApp {
     detached: Option<usize>,
     /// Safe mode: the project is not trusted, so nothing is executed.
     safe_mode: bool,
+    /// Scripted input for headless smoke tests.
+    pub input_player: Option<crate::input_script::InputPlayer>,
     /// Bottom tool window shown in its own OS window.
     floating_bottom: bool,
     /// Line counts per open file as of the last frame (marker shifting).
@@ -437,7 +441,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -3706,6 +3710,14 @@ impl IdeApp {
                     MarkdownMode::PreviewOnly => MarkdownMode::EditorOnly,
                 };
             }
+            ShowLogInFiles => {
+                let dir = rustpy_settings::Settings::config_dir().join("log");
+                let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+                match std::process::Command::new(opener).arg(&dir).spawn() {
+                    Ok(_) => self.set_status(format!("Opened {}", dir.display())),
+                    Err(e) => self.set_status(format!("Log folder: {} ({e})", dir.display())),
+                }
+            }
             AddRemoteInterpreter => self.dialog = Dialog::RemoteInterpreter { kind: "ssh".into(), target: String::new(), python: "python3".into(), error: None },
             QuickList => {
                 let items: Vec<(String, String)> = self.settings.quick_list.iter().filter_map(|id| Keymap::action_by_id(id).map(|a| (a.text().to_string(), self.keymap.shortcut_text(a)))).collect();
@@ -4657,7 +4669,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Help", |ui| {
-                for a in [Action::HelpTopics, Action::KeymapReference, Action::TipOfTheDay, Action::About] {
+                for a in [Action::HelpTopics, Action::KeymapReference, Action::TipOfTheDay, Action::ShowLogInFiles, Action::About] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5154,6 +5166,7 @@ impl IdeApp {
             match ev {
                 ViewEvent::Action(a) => self.handle_action(a, &ctx),
                 ViewEvent::Zoom(d) => self.zoom += d,
+                ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
                 ViewEvent::Copied(text) => {
                     if !text.is_empty() {
                         self.clipboard_history.retain(|t| t != &text);
@@ -7308,6 +7321,32 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
+            Dialog::ConfirmPaste(text) => {
+                let mut choice: Option<bool> = None;
+                egui::Window::new("Paste Large Text").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+                    let lines = text.lines().count();
+                    ui.label(format!("The clipboard holds {:.1} MB ({lines} lines). Pasting it may make the editor slow.", text.len() as f64 / (1024.0 * 1024.0)));
+                    ui.horizontal(|ui| {
+                        if ui.button("Paste").clicked() {
+                            choice = Some(true);
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            choice = Some(false);
+                        }
+                    });
+                });
+                match choice {
+                    Some(true) => {
+                        let opts = self.edit_options();
+                        if let Some(i) = self.active {
+                            self.tabs[i].state.paste(&text, &opts);
+                        }
+                        self.focus_editor = true;
+                    }
+                    Some(false) => self.focus_editor = true,
+                    None => self.dialog = Dialog::ConfirmPaste(text),
+                }
+            }
             Dialog::DataView { title, columns, rows, total, mut offset, mut filter } => {
                 let theme = self.theme.clone();
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
@@ -7696,6 +7735,23 @@ impl IdeApp {
 }
 
 impl eframe::App for IdeApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Smoke tests: replay scripted input only after startup settled.
+        if self.frame_count < 10 {
+            if self.input_player.is_some() {
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if let Some(p) = &mut self.input_player {
+            if !p.feed(raw_input) {
+                log::info!("smoke: input script finished");
+                self.input_player = None;
+            }
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         {
             let project = self.project.as_ref().map(|p| p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
@@ -7793,9 +7849,11 @@ impl eframe::App for IdeApp {
         self.poll_pending_venv(&ctx);
         {
             let on = self.settings.semantic_highlighting;
+            let rb = self.settings.editor.rainbow_brackets;
             for t in &mut self.tabs {
-                if t.state.semantic_highlighting != on {
+                if t.state.semantic_highlighting != on || t.state.rainbow_brackets != rb {
                     t.state.semantic_highlighting = on;
+                    t.state.rainbow_brackets = rb;
                     t.state.invalidate_highlight();
                 }
             }

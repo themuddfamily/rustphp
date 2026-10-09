@@ -121,6 +121,7 @@ actions! {
     TrustProject => ("TrustProject", "Trust Project", []),
     AddRemoteInterpreter => ("AddRemoteInterpreter", "Add Remote Interpreter…", []),
     QuickList => ("QuickList", "Quick List", ["Ctrl+Alt+Shift+Q"]),
+    ShowLogInFiles => ("ShowLogInFiles", "Show Log in Files", []),
     GenerateDocstring => ("GenerateDocstring", "Generate Docstring", []),
     UpdateCopyright => ("UpdateCopyright", "Update Copyright", []),
     CopyFile => ("CopyElement", "Copy File…", ["F5"]),

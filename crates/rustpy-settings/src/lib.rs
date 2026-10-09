@@ -75,6 +75,8 @@ pub struct EditorSettings {
     pub show_breadcrumbs: bool,
     pub show_sticky_lines: bool,
     pub sticky_lines_limit: usize,
+    /// Color (), [] and {} by nesting depth.
+    pub rainbow_brackets: bool,
     pub show_inlay_hints: bool,
     pub code_folding: bool,
     pub fold_imports_by_default: bool,
@@ -134,6 +136,7 @@ impl Default for EditorSettings {
             show_breadcrumbs: true,
             show_sticky_lines: true,
             sticky_lines_limit: 5,
+            rainbow_brackets: false,
             show_inlay_hints: true,
             code_folding: true,
             fold_imports_by_default: false,

@@ -214,6 +214,12 @@ impl Terminal {
         }
     }
 
+    /// Whether the running application enabled bracketed paste (multi-line
+    /// pastes are then not executed line by line).
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        self.parser.lock().screen().bracketed_paste()
+    }
+
     /// Pastes text (bracketed paste when the application asked for it).
     pub fn paste(&mut self, text: &str) {
         let bracketed = self.parser.lock().screen().bracketed_paste();

@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod app;
 pub mod console_panel;
+pub mod input_script;
 pub mod coverage_panel;
 pub mod db_panel;
 pub mod diagram_panel;
@@ -36,6 +37,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     let mut tool: Option<String> = None;
     let mut goto: Option<(usize, usize)> = None;
     let mut actions: Vec<String> = Vec::new();
+    let mut input_script: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -45,6 +47,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             "--welcome" => welcome = true,
             "--terminal" => terminal_cmd = it.next().cloned(),
             "--tool" => tool = it.next().cloned(),
+            "--input-script" => input_script = it.next().map(PathBuf::from),
             "--goto" => {
                 if let Some(v) = it.next() {
                     let mut parts = v.split(':');
@@ -91,6 +94,12 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             app.tool_on_start = tool;
             app.goto_on_start = goto;
             app.actions_on_start = actions;
+            if let Some(path) = &input_script {
+                match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|src| input_script::parse(&src)) {
+                    Ok(steps) => app.input_player = Some(input_script::InputPlayer::new(steps)),
+                    Err(e) => log::error!("input script {}: {e}", path.display()),
+                }
+            }
             Ok(Box::new(app))
         }),
     )

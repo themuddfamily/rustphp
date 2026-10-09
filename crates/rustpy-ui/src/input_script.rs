@@ -1,0 +1,224 @@
+//! Scripted pointer/keyboard input for headless smoke tests (`--input-script`).
+//!
+//! One command per line (`#` comments allowed):
+//!
+//! ```text
+//! wait 0.5                 # pause (seconds)
+//! move 320 96              # pointer move
+//! click 320 96 [ctrl]      # press + release
+//! dclick 320 96            # double click
+//! down 320 96 [ctrl|shift|alt]...
+//! up 600 137
+//! drag 320 96 600 137 [ctrl]   # press, interpolated moves, release
+//! key S ctrl               # key press + release (egui key names)
+//! type hello               # text input
+//! paste echo a\necho b     # clipboard paste (\n = newline)
+//! ```
+
+use std::collections::VecDeque;
+
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    Wait(f64),
+    Move(Pos2),
+    Button { pos: Pos2, pressed: bool, mods: Modifiers },
+    Key { key: Key, mods: Modifiers },
+    Text(String),
+    /// Clipboard paste (`\n` escapes allowed).
+    Paste(String),
+    /// Sets the held modifiers without other input.
+    Mods(Modifiers),
+}
+
+fn parse_mods(words: &[&str]) -> Modifiers {
+    let mut m = Modifiers::NONE;
+    for w in words {
+        match w.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => {
+                m.ctrl = true;
+                m.command = !cfg!(target_os = "macos");
+            }
+            "cmd" | "command" => m.command = true,
+            "shift" => m.shift = true,
+            "alt" => m.alt = true,
+            _ => {}
+        }
+    }
+    m
+}
+
+/// Parses a script into steps; unknown lines are reported as errors.
+pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
+    let mut out = VecDeque::new();
+    for (n, raw) in src.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let num = |i: usize| -> Result<f32, String> { words.get(i).and_then(|w| w.parse::<f32>().ok()).ok_or_else(|| format!("line {}: expected a number in `{line}`", n + 1)) };
+        match words[0] {
+            "wait" => out.push_back(Step::Wait(num(1)? as f64)),
+            "move" => out.push_back(Step::Move(Pos2::new(num(1)?, num(2)?))),
+            "down" | "up" => {
+                let pos = Pos2::new(num(1)?, num(2)?);
+                let mods = parse_mods(&words[3..]);
+                out.push_back(Step::Mods(mods));
+                out.push_back(Step::Move(pos));
+                out.push_back(Step::Button { pos, pressed: words[0] == "down", mods });
+            }
+            "click" | "dclick" => {
+                let pos = Pos2::new(num(1)?, num(2)?);
+                let mods = parse_mods(&words[3..]);
+                let times = if words[0] == "dclick" { 2 } else { 1 };
+                out.push_back(Step::Mods(mods));
+                out.push_back(Step::Move(pos));
+                for _ in 0..times {
+                    out.push_back(Step::Button { pos, pressed: true, mods });
+                    out.push_back(Step::Button { pos, pressed: false, mods });
+                }
+                out.push_back(Step::Mods(Modifiers::NONE));
+            }
+            "drag" => {
+                let (a, b) = (Pos2::new(num(1)?, num(2)?), Pos2::new(num(3)?, num(4)?));
+                let mods = parse_mods(&words[5..]);
+                out.push_back(Step::Mods(mods));
+                out.push_back(Step::Move(a));
+                out.push_back(Step::Button { pos: a, pressed: true, mods });
+                for i in 1..=8 {
+                    out.push_back(Step::Move(a + (b - a) * (i as f32 / 8.0)));
+                }
+                out.push_back(Step::Button { pos: b, pressed: false, mods });
+                out.push_back(Step::Mods(Modifiers::NONE));
+            }
+            "key" => {
+                let name = words.get(1).ok_or_else(|| format!("line {}: key name missing", n + 1))?;
+                let key = Key::from_name(name).ok_or_else(|| format!("line {}: unknown key `{name}`", n + 1))?;
+                out.push_back(Step::Key { key, mods: parse_mods(&words[2..]) });
+            }
+            "type" => out.push_back(Step::Text(line.trim_start_matches("type").trim_start().to_string())),
+            "paste" => out.push_back(Step::Paste(line.trim_start_matches("paste").trim_start().replace("\\n", "\n"))),
+            other => return Err(format!("line {}: unknown command `{other}`", n + 1)),
+        }
+    }
+    Ok(out)
+}
+
+/// Feeds scripted steps into egui, one step per frame.
+#[derive(Default)]
+pub struct InputPlayer {
+    steps: VecDeque<Step>,
+    wait_until: f64,
+    mods: Modifiers,
+    last_pos: Option<Pos2>,
+}
+
+impl InputPlayer {
+    pub fn new(steps: VecDeque<Step>) -> Self {
+        Self { steps, ..Default::default() }
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    /// Applies the next step to `raw`; returns true while more steps remain.
+    pub fn feed(&mut self, raw: &mut RawInput) -> bool {
+        if self.steps.is_empty() {
+            return false;
+        }
+        // A headless X server has no window manager, so the window never gets
+        // focus; scripted input stands in for a user at a focused window.
+        raw.focused = true;
+        let now = raw.time.unwrap_or(0.0);
+        if now < self.wait_until {
+            return true;
+        }
+        // Consume modifier changes eagerly, then exactly one input step.
+        while let Some(Step::Mods(m)) = self.steps.front() {
+            let m = *m;
+            self.set_mods(raw, m);
+            self.steps.pop_front();
+        }
+        let Some(step) = self.steps.pop_front() else { return false };
+        match step {
+            Step::Wait(s) => self.wait_until = now + s,
+            Step::Move(p) => {
+                raw.events.push(Event::PointerMoved(p));
+                self.last_pos = Some(p);
+            }
+            Step::Button { pos, pressed, mods } => {
+                if self.last_pos != Some(pos) {
+                    raw.events.push(Event::PointerMoved(pos));
+                    self.last_pos = Some(pos);
+                }
+                raw.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: mods });
+            }
+            Step::Key { key, mods } => {
+                let held = self.mods;
+                if mods != held {
+                    raw.events.push(Event::ModifiersChanged(mods));
+                }
+                raw.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods });
+                raw.events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: mods });
+                if mods != held {
+                    raw.events.push(Event::ModifiersChanged(held));
+                }
+            }
+            Step::Text(t) => raw.events.push(Event::Text(t)),
+            Step::Paste(t) => raw.events.push(Event::Paste(t)),
+            Step::Mods(m) => self.set_mods(raw, m),
+        }
+        !self.steps.is_empty()
+    }
+
+    fn set_mods(&mut self, raw: &mut RawInput, m: Modifiers) {
+        if m != self.mods {
+            raw.events.push(Event::ModifiersChanged(m));
+            self.mods = m;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_commands() {
+        let steps = parse("wait 0.5\nclick 10 20 ctrl # comment\nkey S ctrl\ntype hi there\n").unwrap();
+        assert_eq!(steps[0], Step::Wait(0.5));
+        assert!(matches!(steps[1], Step::Mods(m) if m.ctrl));
+        assert!(steps.iter().any(|s| matches!(s, Step::Key { key: Key::S, mods } if mods.ctrl)));
+        assert_eq!(steps.back(), Some(&Step::Text("hi there".into())));
+        assert!(parse("bogus 1").is_err());
+        assert_eq!(parse("paste a\\nb").unwrap()[0], Step::Paste("a\nb".into()));
+    }
+
+    #[test]
+    fn drag_expands_to_press_moves_release() {
+        let steps = parse("drag 0 0 80 0").unwrap();
+        let presses = steps.iter().filter(|s| matches!(s, Step::Button { pressed: true, .. })).count();
+        let releases = steps.iter().filter(|s| matches!(s, Step::Button { pressed: false, .. })).count();
+        let moves = steps.iter().filter(|s| matches!(s, Step::Move(_))).count();
+        assert_eq!((presses, releases, moves), (1, 1, 9));
+    }
+
+    #[test]
+    fn player_feeds_one_step_per_frame_and_honours_waits() {
+        let mut p = InputPlayer::new(parse("move 5 5\nwait 1\nmove 6 6").unwrap());
+        let mut raw = RawInput { time: Some(0.0), ..Default::default() };
+        assert!(p.feed(&mut raw));
+        assert_eq!(raw.events.len(), 1);
+        let mut raw = RawInput { time: Some(0.1), ..Default::default() };
+        p.feed(&mut raw); // wait starts
+        let mut raw = RawInput { time: Some(0.5), ..Default::default() };
+        p.feed(&mut raw);
+        assert!(raw.events.is_empty(), "still waiting");
+        let mut raw = RawInput { time: Some(1.2), ..Default::default() };
+        assert!(!p.feed(&mut raw));
+        assert_eq!(raw.events, vec![Event::PointerMoved(Pos2::new(6.0, 6.0))]);
+    }
+}
