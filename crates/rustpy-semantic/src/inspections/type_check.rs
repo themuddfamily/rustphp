@@ -1,0 +1,410 @@
+//! Call argument checks (`PyArgumentList`) and simple type compatibility
+//! checks (`PyTypeChecker`): arguments, literal returns, annotated
+//! assignments, and attribute access on variables that are only ever `None`.
+
+use std::sync::Arc;
+
+use rustpy_core::Severity;
+use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::{SyntaxKind, SyntaxNode};
+
+use super::Sink;
+use crate::db::{Analysis, FileInfo};
+use crate::infer::Inferer;
+use crate::scope::BindingKind;
+use crate::types::{LiteralValue, ParamKind, Signature, Type};
+
+const ARGS: &str = "PyArgumentList";
+const TYPES: &str = "PyTypeChecker";
+
+/// Decorators that keep the decorated function's call signature.
+const SIGNATURE_PRESERVING: &[&str] = &["staticmethod", "classmethod", "abstractmethod", "abc.abstractmethod", "overload", "typing.overload", "lru_cache", "functools.lru_cache", "cache", "functools.cache", "wraps", "functools.wraps", "final", "typing.final", "override", "typing.override", "property"];
+
+pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
+    let inf = Inferer::new(db);
+    let root = file.parse.syntax_node();
+    for node in root.descendants() {
+        match node.kind() {
+            SyntaxKind::CALL_EXPR => check_call(&inf, file, &node, sink),
+            SyntaxKind::FUNC_DEF => check_returns(&inf, file, &node, sink),
+            SyntaxKind::ANN_ASSIGN_STMT => check_ann_assign(&inf, file, &node, sink),
+            SyntaxKind::ATTRIBUTE_EXPR => check_none_attribute(&inf, file, &node, sink),
+            _ => {}
+        }
+    }
+}
+
+/// A checkable signature plus the names of its explicitly annotated
+/// parameters (types inferred from default values are hints only).
+struct Checkable {
+    sig: Arc<Signature>,
+    annotated: Vec<String>,
+}
+
+/// Signature to check a call against, if it is known precisely enough.
+fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Expr, callee_ty: &Type) -> Option<Checkable> {
+    // `X.__new__(cls, ...)`, `Base.__init__(self, ...)` and friends bind
+    // differently from ordinary attribute access.
+    let attr_name = match callee {
+        ast::Expr::Attribute(a) => Some(a.attr_text()),
+        _ => None,
+    };
+    if attr_name.as_deref().is_some_and(|n| n.starts_with("__") && n.ends_with("__")) {
+        return None;
+    }
+    let sig = match callee_ty {
+        Type::Function(s) | Type::BoundMethod(s, _) => s.clone(),
+        Type::Class(c, _) => {
+            let info = inf.class_info(c)?;
+            if info.is_dataclass || info.is_enum_like || info.is_protocol || !info.keywords.is_empty() {
+                return None;
+            }
+            if inf.mro(c).iter().any(|k| matches!(k.name.as_str(), "NamedTuple" | "TypedDict" | "Enum" | "type" | "Protocol")) {
+                return None;
+            }
+            match inf.constructor(c)? {
+                Type::BoundMethod(s, _) | Type::Function(s) => s,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    // Decorated functions may have a different runtime signature.
+    let mut annotated: Vec<String> = Vec::new();
+    if let Some(def) = &sig.def {
+        let f = inf.db.file(def.file)?;
+        let node = crate::refactor::node_with_range(&f.parse.syntax_node(), def.range).and_then(ast::FuncDef::cast)?;
+        for d in node.decorators() {
+            let name = d.name_text().unwrap_or_default();
+            if !SIGNATURE_PRESERVING.contains(&name.as_str()) {
+                return None;
+            }
+        }
+        if let Some(params) = node.params() {
+            for p in params.params() {
+                if let (Some(n), Some(_)) = (p.name(), p.annotation()) {
+                    annotated.push(n.text().to_string());
+                }
+            }
+        }
+        // A function reached through an alias (`_randbelow = _randbelow_with_getrandbits`,
+        // `rb = self._randbelow`) may bind differently; its signature is not reliable.
+        let accessed = match callee {
+            ast::Expr::Attribute(a) => Some(a.attr_text()),
+            ast::Expr::Name(n) => Some(n.name_text()),
+            _ => None,
+        };
+        if let Some(name) = accessed {
+            if !matches!(callee_ty, Type::Class(..)) && node.name_text() != name {
+                return None;
+            }
+        }
+    }
+    // Receivers whose type may be narrowed at runtime (`isinstance` branches)
+    // make method signatures unreliable; only trust simple receivers.
+    if let ast::Expr::Attribute(a) = callee {
+        let obj = a.object().map(|o| o.unparen())?;
+        let ok = match &obj {
+            ast::Expr::Name(n) => matches!(n.name_text().as_str(), "self" | "cls") || single_binding(file, &obj),
+            ast::Expr::Call(_) | ast::Expr::Literal(_) | ast::Expr::String(_) | ast::Expr::List(_) | ast::Expr::Dict(_) | ast::Expr::Set(_) | ast::Expr::Tuple(_) => true,
+            _ => false,
+        };
+        if !ok {
+            return None;
+        }
+    }
+    Some(Checkable { sig, annotated })
+}
+
+/// True when some scope declares `name` global (its module value may change at runtime).
+fn declared_global(file: &FileInfo, name: &str) -> bool {
+    file.scopes.scopes.iter().any(|s| s.globals.iter().any(|g| g == name) || s.nonlocals.iter().any(|g| g == name))
+}
+
+/// True when `expr` is a name bound exactly once in its scope.
+fn single_binding(file: &FileInfo, expr: &ast::Expr) -> bool {
+    let ast::Expr::Name(n) = expr else { return false };
+    let Some(r) = file.scopes.reference_at(n.text_range().start()) else { return false };
+    let Some(bid) = r.resolved else { return false };
+    let b = file.scopes.binding(bid);
+    file.scopes.bindings_in(b.scope, &b.name).len() == 1 && !declared_global(file, &b.name)
+}
+
+/// Argument expressions whose inferred type is trustworthy: literals and
+/// displays, names bound exactly once in their scope, and constructor calls.
+fn precise_arg(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr) -> bool {
+    let e = arg.clone().unparen();
+    if is_literal_like(&e) {
+        return true;
+    }
+    match &e {
+        ast::Expr::Name(_) => single_binding(file, &e),
+        ast::Expr::Call(c) => c.callee().is_some_and(|callee| matches!(inf.type_of_expr(file, &callee), Type::Class(..))),
+        _ => false,
+    }
+}
+
+fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
+    let Some(call) = ast::CallExpr::cast(node.clone()) else { return };
+    let (Some(callee), Some(arg_list)) = (call.callee(), call.arg_list()) else { return };
+    // `super().__init__(...)` and class bases are checked loosely by inference; skip decorators too.
+    if node.parent().is_some_and(|p| p.kind() == SyntaxKind::DECORATOR) {
+        return;
+    }
+    let callee_ty = inf.type_of_expr(file, &callee);
+    let Some(Checkable { sig, annotated }) = callable_signature(inf, file, &callee, &callee_ty) else { return };
+    let typed = |p: &crate::types::Param| annotated.iter().any(|a| *a == p.name.as_str());
+    let mut positional: Vec<ast::Expr> = Vec::new();
+    let mut keywords: Vec<ast::KeywordArg> = Vec::new();
+    let mut has_star = false;
+    let mut has_star_star = false;
+    for a in arg_list.args() {
+        match a {
+            ast::AnyArg::Positional(p) => {
+                if !keywords.is_empty() || has_star_star {
+                    // Misordered arguments are reported as a syntax-level problem.
+                    return;
+                }
+                if let Some(e) = p.expr() {
+                    positional.push(e);
+                }
+            }
+            ast::AnyArg::Generator(g) => positional.push(ast::Expr::Generator(g)),
+            ast::AnyArg::Keyword(k) => keywords.push(k),
+            ast::AnyArg::Star(_) => has_star = true,
+            ast::AnyArg::StarStar(_) => has_star_star = true,
+        }
+    }
+    let params = &sig.params;
+    let positional_slots: Vec<usize> = params.iter().enumerate().filter(|(_, p)| matches!(p.kind, ParamKind::PositionalOnly | ParamKind::Normal)).map(|(i, _)| i).collect();
+    let varargs = params.iter().find(|p| p.kind == ParamKind::VarArgs);
+    let kwargs = params.iter().find(|p| p.kind == ParamKind::KwArgs);
+    let mut filled = vec![false; params.len()];
+    for (i, arg) in positional.iter().enumerate() {
+        if let Some(&slot) = positional_slots.get(i) {
+            filled[slot] = true;
+            if typed(&params[slot]) {
+                check_arg_type(inf, file, arg, &params[slot].ty, sink);
+            }
+        } else if let Some(v) = varargs {
+            if typed(v) {
+                check_arg_type(inf, file, arg, &v.ty, sink);
+            }
+        } else if !has_star {
+            sink.push(arg.text_range(), Severity::Error, ARGS, "Unexpected argument", Vec::new());
+        }
+    }
+    let mut seen_kw: Vec<String> = Vec::new();
+    for k in &keywords {
+        let name = k.name_text();
+        if seen_kw.contains(&name) {
+            // Reported as a syntax-level problem by the argument-list check.
+            continue;
+        }
+        seen_kw.push(name.clone());
+        match params.iter().position(|p| p.name == name.as_str() && matches!(p.kind, ParamKind::Normal | ParamKind::KeywordOnly)) {
+            Some(j) => {
+                if filled[j] {
+                    sink.push(k.text_range(), Severity::Error, ARGS, format!("Multiple values for parameter '{name}'"), Vec::new());
+                } else {
+                    filled[j] = true;
+                    if let Some(v) = k.value() {
+                        if typed(&params[j]) {
+                            check_arg_type(inf, file, &v, &params[j].ty, sink);
+                        }
+                    }
+                }
+            }
+            None => {
+                if params.iter().any(|p| p.name == name.as_str() && p.kind == ParamKind::PositionalOnly) {
+                    sink.push(k.text_range(), Severity::Error, ARGS, format!("Positional-only parameter '{name}' cannot be passed as a keyword argument"), Vec::new());
+                } else if let Some(kw) = kwargs {
+                    if let Some(v) = k.value() {
+                        if typed(kw) {
+                            check_arg_type(inf, file, &v, &kw.ty, sink);
+                        }
+                    }
+                } else if !has_star_star {
+                    sink.push(k.text_range(), Severity::Error, ARGS, format!("Unexpected argument '{name}'"), Vec::new());
+                }
+            }
+        }
+    }
+    if !has_star_star {
+        let missing: Vec<&str> = params
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| !filled[*i] && !p.has_default && !p.name.is_empty())
+            .filter(|(_, p)| match p.kind {
+                ParamKind::KeywordOnly => true,
+                ParamKind::PositionalOnly | ParamKind::Normal => !has_star,
+                _ => false,
+            })
+            .map(|(_, p)| p.name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            let msg = if missing.len() == 1 { format!("Parameter '{}' unfilled", missing[0]) } else { format!("Parameters {} unfilled", missing.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(", ")) };
+            sink.push(arg_list.text_range(), Severity::Error, ARGS, msg, Vec::new());
+        }
+    }
+}
+
+fn check_arg_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg: &ast::Expr, param: &Type, sink: &mut Sink) {
+    if !is_simple_param(inf, param) || !precise_arg(inf, file, arg) {
+        return;
+    }
+    let arg_ty = inf.type_of_expr(file, arg);
+    if let Some(msg) = incompatible_message(inf, &arg_ty, param) {
+        sink.push(arg.text_range(), Severity::Warning, TYPES, msg, Vec::new());
+    }
+}
+
+const CONCRETE_BUILTINS: &[&str] = &["int", "float", "complex", "bool", "str", "bytes", "bytearray", "list", "dict", "set", "frozenset", "tuple"];
+
+/// Parameter types precise enough to report mismatches against: concrete
+/// builtin classes, classes defined in project files, `None`, and unions of
+/// those (protocols and ABCs from stubs are skipped).
+fn is_simple_param(inf: &Inferer<'_>, t: &Type) -> bool {
+    match t {
+        Type::None => true,
+        Type::Instance(c, _) => {
+            let Some(info) = inf.class_info(c) else { return false };
+            if info.is_protocol {
+                return false;
+            }
+            let from_stub = inf.db.file(c.file).is_some_and(|f| f.is_stub);
+            if from_stub {
+                CONCRETE_BUILTINS.contains(&c.name.as_str())
+            } else {
+                true
+            }
+        }
+        Type::Union(ps) => !ps.is_empty() && ps.iter().all(|p| is_simple_param(inf, p)),
+        _ => false,
+    }
+}
+
+fn is_concrete_arg(t: &Type) -> bool {
+    match t {
+        Type::Instance(..) | Type::Literal(_) | Type::None | Type::Tuple(_) | Type::Class(..) | Type::Function(_) | Type::BoundMethod(..) | Type::Module(_) => true,
+        Type::Union(ts) => !ts.is_empty() && ts.iter().all(is_concrete_arg),
+        _ => false,
+    }
+}
+
+fn compatible(inf: &Inferer<'_>, arg: &Type, param: &Type) -> bool {
+    if inf.is_compatible(arg, param) {
+        return true;
+    }
+    // Promotions accepted by the type system but not modelled by `is_compatible`.
+    match (arg, param) {
+        (Type::Instance(a, _), Type::Instance(p, _)) => matches!((a.name.as_str(), p.name.as_str()), ("bytearray", "bytes") | ("memoryview", "bytes") | ("bool", "float") | ("bool", "complex") | ("int", "complex") | ("float", "complex")),
+        (Type::Literal(l), Type::Instance(p, _)) => matches!((l, p.name.as_str()), (LiteralValue::Bool(_), "float") | (LiteralValue::Bool(_), "complex") | (LiteralValue::Int(_), "complex") | (LiteralValue::Int(_), "float")),
+        (Type::Union(ts), _) => ts.iter().all(|t| compatible(inf, t, param)),
+        (_, Type::Union(ps)) => ps.iter().any(|p| compatible(inf, arg, p)),
+        _ => false,
+    }
+}
+
+fn display(t: &Type) -> String {
+    match t {
+        Type::Literal(LiteralValue::Int(_)) => "int".into(),
+        Type::Literal(LiteralValue::Str(_)) => "str".into(),
+        Type::Literal(LiteralValue::Bytes(_)) => "bytes".into(),
+        Type::Literal(LiteralValue::Bool(_)) => "bool".into(),
+        Type::Union(ts) => ts.iter().map(display).collect::<Vec<_>>().join(" | "),
+        other => format!("{other}"),
+    }
+}
+
+/// `Expected type 'P', got 'A' instead` when `arg` is concrete and not
+/// assignable to the simple parameter type `param`.
+fn incompatible_message(inf: &Inferer<'_>, arg: &Type, param: &Type) -> Option<String> {
+    if !is_concrete_arg(arg) || !is_simple_param(inf, param) {
+        return None;
+    }
+    if compatible(inf, arg, param) {
+        return None;
+    }
+    Some(format!("Expected type '{}', got '{}' instead", display(param), display(arg)))
+}
+
+/// Literals and displays whose type is obvious from the source.
+fn is_literal_like(e: &ast::Expr) -> bool {
+    match e {
+        ast::Expr::Literal(l) => l.kind() != Some(SyntaxKind::ELLIPSIS),
+        ast::Expr::String(_) | ast::Expr::FString(_) | ast::Expr::ConcatString(_) | ast::Expr::List(_) | ast::Expr::Dict(_) | ast::Expr::Set(_) | ast::Expr::Tuple(_) => true,
+        ast::Expr::Unary(u) => u.operand().is_some_and(|o| matches!(o, ast::Expr::Literal(_))),
+        ast::Expr::Paren(p) => p.inner().is_some_and(|i| is_literal_like(&i)),
+        _ => false,
+    }
+}
+
+fn check_returns(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
+    let Some(f) = ast::FuncDef::cast(node.clone()) else { return };
+    let Some(ann) = f.return_annotation() else { return };
+    let Some(body) = f.body() else { return };
+    let own = |n: &SyntaxNode| !n.ancestors().take_while(|a| a != node).any(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF));
+    if body.syntax().descendants().any(|n| matches!(n.kind(), SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR) && own(&n)) {
+        return;
+    }
+    let ann_ty = inf.annotation_type(file, &ann);
+    if !is_simple_param(inf, &ann_ty) {
+        return;
+    }
+    for ret in body.syntax().descendants().filter(|n| n.kind() == SyntaxKind::RETURN_STMT && own(n)).filter_map(ast::ReturnStmt::cast) {
+        match ret.value() {
+            Some(v) if is_literal_like(&v) => {
+                let t = inf.type_of_expr(file, &v);
+                if let Some(msg) = incompatible_message(inf, &t, &ann_ty) {
+                    sink.push(v.text_range(), Severity::Warning, TYPES, msg, Vec::new());
+                }
+            }
+            None => {
+                if let Some(msg) = incompatible_message(inf, &Type::None, &ann_ty) {
+                    sink.push(ret.text_range(), Severity::Warning, TYPES, msg, Vec::new());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_ann_assign(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
+    let Some(a) = ast::AnnAssignStmt::cast(node.clone()) else { return };
+    let (Some(ann), Some(value)) = (a.annotation(), a.value()) else { return };
+    if !is_literal_like(&value) {
+        return;
+    }
+    let ann_ty = inf.annotation_type(file, &ann);
+    let t = inf.type_of_expr(file, &value);
+    if let Some(msg) = incompatible_message(inf, &t, &ann_ty) {
+        sink.push(value.text_range(), Severity::Warning, TYPES, msg, Vec::new());
+    }
+}
+
+/// `x = None` … `x.attr` where `x` is never assigned anything else.
+fn check_none_attribute(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: &mut Sink) {
+    let Some(attr) = ast::AttributeExpr::cast(node.clone()) else { return };
+    let (Some(obj), Some(name_tok)) = (attr.object(), attr.attr()) else { return };
+    let ast::Expr::Name(n) = obj else { return };
+    let Some(reference) = file.scopes.reference_at(n.text_range().start()) else { return };
+    let Some(bid) = reference.resolved else { return };
+    let b = file.scopes.binding(bid);
+    let ids = file.scopes.bindings_in(b.scope, &b.name);
+    if ids.is_empty() {
+        return;
+    }
+    let text: &str = &file.text;
+    let all_none = ids.iter().all(|id| {
+        let b = file.scopes.binding(*id);
+        b.kind == BindingKind::Assignment && b.value.is_some_and(|v| text[usize::from(v.start())..usize::from(v.end())].trim() == "None")
+    });
+    if !all_none || file.scopes.scopes.iter().any(|s| s.globals.iter().any(|g| g == &b.name) || s.nonlocals.iter().any(|g| g == &b.name)) {
+        return;
+    }
+    if inf.lookup_member(&Type::None, name_tok.text()).is_some() {
+        return;
+    }
+    sink.push(name_tok.text_range(), Severity::Warning, "PyUnresolvedReferences", format!("Cannot find reference '{}' in 'None'", name_tok.text()), Vec::new());
+}
