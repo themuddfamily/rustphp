@@ -2475,6 +2475,39 @@ impl IdeApp {
     }
 
     /// Tab with a template abbreviation before the caret → expand it. Returns true when handled.
+    /// Tab in HTML / CSS / template files: expand the Emmet abbreviation before the caret.
+    fn try_expand_emmet(&mut self) -> bool {
+        let Some(i) = self.active else { return false };
+        let lang = match self.tabs[i].state.language {
+            Language::Html => {
+                let xml = self.tabs[i].state.path.as_ref().and_then(|p| p.extension()).is_some_and(|e| e == "xml" || e == "svg");
+                if xml { "xml" } else { "html" }
+            }
+            Language::Css => match self.tabs[i].state.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) {
+                Some("scss") => "scss",
+                Some("less") => "less",
+                Some("sass") => "sass",
+                _ => "css",
+            },
+            Language::Template => "jinja",
+            _ => return false,
+        };
+        let st = &self.tabs[i].state;
+        if st.carets.len() != 1 || st.has_selection() {
+            return false;
+        }
+        let caret = usize::from(st.primary().head());
+        let text = st.doc.text();
+        let indent = if self.settings.editor.use_tab_character { "\t".to_string() } else { " ".repeat(self.settings.editor.indent_size.max(1)) };
+        let Some((range, exp)) = rustpy_emmet::expand_at(&text, caret, lang, &indent) else { return false };
+        let r = TextRange::new(TextSize::new(range.start as u32), TextSize::new(range.end as u32));
+        let new_caret = TextSize::new((range.start + exp.caret) as u32);
+        let st = &mut self.tabs[i].state;
+        st.last_op = crate::editor::state::LastOp::Other;
+        st.apply(vec![rustpy_text::Edit::replace(r, exp.text.clone())], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Emmet"));
+        true
+    }
+
     fn try_expand_abbreviation(&mut self) -> bool {
         let Some(i) = self.active else { return false };
         let tab = &self.tabs[i];
@@ -4711,7 +4744,7 @@ impl IdeApp {
                 self.next_template_stop();
                 self.template_session.is_some() || true
             } else {
-                self.try_expand_abbreviation()
+                self.try_expand_emmet() || self.try_expand_abbreviation()
             };
             if handled {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));

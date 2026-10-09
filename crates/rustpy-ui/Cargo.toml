@@ -28,6 +28,7 @@ rustpy-regex.workspace = true
 rustpy-grammar.workspace = true
 rustpy-docker.workspace = true
 rustpy-ai.workspace = true
+rustpy-emmet.workspace = true
 arboard = { version = "3", default-features = false }
 rustpy-console.workspace = true
 dirs.workspace = true

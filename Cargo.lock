@@ -3682,6 +3682,7 @@ dependencies = [
  "rustpy-db",
  "rustpy-debug",
  "rustpy-docker",
+ "rustpy-emmet",
  "rustpy-format",
  "rustpy-grammar",
  "rustpy-highlight",
