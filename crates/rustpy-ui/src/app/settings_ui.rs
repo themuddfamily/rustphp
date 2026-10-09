@@ -637,7 +637,12 @@ impl IdeApp {
         ui.checkbox(&mut i.type_checker, "Type checker: incompatible types, wrong argument counts (always on)");
         ui.checkbox(&mut i.unused_imports, "Unused import statement");
         ui.checkbox(&mut i.unused_variables, "Unused local variable");
-        ui.checkbox(&mut i.pep8, "PEP 8 coding style violation (line length, whitespace, naming)");
+        ui.checkbox(&mut i.pep8, "PEP 8 coding style violation (line length, whitespace)");
+        ui.checkbox(&mut i.naming, "PEP 8 naming convention violation");
+        ui.checkbox(&mut i.code_smells, "Code smells: unreachable code, redeclarations, mutable defaults, shadowed builtins, statement has no effect, …");
+        ui.checkbox(&mut i.security, "Security: eval/exec, shell=True, unsafe deserialization, hardcoded secrets, os.system, mktemp");
+        ui.checkbox(&mut i.compatibility, "Python version compatibility (uses the project interpreter version)");
+        ui.checkbox(&mut i.missing_docstrings, "Missing or empty docstring (off by default)");
         if before != self.settings.inspections {
             for t in &mut self.tabs {
                 t.state.semantic_version = None;

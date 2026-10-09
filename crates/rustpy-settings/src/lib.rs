@@ -152,11 +152,16 @@ pub struct InspectionSettings {
     pub unused_variables: bool,
     pub unresolved_references: bool,
     pub type_checker: bool,
+    pub security: bool,
+    pub compatibility: bool,
+    pub code_smells: bool,
+    pub naming: bool,
+    pub missing_docstrings: bool,
 }
 
 impl Default for InspectionSettings {
     fn default() -> Self {
-        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true }
+        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false }
     }
 }
 
