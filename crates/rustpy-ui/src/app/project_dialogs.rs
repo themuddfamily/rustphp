@@ -121,9 +121,18 @@ fn dirs_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ProjectKind {
+    Pure,
+    Flask,
+    FastApi,
+    Django,
+}
+
 pub(super) struct NewProjectState {
     pub browser: FileBrowser,
     pub name: String,
+    pub kind: ProjectKind,
     pub create_venv: bool,
     pub base_interpreter: Option<PathBuf>,
     pub interpreters: Vec<Interpreter>,
@@ -139,7 +148,7 @@ impl NewProjectState {
         std::thread::spawn(move || {
             let _ = tx.send(rustpy_run::discover_interpreters(None));
         });
-        Self { browser: FileBrowser::new(start), name: "pythonProject".into(), create_venv: true, base_interpreter: None, interpreters: Vec::new(), interp_rx: Some(rx), create_main: true, git_init: false, error: None }
+        Self { browser: FileBrowser::new(start), name: "pythonProject".into(), kind: ProjectKind::Pure, create_venv: true, base_interpreter: None, interpreters: Vec::new(), interp_rx: Some(rx), create_main: true, git_init: false, error: None }
     }
 }
 
@@ -302,6 +311,12 @@ impl IdeApp {
                 ui.label(egui::RichText::new(st.browser.dir.join(&st.name).display().to_string()).color(theme.text_dim));
                 ui.end_row();
             });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Project type").strong());
+                for (label, k) in [("Pure Python", ProjectKind::Pure), ("Flask", ProjectKind::Flask), ("FastAPI", ProjectKind::FastApi), ("Django", ProjectKind::Django)] {
+                    ui.selectable_value(&mut st.kind, k, label);
+                }
+            });
             ui.label(egui::RichText::new("Parent directory").strong());
             let _ = st.browser.ui(ui, &theme, false, 170.0);
             ui.separator();
@@ -372,7 +387,47 @@ impl IdeApp {
             let _ = std::process::Command::new("git").arg("init").arg("-q").current_dir(root).output();
             let _ = std::fs::write(root.join(".gitignore"), ".venv/\n__pycache__/\n.rustpy/\n*.pyc\n");
         }
+        // Framework scaffolds (PyCharm Pro project types).
+        let mut run_cfg: Option<RunConfig> = None;
+        match st.kind {
+            ProjectKind::Pure => {}
+            ProjectKind::Flask => {
+                std::fs::write(root.join("app.py"), "from flask import Flask\n\napp = Flask(__name__)\n\n\n@app.route(\"/\")\ndef index() -> str:\n    return \"Hello from Flask!\"\n\n\nif __name__ == \"__main__\":\n    app.run(debug=True)\n").map_err(|e| e.to_string())?;
+                let _ = std::fs::create_dir_all(root.join("templates"));
+                let _ = std::fs::create_dir_all(root.join("static"));
+                std::fs::write(root.join("requirements.txt"), "flask>=3.0\n").map_err(|e| e.to_string())?;
+                run_cfg = Some(RunConfig { name: "Flask (app.py)".into(), kind: rustpy_run::RunConfigKind::PythonModule { module: "flask".into() }, parameters: "--app app run --debug".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
+            }
+            ProjectKind::FastApi => {
+                std::fs::write(root.join("main.py"), "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get(\"/\")\nasync def root() -> dict[str, str]:\n    return {\"message\": \"Hello from FastAPI!\"}\n").map_err(|e| e.to_string())?;
+                std::fs::write(root.join("requirements.txt"), "fastapi>=0.110\nuvicorn[standard]>=0.29\n").map_err(|e| e.to_string())?;
+                run_cfg = Some(RunConfig { name: "FastAPI (uvicorn)".into(), kind: rustpy_run::RunConfigKind::PythonModule { module: "uvicorn".into() }, parameters: "main:app --reload".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
+            }
+            ProjectKind::Django => {
+                std::fs::write(root.join("requirements.txt"), "django>=5.0\n").map_err(|e| e.to_string())?;
+                let base = st.base_interpreter.clone().unwrap_or_else(|| PathBuf::from("python3"));
+                let name: String = st.name.trim().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
+                let out = std::process::Command::new(&base).args(["-m", "django", "startproject", &name, "."]).current_dir(root).output();
+                match out {
+                    Ok(o) if o.status.success() => {}
+                    _ => {
+                        // Django not installed in the base interpreter: minimal manage.py so the project still works after `pip install django`.
+                        let _ = std::fs::write(root.join("manage.py"), format!("#!/usr/bin/env python\nimport os\nimport sys\n\n\ndef main():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"{name}.settings\")\n    from django.core.management import execute_from_command_line\n\n    execute_from_command_line(sys.argv)\n\n\nif __name__ == \"__main__\":\n    main()\n"));
+                        let _ = std::fs::create_dir_all(root.join(&name));
+                        let _ = std::fs::write(root.join(&name).join("__init__.py"), "");
+                        let _ = std::fs::write(root.join(&name).join("settings.py"), format!("SECRET_KEY = \"dev\"\nDEBUG = True\nALLOWED_HOSTS = [\"*\"]\nROOT_URLCONF = \"{name}.urls\"\nINSTALLED_APPS = [\"django.contrib.contenttypes\", \"django.contrib.auth\"]\nDATABASES = {{\"default\": {{\"ENGINE\": \"django.db.backends.sqlite3\", \"NAME\": \"db.sqlite3\"}}}}\n"));
+                        let _ = std::fs::write(root.join(&name).join("urls.py"), "from django.http import HttpResponse\nfrom django.urls import path\n\n\ndef index(request):\n    return HttpResponse(\"Hello from Django!\")\n\n\nurlpatterns = [path(\"\", index)]\n");
+                    }
+                }
+                run_cfg = Some(RunConfig { name: "Django server".into(), kind: rustpy_run::RunConfigKind::Python { script: root.join("manage.py") }, parameters: "runserver".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
+            }
+        }
         self.open_project(root);
+        if let (Some(cfg), Some(p)) = (run_cfg, &mut self.project) {
+            p.run_configs.upsert(cfg.clone());
+            p.run_configs.selected = Some(cfg.name.clone());
+            let _ = p.run_configs.save(&p.root);
+        }
         if st.create_venv {
             let base = st.base_interpreter.clone().unwrap_or_else(|| PathBuf::from("python3"));
             let target = root.join(".venv");
@@ -389,8 +444,14 @@ impl IdeApp {
             self.pending_venv = Some((root.to_path_buf(), rx));
             self.set_status("Creating virtual environment…");
         }
-        if st.create_main {
+        if st.create_main && st.kind == ProjectKind::Pure {
             self.open_file(&root.join("main.py"));
+        }
+        match st.kind {
+            ProjectKind::Flask => self.open_file(&root.join("app.py")),
+            ProjectKind::FastApi => self.open_file(&root.join("main.py")),
+            ProjectKind::Django => self.open_file(&root.join("manage.py")),
+            ProjectKind::Pure => {}
         }
         Ok(())
     }

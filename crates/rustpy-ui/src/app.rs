@@ -382,6 +382,11 @@ pub struct IdeApp {
     detached: Option<usize>,
     /// Safe mode: the project is not trusted, so nothing is executed.
     safe_mode: bool,
+    /// Bottom tool window shown in its own OS window.
+    floating_bottom: bool,
+    /// Line counts per open file as of the last frame (marker shifting).
+    last_line_counts: std::collections::HashMap<PathBuf, usize>,
+    bottom_maximized: bool,
     pending_tool: Option<rustpy_settings::ExternalTool>,
     startup_tasks_done: bool,
     macro_playing: bool,
@@ -428,7 +433,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, pending_tool: None, startup_tasks_done: false, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -5626,6 +5631,12 @@ impl IdeApp {
                 if ui.button("—").on_hover_text("Hide (Shift+Escape)").clicked() {
                     self.bottom = None;
                 }
+                if ui.selectable_label(self.floating_bottom, "⧉").on_hover_text(if self.floating_bottom { "Dock the tool window" } else { "Float the tool window in its own window" }).clicked() {
+                    self.floating_bottom = !self.floating_bottom;
+                }
+                if ui.selectable_label(self.bottom_maximized, "▭").on_hover_text("Maximize / restore the tool window").clicked() {
+                    self.bottom_maximized = !self.bottom_maximized;
+                }
             });
         });
         ui.separator();
@@ -7650,6 +7661,38 @@ impl eframe::App for IdeApp {
         if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             let v = tab.state.doc.version();
             if v != self.last_seen_version {
+                // Shift line markers (breakpoints, bookmarks) past edited regions.
+                if let Some(path) = tab.state.path.clone() {
+                    let new_lines = tab.state.doc.line_count();
+                    let old_lines = self.last_line_counts.get(&path).copied().unwrap_or(new_lines);
+                    let delta = new_lines as i64 - old_lines as i64;
+                    if delta != 0 {
+                        let first_edit_line = tab.state.doc.changes_since(self.last_seen_version).and_then(|chs| chs.iter().flat_map(|e| e.iter()).map(|e| e.range.start()).min()).map(|off| tab.state.doc.line_of(tab.state.doc.clamp(off)) + 1).unwrap_or(1);
+                        let shift = |line: usize| -> Option<usize> {
+                            if line > first_edit_line {
+                                let n = line as i64 + delta;
+                                if n >= first_edit_line as i64 && n >= 1 { Some(n as usize) } else { None }
+                            } else {
+                                Some(line)
+                            }
+                        };
+                        if let Some(set) = self.breakpoints.get_mut(&path) {
+                            let moved: std::collections::BTreeSet<usize> = set.iter().filter_map(|l| shift(*l)).collect();
+                            if moved != *set {
+                                *set = moved;
+                                if let Some(d) = &mut self.debug {
+                                    d.set_breakpoints(&path, set.iter().map(|l| Breakpoint { line: *l, condition: None, log_message: None, enabled: true, verified: false }).collect());
+                                }
+                            }
+                        }
+                        for b in self.bookmarks.iter_mut().filter(|b| b.path == path) {
+                            if let Some(n) = shift(b.line) {
+                                b.line = n;
+                            }
+                        }
+                    }
+                    self.last_line_counts.insert(path, new_lines);
+                }
                 self.last_seen_version = v;
                 if tab.state.doc.is_modified() {
                     if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
@@ -7812,7 +7855,26 @@ impl eframe::App for IdeApp {
             });
         }
         if self.bottom.is_some() {
-            egui::Panel::bottom("bottom_tools").resizable(true).default_size(300.0).min_size(80.0).show(ui, |ui| self.bottom_panel(ui));
+            if self.floating_bottom {
+                let title = self.bottom.map(|t| t.title().to_string()).unwrap_or_default();
+                let mut dock = false;
+                let vp_id = egui::ViewportId::from_hash_of("floating_tool_window");
+                ui.ctx().show_viewport_immediate(vp_id, egui::ViewportBuilder::default().with_title(format!("{title} – RustPy")).with_inner_size([1000.0, 420.0]), |ctx, _class| {
+                    if ctx.input(|i| i.viewport().close_requested()) {
+                        dock = true;
+                    }
+                    let theme = self.theme.clone();
+                    egui::CentralPanel::default().frame(egui::Frame::new().fill(theme.panel_bg)).show(ctx, |ui| self.bottom_panel(ui));
+                });
+                if dock {
+                    self.floating_bottom = false;
+                }
+            } else if self.bottom_maximized {
+                let h = ui.available_height() - 120.0;
+                egui::Panel::bottom("bottom_tools").resizable(true).default_size(h.max(120.0)).min_size(80.0).show(ui, |ui| self.bottom_panel(ui));
+            } else {
+                egui::Panel::bottom("bottom_tools").resizable(true).default_size(300.0).min_size(80.0).show(ui, |ui| self.bottom_panel(ui));
+            }
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| self.editor_area(ui));
         self.dialogs(&ctx);

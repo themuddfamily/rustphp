@@ -267,7 +267,7 @@ impl PythonConsole {
         ui.horizontal(|ui| {
             let prompt = if self.continuation { "... " } else { ">>> " };
             ui.label(egui::RichText::new(prompt).font(mono.clone()).color(theme.accent));
-            let resp = ui.add_enabled(running, egui::TextEdit::multiline(&mut self.input).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(f32::INFINITY).lock_focus(true).hint_text(if running { "Enter runs, Shift+Enter inserts a newline, ↑/↓ history, Ctrl+Space completes" } else { "Console is not running" }));
+            let resp = ui.add_enabled(running, egui::TextEdit::multiline(&mut self.input).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(f32::INFINITY).lock_focus(true).hint_text(if running { "Enter runs, Shift+Enter inserts a newline, Up/Down history, Ctrl+Space completes" } else { "Console is not running" }));
             if self.want_focus {
                 resp.request_focus();
                 self.want_focus = false;
