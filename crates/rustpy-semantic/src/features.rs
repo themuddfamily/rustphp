@@ -1,0 +1,768 @@
+//! IDE-facing queries built on the inference engine: go to definition,
+//! hover/quick documentation, diagnostics and code completion
+//! (roadmap §2.4, §2.5 references, §2.7 navigation).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rustpy_core::{Diagnostic, Severity, TextRange, TextSize};
+use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::{SyntaxKind, SyntaxToken};
+use smol_str::SmolStr;
+
+use crate::classes::MemberKind;
+use crate::db::{Analysis, FileInfo};
+use crate::infer::Inferer;
+use crate::scope::{BindingKind, ScopeKind};
+use crate::types::Type;
+
+/// A navigation target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub path: PathBuf,
+    /// Range of the name token to select.
+    pub range: TextRange,
+    pub is_stub: bool,
+}
+
+/// Information shown in the hover / Quick Documentation popup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HoverInfo {
+    /// Short header such as `def greet(name: str) -> str` or `x: int`.
+    pub signature: String,
+    pub docstring: Option<String>,
+    /// Module or class owning the symbol.
+    pub origin: Option<String>,
+    pub kind: Option<&'static str>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CompletionKind {
+    Keyword,
+    Variable,
+    Parameter,
+    Function,
+    Method,
+    Class,
+    Module,
+    Attribute,
+    Property,
+    Constant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionItem {
+    pub label: SmolStr,
+    pub kind: CompletionKind,
+    /// Right-aligned type / signature text.
+    pub detail: String,
+    /// Text inserted (may differ from label, e.g. adds `()`).
+    pub insert: String,
+    /// Caret offset relative to the start of `insert` after insertion.
+    pub caret_offset: Option<usize>,
+    /// Lower sorts first.
+    pub priority: u8,
+}
+
+pub const PYTHON_KEYWORDS: &[&str] = &["False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield", "match", "case", "type"];
+
+/// Finds the identifier token at `offset`.
+pub fn ident_at(file: &FileInfo, offset: TextSize) -> Option<SyntaxToken> {
+    let root = file.parse.syntax_node();
+    let tok = root.token_at_offset(offset);
+    let pick = |t: SyntaxToken| if t.kind() == SyntaxKind::IDENT || t.kind().is_keyword() { Some(t) } else { None };
+    match tok {
+        rustpy_syntax::rowan::TokenAtOffset::Single(t) => pick(t),
+        rustpy_syntax::rowan::TokenAtOffset::Between(l, r) => pick(r).or_else(|| pick(l)),
+        rustpy_syntax::rowan::TokenAtOffset::None => None,
+    }
+}
+
+/// Go to Declaration: definition(s) of the symbol at `offset`.
+pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
+    let inf = Inferer::new(db);
+    let Some(tok) = ident_at(file, offset) else { return Vec::new() };
+    let Some(parent) = tok.parent() else { return Vec::new() };
+    // Import module paths: `import os.path` / `from x import y`.
+    if let Some(loc) = import_target(db, &inf, file, &tok, &parent) {
+        return loc;
+    }
+    match parent.kind() {
+        SyntaxKind::NAME_EXPR => {
+            let scope = file.scopes.scope_at(offset);
+            let name = tok.text();
+            // A binding at this exact position?
+            if let Some((_, b)) = file.scopes.binding_at(offset) {
+                if b.range == tok.text_range() && !matches!(b.kind, BindingKind::Import(_)) {
+                    // Already at the definition: PyCharm shows usages; we return the definition itself.
+                    return vec![Location { path: file.path.clone(), range: b.range, is_stub: file.is_stub }];
+                }
+            }
+            match inf.resolve_name(file, scope, name) {
+                Some(def) => {
+                    let def = inf.follow_imports(def);
+                    let b = def.binding();
+                    if let BindingKind::Import(_) = &b.kind {
+                        if let Some(m) = inf.import_target_module(&def) {
+                            return vec![Location { path: m.path.clone(), range: TextRange::empty(TextSize::new(0)), is_stub: m.is_stub }];
+                        }
+                    }
+                    vec![Location { path: def.file.path.clone(), range: b.range, is_stub: def.file.is_stub }]
+                }
+                None => Vec::new(),
+            }
+        }
+        SyntaxKind::ATTRIBUTE_EXPR => {
+            let Some(attr) = ast::AttributeExpr::cast(parent) else { return Vec::new() };
+            let Some(obj) = attr.object() else { return Vec::new() };
+            let base = inf.type_of_expr(file, &obj);
+            member_locations(db, &inf, &base, tok.text())
+        }
+        SyntaxKind::KEYWORD_ARG => {
+            // Keyword argument → parameter of the called function.
+            let Some(call) = parent.ancestors().find_map(ast::CallExpr::cast) else { return Vec::new() };
+            let Some(callee) = call.callee() else { return Vec::new() };
+            let ty = inf.type_of_expr(file, &callee);
+            let name = tok.text();
+            let sig_def = match &ty {
+                Type::Function(s) | Type::BoundMethod(s, _) => s.def.clone(),
+                Type::Overloaded(v) => v.first().and_then(|s| s.def.clone()),
+                Type::Class(c, _) => inf.constructor(c).and_then(|t| t.signature().and_then(|s| s.def.clone())),
+                _ => None,
+            };
+            if let Some(def) = sig_def {
+                if let Some(f) = db.file(def.file) {
+                    if let Some(scope) = f.scopes.scope_for_node(def.range) {
+                        if let Some(id) = f.scopes.bindings_in(scope, name).first() {
+                            return vec![Location { path: f.path.clone(), range: f.scopes.binding(*id).range, is_stub: f.is_stub }];
+                        }
+                    }
+                }
+            }
+            Vec::new()
+        }
+        SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::GLOBAL_STMT | SyntaxKind::NONLOCAL_STMT | SyntaxKind::MATCH_CAPTURE_PATTERN => {
+            vec![Location { path: file.path.clone(), range: tok.text_range(), is_stub: file.is_stub }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn import_target(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken, parent: &rustpy_syntax::SyntaxNode) -> Option<Vec<Location>> {
+    if parent.kind() == SyntaxKind::DOTTED_NAME {
+        // Module path segment: resolve the prefix up to this token.
+        let dotted = ast::DottedName::cast(parent.clone())?;
+        let segs: Vec<SyntaxToken> = dotted.segments().collect();
+        let idx = segs.iter().position(|s| s == tok)?;
+        let prefix: Vec<&str> = segs[..=idx].iter().map(|s| s.text()).collect();
+        let name = prefix.join(".");
+        let from = parent.parent().and_then(ast::ImportFromStmt::cast);
+        let m = match from {
+            Some(f) => db.module_relative(file, f.level(), &name)?,
+            None => db.module(&name)?,
+        };
+        return Some(vec![Location { path: m.path.clone(), range: TextRange::empty(TextSize::new(0)), is_stub: m.is_stub }]);
+    }
+    if parent.kind() == SyntaxKind::IMPORT_ALIAS {
+        let alias = ast::ImportAlias::cast(parent.clone())?;
+        if alias.alias().as_ref() == Some(tok) {
+            return Some(vec![Location { path: file.path.clone(), range: tok.text_range(), is_stub: file.is_stub }]);
+        }
+        let from = parent.parent().and_then(ast::ImportFromStmt::cast)?;
+        let m = db.module_relative(file, from.level(), &from.module().map(|m| m.path()).unwrap_or_default())?;
+        if let Some(def) = inf.resolve_in_module(&m, tok.text(), 0) {
+            let def = inf.follow_imports(def);
+            let b = def.binding();
+            if let BindingKind::Import(_) = b.kind {
+                if let Some(mm) = inf.import_target_module(&def) {
+                    return Some(vec![Location { path: mm.path.clone(), range: TextRange::empty(TextSize::new(0)), is_stub: mm.is_stub }]);
+                }
+            }
+            return Some(vec![Location { path: def.file.path.clone(), range: b.range, is_stub: def.file.is_stub }]);
+        }
+        let sub = format!("{}.{}", m.module_name.clone().unwrap_or_default(), tok.text());
+        let sm = db.module(&sub)?;
+        return Some(vec![Location { path: sm.path.clone(), range: TextRange::empty(TextSize::new(0)), is_stub: sm.is_stub }]);
+    }
+    None
+}
+
+fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -> Vec<Location> {
+    let mut out = Vec::new();
+    let mut push = |file: &Arc<FileInfo>, range: TextRange| {
+        let loc = Location { path: file.path.clone(), range, is_stub: file.is_stub };
+        if !out.contains(&loc) {
+            out.push(loc);
+        }
+    };
+    match base {
+        Type::Module(fid) => {
+            if let Some(m) = db.file(*fid) {
+                if let Some(def) = inf.resolve_in_module(&m, name, 0) {
+                    let def = inf.follow_imports(def);
+                    push(&def.file, def.binding().range);
+                } else if let Some(modname) = &m.module_name {
+                    if let Some(sub) = db.module(&format!("{modname}.{name}")) {
+                        push(&sub, TextRange::empty(TextSize::new(0)));
+                    }
+                }
+            }
+        }
+        Type::Instance(c, args) | Type::Class(c, args) => {
+            for (cls, _) in inf.mro_with_args(c, args) {
+                if let Some(info) = inf.class_info(&cls) {
+                    if let Some(m) = info.members.get(name) {
+                        if let Some(f) = db.file(m.file) {
+                            push(&f, m.range);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        Type::SelfType(c) => return member_locations(db, inf, &Type::Instance(c.clone(), vec![]), name),
+        Type::Union(ts) => {
+            for t in ts {
+                for l in member_locations(db, inf, t, name) {
+                    if !out.contains(&l) {
+                        out.push(l);
+                    }
+                }
+            }
+        }
+        Type::Literal(_) | Type::Tuple(_) | Type::None | Type::Function(_) | Type::BoundMethod(..) => {
+            // Delegate through the builtin class of the value.
+            if let Some(t) = inf.lookup_member(base, name) {
+                let _ = t;
+            }
+            let cls = match base {
+                Type::Tuple(_) => inf.builtin_class("tuple"),
+                Type::Literal(crate::types::LiteralValue::Str(_)) => inf.builtin_class("str"),
+                Type::Literal(crate::types::LiteralValue::Int(_)) => inf.builtin_class("int"),
+                Type::Literal(crate::types::LiteralValue::Bool(_)) => inf.builtin_class("bool"),
+                Type::Literal(crate::types::LiteralValue::Bytes(_)) => inf.builtin_class("bytes"),
+                _ => None,
+            };
+            if let Some(c) = cls {
+                return member_locations(db, inf, &Type::Instance(c, vec![]), name);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Hover / Quick Documentation for the symbol at `offset`.
+pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<HoverInfo> {
+    let inf = Inferer::new(db);
+    let tok = ident_at(file, offset)?;
+    let parent = tok.parent()?;
+    let name = tok.text().to_string();
+    let (ty, origin) = match parent.kind() {
+        SyntaxKind::NAME_EXPR => {
+            let expr = ast::Expr::cast(parent.clone())?;
+            let scope = file.scopes.scope_at(offset);
+            let def = inf.resolve_name(file, scope, &name);
+            let origin = def.as_ref().map(|d| d.file.module_name.clone().unwrap_or_else(|| d.file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+            (inf.type_of_expr(file, &expr), origin)
+        }
+        SyntaxKind::ATTRIBUTE_EXPR => {
+            let expr = ast::Expr::cast(parent.clone())?;
+            let attr = ast::AttributeExpr::cast(parent.clone())?;
+            let base = attr.object().map(|o| inf.type_of_expr(file, &o));
+            let origin = base.as_ref().map(|b| b.to_string());
+            (inf.type_of_expr(file, &expr), origin)
+        }
+        SyntaxKind::FUNC_DEF => {
+            let f = ast::FuncDef::cast(parent.clone())?;
+            let class = inf_enclosing_class_name(file, &parent);
+            (inf.function_type(file, &f, None), class)
+        }
+        SyntaxKind::CLASS_DEF => {
+            let c = ast::ClassDef::cast(parent.clone())?;
+            let info = HoverInfo { signature: format!("class {}{}", c.name_text(), c.arguments().map(|a| a.syntax().text().to_string()).unwrap_or_default()), docstring: c.docstring().map(|d| d.value()), origin: file.module_name.clone(), kind: Some("class") };
+            return Some(info);
+        }
+        SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::MATCH_CAPTURE_PATTERN | SyntaxKind::KEYWORD_ARG => {
+            let (id, _) = file.scopes.binding_at(offset).or_else(|| {
+                // Keyword argument: no binding; show the parameter type if resolvable.
+                None
+            })?;
+            (inf.type_of_binding(file, id), file.module_name.clone())
+        }
+        _ => return None,
+    };
+    let (signature, kind, doc) = describe(&inf, &name, &ty);
+    Some(HoverInfo { signature, docstring: doc, origin, kind: Some(kind) })
+}
+
+fn inf_enclosing_class_name(file: &FileInfo, node: &rustpy_syntax::SyntaxNode) -> Option<String> {
+    node.ancestors().skip(1).find_map(ast::ClassDef::cast).map(|c| c.name_text()).or_else(|| file.module_name.clone())
+}
+
+/// Human readable one-line description of a symbol with the given type.
+pub fn describe(inf: &Inferer<'_>, name: &str, ty: &Type) -> (String, &'static str, Option<String>) {
+    match ty {
+        Type::Function(sig) | Type::BoundMethod(sig, _) => {
+            let asyn = if sig.is_async { "async " } else { "" };
+            (format!("{asyn}def {name}({}) -> {}", sig.display_params(), sig.ret), "function", sig.docstring.as_ref().map(|d| d.to_string()))
+        }
+        Type::Overloaded(sigs) => {
+            let first = &sigs[0];
+            (format!("def {name}({}) -> {}  (+{} overloads)", first.display_params(), first.ret, sigs.len() - 1), "function", first.docstring.as_ref().map(|d| d.to_string()))
+        }
+        Type::Class(c, _) => {
+            let doc = inf.class_info(c).and_then(|i| i.docstring.clone()).map(|d| d.to_string());
+            let bases = inf.class_info(c).map(|i| i.base_exprs.len()).unwrap_or(0);
+            let _ = bases;
+            (format!("class {}", c.name), "class", doc)
+        }
+        Type::Module(fid) => {
+            let m = inf.db.file(*fid);
+            let doc = m.as_ref().and_then(|m| ast::Module::cast(m.parse.syntax_node())).and_then(|m| m.docstring()).map(|d| d.value());
+            (format!("module {}", m.and_then(|m| m.module_name.clone()).unwrap_or_else(|| name.to_string())), "module", doc)
+        }
+        other => (format!("{name}: {other}"), "variable", None),
+    }
+}
+
+/// Semantic diagnostics: syntax errors plus unresolved references.
+pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
+    let inf = Inferer::new(db);
+    let mut out: Vec<Diagnostic> = file.parse.errors().to_vec();
+    if file.is_stub {
+        return out;
+    }
+    // Unresolved names.
+    for r in &file.scopes.references {
+        if r.resolved.is_some() || r.is_write {
+            continue;
+        }
+        if inf.resolve_name(file, r.scope, &r.name).is_some() {
+            continue;
+        }
+        if matches!(r.name.as_str(), "__file__" | "__name__" | "__doc__" | "__spec__" | "__loader__" | "__package__" | "__builtins__" | "__debug__" | "__path__" | "__all__" | "reveal_type" | "__class__") {
+            continue;
+        }
+        out.push(Diagnostic::new(r.range, Severity::Error, "PyUnresolvedReferences", format!("Unresolved reference '{}'", r.name)));
+    }
+    // Unresolved attributes on known types and unresolved imports.
+    let root = file.parse.syntax_node();
+    for node in root.descendants() {
+        match node.kind() {
+            SyntaxKind::ATTRIBUTE_EXPR => {
+                let Some(attr) = ast::AttributeExpr::cast(node.clone()) else { continue };
+                let (Some(obj), Some(name_tok)) = (attr.object(), attr.attr()) else { continue };
+                let base = inf.type_of_expr(file, &obj);
+                let check = match &base {
+                    Type::Module(_) => true,
+                    Type::Instance(c, _) | Type::Class(c, _) => !has_dynamic_getattr(&inf, c),
+                    _ => false,
+                };
+                if !check {
+                    continue;
+                }
+                if inf.lookup_member(&base, name_tok.text()).is_none() {
+                    // Attribute assignment on self defines it; skip write targets of assignments.
+                    let is_assign_target = node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT) && p.children().next().as_ref() == Some(&node));
+                    if is_assign_target {
+                        continue;
+                    }
+                    let what = match &base {
+                        Type::Module(fid) => format!("Cannot find reference '{}' in '{}'", name_tok.text(), db.file(*fid).and_then(|m| m.module_name.clone()).unwrap_or_default()),
+                        Type::Class(c, _) => format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), c.name),
+                        Type::Instance(c, _) => format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), c.name),
+                        _ => continue,
+                    };
+                    out.push(Diagnostic::new(name_tok.text_range(), Severity::Warning, "PyUnresolvedReferences", what));
+                }
+            }
+            SyntaxKind::IMPORT_STMT => {
+                let Some(imp) = ast::ImportStmt::cast(node.clone()) else { continue };
+                for alias in imp.aliases() {
+                    let name = alias.name();
+                    if db.module(&name).is_none() {
+                        if let Some(d) = alias.syntax().children().find(|c| c.kind() == SyntaxKind::DOTTED_NAME) {
+                            out.push(Diagnostic::new(d.text_range(), Severity::Error, "PyUnresolvedReferences", format!("No module named '{name}'")));
+                        }
+                    }
+                }
+            }
+            SyntaxKind::IMPORT_FROM_STMT => {
+                let Some(imp) = ast::ImportFromStmt::cast(node.clone()) else { continue };
+                let module = imp.module().map(|m| m.path()).unwrap_or_default();
+                let target = db.module_relative(file, imp.level(), &module);
+                match target {
+                    None => {
+                        let range = imp.module().map(|m| m.text_range()).unwrap_or_else(|| imp.text_range());
+                        out.push(Diagnostic::new(range, Severity::Error, "PyUnresolvedReferences", format!("No module named '{}'", imp.module_path())));
+                    }
+                    Some(m) => {
+                        if imp.is_star() {
+                            continue;
+                        }
+                        for alias in imp.aliases() {
+                            let name = alias.name();
+                            let found = inf.resolve_in_module(&m, &name, 0).is_some() || m.module_name.as_ref().is_some_and(|mn| db.module(&format!("{mn}.{name}")).is_some()) || (m.module_name.is_none() && db.resolver.resolve_relative(&file.path, imp.level(), &if module.is_empty() { name.clone() } else { format!("{module}.{name}") }).is_some());
+                            if !found && !has_module_getattr(&m) {
+                                if let Some(t) = alias.name_token() {
+                                    out.push(Diagnostic::new(t.text_range(), Severity::Error, "PyUnresolvedReferences", format!("Cannot find reference '{}' in '{}'", name, imp.module_path())));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.sort_by_key(|d| d.range.start());
+    out
+}
+
+fn has_dynamic_getattr(inf: &Inferer<'_>, c: &crate::types::ClassRef) -> bool {
+    for cls in inf.mro(c).iter() {
+        if let Some(info) = inf.class_info(cls) {
+            if info.members.contains_key("__getattr__") || info.members.contains_key("__getattribute__") && cls.name != "object" {
+                return true;
+            }
+            if info.is_enum_like || info.decorators.iter().any(|d| d.contains("dataclass")) {
+                // Enum members / dataclasses are fine; nothing dynamic.
+            }
+        }
+    }
+    false
+}
+
+fn has_module_getattr(m: &FileInfo) -> bool {
+    m.scopes.scope(m.scopes.module_scope()).bindings.contains_key("__getattr__")
+}
+
+/// Code completion at `offset`. `prefix` is the identifier typed so far.
+pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
+    let inf = Inferer::new(db);
+    let text = &file.text;
+    let off = usize::from(offset).min(text.len());
+    let before = &text[..off];
+    let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
+    let prefix = &before[prefix_start..];
+    let line_start = before[..prefix_start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let pre = before[line_start..prefix_start].trim_end();
+    let mut items: Vec<CompletionItem> = Vec::new();
+
+    // Import contexts.
+    let words: Vec<&str> = pre.split_whitespace().collect();
+    let is_from = words.first() == Some(&"from");
+    let has_import = words.contains(&"import");
+    if (words.first() == Some(&"import") && !is_from) || (is_from && has_import && pre.ends_with(',') && false) {
+        for m in db.resolver.top_level_modules() {
+            items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
+        }
+        return finish(items, prefix);
+    }
+    if is_from && has_import {
+        let module = words.get(1).copied().unwrap_or("");
+        let level = module.chars().take_while(|c| *c == '.').count();
+        if let Some(m) = db.module_relative(file, level, module.trim_start_matches('.')) {
+            for (name, ty) in inf.all_members(&Type::Module(m.id)) {
+                if name.starts_with('_') && !prefix.starts_with('_') {
+                    continue;
+                }
+                items.push(member_item(&inf, &Type::Module(m.id), &name, &ty));
+            }
+        }
+        return finish(items, prefix);
+    }
+    if is_from {
+        // `from <prefix>` or `from pkg.<prefix>`: modules and submodules.
+        let typed = words.get(1).copied().unwrap_or("");
+        let dotted = if pre.ends_with('.') { typed } else { "" };
+        let mods = if dotted.is_empty() { db.resolver.top_level_modules() } else { db.resolver.submodules(dotted.trim_end_matches('.')) };
+        for m in mods {
+            items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
+        }
+        if !dotted.is_empty() || words.len() <= 1 {
+            return finish(items, prefix);
+        }
+        items.push(CompletionItem { label: "import".into(), kind: CompletionKind::Keyword, detail: String::new(), insert: "import ".into(), caret_offset: None, priority: 0 });
+        return finish(items, prefix);
+    }
+    // `import os.<prefix>` → submodules
+    if words.first() == Some(&"import") && pre.ends_with('.') {
+        let typed = words.get(1).copied().unwrap_or("");
+        for m in db.resolver.submodules(typed.trim_end_matches('.')) {
+            items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
+        }
+        return finish(items, prefix);
+    }
+
+    // Member access: `expr.<prefix>`
+    if let Some(stripped) = pre.strip_suffix('.') {
+        if !stripped.ends_with('.') {
+            let root = file.parse.syntax_node();
+            // Find the attribute expression ending right before the dot.
+            let dot_off = TextSize::new((line_start + pre.len() - 1) as u32);
+            let obj_expr = root.token_at_offset(dot_off).left_biased().and_then(|t| t.parent()).and_then(|n| {
+                // The object is the left operand of the ATTRIBUTE_EXPR containing the dot, or the node ending at the dot.
+                n.ancestors().find_map(|a| {
+                    if a.kind() == SyntaxKind::ATTRIBUTE_EXPR && a.children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == SyntaxKind::DOT && t.text_range().start() == dot_off) {
+                        return ast::AttributeExpr::cast(a).and_then(|x| x.object());
+                    }
+                    None
+                })
+            }).or_else(|| {
+                root.token_at_offset(dot_off).left_biased().and_then(|t| t.parent()).and_then(|n| n.ancestors().filter_map(ast::Expr::cast).find(|e| e.text_range().end() == dot_off))
+            });
+            if let Some(obj) = obj_expr {
+                let base = inf.type_of_expr(file, &obj);
+                for (name, ty) in inf.all_members(&base) {
+                    let private = name.starts_with("__") && !name.ends_with("__");
+                    if private && !prefix.starts_with("__") {
+                        continue;
+                    }
+                    let dunder = name.starts_with("__") && name.ends_with("__");
+                    if dunder && !prefix.starts_with('_') {
+                        continue;
+                    }
+                    items.push(member_item(&inf, &base, &name, &ty));
+                }
+            }
+            return finish(items, prefix);
+        }
+    }
+
+    // Names in scope (LEGB) + builtins + keywords.
+    let scope = file.scopes.scope_at(offset);
+    let mut seen: std::collections::HashSet<SmolStr> = std::collections::HashSet::new();
+    let mut cur = Some(scope);
+    let mut depth = 0u8;
+    let mut first = true;
+    while let Some(s) = cur {
+        let sc = file.scopes.scope(s);
+        let skip_class = sc.kind == ScopeKind::Class && !first;
+        if !skip_class {
+            for (name, ids) in &sc.bindings {
+                if seen.contains(name) {
+                    continue;
+                }
+                let Some(id) = ids.iter().rev().find(|id| file.scopes.binding(**id).is_definition()) else { continue };
+                let b = file.scopes.binding(*id);
+                // Don't offer the name being typed as its own completion.
+                if b.range.start() == TextSize::new(prefix_start as u32) {
+                    continue;
+                }
+                seen.insert(name.clone());
+                let ty = inf.type_of_binding(file, *id);
+                let kind = match (&b.kind, &ty) {
+                    (BindingKind::Class, _) | (_, Type::Class(..)) => CompletionKind::Class,
+                    (BindingKind::Function, _) | (_, Type::Function(_) | Type::Overloaded(_)) => CompletionKind::Function,
+                    (BindingKind::Import(_), Type::Module(_)) => CompletionKind::Module,
+                    (BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam, _) => CompletionKind::Parameter,
+                    _ if name.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()) && name.len() > 1 => CompletionKind::Constant,
+                    _ => CompletionKind::Variable,
+                };
+                let (insert, caret) = insert_for(&kind, name, &ty);
+                items.push(CompletionItem { label: name.clone(), kind, detail: short_detail(&ty), insert, caret_offset: caret, priority: depth });
+            }
+        }
+        first = false;
+        depth = depth.saturating_add(1);
+        cur = sc.parent;
+    }
+    if let Some(b) = db.builtins() {
+        let scope = b.scopes.module_scope();
+        for (name, ids) in &b.scopes.scope(scope).bindings {
+            if seen.contains(name) || name.starts_with('_') {
+                continue;
+            }
+            let Some(id) = ids.iter().rev().find(|id| b.scopes.binding(**id).is_definition()) else { continue };
+            seen.insert(name.clone());
+            let ty = inf.type_of_binding(&b, *id);
+            let kind = match &ty {
+                Type::Class(..) => CompletionKind::Class,
+                Type::Function(_) | Type::Overloaded(_) => CompletionKind::Function,
+                _ => CompletionKind::Variable,
+            };
+            let (insert, caret) = insert_for(&kind, name, &ty);
+            items.push(CompletionItem { label: name.clone(), kind, detail: short_detail(&ty), insert, caret_offset: caret, priority: 40 });
+        }
+    }
+    for kw in PYTHON_KEYWORDS {
+        if !seen.contains(*kw) {
+            items.push(CompletionItem { label: SmolStr::new(kw), kind: CompletionKind::Keyword, detail: String::new(), insert: kw.to_string(), caret_offset: None, priority: 60 });
+        }
+    }
+    finish(items, prefix)
+}
+
+fn member_item(inf: &Inferer<'_>, base: &Type, name: &SmolStr, ty: &Type) -> CompletionItem {
+    let kind = match ty {
+        Type::Class(..) => CompletionKind::Class,
+        Type::Module(_) => CompletionKind::Module,
+        Type::Function(_) | Type::Overloaded(_) => CompletionKind::Function,
+        Type::BoundMethod(..) => CompletionKind::Method,
+        _ => match base {
+            Type::Module(_) => CompletionKind::Variable,
+            _ => {
+                let is_prop = base.class_ref().and_then(|c| inf.mro(c).iter().find_map(|cls| inf.class_info(cls).and_then(|i| i.members.get(name).map(|m| m.kind == MemberKind::Property)))).unwrap_or(false);
+                if is_prop { CompletionKind::Property } else { CompletionKind::Attribute }
+            }
+        },
+    };
+    let (insert, caret) = insert_for(&kind, name, ty);
+    CompletionItem { label: name.clone(), kind, detail: short_detail(ty), insert, caret_offset: caret, priority: 10 }
+}
+
+fn insert_for(kind: &CompletionKind, name: &str, ty: &Type) -> (String, Option<usize>) {
+    match kind {
+        CompletionKind::Function | CompletionKind::Method => {
+            let no_params = ty.signature().map(|s| s.params.is_empty()).unwrap_or(false);
+            if no_params { (format!("{name}()"), None) } else { (format!("{name}()"), Some(name.len() + 1)) }
+        }
+        _ => (name.to_string(), None),
+    }
+}
+
+fn short_detail(ty: &Type) -> String {
+    match ty {
+        Type::Function(sig) | Type::BoundMethod(sig, _) => format!("({}) -> {}", sig.display_params(), sig.ret),
+        Type::Overloaded(sigs) => format!("({}) -> {}", sigs[0].display_params(), sigs[0].ret),
+        Type::Class(c, _) => format!("class {}", c.name),
+        Type::Module(_) => "module".into(),
+        Type::Unknown => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn finish(mut items: Vec<CompletionItem>, prefix: &str) -> Vec<CompletionItem> {
+    let lower = prefix.to_lowercase();
+    items.retain(|i| matches_prefix(&i.label, &lower));
+    items.sort_by(|a, b| {
+        let a_exact = a.label.to_lowercase().starts_with(&lower);
+        let b_exact = b.label.to_lowercase().starts_with(&lower);
+        b_exact.cmp(&a_exact).then(a.priority.cmp(&b.priority)).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+    });
+    items.dedup_by(|a, b| a.label == b.label && a.kind == b.kind);
+    items
+}
+
+/// Prefix, camel-hump (`gV` → `getValue`) and subsequence matching.
+pub fn matches_prefix(label: &str, lower_prefix: &str) -> bool {
+    if lower_prefix.is_empty() {
+        return true;
+    }
+    let ll = label.to_lowercase();
+    if ll.starts_with(lower_prefix) || ll.contains(lower_prefix) {
+        return true;
+    }
+    // Subsequence match on word starts (snake_case / camelCase humps).
+    let mut it = lower_prefix.chars().peekable();
+    let mut prev = '_';
+    for c in label.chars() {
+        let is_start = prev == '_' || (c.is_uppercase() && !prev.is_uppercase());
+        if let Some(&want) = it.peek() {
+            if c.to_lowercase().next() == Some(want) && (is_start || prev.to_lowercase().next() == it.clone().nth(0).and(None).or(Some(prev))) {
+                it.next();
+            }
+        }
+        prev = c;
+    }
+    it.peek().is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn setup(src: &str) -> (Analysis, Arc<FileInfo>) {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let f = db.file(id).unwrap();
+        (db, f)
+    }
+
+    #[test]
+    fn go_to_definition() {
+        let src = "import os\nfrom os import path\n\ndef helper(x):\n    return x\n\nclass C:\n    def m(self):\n        return helper(self)\n\nc = C()\nc.m()\nos.getcwd()\npath.join('a')\n";
+        let (db, f) = setup(src);
+        let at = |needle: &str, extra: usize| TextSize::new((src.find(needle).unwrap() + extra) as u32);
+        let d = definition_at(&db, &f, at("helper(self)", 1));
+        assert_eq!(d.len(), 1);
+        assert_eq!(&src[d[0].range], "helper");
+        let d = definition_at(&db, &f, at("c.m()", 2));
+        assert_eq!(&src[d[0].range], "m");
+        let d = definition_at(&db, &f, at("os.getcwd", 4));
+        assert!(d[0].path.to_string_lossy().contains("os"));
+        assert!(d[0].is_stub);
+        let d = definition_at(&db, &f, at("import os", 7));
+        assert!(d[0].path.to_string_lossy().contains("<typeshed>/os"));
+        let d = definition_at(&db, &f, at("path.join", 0));
+        assert_eq!(d.len(), 1);
+    }
+
+    #[test]
+    fn hover_and_diagnostics() {
+        let src = "import os\nimport nonexistent_mod\nfrom os import nope\n\ndef greet(name: str, excited: bool = False) -> str:\n    '''Say hi.'''\n    return name\n\nv = greet('a')\nundefined_name\nos.not_a_thing\nv.upper()\n";
+        let (db, f) = setup(src);
+        let at = |needle: &str| TextSize::new(src.find(needle).unwrap() as u32);
+        let h = hover_at(&db, &f, at("greet('a')")).unwrap();
+        assert_eq!(h.signature, "def greet(name: str, excited: bool = False) -> str");
+        assert_eq!(h.docstring.as_deref(), Some("Say hi."));
+        let h = hover_at(&db, &f, at("v = greet") ).unwrap();
+        assert_eq!(h.signature, "v: str");
+        let diags = diagnostics(&db, &f);
+        let msgs: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+        assert!(msgs.contains(&"No module named 'nonexistent_mod'"), "{msgs:?}");
+        assert!(msgs.contains(&"Cannot find reference 'nope' in 'os'"), "{msgs:?}");
+        assert!(msgs.contains(&"Unresolved reference 'undefined_name'"), "{msgs:?}");
+        assert!(msgs.contains(&"Cannot find reference 'not_a_thing' in 'os'"), "{msgs:?}");
+        assert_eq!(msgs.iter().filter(|m| m.contains("upper")).count(), 0);
+    }
+
+    #[test]
+    fn completion_names_members_and_imports() {
+        let src = "import os\n\nclass Dog:\n    def __init__(self):\n        self.name = 'rex'\n    def bark(self): ...\n\nd = Dog()\nd.\n";
+        let (db, f) = setup(src);
+        let off = TextSize::new(src.rfind("d.").unwrap() as u32 + 2);
+        let items = complete(&db, &f, off);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"name"), "{labels:?}");
+        assert!(labels.contains(&"bark"), "{labels:?}");
+        assert!(!labels.contains(&"__init__"));
+        let bark = items.iter().find(|i| i.label == "bark").unwrap();
+        assert_eq!(bark.kind, CompletionKind::Method);
+        assert_eq!(bark.insert, "bark()");
+        // Names in scope.
+        let src2 = "value = 1\ndef func(param):\n    va\n";
+        let (db, f) = setup(src2);
+        let off = TextSize::new(src2.rfind("va").unwrap() as u32 + 2);
+        let items = complete(&db, &f, off);
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels[0], "value", "{labels:?}");
+        assert!(labels.contains(&"ValueError"));
+        // Module members after `os.`
+        let src3 = "import os\nos.pa\n";
+        let (db, f) = setup(src3);
+        let items = complete(&db, &f, TextSize::new(src3.len() as u32 - 1));
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert!(labels.contains(&"path"), "{labels:?}");
+        // import completion
+        let src4 = "import js\n";
+        let (db, f) = setup(src4);
+        let items = complete(&db, &f, TextSize::new(9));
+        assert!(items.iter().any(|i| i.label == "json"));
+        let src5 = "from os import ge\n";
+        let (db, f) = setup(src5);
+        let items = complete(&db, &f, TextSize::new(src5.len() as u32 - 1));
+        assert!(items.iter().any(|i| i.label == "getcwd"));
+    }
+
+    #[test]
+    fn prefix_matching() {
+        assert!(matches_prefix("getValue", "gv"));
+        assert!(matches_prefix("get_value", "gv"));
+        assert!(matches_prefix("ValueError", "err"));
+        assert!(!matches_prefix("abc", "xyz"));
+    }
+}

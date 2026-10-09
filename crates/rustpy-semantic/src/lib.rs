@@ -3,6 +3,7 @@
 
 pub mod classes;
 pub mod db;
+pub mod features;
 pub mod infer;
 pub mod module;
 pub mod scope;
