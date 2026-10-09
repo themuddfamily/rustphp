@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "RustPy IDE: pip integration (installed packages, install/uninstall with streamed output), PyPI lookups and requirements.txt analysis"
+description = "RustPy IDE: pip integration (installed packages, install/uninstall with streamed output), PyPI lookups, requirements.txt analysis and OSV vulnerability checks"
 
 [dependencies]
 anyhow.workspace = true

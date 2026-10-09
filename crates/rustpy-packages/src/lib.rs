@@ -1,8 +1,9 @@
 //! Python package management backend (PyCharm "Python Packages" tool window,
 //! `requirements.txt` inspections): installed-package listing through pip (or
 //! `importlib.metadata` when pip is missing), `pip show` details, background
-//! install/uninstall/upgrade tasks with streamed output, PyPI JSON lookups and
-//! PEP 440-ish version handling.
+//! install/uninstall/upgrade tasks with streamed output, PyPI JSON lookups,
+//! PEP 440-ish version handling and known-vulnerability checks against OSV
+//! ("Vulnerable Dependencies", see [`vuln`]).
 //!
 //! All functions that run the interpreter block until the command finishes
 //! (typically well under a second for `list`, longer for `--outdated`, which
@@ -12,6 +13,7 @@ pub mod pip;
 pub mod pypi;
 pub mod requirements;
 pub mod version;
+pub mod vuln;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +25,7 @@ pub use pip::{install, install_requirements, install_requirements_with, is_exter
 pub use pypi::{pypi_project, pypi_versions, search_pypi, PypiProject, PypiSummary};
 pub use requirements::{normalize_name, parse_requirements, unsatisfied, Requirement};
 pub use version::{parse_version, specifier_matches, Version};
+pub use vuln::{check_requirements, check_vulnerabilities, parse_osv_batch, parse_osv_vuln, pinned_version, severity_rank, suggested_upgrade, Vulnerability, MAX_DETAIL_LOOKUPS};
 
 /// One installed distribution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
