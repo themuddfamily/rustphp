@@ -8823,6 +8823,10 @@ impl eframe::App for IdeApp {
                 "database" => Some(BottomTool::Database),
                 "diagram" => Some(BottomTool::Diagram),
                 "endpoints" => Some(BottomTool::Endpoints),
+                "packages-vuln" => {
+                    self.packages_panel.vuln_check_pending = true;
+                    Some(BottomTool::Packages)
+                }
                 "profiler" => Some(BottomTool::Profiler),
                 "gitlog" => {
                     self.git_panel.tab = crate::git_panel::GitTab::Log;

@@ -17,6 +17,9 @@ pub enum PackagesEvent {
     Status(String),
 }
 
+/// Result of a background OSV check: `(package, advisories)` per package.
+type VulnResult = Result<Vec<(String, Vec<rustpy_packages::Vulnerability>)>, String>;
+
 #[derive(Default)]
 pub struct PackagesPanel {
     pub interpreter: Option<PathBuf>,
@@ -38,6 +41,12 @@ pub struct PackagesPanel {
     log: Vec<String>,
     externally_managed: bool,
     pub allow_break_system: bool,
+    /// Known vulnerabilities per normalized package name (OSV).
+    vulns: HashMap<String, Vec<rustpy_packages::Vulnerability>>,
+    vulns_rx: Option<Receiver<VulnResult>>,
+    vulns_status: Option<String>,
+    /// Run the vulnerability check as soon as the installed list is loaded.
+    pub vuln_check_pending: bool,
 }
 
 impl PackagesPanel {
@@ -85,8 +94,42 @@ impl PackagesPanel {
     }
 
     /// Drains background work; returns true when something changed.
+    /// Queries OSV for the installed packages in the background.
+    pub fn check_vulnerabilities(&mut self) {
+        if self.vulns_rx.is_some() || self.installed.is_empty() {
+            return;
+        }
+        let pkgs: Vec<(String, String)> = self.installed.iter().map(|p| (p.name.clone(), p.version.clone())).collect();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::thread::spawn(move || {
+            let _ = tx.send(rustpy_packages::check_vulnerabilities(&pkgs).map_err(|e| e.to_string()));
+        });
+        self.vulns_rx = Some(rx);
+        self.vulns_status = Some(format!("Checking {} package(s) against the OSV database…", self.installed.len()));
+    }
+
+    /// Number of vulnerable packages after the last check.
+    pub fn vulnerable_count(&self) -> usize {
+        self.vulns.values().filter(|v| !v.is_empty()).count()
+    }
+
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if let Some(rx) = &self.vulns_rx {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(list) => {
+                        self.vulns = list.into_iter().map(|(n, v)| (rustpy_packages::normalize_name(&n), v)).collect();
+                        let n = self.vulnerable_count();
+                        let total: usize = self.vulns.values().map(Vec::len).sum();
+                        self.vulns_status = Some(if n == 0 { "No known vulnerabilities".into() } else { format!("{total} known vulnerabilit{} in {n} package(s)", if total == 1 { "y" } else { "ies" }) });
+                    }
+                    Err(e) => self.vulns_status = Some(format!("Vulnerability check failed: {e}")),
+                }
+                self.vulns_rx = None;
+                changed = true;
+            }
+        }
         if let Some(rx) = &self.installed_rx {
             if let Ok(res) = rx.try_recv() {
                 match res {
@@ -95,6 +138,10 @@ impl PackagesPanel {
                 }
                 self.installed_rx = None;
                 changed = true;
+                if self.vuln_check_pending {
+                    self.vuln_check_pending = false;
+                    self.check_vulnerabilities();
+                }
             }
         }
         if let Some(rx) = &self.outdated_rx {
@@ -200,6 +247,10 @@ impl PackagesPanel {
             if ui.button("⟳").on_hover_text("Refresh").clicked() {
                 self.refresh();
             }
+            if ui.add_enabled(self.vulns_rx.is_none() && !self.installed.is_empty(), egui::Button::new("Check vulnerabilities")).on_hover_text("Look up the installed versions in the OSV database (osv.dev)").clicked() {
+                self.check_vulnerabilities();
+            }
+
             if self.is_running() && ui.button(egui::RichText::new("■ Stop").color(theme.error)).clicked() {
                 if let Some(t) = &mut self.task {
                     t.stop();
@@ -212,6 +263,10 @@ impl PackagesPanel {
                 }
             });
         });
+        if let Some(s) = &self.vulns_status {
+            let bad = self.vulnerable_count() > 0 || s.starts_with("Vulnerability check failed");
+            ui.label(egui::RichText::new(s).color(if bad { theme.error } else { theme.text_dim }).small());
+        }
         ui.separator();
         if let Some(e) = &self.error {
             ui.colored_label(theme.error, e);
@@ -248,9 +303,15 @@ impl PackagesPanel {
                     }
                     ui.painter().text(egui::Pos2::new(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(13.0), if selected { egui::Color32::WHITE } else { theme.text });
                     ui.painter().text(egui::Pos2::new(rect.right() - 120.0, rect.center().y), egui::Align2::RIGHT_CENTER, &version, egui::FontId::proportional(13.0), theme.text_dim);
+                    let nv = self.vulns.get(&rustpy_packages::normalize_name(&name)).map(Vec::len).unwrap_or(0);
+                    if nv > 0 {
+                        let badge = egui::Rect::from_min_size(egui::Pos2::new(rect.right() - 196.0, rect.top() + 3.0), Vec2::new(28.0, 16.0));
+                        ui.painter().rect_filled(badge, 8.0, theme.error);
+                        ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, format!("!{nv}"), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+                    }
                     if let Some(l) = &latest {
                         let r = egui::Rect::from_min_size(egui::Pos2::new(rect.right() - 112.0, rect.top() + 2.0), Vec2::new(104.0, 18.0));
-                        let b = ui.put(r, egui::Button::new(egui::RichText::new(format!("⬆ {l}")).small()));
+                        let b = ui.put(r, egui::Button::new(egui::RichText::new(format!("update {l}")).small()));
                         if b.on_hover_text("Upgrade to the latest version").clicked() {
                             upgrade = Some(name.clone());
                         }
@@ -336,6 +397,7 @@ impl PackagesPanel {
                 }
             }
             // Installed package details.
+            let mut vuln_upgrade: Option<(String, String)> = None;
             match (&self.selected, &self.info) {
                 (Some(name), Some(info)) => {
                     ui.label(egui::RichText::new(format!("{} {}", info.name, info.version)).strong().size(16.0));
@@ -359,6 +421,38 @@ impl PackagesPanel {
                     if !info.required_by.is_empty() {
                         ui.label(egui::RichText::new(format!("Required by: {}", info.required_by.join(", "))).color(theme.text_dim).small());
                     }
+                    if let Some(vs) = self.vulns.get(&rustpy_packages::normalize_name(name)).filter(|v| !v.is_empty()) {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(format!("{} known vulnerabilit{}", vs.len(), if vs.len() == 1 { "y" } else { "ies" })).strong().color(theme.error));
+                        if let Some(up) = rustpy_packages::suggested_upgrade(&info.version, vs) {
+                            if ui.button(format!("Upgrade to {up} (fixes all listed)")).clicked() {
+                                vuln_upgrade = Some((info.name.clone(), up));
+                            }
+                        }
+                        let mut sorted: Vec<&rustpy_packages::Vulnerability> = vs.iter().collect();
+                        sorted.sort_by_key(|v| std::cmp::Reverse(v.severity.as_deref().map(rustpy_packages::severity_rank).unwrap_or(0)));
+                        for v in sorted {
+                            egui::Frame::new().fill(theme.panel_bg_darker).corner_radius(4.0).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(&v.id).monospace().strong());
+                                    if let Some(sev) = &v.severity {
+                                        let c = if rustpy_packages::severity_rank(sev) >= 3 { theme.error } else { theme.warning };
+                                        ui.label(egui::RichText::new(sev).color(c).small());
+                                    }
+                                });
+                                if !v.summary.is_empty() {
+                                    ui.label(&v.summary);
+                                }
+                                if !v.fixed_versions.is_empty() {
+                                    ui.label(egui::RichText::new(format!("Fixed in: {}", v.fixed_versions.join(", "))).color(theme.text_dim).small());
+                                }
+                                if let Some(r) = &v.reference {
+                                    ui.hyperlink_to(egui::RichText::new(r).small(), r);
+                                }
+                            });
+                        }
+                    }
                     let _ = name;
                 }
                 (Some(name), None) => {
@@ -368,6 +462,12 @@ impl PackagesPanel {
                     if self.pypi.is_none() {
                         ui.label(egui::RichText::new("Select an installed package to see its details, or look up a package on PyPI to install it.").color(theme.text_dim));
                     }
+                }
+            }
+            if let Some((name, version)) = vuln_upgrade {
+                let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
+                if let Some(e) = self.start_task(rustpy_packages::install(&interp, &format!("{name}=={version}"), &args)) {
+                    events.push(PackagesEvent::Status(e));
                 }
             }
         });

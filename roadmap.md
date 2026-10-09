@@ -414,7 +414,7 @@ equivalent and are listed only for completeness.
 - [~] Remote interpreters (SSH/Docker/WSL/Vagrant), Deployment (SFTP/FTP), Remote Development (Gateway/dev containers) — §6
 - [~] Profiler, Concurrency diagram, Thread concurrency visualization — §3.4
 - [~] Cython support — §6 — .pyx/.pxd/.pxi highlighting (Cython keywords and C types); no Cython analysis yet
-- [ ] Vulnerable Dependencies (Package Checker) — §2.12
+- [x] Vulnerable Dependencies (Package Checker) — §2.12 — OSV checks of installed packages (Python Packages › Check vulnerabilities): count badges, per-package advisories with severity, fixed versions, links and one-click upgrade to the first fixing version
 - [ ] Behave/BDD, Twisted Trial — §3.4
 - [~] Diagrams (UML class, Django model, ER) — §2.7, §6
 - [~] File Watchers, Remote SSH External Tools — §6
