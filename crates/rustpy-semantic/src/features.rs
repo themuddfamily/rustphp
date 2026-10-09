@@ -982,15 +982,13 @@ pub fn inlay_hints(db: &Analysis, file: &Arc<FileInfo>, params: bool, types: boo
                     _ => None,
                 };
                 let Some(sig) = sig else { continue };
-                let mut pi = 0usize;
-                for arg in &positional {
+                for (pi, arg) in positional.iter().enumerate() {
                     let Some(p) = sig.params.get(pi) else { break };
                     match p.kind {
                         crate::types::ParamKind::VarArgs => break,
                         crate::types::ParamKind::KeywordOnly | crate::types::ParamKind::KwArgs => break,
                         _ => {}
                     }
-                    pi += 1;
                     let text = arg.syntax().text().to_string();
                     let simple = text.rsplit('.').next().unwrap_or(&text).trim().to_string();
                     let pname = p.name.to_string();

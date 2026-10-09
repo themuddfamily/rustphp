@@ -878,7 +878,9 @@ fn x_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> f32 {
 /// Display → source char map for a line with inlay hints (tabs expanded to
 /// `tab_size` spaces like the layout does). Returns the map and the hints as
 /// `(source char index, display start, label chars)`.
-fn display_map_with_hints(text: &str, tab_size: usize, hints: &[(usize, &str)]) -> (Option<Vec<usize>>, Vec<(usize, usize, usize)>) {
+type HintLayout = Vec<(usize, usize, usize)>;
+
+fn display_map_with_hints(text: &str, tab_size: usize, hints: &[(usize, &str)]) -> (Option<Vec<usize>>, HintLayout) {
     let mut map = Vec::with_capacity(text.len() + 16);
     let mut out = Vec::new();
     let mut hi = 0usize;
