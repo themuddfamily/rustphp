@@ -1,0 +1,20 @@
+[package]
+name = "rustpy-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: test discovery and pytest/unittest runner with streamed results"
+
+[dependencies]
+rustpy-syntax.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ignore.workspace = true
+which.workspace = true
+tempfile.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

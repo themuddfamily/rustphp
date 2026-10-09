@@ -2752,6 +2752,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-test"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ignore",
+ "log",
+ "rustpy-syntax",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "which",
+]
+
+[[package]]
 name = "rustpy-text"
 version = "0.1.0"
 dependencies = [
