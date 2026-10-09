@@ -4,6 +4,7 @@
 pub mod classes;
 pub mod db;
 pub mod features;
+pub mod hierarchy;
 pub mod infer;
 pub mod inspections;
 pub mod intentions;

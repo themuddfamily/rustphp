@@ -21,7 +21,9 @@ use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 
 use crate::debug_panel::{DebugEvent, DebugPanel};
+use crate::hierarchy_panel::{HierarchyEvent, HierarchyKind, HierarchyPanel};
 use crate::packages_panel::{PackagesEvent, PackagesPanel};
+use rustpy_semantic::hierarchy;
 use crate::test_panel::{TestPanel, TestPanelEvent};
 use crate::git_panel::{GitEvent, GitPanel};
 use rustpy_debug::{Breakpoint, DebugSession};
@@ -105,6 +107,8 @@ enum ChoiceKind {
     /// Choose the expression to extract.
     Extract(ExtractKind),
     RefactorThis,
+    /// Choose among several declarations / implementations.
+    Locations,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -167,6 +171,7 @@ enum BottomTool {
     Debug,
     Tests,
     Packages,
+    Hierarchy,
     Problems,
     Todo,
     PythonConsole,
@@ -187,6 +192,7 @@ impl BottomTool {
             BottomTool::Debug => "Debug",
             BottomTool::Tests => "Tests",
             BottomTool::Packages => "Python Packages",
+            BottomTool::Hierarchy => "Hierarchy",
         }
     }
 }
@@ -262,6 +268,7 @@ pub struct IdeApp {
     debug_panel: DebugPanel,
     test_panel: TestPanel,
     packages_panel: PackagesPanel,
+    hierarchy_panel: HierarchyPanel,
     split: Option<SplitDir>,
     settings_ui: settings_ui::SettingsUi,
     shortcuts_applied: bool,
@@ -287,6 +294,7 @@ pub struct IdeApp {
     context_info: Option<(String, f64)>,
     /// Expression candidates for the extract popup.
     extract_candidates: Vec<TextRange>,
+    location_choices: Vec<features::Location>,
     /// Action to run on the next frame (from popups that cannot call `handle_action`).
     pending_action: Option<Action>,
     markdown_mode: MarkdownMode,
@@ -327,7 +335,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), console_panel: TerminalPanel::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -787,6 +795,85 @@ impl IdeApp {
                 };
             }
         }
+    }
+
+    fn project_files(&self) -> Vec<PathBuf> {
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        rustpy_search::project_files(&root)
+    }
+
+    /// Navigates to a single location, or lists several in the Find tool window.
+    fn navigate_locations(&mut self, locs: Vec<features::Location>, empty_msg: &str) {
+        match locs.len() {
+            0 => self.set_status(empty_msg),
+            1 => self.navigate_to(&locs[0].path.clone(), locs[0].range),
+            _ => {
+                let items: Vec<(String, String)> = locs.iter().map(|l| {
+                    let line = std::fs::read_to_string(&l.path).ok().map(|t| t[..usize::from(l.range.start()).min(t.len())].matches('\n').count() + 1).unwrap_or(0);
+                    (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", l.path.display(), line))
+                }).collect();
+                self.extract_candidates.clear();
+                self.location_choices = locs;
+                self.choice = Some(ChoicePopup { kind: ChoiceKind::Locations, title: "Choose Declaration".into(), items, selected: 0 });
+            }
+        }
+    }
+
+    fn show_hierarchy(&mut self, kind: HierarchyKind) {
+        let Some(i) = self.active else { return };
+        if self.analysis_file(i).is_none() {
+            self.set_status("Hierarchies are available for Python files in a project");
+            return;
+        }
+        self.sync_analysis_now();
+        let Some((_, file)) = self.analysis_file(i) else { return };
+        let caret = self.tabs[i].state.primary().head();
+        let files = self.project_files();
+        let name = self.tabs[i].state.doc.word_range_at(caret).map(|r| self.tabs[i].state.doc.slice(r)).unwrap_or_default();
+        let analysis = self.project.as_ref().map(|p| p.analysis.clone()).unwrap();
+        let roots: Vec<hierarchy::HierarchyNode> = match kind {
+            HierarchyKind::Supertypes => hierarchy::supertypes(&analysis, &file, caret).into_iter().collect(),
+            HierarchyKind::Subtypes => hierarchy::subtypes(&analysis, &file, caret, &files).into_iter().collect(),
+            HierarchyKind::Method => hierarchy::method_hierarchy(&analysis, &file, caret, &files).into_iter().collect(),
+            HierarchyKind::Callers => {
+                let path = file.path.clone();
+                vec![hierarchy::HierarchyNode { name: name.clone(), path, range: self.tabs[i].state.doc.word_range_at(caret).unwrap_or(TextRange::empty(caret)), detail: String::new(), children: hierarchy::callers(&analysis, &file, caret, &files) }]
+            }
+            HierarchyKind::Callees => {
+                let path = file.path.clone();
+                vec![hierarchy::HierarchyNode { name: name.clone(), path, range: self.tabs[i].state.doc.word_range_at(caret).unwrap_or(TextRange::empty(caret)), detail: String::new(), children: hierarchy::callees(&analysis, &file, caret) }]
+            }
+        };
+        if roots.is_empty() {
+            self.set_status(format!("{}: nothing found at the caret", kind.title()));
+            return;
+        }
+        self.hierarchy_panel.set(kind, format!("{} of {name}", kind.title()), roots);
+        if let Some(r) = self.hierarchy_panel.roots.first() {
+            let key = (r.path.clone(), r.range);
+            self.hierarchy_panel.expanded_calls.insert(key);
+        }
+        self.bottom = Some(BottomTool::Hierarchy);
+    }
+
+    fn expand_call_node(&mut self, path: &Path, range: TextRange, kind: HierarchyKind) {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        let file = match analysis.file_for_path(path) {
+            Some(f) => f,
+            None => {
+                let Ok(text) = std::fs::read_to_string(path) else { return };
+                analysis.set_file_text(path, &text);
+                let Some(f) = analysis.file_for_path(path) else { return };
+                f
+            }
+        };
+        let files = self.project_files();
+        let children = match kind {
+            HierarchyKind::Callers => hierarchy::callers(&analysis, &file, range.start(), &files),
+            HierarchyKind::Callees => hierarchy::callees(&analysis, &file, range.start()),
+            _ => Vec::new(),
+        };
+        self.hierarchy_panel.set_children(&path.to_path_buf(), range, children);
     }
 
     /// Pushes the active document's text into the analysis immediately (for chained refactorings).
@@ -1317,6 +1404,11 @@ impl IdeApp {
             ChoiceKind::Extract(kind) => {
                 if let Some(r) = self.extract_candidates.get(idx).copied() {
                     self.run_extract(kind, r);
+                }
+            }
+            ChoiceKind::Locations => {
+                if let Some(l) = self.location_choices.get(idx).cloned() {
+                    self.navigate_to(&l.path, l.range);
                 }
             }
             ChoiceKind::RefactorThis => {
@@ -2451,6 +2543,25 @@ impl IdeApp {
             }
             ToggleTestsView => self.toggle_bottom(BottomTool::Tests),
             TogglePythonPackages => self.toggle_bottom(BottomTool::Packages),
+            ToggleHierarchyView => self.toggle_bottom(BottomTool::Hierarchy),
+            TypeHierarchy => self.show_hierarchy(HierarchyKind::Subtypes),
+            MethodHierarchy => self.show_hierarchy(HierarchyKind::Method),
+            CallHierarchy => self.show_hierarchy(HierarchyKind::Callers),
+            GotoImplementation => {
+                let Some(i) = self.active else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let files = self.project_files();
+                let locs = hierarchy::implementations(&analysis, &file, caret, &files);
+                self.navigate_locations(locs, "No implementations found");
+            }
+            GotoSuperMethod => {
+                let Some(i) = self.active else { return };
+                let Some((analysis, file)) = self.analysis_file(i) else { return };
+                let caret = self.tabs[i].state.primary().head();
+                let locs = hierarchy::super_methods(&analysis, &file, caret);
+                self.navigate_locations(locs, "No super method found");
+            }
             InstallRequirements => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
                 match path {
@@ -2980,7 +3091,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Navigate", |ui| {
-                for a in [Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToImplementation, Action::GoToTypeDeclaration, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView] {
+                for a in [Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GoToImplementation, Action::GoToTypeDeclaration, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoImplementation, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -4003,6 +4114,16 @@ impl IdeApp {
                             }
                         }
                         DebugEvent::Status(m) => self.set_status(m),
+                    }
+                }
+            }
+            BottomTool::Hierarchy => {
+                let events = self.hierarchy_panel.ui(ui, &theme);
+                for ev in events {
+                    match ev {
+                        HierarchyEvent::Navigate(path, range) => self.navigate_to(&path, range),
+                        HierarchyEvent::Expand(path, range, kind) => self.expand_call_node(&path, range, kind),
+                        HierarchyEvent::SwitchKind(kind) => self.show_hierarchy(kind),
                     }
                 }
             }
@@ -5099,6 +5220,7 @@ impl eframe::App for IdeApp {
                 "debug" => Some(BottomTool::Debug),
                 "tests" => Some(BottomTool::Tests),
                 "packages" => Some(BottomTool::Packages),
+                "hierarchy" => Some(BottomTool::Hierarchy),
                 "todo" => Some(BottomTool::Todo),
                 "console" => Some(BottomTool::PythonConsole),
                 _ => None,
