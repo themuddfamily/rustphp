@@ -21,10 +21,36 @@ pub enum NavEvent {
 }
 
 /// Find in Files / Replace in Files state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SearchScope {
+    #[default]
+    Project,
+    OpenFiles,
+    CurrentDirectory,
+    Tests,
+}
+
+impl SearchScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchScope::Project => "Project Files",
+            SearchScope::OpenFiles => "Open Files",
+            SearchScope::CurrentDirectory => "Directory of Current File",
+            SearchScope::Tests => "Project Test Files",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FindInFiles {
     pub visible: bool,
     pub replace_mode: bool,
+    pub scope: SearchScope,
+    pub last_scope: SearchScope,
+    /// Open editor paths (for the Open Files scope) and the current file's directory.
+    pub open_files: Vec<PathBuf>,
+    pub current_dir: Option<PathBuf>,
+    pub history: Vec<String>,
     pub query: String,
     pub replacement: String,
     pub options: SearchOptions,
@@ -61,7 +87,15 @@ impl FindInFiles {
         } else {
             let cancel = Arc::new(AtomicBool::new(false));
             self.cancel = Some(cancel.clone());
-            match rustpy_search::find_in_files(root, &self.query, &self.options, Some(cancel)) {
+            let search_root: PathBuf = match self.scope {
+                SearchScope::CurrentDirectory => self.current_dir.clone().unwrap_or_else(|| root.to_path_buf()),
+                _ => root.to_path_buf(),
+            };
+            let mut options = self.options.clone();
+            if self.scope == SearchScope::Tests && options.file_mask.trim().is_empty() {
+                options.file_mask = "test_*.py, *_test.py, tests.py".into();
+            }
+            match rustpy_search::find_in_files(&search_root, &self.query, &options, Some(cancel)) {
                 Ok(r) => self.results = r,
                 Err(e) => {
                     self.error = Some(e);
@@ -108,11 +142,32 @@ impl FindInFiles {
                         }
                     }
                 }
+                ui.menu_button("Recent", |ui| {
+                    ui.label(egui::RichText::new("Recent searches").color(theme.text_dim).small());
+                    if self.history.is_empty() {
+                        ui.label(egui::RichText::new("(none)").color(theme.text_dim));
+                    }
+                    let hist = self.history.clone();
+                    for h in hist {
+                        if ui.button(&h).clicked() {
+                            self.query = h;
+                            ui.close();
+                        }
+                    }
+                }).response.on_hover_text("Search history");
                 ui.toggle_value(&mut self.options.case_sensitive, "Cc").on_hover_text("Match case");
                 ui.toggle_value(&mut self.options.whole_words, "W").on_hover_text("Words");
                 ui.toggle_value(&mut self.options.regex, ".*").on_hover_text("Regex");
                 ui.label(egui::RichText::new("File mask:").color(theme.text_dim));
                 ui.add(egui::TextEdit::singleline(&mut self.options.file_mask).desired_width(120.0).hint_text("*.py"));
+            });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Scope:").color(theme.text_dim));
+                for s in [SearchScope::Project, SearchScope::OpenFiles, SearchScope::CurrentDirectory, SearchScope::Tests] {
+                    if ui.selectable_label(self.scope == s, s.label()).clicked() {
+                        self.scope = s;
+                    }
+                }
             });
             if self.replace_mode {
                 ui.horizontal(|ui| {
@@ -133,8 +188,19 @@ impl FindInFiles {
                     }
                 });
             }
-            if self.query != self.last_query || self.options != self.last_options {
+            if self.query != self.last_query || self.options != self.last_options || self.scope != self.last_scope {
                 self.run(root);
+                self.last_scope = self.scope;
+                if self.scope == SearchScope::OpenFiles {
+                    let open = self.open_files.clone();
+                    self.results.matches.retain(|m| open.iter().any(|p| p == &m.path));
+                }
+                if !self.query.trim().is_empty() {
+                    let q = self.query.clone();
+                    self.history.retain(|h| h != &q);
+                    self.history.insert(0, q);
+                    self.history.truncate(15);
+                }
             }
             if let Some(e) = &self.error {
                 ui.label(egui::RichText::new(format!("Invalid pattern: {e}")).color(theme.error));

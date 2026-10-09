@@ -69,7 +69,7 @@ equivalent and are listed only for completeness.
 - [ ] Marker/anchor ranges that survive edits (for breakpoints, highlights, bookmarks, folds)
 - [x] Read-only documents, modification flag, "file changed on disk" states
 - [~] Trailing whitespace stripping and final newline enforcement on save
-- [ ] Large-file mode (degrade features beyond configurable size)
+- [x] Large-file mode (degrade features beyond configurable size)
 
 ### 0.3 GUI shell (`rustpy-ui`)
 - [x] eframe/egui application window with wgpu or glow backend, HiDPI/fractional scaling, Wayland + X11
@@ -144,7 +144,7 @@ equivalent and are listed only for completeness.
 - [~] Find bar (Ctrl+F): incremental, case sensitivity, whole words, regex (with `$1` groups), preserve case, find in selection only, multi-line mode, filter (anywhere / comments / strings / except comments / except strings / except comments & strings)
 - [~] Replace bar (Ctrl+R): replace, replace all, exclude occurrence, replace with live preview, regex replace with groups and case conversions (`\u`, `\l`, `\U`, `\L`, `\E`)
 - [x] Find next/previous (F3 / Shift+F3), find word at caret (Ctrl+F3), select all occurrences, add selection for next occurrence, "find in selection" mode
-- [ ] Search history drop-downs, recent searches
+- [x] Search history drop-downs, recent searches
 - [x] Occurrence counter, highlighting of all matches, error stripe marks
 - [ ] Incremental search (Emacs style, Ctrl+Alt+F? in Emacs keymap)
 - [x] Highlight usages in file of symbol under caret with Ctrl+Shift+F7 and clear with Esc
@@ -270,7 +270,7 @@ equivalent and are listed only for completeness.
 - [~] Find Usages (Alt+F7 / Ctrl+Alt+F7 popup / Alt+Shift+F7 in file?): options (usages/implementing/overriding/search in strings & comments/text occurrences/skip results tab with one usage/scope incl. custom scopes), results tree grouped by usage type/module/directory/file/class, read/write access icons, preview pane, merge same line, sort, filter, exclude/include, pin, re-run, jump to source, "Show in Find window", "Find Usages Settings", usages of dynamic (string) references, Highlight usages in file (Ctrl+Shift+F7), usage count in Code Vision
 - [~] Find in Files / Replace in Files (Ctrl+Shift+F / Ctrl+Shift+R): scope (project/module/directory/scope/custom/open files/changed files/library files), file mask (`*.py,!*test*`), case/words/regex, context filter (anywhere/in comments/in string literals/except…), multiline, preview with excerpts, open results in Find tool window (tree/flat, group by file/dir, pin, open in new tab, exclude, "replace all/selected", "preview replace", regex groups), result limits & "Search in large files", "search in generated/excluded folders" toggle, recent searches, "Results in: Find window, Replace in Path with per-file checkboxes", "Mask" history, background search with progress and incremental results
 - [~] Structural Search & Replace (Ctrl+Shift+S? / Edit → Find → Search Structurally): Python templates with `$var$` placeholders, filters (text/count/type/script), existing templates library, replace, use in inspection ("Structural search inspection")
-- [ ] Scopes: predefined (Project Files, Project Production Files, Project Test Files, Open Files, Changed Files, Current File, Scratches and Consoles, All Places, Recently Viewed/Changed) and custom scopes with pattern language (`file:src/*//*.py&&!file:*/test*`), used by Find, inspections, TODO, Project View filter, file colors
+- [~] Scopes: predefined (Project Files, Project Production Files, Project Test Files, Open Files, Changed Files, Current File, Scratches and Consoles, All Places, Recently Viewed/Changed) and custom scopes with pattern language (`file:src/*//*.py&&!file:*/test*`), used by Find, inspections, TODO, Project View filter, file colors
 - [~] Breadcrumbs (bottom/top of editor) showing module › class › function, clickable with siblings popup; Navigation bar (Alt+Home) with project tree popups; "Context Info"
 - [~] Project View features: views (Project, Packages? *(N/A)*, Project Files, Problems, Open Files, Scratches and Consoles, Changed Files, Tests, Production, custom scope views), autoscroll to/from source, flatten packages/ compact middle packages/ show members/ show excluded files/ show visibility icons/ sort by type/ folders always on top/ file nesting rules/ show library contents/ "External Libraries" node (interpreter's packages, stubs, skeletons, extended definitions), "Scratches and Consoles" node, speed search, drag & drop move/copy, multi-select operations, context menu (New…, Cut/Copy/Paste/Copy Path/Copy Reference, Find Usages, Find in Files, Replace in Files, Analyze (Inspect Code, Code Cleanup, Dependencies, Backward Dependencies, Cyclic, Module Dependencies, Data Flow, Locate Duplicates, Run Inspection by Name), Refactor (Rename/Move/Copy/Safe Delete/Convert to package), Add to Favorites/Bookmarks, Reformat Code, Optimize Imports, Delete, Run/Debug/Run with Coverage/Profile/Create run config, Local History, Git, Reload from Disk, Compare with… / Compare Directories, Mark Directory as (Sources Root/Excluded/Resource Root/Template Folder/Namespace Package/Unmark), Open In (Terminal/Explorer/Finder/Associated application/Browser), Show in Explorer, File Path, Create Gist *(GitHub)*, Convert line separators, File encoding, Diagrams *(Pro)*, Deployment *(Pro)*), file colors by scope, VCS status colors & decorations, Problems count badges, excluded-folder dimming, library dimming, "Open Files with Single Click", "Always Select Opened File", "Focus editor on Esc"
 
@@ -295,9 +295,9 @@ equivalent and are listed only for completeness.
 - [ ] Deterministic formatter engine built on the lossless CST honoring all options above; idempotent; preserves comments; handles long lines wrapping per configuration; Black-compatible preset passes Black's test corpus (best-effort)
 - [ ] External formatters integration (Tools → Black / Ruff / isort / autopep8 / yapf): on reformat / on save, path to executable or `python -m`, args, file masks, trigger "on code reformat"/"on save", "Use Black as default formatter" switch, Ruff LSP-like diagnostics import?
 - [~] Optimize Imports (Ctrl+Alt+O): remove unused, sort/group per style, join/split, keep `__future__` first, keep comments & conditional imports, `# noqa`/`# isort:skip` respect, on commit option, on save option, "Optimize imports on the fly" setting, preview? , "Add unambiguous imports on the fly", "Show import popup for classes/static methods"
-- [ ] Rearrange Code (arrangement rules engine), "Code Cleanup" (run cleanup inspections + reformat + optimize imports) with scope dialog, "Silent Code Cleanup"
+- [~] Rearrange Code (arrangement rules engine), "Code Cleanup" (run cleanup inspections + reformat + optimize imports) with scope dialog, "Silent Code Cleanup"
 - [~] Indentation detection & "Indent" status bar widget (change indent size/tabs/spaces per file, "Enable EditorConfig", "Detect indents"), "Convert Indents to Spaces/Tabs"
-- [ ] Hard-wrap / Fill Paragraph (Ctrl+Shift+Alt+? "Fill Paragraph" for comments/docstrings), "Wrap text at right margin while typing", "Join Lines" style-aware
+- [~] Hard-wrap / Fill Paragraph (Ctrl+Shift+Alt+? "Fill Paragraph" for comments/docstrings), "Wrap text at right margin while typing", "Join Lines" style-aware
 - [~] EditorConfig: full spec support + preview + "ij_" keys + "Export" + "EditorConfig" file type with completion & inspections
 
 ### 2.10 Documentation & docstrings

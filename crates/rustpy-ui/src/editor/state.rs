@@ -316,6 +316,7 @@ impl EditorState {
         let stale = self.highlight.as_ref().map(|(v, _)| *v != version).unwrap_or(true);
         if stale {
             let spans = match self.language {
+                _ if self.is_large_file() => Vec::new(),
                 Language::Python => rustpy_highlight::highlight_python(&self.doc.text()),
                 _ => Vec::new(),
             };
@@ -333,11 +334,18 @@ impl EditorState {
         &self.syntax.as_ref().unwrap().1
     }
 
+    /// Files above this size get plain-text treatment (no parsing / highlighting).
+    pub const LARGE_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+    pub fn is_large_file(&self) -> bool {
+        usize::from(self.doc.len()) > Self::LARGE_FILE_BYTES
+    }
+
     fn ensure_syntax(&mut self) {
         let version = self.doc.version();
         let stale = self.syntax.as_ref().map(|(v, _, _)| *v != version).unwrap_or(true);
         if stale {
-            let text = if self.language == Language::Python { self.doc.text() } else { String::new() };
+            let text = if self.language == Language::Python && !self.is_large_file() { self.doc.text() } else { String::new() };
             let parse = rustpy_syntax::parse(&text);
             let doc = &self.doc;
             let folds = if self.language == Language::Python { syntax_support::fold_regions(&parse, &|off| doc.line_of(off)) } else { Vec::new() };

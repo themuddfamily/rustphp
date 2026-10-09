@@ -111,6 +111,8 @@ actions! {
     DeleteToLineStart => ("EditorDeleteToLineStart", "Delete to Line Start", []),
     DeleteToLineEnd => ("EditorDeleteToLineEnd", "Delete to Line End", []),
     ReformatCode => ("ReformatCode", "Reformat Code", ["Ctrl+Alt+L"]),
+    CodeCleanup => ("CodeCleanup", "Code Cleanup…", []),
+    FillParagraph => ("FillParagraph", "Fill Paragraph", []),
     OptimizeImports => ("OptimizeImports", "Optimize Imports", ["Ctrl+Alt+O"]),
     ShowIntentionActions => ("ShowIntentionActions", "Show Context Actions", ["Alt+Enter"]),
     CodeCompletion => ("CodeCompletion", "Basic Completion", ["Ctrl+Space"]),

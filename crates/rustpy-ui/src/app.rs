@@ -1472,6 +1472,108 @@ impl IdeApp {
         self.dialog = Dialog::ChangeSignature { func_name: name, line, params, new_name: String::new(), new_default: String::new(), error: None };
     }
 
+    /// Code → Code Cleanup: safe quick fixes, optimize imports, reformat.
+    fn code_cleanup(&mut self) {
+        let Some(i) = self.active else { return };
+        if self.tabs[i].state.language != Language::Python {
+            self.set_status("Code Cleanup is available for Python files");
+            return;
+        }
+        self.snapshot(i, "Before Code Cleanup");
+        self.sync_analysis_now();
+        const SAFE: &[&str] = &["PyUnusedImports", "PyRedundantParentheses", "PyNegatedIn", "PyChainedComparisons", "PyLenZeroCheck", "PyIsLiteral", "PyRaiseNotImplemented", "PyBroadException", "PyAssertTuple", "PyComprehensionInCollectionCall", "PEP8:E711", "PEP8:E712", "PEP8:W291", "PEP8:W293"];
+        let mut applied = 0;
+        for _round in 0..3 {
+            let Some((analysis, file)) = self.analysis_file(i) else { break };
+            let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, ..Default::default() };
+            let problems = inspections::inspect(&analysis, &file, &opts);
+            let mut edits: Vec<(TextRange, String)> = Vec::new();
+            for p in problems {
+                let code = p.diagnostic.code.to_string();
+                if !SAFE.iter().any(|c| code.starts_with(c)) {
+                    continue;
+                }
+                let Some(fix) = p.fixes.first() else { continue };
+                if fix.edits.iter().any(|(r, _)| edits.iter().any(|(e, _)| e.intersect(*r).is_some_and(|x| !x.is_empty()) || e.start() == r.start())) {
+                    continue;
+                }
+                edits.extend(fix.edits.iter().cloned());
+            }
+            if edits.is_empty() {
+                break;
+            }
+            applied += edits.len();
+            self.tabs[i].state.apply_text_edits(edits, "Code Cleanup");
+            self.sync_analysis_now();
+        }
+        if let Some((_, file)) = self.analysis_file(i) {
+            let edits = inspections::optimize_imports(&file);
+            if !edits.is_empty() {
+                applied += edits.len();
+                self.tabs[i].state.apply_text_edits(edits, "Optimize imports");
+                self.sync_analysis_now();
+            }
+        }
+        self.reformat_code();
+        self.set_status(format!("Code Cleanup: {applied} fix(es) applied, imports optimized, code reformatted"));
+    }
+
+    /// Edit → Fill Paragraph: re-wraps the comment block or docstring paragraph at the caret.
+    fn fill_paragraph(&mut self) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let margin = self.settings.editor.right_margin.max(40);
+        let caret = tab.state.primary().head();
+        let line = tab.state.doc.line_of(caret);
+        let text_of = |l: usize| tab.state.doc.line_text(l);
+        let cur = text_of(line);
+        let trimmed = cur.trim_start();
+        let indent: String = cur.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let is_comment = trimmed.starts_with('#');
+        let prefix = if is_comment { "# " } else { "" };
+        let is_para_line = |l: &str| {
+            let t = l.trim_start();
+            if is_comment { t.starts_with('#') && !t.trim_start_matches('#').trim().is_empty() } else { !t.is_empty() && !t.starts_with('#') && !t.starts_with("\"\"\"") && !t.ends_with("\"\"\"") }
+        };
+        if !is_para_line(&cur) {
+            self.set_status("Place the caret inside a comment block or docstring paragraph");
+            return;
+        }
+        let (mut start, mut end) = (line, line);
+        while start > 0 && is_para_line(&text_of(start - 1)) {
+            start -= 1;
+        }
+        let n = tab.state.doc.line_count();
+        while end + 1 < n && is_para_line(&text_of(end + 1)) {
+            end += 1;
+        }
+        let mut words: Vec<String> = Vec::new();
+        for l in start..=end {
+            let t = text_of(l);
+            let body = if is_comment { t.trim_start().trim_start_matches('#').trim().to_string() } else { t.trim().to_string() };
+            words.extend(body.split_whitespace().map(|w| w.to_string()));
+        }
+        let width = margin.saturating_sub(indent.len() + prefix.len()).max(20);
+        let mut lines: Vec<String> = Vec::new();
+        let mut curline = String::new();
+        for w in words {
+            if !curline.is_empty() && curline.len() + 1 + w.len() > width {
+                lines.push(std::mem::take(&mut curline));
+            }
+            if !curline.is_empty() {
+                curline.push(' ');
+            }
+            curline.push_str(&w);
+        }
+        if !curline.is_empty() {
+            lines.push(curline);
+        }
+        let new_text = lines.iter().map(|l| format!("{indent}{prefix}{l}")).collect::<Vec<_>>().join("\n");
+        let range = TextRange::new(tab.state.doc.line_range(start).start(), tab.state.doc.line_range(end).end());
+        let caret_new = range.start();
+        tab.state.apply(vec![rustpy_text::Edit::replace(range, new_text)], vec![crate::editor::Caret::at(caret_new)], rustpy_text::EditGroup::Separate, Some("Fill paragraph"));
+        tab.state.last_op = crate::editor::state::LastOp::Other;
+    }
+
     /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.
     fn reformat_code(&mut self) {
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
@@ -2896,6 +2998,8 @@ impl IdeApp {
                 let dir = self.project.as_ref().and_then(|p| p.root.parent().map(Path::to_path_buf)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
                 self.dialog = Dialog::CloneRepo(Box::new(CloneState { url: String::new(), dir: dir.display().to_string(), rx: None, log: String::new() }));
             }
+            CodeCleanup => self.code_cleanup(),
+            FillParagraph => self.fill_paragraph(),
             RefactorThis => self.open_refactor_this(),
             ExtractVariable => self.start_extract(ExtractKind::Variable),
             ExtractConstant => self.start_extract(ExtractKind::Constant),
@@ -3543,7 +3647,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("Folding", |ui| {
@@ -6276,6 +6380,8 @@ impl eframe::App for IdeApp {
             let theme = self.theme.clone();
             let keymap = self.keymap.clone();
             let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+            self.find_in_files.open_files = self.tabs.iter().filter_map(|t| t.state.path.clone()).collect();
+            self.find_in_files.current_dir = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.as_ref()).and_then(|p| p.parent().map(Path::to_path_buf));
             let evs: Vec<NavEvent> = self.everywhere.ui(&ctx, &theme, &root, &keymap).into_iter().chain(self.find_in_files.ui(&ctx, &theme, &root)).collect();
             for ev in evs {
                 self.handle_nav_event(ev, &ctx);
