@@ -857,6 +857,7 @@ impl IdeApp {
         ui.checkbox(&mut i.security, "Security: eval/exec, shell=True, unsafe deserialization, hardcoded secrets, os.system, mktemp");
         ui.checkbox(&mut i.compatibility, "Python version compatibility (uses the project interpreter version)");
         ui.checkbox(&mut i.missing_docstrings, "Missing or empty docstring (off by default)");
+        ui.checkbox(&mut i.grammar, "Grammar (comments, docstrings, Markdown, commit messages)");
         if before != self.settings.inspections {
             for t in &mut self.tabs {
                 t.state.semantic_version = None;

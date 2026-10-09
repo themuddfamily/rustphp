@@ -27,6 +27,8 @@ pub enum GitEvent {
 }
 
 pub struct GitPanel {
+    /// Grammar hints under the commit message (Settings › Inspections › Grammar).
+    pub check_grammar: bool,
     pub tab: GitTab,
     /// Lane layout for the log (parallel to `log` when not filtered).
     pub graph: Vec<rustpy_vcs::GraphCommit>,
@@ -56,7 +58,7 @@ pub struct GitPanel {
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true }
     }
 }
 
@@ -178,6 +180,24 @@ impl GitPanel {
             if self.focus_message {
                 resp.request_focus();
                 self.focus_message = false;
+            }
+            // Grammar hints for the commit message, each with a one-click fix.
+            if self.check_grammar && !self.message.trim().is_empty() {
+                let issues = rustpy_grammar::check_prose(&self.message);
+                let mut apply: Option<rustpy_grammar::Issue> = None;
+                for issue in issues.iter().take(5) {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("Grammar: {}", issue.message)).color(theme.warning).small());
+                        if let Some(r) = issue.replacements.first() {
+                            if ui.small_button(format!("→ {r}")).clicked() {
+                                apply = Some(issue.clone());
+                            }
+                        }
+                    });
+                }
+                if let Some(i) = apply {
+                    self.message = rustpy_grammar::apply_first_fixes(&self.message, &[i]);
+                }
             }
             ui.horizontal(|ui| {
                 if ui.checkbox(&mut self.amend, "Amend").changed() && self.amend && self.message.trim().is_empty() {

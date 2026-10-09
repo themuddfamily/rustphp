@@ -168,7 +168,7 @@ equivalent and are listed only for completeness.
 - [x] Favorites (legacy) merged into Bookmarks
 - [~] TODO patterns (`TODO`, `FIXME`, custom regex with case/colors), TODO highlighting in editor, multi-line TODO continuation
 - [ ] Spell checking (typos in identifiers/comments/strings/commit messages/plain text) with dictionaries (bundled English, user dictionary, project dictionary, `.dic` files), "Save to dictionary", "Change to…" quick fix, camel-case word splitting
-- [ ] Grammar checking (Grazie-like) for comments/docstrings/commit messages/Markdown with rule categories and language selection
+- [~] Grammar checking (Grazie-like) for comments/docstrings/commit messages/Markdown with rule categories and language selection — rustpy-grammar: rule-based English checks (repeated words, a/an, could-of, pronoun I, sentence start, spacing, common mistakes) in comments, docstrings, Markdown, plain text and commit messages with Replace quick fixes; toggle in Settings › Inspections
 - [~] Language injections: regex in `re.*` calls (regex highlighting + "Check RegExp" intention + regex inspections), SQL in strings (Pro), HTML/JSON/YAML/Markdown in strings, injection comments `# language=…`, temporary injections (Inject language or reference), edit fragment in separate editor
 - [~] Parameter Info popup (Ctrl+P) with current-argument highlighting, overloads cycling, auto-popup on `(` and `,`
 - [~] Quick Documentation (Ctrl+Q) popup and docked tool window: rendered docstrings (reST, Google, NumPy, Epytext, Markdown-ish), signature, module path, external docs link, "Show documentation on mouse move", documentation for keywords/builtins, PEP links, links navigation inside popup, pin, font size

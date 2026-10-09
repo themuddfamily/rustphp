@@ -145,7 +145,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     } else {
         HashMap::new()
     };
-    let diagnostics = if state.language == super::Language::Python { state.diagnostics() } else { Vec::new() };
+    let diagnostics = match state.language {
+        super::Language::Python => state.diagnostics(),
+        // Prose files only carry grammar findings once analysed.
+        super::Language::Markdown | super::Language::PlainText if state.semantic_version == Some(state.doc.version()) => state.extra_diagnostics.clone(),
+        _ => Vec::new(),
+    };
 
     let bg = rgb(cfg.scheme.editor.background);
     let avail = ui.available_rect_before_wrap();

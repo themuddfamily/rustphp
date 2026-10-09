@@ -3448,6 +3448,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-grammar"
+version = "0.1.0"
+dependencies = [
+ "rustpy-syntax",
+]
+
+[[package]]
 name = "rustpy-highlight"
 version = "0.1.0"
 dependencies = [
@@ -3645,6 +3652,7 @@ dependencies = [
  "rustpy-db",
  "rustpy-debug",
  "rustpy-format",
+ "rustpy-grammar",
  "rustpy-highlight",
  "rustpy-http",
  "rustpy-packages",

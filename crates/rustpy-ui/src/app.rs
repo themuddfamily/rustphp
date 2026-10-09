@@ -1012,8 +1012,22 @@ impl IdeApp {
             }
         }
         let Some(i) = self.active else { return };
+        let grammar_on = self.settings.inspections.grammar;
         let tab = &mut self.tabs[i];
         let Some(path) = tab.state.path.clone() else { return };
+        // Prose files: grammar only.
+        if matches!(tab.state.language, Language::Markdown | Language::PlainText) && !tab.state.is_large_file() {
+            let v = tab.state.doc.version();
+            if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
+                let text = tab.state.doc.text();
+                let issues = if !grammar_on { Vec::new() } else if tab.state.language == Language::Markdown { rustpy_grammar::check_markdown(&text) } else { rustpy_grammar::check_prose(&text) };
+                let (diags, fixes) = grammar_diagnostics(&issues);
+                tab.state.extra_diagnostics = diags;
+                tab.state.quick_fixes = fixes;
+                tab.state.semantic_version = Some(v);
+            }
+            return;
+        }
         if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
             return;
         }
@@ -1024,6 +1038,11 @@ impl IdeApp {
                 let problems = inspections::inspect(&analysis, &file, &opts);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
+                if grammar_on {
+                    let (diags, fixes) = grammar_diagnostics(&rustpy_grammar::check_python(&tab.state.doc.text()));
+                    tab.state.extra_diagnostics.extend(diags);
+                    tab.state.quick_fixes.extend(fixes);
+                }
                 // Docstring / signature mismatches (weak warnings).
                 for (range, message) in rustpy_semantic::docstrings::docstring_problems(&analysis, &file) {
                     tab.state.extra_diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
@@ -3047,9 +3066,11 @@ impl IdeApp {
         let caret = tab.state.primary().head();
         let line = tab.state.doc.line_of(caret);
         let mut fixes: Vec<QuickFix> = Vec::new();
+        // Problems under the caret win; otherwise offer the ones on the caret's line.
+        let at_caret = tab.state.quick_fixes.iter().any(|(range, _)| range.contains_inclusive(caret));
         for (range, fx) in &tab.state.quick_fixes {
             let same_line = tab.state.doc.line_of(range.start()) == line;
-            if range.contains_inclusive(caret) || same_line {
+            if range.contains_inclusive(caret) || (!at_caret && same_line) {
                 for f in fx {
                     if !fixes.iter().any(|x| x.title == f.title) {
                         fixes.push(f.clone());
@@ -5781,6 +5802,7 @@ impl IdeApp {
                 let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                 let events = {
                     let git = self.project.as_ref().and_then(|p| p.git.as_ref());
+                    self.git_panel.check_grammar = self.settings.inspections.grammar;
                     self.git_panel.ui(ui, &theme, git, &root, now)
                 };
                 let mut refresh = false;
@@ -8560,6 +8582,22 @@ fn preview_line(t: &str) -> String {
         p.push_str(&format!("  … ({n} lines)"));
     }
     p
+}
+
+/// Grammar issues as typo-style diagnostics plus "Replace with" quick fixes.
+type QuickFixes = Vec<(TextRange, Vec<rustpy_semantic::inspections::QuickFix>)>;
+
+fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+    let mut diags = Vec::new();
+    let mut fixes = Vec::new();
+    for i in issues {
+        let range = TextRange::new(TextSize::new(i.range.start as u32), TextSize::new(i.range.end as u32));
+        diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Typo, message: format!("Grammar: {}", i.message), code: "Grammar".into() });
+        if !i.replacements.is_empty() {
+            fixes.push((range, i.replacements.iter().map(|r| rustpy_semantic::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
+        }
+    }
+    (diags, fixes)
 }
 
 fn load_templates() -> Vec<LiveTemplate> {
