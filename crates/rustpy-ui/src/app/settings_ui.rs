@@ -656,6 +656,19 @@ impl IdeApp {
         ui.checkbox(&mut e.smart_home_end, "Smart Home/End");
         ui.checkbox(&mut e.smart_backspace, "Smart Backspace (unindent)");
         ui.checkbox(&mut e.camel_humps_words, "Use CamelHumps words");
+        ui.checkbox(&mut e.jump_outside_brackets_with_tab, "Jump outside closing bracket/quote with Tab");
+        ui.horizontal(|ui| {
+            ui.label("Reformat on paste");
+            for (label, v) in [("Do not reformat", rustpy_settings::ReformatOnPaste::None), ("Indent block", rustpy_settings::ReformatOnPaste::IndentBlock)] {
+                if ui.selectable_label(e.reformat_on_paste == v, label).clicked() {
+                    e.reformat_on_paste = v;
+                }
+            }
+        });
+        ui.label(egui::RichText::new("Python").strong());
+        ui.checkbox(&mut e.auto_close_triple_quotes, "Insert closing triple quotes");
+        ui.checkbox(&mut e.insert_docstring_stub, "Insert documentation comment stub on Enter after \"\"\"");
+        ui.checkbox(&mut e.insert_self_in_methods, "Insert 'self' when defining a method");
         ui.heading("Code Folding");
         ui.checkbox(&mut e.code_folding, "Enable code folding");
         ui.checkbox(&mut e.fold_imports_by_default, "Collapse imports by default");

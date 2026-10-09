@@ -109,10 +109,27 @@ impl Language {
 
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Language::Python | Language::Cython | Language::Gherkin | Language::Toml | Language::Yaml | Language::Shell | Language::Ini => Some("#"),
+            Language::Python | Language::Cython | Language::Gherkin | Language::Toml | Language::Yaml | Language::Shell | Language::Ini | Language::Dockerfile | Language::Requirements | Language::Http => Some("#"),
             Language::JavaScript => Some("//"),
+            Language::Sql => Some("--"),
             _ => None,
         }
+    }
+
+    /// Block comment delimiters (`None` for languages without block comments,
+    /// e.g. Python, where *Comment with Block Comment* falls back to line comments).
+    pub fn block_comment(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Language::Html | Language::Markdown => Some(("<!--", "-->")),
+            Language::Css | Language::JavaScript | Language::Sql => Some(("/*", "*/")),
+            Language::Template => Some(("{#", "#}")),
+            _ => None,
+        }
+    }
+
+    /// Python-like languages get Python smart keys (indentation, docstrings, `self`).
+    pub fn is_pythonic(self) -> bool {
+        matches!(self, Language::Python | Language::Cython)
     }
 }
 
@@ -157,11 +174,43 @@ pub struct EditOptions {
     pub camel_humps: bool,
     /// Lines visible in the viewport (for page movement).
     pub page_lines: usize,
+    /// Reformat on paste: shift pasted Python blocks to the caret's indentation.
+    pub paste_indent_block: bool,
+    /// Typing `(` after `def name` inside a class inserts `self` (`cls` for class methods).
+    pub insert_self: bool,
+    /// Tab moves the caret past an auto-inserted closing bracket or quote.
+    pub jump_outside_brackets_with_tab: bool,
+    /// Typing the third quote of `"""` inserts the closing `"""`.
+    pub close_triple_quotes: bool,
 }
 
 impl Default for EditOptions {
     fn default() -> Self {
-        Self { tab_size: 4, indent_size: 4, use_tabs: false, auto_indent: true, auto_close_brackets: true, auto_close_quotes: true, surround_selection: true, smart_home: true, smart_backspace: true, camel_humps: false, page_lines: 30 }
+        Self { tab_size: 4, indent_size: 4, use_tabs: false, auto_indent: true, auto_close_brackets: true, auto_close_quotes: true, surround_selection: true, smart_home: true, smart_backspace: true, camel_humps: false, page_lines: 30, paste_indent_block: true, insert_self: true, jump_outside_brackets_with_tab: true, close_triple_quotes: true }
+    }
+}
+
+impl EditOptions {
+    /// Options for the editor settings (code style overrides such as
+    /// `.editorconfig` are applied by the caller).
+    pub fn from_settings(e: &rustpy_settings::EditorSettings) -> Self {
+        Self {
+            tab_size: e.tab_size,
+            indent_size: e.indent_size,
+            use_tabs: e.use_tab_character,
+            auto_indent: e.auto_indent,
+            auto_close_brackets: e.auto_close_brackets,
+            auto_close_quotes: e.auto_close_quotes,
+            surround_selection: e.surround_selection_on_typing,
+            smart_home: e.smart_home_end,
+            smart_backspace: e.smart_backspace,
+            camel_humps: e.camel_humps_words,
+            page_lines: 30,
+            paste_indent_block: e.reformat_on_paste == rustpy_settings::ReformatOnPaste::IndentBlock,
+            insert_self: e.insert_self_in_methods,
+            jump_outside_brackets_with_tab: e.jump_outside_brackets_with_tab,
+            close_triple_quotes: e.auto_close_triple_quotes,
+        }
     }
 }
 
@@ -193,8 +242,16 @@ pub struct EditorState {
     highlight: Option<(u64, Vec<Span>)>,
     /// Syntax tree cache: (document version, parse, fold regions).
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
-    /// Start lines of currently folded regions.
-    pub folded: HashSet<usize>,
+    /// Folded regions, identified by their start offset (`FoldRegion::range.start()`)
+    /// so folds follow edits; valid for document version `folds_version`.
+    pub folded: HashSet<TextSize>,
+    folds_version: u64,
+    /// Whether the "collapse imports/docstrings by default" settings were applied.
+    pub default_folds_applied: bool,
+    /// Offsets of closing brackets/quotes inserted by auto-pairing (Tab jumps past them).
+    pub auto_closers: Vec<TextSize>,
+    /// Lines to scroll the view by (Ctrl+Up/Down); consumed by the view.
+    pub pending_scroll_lines: i32,
     /// Semantic diagnostics (unresolved references, …) computed by the app.
     pub extra_diagnostics: Vec<Diagnostic>,
     /// Inlay hints for `semantic_version` (sorted by offset).
@@ -218,7 +275,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
@@ -286,6 +343,18 @@ impl EditorState {
         }
         self.carets = merged;
         self.scroll_to_caret = true;
+        self.forget_passed_closers();
+    }
+
+    /// Drops auto-inserted closers that no caret can still jump over: the
+    /// caret moved past them or left their line.
+    fn forget_passed_closers(&mut self) {
+        if self.auto_closers.is_empty() {
+            return;
+        }
+        let doc = &self.doc;
+        let carets = &self.carets;
+        self.auto_closers.retain(|&c| c < doc.len() && carets.iter().any(|k| !k.has_selection() && k.head() <= c && doc.line_of(k.head()) == doc.line_of(c)));
     }
 
     pub fn set_selections(&mut self, sels: Vec<Selection>) {
@@ -312,8 +381,15 @@ impl EditorState {
     pub fn apply(&mut self, edits: Vec<Edit>, new_carets: Vec<Caret>, group: EditGroup, label: Option<&str>) -> bool {
         let before = self.selections();
         let after: Vec<Selection> = new_carets.iter().map(|c| c.sel).collect();
+        let mut sorted_edits = if self.auto_closers.is_empty() { Vec::new() } else { edits.clone() };
         match self.doc.edit(edits, &before, &after, group, label) {
             Ok(()) => {
+                if !self.auto_closers.is_empty() {
+                    // Closers move with the text; a closer whose character was replaced is gone.
+                    sorted_edits.sort_by_key(|e| (e.range.start(), e.range.end()));
+                    let closers = std::mem::take(&mut self.auto_closers);
+                    self.auto_closers = closers.into_iter().filter(|&c| !sorted_edits.iter().any(|e| e.range.start() <= c && c < e.range.end())).map(|c| map_offset(&sorted_edits, c, true)).collect();
+                }
                 self.set_carets(new_carets);
                 self.last_edit_offset = Some(self.primary().head());
                 true
@@ -334,6 +410,7 @@ impl EditorState {
 
     pub fn undo(&mut self) -> bool {
         self.last_op = LastOp::Other;
+        self.auto_closers.clear();
         match self.doc.undo() {
             Some(sels) => {
                 self.set_selections(sels);
@@ -345,6 +422,7 @@ impl EditorState {
 
     pub fn redo(&mut self) -> bool {
         self.last_op = LastOp::Other;
+        self.auto_closers.clear();
         match self.doc.redo() {
             Some(sels) => {
                 self.set_selections(sels);
@@ -506,12 +584,41 @@ impl EditorState {
             let text = if self.language == Language::Python && !self.is_large_file() { self.doc.text() } else { String::new() };
             let parse = rustpy_syntax::parse(&text);
             let doc = &self.doc;
-            let folds = if self.language == Language::Python { syntax_support::fold_regions(&parse, &|off| doc.line_of(off)) } else { Vec::new() };
-            // Drop folds that no longer exist.
-            let starts: HashSet<usize> = folds.iter().map(|f| f.first_line).collect();
-            self.folded.retain(|l| starts.contains(l));
+            let folds = if self.language == Language::Python {
+                syntax_support::fold_regions(&parse, &|off| doc.line_of(off))
+            } else if self.is_large_file() || !super::text_folding::supports(self.language) {
+                Vec::new()
+            } else {
+                super::text_folding::fold_regions(self.language, &doc.text(), &|off| doc.line_of(off))
+            };
+            // Folds follow the edits made since they were set; drop the ones that no longer exist.
+            self.remap_folds();
+            let starts: HashSet<TextSize> = folds.iter().map(|f| f.range.start()).collect();
+            self.folded.retain(|s| starts.contains(s));
             self.syntax = Some((version, parse, folds));
         }
+    }
+
+    /// Moves the fold anchors through the document changes made since they were valid.
+    fn remap_folds(&mut self) {
+        let version = self.doc.version();
+        if self.folds_version == version {
+            return;
+        }
+        if !self.folded.is_empty() {
+            match self.doc.changes_since(self.folds_version) {
+                Some(changes) => {
+                    let mut anchors: Vec<TextSize> = self.folded.drain().collect();
+                    for edits in changes {
+                        anchors = anchors.into_iter().filter(|&a| !edits.iter().any(|e| e.range.start() < a && a < e.range.end())).map(|a| map_offset(edits, a, false)).collect();
+                    }
+                    self.folded = anchors.into_iter().collect();
+                }
+                // The change log no longer reaches back that far.
+                None => self.folded.clear(),
+            }
+        }
+        self.folds_version = version;
     }
 
     pub fn fold_regions(&mut self) -> &[FoldRegion] {
@@ -540,24 +647,89 @@ impl EditorState {
         syntax_support::breadcrumbs(self.syntax(), head)
     }
 
+    /// Whether `region` is currently folded.
+    pub fn is_folded(&self, region: &FoldRegion) -> bool {
+        self.folded.contains(&region.range.start())
+    }
+
+    /// Toggles the fold marker of `line`: unfolds the regions starting there
+    /// when one is folded, else folds the outermost one.
     pub fn toggle_fold_at_line(&mut self, line: usize) {
         self.ensure_syntax();
-        let has = self.syntax.as_ref().unwrap().2.iter().any(|f| f.first_line == line);
-        if !has {
-            return;
+        let on_line: Vec<FoldRegion> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line == line).cloned().collect();
+        let Some(outermost) = on_line.first().cloned() else { return };
+        if on_line.iter().any(|f| self.is_folded(f)) {
+            for f in &on_line {
+                self.folded.remove(&f.range.start());
+            }
+        } else {
+            self.fold(&outermost);
         }
-        if !self.folded.remove(&line) {
-            self.folded.insert(line);
-        }
+    }
+
+    /// Innermost region containing `line` (optionally only unfolded ones).
+    fn innermost_region_at(&mut self, line: usize, unfolded_only: bool) -> Option<FoldRegion> {
+        self.ensure_syntax();
+        let folded = &self.folded;
+        self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line <= line && line <= f.last_line && !(unfolded_only && folded.contains(&f.range.start()))).max_by_key(|f| (f.first_line, std::cmp::Reverse(f.last_line))).cloned()
     }
 
     /// Folds/unfolds the innermost region containing the primary caret.
     pub fn toggle_fold_at_caret(&mut self) {
         let line = self.doc.line_of(self.primary().head());
+        if let Some(r) = self.innermost_region_at(line, false) {
+            self.toggle_fold_at_line(r.first_line);
+        }
+    }
+
+    /// *Collapse* (Ctrl+Minus): folds the innermost expanded region containing
+    /// the caret, so repeated use collapses outward.
+    pub fn collapse_region_at_caret(&mut self) {
+        let line = self.doc.line_of(self.primary().head());
+        if let Some(r) = self.innermost_region_at(line, true) {
+            self.fold(&r);
+        }
+    }
+
+    /// *Expand* (Ctrl+Equals): unfolds the folded region whose header holds the caret.
+    pub fn expand_region_at_caret(&mut self) {
+        let line = self.doc.line_of(self.primary().head());
         self.ensure_syntax();
-        let region = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line <= line && line <= f.last_line).max_by_key(|f| f.first_line).map(|f| f.first_line);
-        if let Some(l) = region {
-            self.toggle_fold_at_line(l);
+        let target = self.syntax.as_ref().unwrap().2.iter().find(|f| f.first_line == line && self.folded.contains(&f.range.start())).map(|f| f.range.start());
+        if let Some(start) = target {
+            self.folded.remove(&start);
+        }
+    }
+
+    /// Folds `region`; carets inside it move to the end of its header line so
+    /// the fold is not undone by revealing the caret.
+    fn fold(&mut self, region: &FoldRegion) {
+        self.folded.insert(region.range.start());
+        self.move_carets_out_of_folds();
+    }
+
+    fn move_carets_out_of_folds(&mut self) {
+        let hidden = self.hidden_line_ranges();
+        if hidden.is_empty() {
+            return;
+        }
+        let mut moved = false;
+        let carets: Vec<Caret> = self
+            .carets
+            .iter()
+            .map(|k| {
+                let line = self.doc.line_of(k.head());
+                match hidden.iter().find(|(a, b)| *a <= line && line <= *b) {
+                    Some((a, _)) => {
+                        moved = true;
+                        Caret::at(self.doc.line_range(a - 1).end())
+                    }
+                    None => *k,
+                }
+            })
+            .collect();
+        if moved {
+            self.set_carets(carets);
         }
     }
 
@@ -567,24 +739,44 @@ impl EditorState {
 
     pub fn collapse_all_folds(&mut self) {
         self.ensure_syntax();
-        let starts: Vec<usize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.kind != super::syntax_support::FoldKind::Brackets).map(|f| f.first_line).collect();
+        let starts: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.kind != super::syntax_support::FoldKind::Brackets).map(|f| f.range.start()).collect();
         self.folded.extend(starts);
+        self.move_carets_out_of_folds();
+    }
+
+    /// Applies Settings › Code Folding "collapse imports/docstrings by default"
+    /// once per opened file.
+    pub fn apply_default_folds(&mut self, imports: bool, docstrings: bool) {
+        if self.default_folds_applied {
+            return;
+        }
+        self.default_folds_applied = true;
+        if !imports && !docstrings {
+            return;
+        }
+        self.ensure_syntax();
+        use super::syntax_support::FoldKind;
+        let starts: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| (imports && f.kind == FoldKind::Imports) || (docstrings && f.kind == FoldKind::Docstring)).map(|f| f.range.start()).collect();
+        if !starts.is_empty() {
+            self.folded.extend(starts);
+            self.move_carets_out_of_folds();
+        }
     }
 
     /// Unfolds every region containing `offset` so the caret is visible.
     pub fn reveal_offset(&mut self, offset: TextSize) {
         let line = self.doc.line_of(offset);
         self.ensure_syntax();
-        let to_unfold: Vec<usize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line < line && line <= f.last_line && self.folded.contains(&f.first_line)).map(|f| f.first_line).collect();
-        for l in to_unfold {
-            self.folded.remove(&l);
+        let to_unfold: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line < line && line <= f.last_line && self.folded.contains(&f.range.start())).map(|f| f.range.start()).collect();
+        for s in to_unfold {
+            self.folded.remove(&s);
         }
     }
 
     /// Lines hidden by folds, as `(first_hidden, last_hidden)` inclusive ranges, sorted & merged.
     pub fn hidden_line_ranges(&mut self) -> Vec<(usize, usize)> {
         self.ensure_syntax();
-        let mut ranges: Vec<(usize, usize)> = self.syntax.as_ref().unwrap().2.iter().filter(|f| self.folded.contains(&f.first_line)).map(|f| (f.first_line + 1, f.last_line)).collect();
+        let mut ranges: Vec<(usize, usize)> = self.syntax.as_ref().unwrap().2.iter().filter(|f| self.folded.contains(&f.range.start())).map(|f| (f.first_line + 1, f.last_line)).collect();
         ranges.sort();
         let mut merged: Vec<(usize, usize)> = Vec::new();
         for r in ranges {

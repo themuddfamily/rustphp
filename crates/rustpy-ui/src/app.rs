@@ -13,7 +13,10 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod editor_actions;
 mod local_history;
+#[cfg(test)]
+mod menu_tests;
 mod project_dialogs;
 mod settings_ui;
 mod structural_ui;
@@ -3873,8 +3876,7 @@ impl IdeApp {
     }
 
     fn base_edit_options(&self) -> EditOptions {
-        let e = &self.settings.editor;
-        EditOptions { tab_size: e.tab_size, indent_size: e.indent_size, use_tabs: e.use_tab_character, auto_indent: e.auto_indent, auto_close_brackets: e.auto_close_brackets, auto_close_quotes: e.auto_close_quotes, surround_selection: e.surround_selection_on_typing, smart_home: e.smart_home_end, smart_backspace: e.smart_backspace, camel_humps: e.camel_humps_words, page_lines: 30 }
+        EditOptions::from_settings(&self.settings.editor)
     }
 
     fn font_size(&self) -> f32 {
@@ -4157,8 +4159,9 @@ impl IdeApp {
                 }
             }
             EditMacros => self.dialog = Dialog::Macros { selected: 0, new_name: String::new() },
+            Cut | Copy | Paste => self.clipboard_action(action, ctx),
             PasteSimple => {
-                if let Some(text) = self.clipboard_history.first().cloned() {
+                if let Some(text) = self.clipboard_text() {
                     let opts = self.edit_options();
                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                         tab.state.insert_text(&text, &EditOptions { auto_indent: false, auto_close_brackets: false, auto_close_quotes: false, surround_selection: false, ..opts });
@@ -5053,20 +5056,19 @@ impl IdeApp {
             }
             return;
         }
-        let pressed: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
+        let pressed: Vec<(egui::Key, Option<egui::Key>, egui::Modifiers)> = ui.input(|i| {
             i.events
                 .iter()
                 .filter_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => Some((*key, *physical_key, *modifiers)),
                     _ => None,
                 })
                 .collect()
         });
         let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
         let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
-        for (key, mods) in pressed {
-            let chord = KeyChord::new(key, mods);
-            let Some(action) = self.keymap.lookup(chord) else { continue };
+        for (key, physical_key, mods) in pressed {
+            let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else { continue };
             if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
                 continue; // the Run console has its own find bar
             }
@@ -5075,6 +5077,11 @@ impl IdeApp {
             }
             if view::is_editor_action(action) && editor_focused {
                 continue; // the editor handles it
+            }
+            if matches!(action, Action::Cut | Action::Copy | Action::Paste) && !editor_focused && ui.memory(|m| m.focused().is_some()) {
+                // Shift+Insert & co. in a text field: hand it egui's clipboard event.
+                Self::forward_clipboard_chord(ui, action, key, mods);
+                continue;
             }
             if matches!(action, Action::Escape) && !self.find.visible && !matches!(self.dialog, Dialog::None) {
                 self.dialog = Dialog::None;
@@ -5169,6 +5176,11 @@ impl IdeApp {
                 for a in [Action::DuplicateLine, Action::DeleteLine, Action::JoinLines, Action::MoveLineUp, Action::MoveLineDown, Action::ToggleCase, Action::IndentSelection, Action::UnindentSelection] {
                     item(ui, &mut pending, a);
                 }
+                ui.menu_button("Lines", |ui| {
+                    for a in [Action::SortLines, Action::ReverseLines, Action::RemoveDuplicateLines, Action::TrimTrailingWhitespace, Action::ConvertIndentsToSpaces, Action::ConvertIndentsToTabs] {
+                        item(ui, &mut pending, a);
+                    }
+                });
             });
             ui.menu_button("View", |ui| {
                 ui.menu_button("Inlay Hints", |ui| {
@@ -5207,7 +5219,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -5221,7 +5233,7 @@ impl IdeApp {
                     }
                 });
                 ui.menu_button("Move Statement", |ui| {
-                    for a in [Action::MoveStatementUp, Action::MoveStatementDown, Action::MoveLineUp, Action::MoveLineDown] {
+                    for a in [Action::MoveStatementUp, Action::MoveStatementDown, Action::MoveLineUp, Action::MoveLineDown, Action::MoveElementLeft, Action::MoveElementRight] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -5315,6 +5327,7 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
                 self.learn_observe(a);
+                self.macro_record_action(a);
                 continue;
             }
             self.handle_action(a, &ctx);
@@ -5869,14 +5882,8 @@ impl IdeApp {
                 ViewEvent::Action(a) => self.handle_action(a, &ctx),
                 ViewEvent::Zoom(d) => self.zoom += d,
                 ViewEvent::LargePaste(text) => self.dialog = Dialog::ConfirmPaste(text),
-                ViewEvent::Performed(a) => self.learn_observe(a),
-                ViewEvent::Copied(text) => {
-                    if !text.is_empty() {
-                        self.clipboard_history.retain(|t| t != &text);
-                        self.clipboard_history.insert(0, text);
-                        self.clipboard_history.truncate(30);
-                    }
-                }
+                ViewEvent::Performed(a) => self.editor_action_performed(i, a),
+                ViewEvent::Copied(text) => self.remember_copied(text),
                 ViewEvent::GutterClick(line) => {
                     if let Some(path) = self.tabs[i].state.path.clone() {
                         if !path.starts_with("<typeshed>") {
@@ -5926,6 +5933,10 @@ impl IdeApp {
             let t = &self.tabs[i];
             (t.view.ctrl_click, t.view.typed.clone(), t.view.caret_screen_rect, t.view.hovered_offset, t.view.focused, t.state.doc.version(), t.state.primary().head())
         };
+        // Macros record typing in every file type (Enter etc. arrive as performed actions).
+        if !typed.is_empty() {
+            self.macro_record_text(&typed);
+        }
         if let Some(off) = ctrl_click {
             self.go_to_declaration(off);
             return;
@@ -5934,31 +5945,6 @@ impl IdeApp {
             return;
         }
         // Completion: auto-popup after `.` or identifier characters; refresh while typing.
-        if !typed.is_empty() {
-            self.macro_record_text(&typed);
-        }
-        if typed.ends_with('\n') && self.tabs[i].state.language == Language::Python {
-            // Typing `"""` + Enter right after a `def ...:` line inserts a docstring stub.
-            let (doc_line, prev_def) = {
-                let st = &self.tabs[i].state;
-                let line = st.doc.line_of(st.primary().head());
-                let prev = if line >= 1 { st.doc.line_text(line - 1).trim().to_string() } else { String::new() };
-                let def = if line >= 2 { st.doc.line_text(line - 2).trim_end().to_string() } else { String::new() };
-                (prev, def)
-            };
-            if doc_line == "\"\"\"" && (prev_def.trim_start().starts_with("def ") || prev_def.trim_start().starts_with("async def ")) && prev_def.ends_with(':') {
-                let st = &mut self.tabs[i].state;
-                let line = st.doc.line_of(st.primary().head());
-                let quotes_line = line - 1;
-                let lr = st.doc.line_range_with_newline(quotes_line);
-                let caret_lr = st.doc.line_range_with_newline(line);
-                // Remove the bare `"""` line and the fresh blank line, then generate at the def.
-                let range = TextRange::new(lr.start(), caret_lr.end());
-                let def_offset = st.doc.line_range(quotes_line.saturating_sub(1)).start();
-                st.apply(vec![rustpy_text::Edit::replace(range, String::new())], vec![crate::editor::Caret::at(def_offset)], rustpy_text::EditGroup::Separate, Some("docstring"));
-                self.generate_docstring();
-            }
-        }
         if !typed.is_empty() {
             let last = typed.chars().last().unwrap();
             if last == '.' || rustpy_core::is_ident_continue(last) {

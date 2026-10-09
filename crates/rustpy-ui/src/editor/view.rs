@@ -11,7 +11,7 @@ use rustpy_settings::EditorSettings;
 use rustpy_text::util::char_width;
 
 use super::state::{Caret, EditOptions, EditorState};
-use crate::actions::{Action, KeyChord, Keymap};
+use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
 /// Per-tab view state that is not part of the document model.
@@ -119,7 +119,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let annotation_w = if cfg.annotations.is_some() { 190.0 } else { 0.0 };
     let gutter_w = (if cfg.settings.show_line_numbers { digits as f32 * char_w + 34.0 } else { 24.0 }) + annotation_w;
     let tab_size = cfg.opts.tab_size;
-    // Folding: make sure the primary caret is not inside a hidden region.
+    // Folding: "collapse by default" settings once per file; no folds while
+    // folding is off; the primary caret is never inside a hidden region.
+    if cfg.settings.code_folding {
+        state.apply_default_folds(cfg.settings.fold_imports_by_default, cfg.settings.fold_docstrings_by_default);
+    } else if !state.folded.is_empty() {
+        state.expand_all_folds();
+    }
     let caret_head = state.primary().head();
     state.reveal_offset(caret_head);
     let hidden = if cfg.settings.code_folding { state.hidden_line_ranges() } else { Vec::new() };
@@ -141,9 +147,24 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let row_count = rows.len().max(1);
     let wrap_px = if soft_wrap { wrap_cols as f32 * char_w + 0.5 } else { f32::INFINITY };
     let visual_rows_of = |line: usize| -> usize { rows_per_line.as_ref().and_then(|r| r.get(line)).map(|n| (*n).max(1) as usize).unwrap_or(1) };
+    // Gutter fold markers: per header line, whether a region starting there is
+    // folded and the placeholder to draw (regions are sorted outermost first).
     let fold_starts: HashMap<usize, (bool, String)> = if cfg.settings.code_folding {
-        let regions: Vec<(usize, String)> = state.fold_regions().iter().map(|f| (f.first_line, f.placeholder.clone())).collect();
-        regions.into_iter().map(|(line, ph)| (line, (state.folded.contains(&line), ph))).collect()
+        let mut starts: HashMap<usize, (bool, String)> = HashMap::new();
+        for f in state.fold_regions().to_vec() {
+            let folded = state.is_folded(&f);
+            match starts.get_mut(&f.first_line) {
+                Some(entry) => {
+                    if folded && !entry.0 {
+                        *entry = (true, f.placeholder);
+                    }
+                }
+                None => {
+                    starts.insert(f.first_line, (folded, f.placeholder));
+                }
+            }
+        }
+        starts
     } else {
         HashMap::new()
     };
@@ -847,7 +868,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
             });
             ui.menu_button("Go To", |ui| {
-                for a in [Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GotoSuperMethod] {
+                // (Go to Type Declaration has no implementation yet, so it is not offered here.)
+                for a in [Action::GoToDeclaration, Action::GotoImplementation, Action::GotoSuperMethod] {
                     run(ui, a);
                 }
             });
@@ -994,6 +1016,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             view.drag_anchor = None;
         }
 
+        let mut consumed: Vec<(egui::Key, egui::Modifiers)> = Vec::new();
         if focused {
             let zoom = ui.input(|i| i.zoom_delta()) - 1.0;
             if zoom != 0.0 && cfg.settings.mouse_wheel_zoom {
@@ -1024,12 +1047,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                         ui.ctx().copy_text(t.clone());
                         events.push(ViewEvent::Copied(t));
                     }
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                        let chord = KeyChord::new(key, modifiers);
-                        if let Some(action) = cfg.keymap.lookup(chord) {
+                    egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
+                        if let Some(action) = cfg.keymap.lookup_key(key, physical_key, modifiers) {
                             view.blink_anchor = time;
                             if handle_editor_action(action, state, cfg.opts) {
                                 events.push(ViewEvent::Performed(action));
+                                // Ctrl chords the editor handled must not reach egui's own
+                                // shortcuts (e.g. Ctrl+Minus/Equals GUI zoom) or other widgets.
+                                if modifiers.command || modifiers.ctrl {
+                                    consumed.push((key, modifiers));
+                                }
                             } else {
                                 events.push(ViewEvent::Action(action));
                             }
@@ -1038,6 +1065,30 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     _ => {}
                 }
             }
+        }
+        if !consumed.is_empty() {
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if consumed.contains(&(*key, *modifiers)))));
+        }
+        // Ctrl+Up/Down: scroll by lines, keeping the caret inside the viewport.
+        if state.pending_scroll_lines != 0 {
+            let lines = std::mem::take(&mut state.pending_scroll_lines);
+            let max_top = (content_h - viewport.height()).max(0.0);
+            let new_top = (viewport.min.y + lines as f32 * line_h).clamp(0.0, max_top);
+            ui.scroll_with_delta(Vec2::new(0.0, viewport.min.y - new_top));
+            if !rows.is_empty() {
+                let first_visible = (((new_top - 2.0) / line_h).ceil().max(0.0) as usize).min(rows.len() - 1);
+                let last_visible = ((((new_top + viewport.height() - 2.0) / line_h).floor() as usize).saturating_sub(1)).clamp(first_visible, rows.len() - 1);
+                let caret = state.primary();
+                let pos = state.doc.offset_to_position(caret.head());
+                let goal = caret.goal_column.unwrap_or(pos.column);
+                let row = line_row(pos.line as usize).unwrap_or(0);
+                let target_row = if row < first_visible { Some(first_visible) } else if row > last_visible { Some(last_visible) } else { None };
+                if let Some(r) = target_row {
+                    let off = state.doc.position_to_offset(Position::new(rows[r] as u32, goal));
+                    state.set_carets(vec![Caret { sel: rustpy_text::Selection::caret(off), goal_column: Some(goal) }]);
+                }
+            }
+            state.scroll_to_caret = false;
         }
     });
     events
@@ -1049,6 +1100,7 @@ pub fn is_editor_action(action: Action) -> bool {
     matches!(
         action,
         ToggleFold | ExpandRegion | CollapseRegion | ExpandAll | CollapseAll | NextMethod | PreviousMethod | MatchingBrace | CaretLeft | CaretRight | CaretUp | CaretDown | SelectLeft | SelectRight | SelectUp | SelectDown | CaretWordLeft | CaretWordRight | SelectWordLeft | SelectWordRight | CaretLineStart | CaretLineEnd | SelectLineStart | SelectLineEnd | CaretPageUp | CaretPageDown | SelectPageUp | SelectPageDown | CaretTextStart | CaretTextEnd | SelectTextStart | SelectTextEnd | Backspace | Delete | Enter | StartNewLine | StartNewLineBefore | IndentSelection | UnindentSelection | Escape | SelectAll | ExtendSelection | ShrinkSelection | AddSelectionForNextOccurrence | UnselectOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow | DuplicateLine | DeleteLine | JoinLines | MoveLineUp | MoveStatementUp | MoveLineDown | MoveStatementDown | CommentLine | ToggleCase | DeleteToWordStart | DeleteToWordEnd | DeleteToLineStart | DeleteToLineEnd | ToggleInsertState | ToggleColumnSelectionMode | Undo | Redo
+            | ScrollUp | ScrollDown | CodeBlockStart | CodeBlockEnd | CommentBlock | MoveElementLeft | MoveElementRight | SortLines | ReverseLines | RemoveDuplicateLines | TrimTrailingWhitespace | ConvertIndentsToSpaces | ConvertIndentsToTabs
     )
 }
 
@@ -1099,9 +1151,24 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         DuplicateLine => state.duplicate(),
         DeleteLine => state.delete_lines(),
         JoinLines => state.join_lines(),
-        MoveLineUp | MoveStatementUp => state.move_lines(false),
-        MoveLineDown | MoveStatementDown => state.move_lines(true),
+        MoveLineUp => state.move_lines(false),
+        MoveLineDown => state.move_lines(true),
+        MoveStatementUp => state.move_statement(false),
+        MoveStatementDown => state.move_statement(true),
+        MoveElementLeft => state.move_element(false),
+        MoveElementRight => state.move_element(true),
         CommentLine => state.toggle_line_comment(),
+        CommentBlock => state.toggle_block_comment(),
+        SortLines => state.sort_lines(),
+        ReverseLines => state.reverse_lines(),
+        RemoveDuplicateLines => state.remove_duplicate_lines(),
+        TrimTrailingWhitespace => state.trim_trailing_whitespace(),
+        ConvertIndentsToSpaces => state.convert_indents(false, opts),
+        ConvertIndentsToTabs => state.convert_indents(true, opts),
+        ScrollUp => state.pending_scroll_lines -= 1,
+        ScrollDown => state.pending_scroll_lines += 1,
+        CodeBlockStart => state.move_to_code_block(false),
+        CodeBlockEnd => state.move_to_code_block(true),
         ToggleCase => state.toggle_case(),
         DeleteToWordStart => state.delete_to_word_start(opts),
         DeleteToWordEnd => state.delete_to_word_end(opts),
@@ -1116,18 +1183,8 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
             state.redo();
         }
         ToggleFold => state.toggle_fold_at_caret(),
-        ExpandRegion => {
-            let line = state.doc.line_of(state.primary().head());
-            if state.folded.contains(&line) {
-                state.toggle_fold_at_line(line);
-            }
-        }
-        CollapseRegion => {
-            let line = state.doc.line_of(state.primary().head());
-            if !state.folded.contains(&line) {
-                state.toggle_fold_at_caret();
-            }
-        }
+        ExpandRegion => state.expand_region_at_caret(),
+        CollapseRegion => state.collapse_region_at_caret(),
         ExpandAll => state.expand_all_folds(),
         CollapseAll => state.collapse_all_folds(),
         NextMethod => state.move_to_definition(true),

@@ -85,6 +85,9 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
+            // Ctrl+Minus / Ctrl+Equals are folding shortcuts; the IDE zooms
+            // through its own Increase/Decrease Font Size actions instead.
+            cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let project_dir = open_path.clone();
             let mut app = app::IdeApp::new(settings, open_path);
             if welcome {

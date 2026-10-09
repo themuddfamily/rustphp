@@ -13,6 +13,10 @@ fn ts(n: usize) -> TextSize {
 
 const DEDENT_KEYWORDS: &[&str] = &["return", "pass", "break", "continue", "raise"];
 
+/// Enter lexes the text before the caret; beyond this much text it falls back
+/// to the line-based indentation rules.
+const SMART_ENTER_MAX_PREFIX: usize = 1024 * 1024;
+
 impl EditorState {
     // ===== text insertion ====================================================
 
@@ -61,6 +65,17 @@ impl EditorState {
         if self.has_selection() {
             return false;
         }
+        if self.language.is_pythonic() {
+            if c == ':' && opts.auto_indent && self.dedent_clause_on_colon(opts) {
+                return true;
+            }
+            if c == '(' && opts.insert_self && self.insert_self_parameter() {
+                return true;
+            }
+            if (c == '"' || c == '\'') && opts.close_triple_quotes && opts.auto_close_quotes && self.close_triple_quote(c) {
+                return true;
+            }
+        }
         // Type over a closing bracket/quote that was auto-inserted.
         if matches!(c, ')' | ']' | '}' | '"' | '\'') && (opts.auto_close_brackets || opts.auto_close_quotes) && self.carets.iter().all(|k| self.doc.char_at(k.head()) == Some(c)) {
             let group = self.group_for(LastOp::Typing);
@@ -78,7 +93,11 @@ impl EditorState {
                 let edits: Vec<Edit> = self.carets.iter().map(|k| Edit::insert(k.head(), pair_text.clone())).collect();
                 let edits = sorted(edits);
                 let new_carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), false) + ts(c.len_utf8()))).collect();
-                self.apply(edits, new_carets, group, None);
+                if self.apply(edits, new_carets, group, None) {
+                    // Remember the closers so Tab can jump over them.
+                    let heads: Vec<TextSize> = self.carets.iter().map(Caret::head).collect();
+                    self.auto_closers.extend(heads);
+                }
                 return true;
             }
         }
@@ -116,6 +135,11 @@ impl EditorState {
         let group = self.group_for(LastOp::Other);
         let mut edits = Vec::new();
         let mut new_heads = Vec::new();
+        // Python: indentation from the tokens before the caret (brackets,
+        // multi-line headers, continuations). Lexing is linear, so skip it for
+        // huge files and many carets.
+        let smart = opts.auto_indent && self.language.is_pythonic() && !self.is_large_file() && self.carets.len() <= 8;
+        let full_text = if smart { self.doc.text() } else { String::new() };
         for k in &self.carets {
             let start = k.range().start();
             let line = self.doc.line_of(start);
@@ -125,14 +149,23 @@ impl EditorState {
             let mut indent = if opts.auto_indent { indent_width(&line_text, opts.tab_size) } else { 0 };
             let trimmed = before_caret.trim_end();
             let mut insert_closing_line = false;
-            if opts.auto_indent && self.language == super::Language::Python {
+            let mut closer_indent = indent.saturating_sub(opts.indent_size);
+            if smart && usize::from(start) <= SMART_ENTER_MAX_PREFIX {
+                if let Some(e) = super::python_indent::indent_after_enter(&full_text[..usize::from(start)], opts.tab_size, opts.indent_size) {
+                    indent = e.indent;
+                    if let Some(c) = e.closer_indent {
+                        closer_indent = c;
+                        insert_closing_line = matches!(self.doc.char_at(k.range().end()), Some(')' | ']' | '}'));
+                    }
+                }
+            } else if opts.auto_indent && self.language.is_pythonic() {
                 if trimmed.ends_with(':') && !trimmed.trim_start().starts_with('#') {
                     indent += opts.indent_size;
                 } else if trimmed.ends_with(['(', '[', '{']) {
                     indent += opts.indent_size;
                     let after = self.doc.char_at(k.range().end());
                     insert_closing_line = matches!(after, Some(')' | ']' | '}'));
-                } else if DEDENT_KEYWORDS.iter().any(|kw| trimmed.trim_start() == *kw || trimmed.trim_start().starts_with(&format!("{kw} "))) && trimmed.trim_start().len() == trimmed.len() - leading_whitespace(trimmed).len() {
+                } else if DEDENT_KEYWORDS.iter().any(|kw| trimmed.trim_start() == *kw || trimmed.trim_start().starts_with(&format!("{kw} "))) {
                     indent = indent.saturating_sub(opts.indent_size);
                 }
             }
@@ -145,7 +178,7 @@ impl EditorState {
             let mut text = format!("\n{indent_str}");
             let head_rel = text.len();
             if insert_closing_line {
-                let outer = make_indent(indent.saturating_sub(opts.indent_size), opts.use_tabs, opts.tab_size);
+                let outer = make_indent(closer_indent, opts.use_tabs, opts.tab_size);
                 text.push('\n');
                 text.push_str(&outer);
             }
@@ -181,10 +214,18 @@ impl EditorState {
         self.apply(edits, carets, group, None);
     }
 
-    /// Tab: indent selected lines or insert indentation at carets.
+    /// Tab: indent selected lines, jump past an auto-inserted closing
+    /// bracket/quote, or insert indentation at carets.
     pub fn tab(&mut self, opts: &EditOptions) {
-        if self.carets.iter().any(|k| k.has_selection() && self.doc.line_of(k.range().start()) != self.doc.line_of(k.range().end())) {
+        // Like PyCharm, any selection (also within one line) indents its lines.
+        if self.has_selection() {
             self.indent_lines(opts);
+            return;
+        }
+        if opts.jump_outside_brackets_with_tab && !self.auto_closers.is_empty() && self.carets.iter().all(|k| self.auto_closers.contains(&k.head())) {
+            let carets = self.carets.iter().map(|k| Caret::at(self.doc.next_boundary(k.head()))).collect();
+            self.set_carets(carets);
+            self.last_op = LastOp::Other;
             return;
         }
         let group = self.group_for(LastOp::Typing);
@@ -489,9 +530,15 @@ impl EditorState {
         self.apply(edits, carets, group, Some("Join Lines"));
     }
 
-    /// Ctrl+/: toggle line comments on selected lines.
+    /// Ctrl+/: toggle line comments on selected lines (block-comment pairs
+    /// around each line in languages without line comments, e.g. HTML).
     pub fn toggle_line_comment(&mut self) {
-        let Some(prefix) = self.language.line_comment() else { return };
+        let Some(prefix) = self.language.line_comment() else {
+            if let Some((open, close)) = self.language.block_comment() {
+                self.toggle_lines_block_wrapped(open, close);
+            }
+            return;
+        };
         let group = self.group_for(LastOp::Other);
         let lines: Vec<usize> = self.selected_lines();
         let non_blank: Vec<usize> = lines.iter().copied().filter(|&l| !self.doc.line_text(l).trim().is_empty()).collect();
@@ -516,15 +563,7 @@ impl EditorState {
         let edits = sorted(edits);
         let carets = self.carets.iter().map(|k| Caret::new(map_offset(&edits, k.sel.anchor, true), map_offset(&edits, k.sel.head, true))).collect();
         self.apply(edits, carets, group, Some("Comment"));
-        // PyCharm moves the caret to the next line when commenting a single line without selection.
-        if lines.len() == 1 && self.carets.len() == 1 && !self.has_selection() {
-            let k = self.primary();
-            let line = self.doc.line_of(k.head());
-            if line + 1 < self.doc.line_count() {
-                let col = self.doc.offset_to_position(k.head()).column;
-                self.set_carets(vec![Caret::at(self.doc.position_to_offset(rustpy_core::Position::new(line as u32 + 1, col)))]);
-            }
-        }
+        self.caret_down_after_single_line_comment(lines.len());
     }
 
     /// Ctrl+Shift+U: toggle case of selections (or word at caret).
@@ -578,18 +617,39 @@ impl EditorState {
         let lines: Vec<&str> = text.lines().collect();
         let distribute = self.carets.len() > 1 && lines.len() == self.carets.len();
         let whole_lines = text.ends_with('\n') && !self.has_selection() && !distribute;
+        // Reformat on paste (Python): shift the block to the caret's indentation.
+        let reindent = self.reindents_paste(&text, opts);
+        let carets_before = self.carets.clone();
         if whole_lines {
             // Line-wise paste goes above the caret line (like PyCharm copying whole lines).
-            let edits: Vec<Edit> = self.carets.iter().map(|k| Edit::insert(self.doc.line_range(self.doc.line_of(k.head())).start(), text.clone())).collect();
+            let edits: Vec<Edit> = carets_before
+                .iter()
+                .map(|k| {
+                    let line = self.doc.line_of(k.head());
+                    let t = if reindent { self.reindented_line_paste(line, &text, opts) } else { text.clone() };
+                    Edit::insert(self.doc.line_range(line).start(), t)
+                })
+                .collect();
             let edits = sorted(edits);
-            let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), true))).collect();
+            let carets = carets_before.iter().map(|k| Caret::at(map_offset(&edits, k.head(), true))).collect();
             self.apply(edits, carets, group, Some("Paste"));
             return;
         }
         let pieces: Vec<String> = if distribute { lines.iter().map(|s| s.to_string()).collect() } else { vec![text.clone(); self.carets.len()] };
-        let edits: Vec<Edit> = self.carets.iter().zip(&pieces).map(|(k, p)| Edit::replace(k.range(), reindent_paste(p, opts))).collect();
-        let edits = sorted(edits);
-        let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.range().start(), true))).collect();
+        let mut edits: Vec<Edit> = carets_before
+            .iter()
+            .zip(&pieces)
+            .map(|(k, p)| {
+                let (range, t) = if reindent { self.reindented_paste(k.range(), p, opts) } else { (k.range(), p.clone()) };
+                Edit::replace(range, t)
+            })
+            .collect();
+        edits = sorted(edits);
+        if edits.windows(2).any(|w| w[1].range.start() < w[0].range.end()) {
+            // Widened ranges of carets on one line collide: paste without re-indenting.
+            edits = sorted(carets_before.iter().zip(&pieces).map(|(k, p)| Edit::replace(k.range(), p.clone())).collect());
+        }
+        let carets = carets_before.iter().map(|k| Caret::at(map_offset(&edits, k.range().start(), true))).collect();
         self.apply(edits, carets, group, Some("Paste"));
     }
 
@@ -628,16 +688,27 @@ impl EditorState {
         });
     }
 
+    /// Moves carets `delta` visible lines up/down (folded lines are skipped).
     pub fn move_vertical(&mut self, delta: i64, select: bool) {
+        let hidden = if self.folded.is_empty() { Vec::new() } else { self.hidden_line_ranges() };
+        let line_count = self.doc.line_count();
+        let last_hidden = hidden.last().is_some_and(|(_, b)| *b + 1 >= line_count);
         let moved: Vec<Caret> = self
             .carets
             .iter()
             .map(|k| {
                 let pos = self.doc.offset_to_position(k.head());
                 let goal = k.goal_column.unwrap_or(pos.column);
-                let line = (pos.line as i64 + delta).clamp(0, self.doc.line_count() as i64 - 1) as u32;
+                let line = step_visible_lines(pos.line as usize, delta, line_count, &hidden) as u32;
                 let head = if line == pos.line && delta != 0 {
-                    if delta < 0 { ts(0) } else { self.doc.len() }
+                    if delta < 0 {
+                        ts(0)
+                    } else if last_hidden {
+                        // The end of the file is folded away: stop at the end of this line.
+                        self.doc.line_range(line as usize).end()
+                    } else {
+                        self.doc.len()
+                    }
                 } else {
                     self.doc.position_to_offset(rustpy_core::Position::new(line, goal))
                 };
@@ -1041,18 +1112,43 @@ fn sorted(mut edits: Vec<Edit>) -> Vec<Edit> {
     edits
 }
 
+/// The line `delta` visible lines away from `line`; `hidden` holds the folded
+/// `(first, last)` line ranges (sorted, merged). Moving into a fold lands on
+/// its header (up) or on the first line after it (down).
+fn step_visible_lines(mut line: usize, delta: i64, line_count: usize, hidden: &[(usize, usize)]) -> usize {
+    let last = line_count.saturating_sub(1);
+    for _ in 0..delta.unsigned_abs() {
+        let next = if delta > 0 {
+            if line >= last {
+                break;
+            }
+            line + 1
+        } else {
+            if line == 0 {
+                break;
+            }
+            line - 1
+        };
+        line = match hidden.iter().find(|(a, b)| *a <= next && next <= *b) {
+            Some(&(_, b)) if delta > 0 => {
+                if b >= last {
+                    break;
+                }
+                b + 1
+            }
+            Some(&(a, _)) => a.saturating_sub(1),
+            None => next,
+        };
+    }
+    line
+}
+
 fn visual_column(line: &str, char_col: usize, tab_size: usize) -> usize {
     let mut col = 0;
     for c in line.chars().take(char_col) {
         col += rustpy_text::util::char_width(c, tab_size, col);
     }
     col
-}
-
-/// Normalizes indentation of pasted multi-line text so that continuation
-/// lines keep their relative indent (reformat-on-paste: indent only).
-fn reindent_paste(text: &str, _opts: &EditOptions) -> String {
-    text.to_string()
 }
 
 #[cfg(test)]
