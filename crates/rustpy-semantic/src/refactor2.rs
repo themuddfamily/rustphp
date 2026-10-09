@@ -905,51 +905,36 @@ pub fn rename_module(db: &Analysis, root: &Path, old_path: &Path, new_name: &str
     let mut ops = Vec::new();
     for f in load_files(db, project_files) {
         let ftext: &str = &f.text;
-        let fmodule = module_name_for(db, root, &f.path);
         let mut edits: Vec<Edit> = Vec::new();
         let mut rename_bound: Vec<(SyntaxToken, String)> = Vec::new();
-        for s in top_level_statements(&f).into_iter().chain(nested_imports(&f)) {
-            match s {
-                ast::Stmt::Import(imp) => {
-                    for a in imp.aliases() {
-                        let path = a.name();
-                        let Some(new) = rewrite_dotted(&path, &old_module, &new_module) else { continue };
-                        let Some(dotted) = a.syntax().children().find(|c| c.kind() == SyntaxKind::DOTTED_NAME) else { continue };
-                        edits.push((dotted.text_range(), new.clone()));
-                        let old_first = path.split('.').next().unwrap_or_default();
-                        let new_first = new.split('.').next().unwrap_or_default();
-                        if a.alias().is_none() && old_first != new_first {
-                            if let Some(tok) = a.name_token() {
-                                rename_bound.push((tok, new_first.to_string()));
-                            }
+        for site in module_imports(db, root, &f, &old_module) {
+            match site {
+                ModuleImport::Import { alias: a, dotted, path } => {
+                    let Some(new) = rewrite_dotted(&path, &old_module, &new_module) else { continue };
+                    edits.push((dotted.text_range(), new.clone()));
+                    let old_first = path.split('.').next().unwrap_or_default();
+                    let new_first = new.split('.').next().unwrap_or_default();
+                    if a.alias().is_none() && old_first != new_first {
+                        if let Some(tok) = a.name_token() {
+                            rename_bound.push((tok, new_first.to_string()));
                         }
                     }
                 }
-                ast::Stmt::ImportFrom(imp) => {
-                    let level = imp.level();
-                    let written = imp.module().map(|d| d.path()).unwrap_or_default();
-                    let abs = if level > 0 { fmodule.as_ref().map(|m| absolute_module(m, f.is_package_init(), level, &written)).unwrap_or_default() } else { written.clone() };
-                    if let Some(new_abs) = rewrite_dotted(&abs, &old_module, &new_module) {
-                        if let Some(d) = imp.module() {
-                            let new_written = if level > 0 { new_abs.rsplit('.').take(written.split('.').count()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(".") } else { new_abs };
-                            edits.push((d.syntax().text_range(), new_written));
-                        }
-                    } else if !imp.is_star() {
-                        // `from pkg import mod` importing the module itself.
-                        for a in imp.aliases() {
-                            let full = if abs.is_empty() { a.name() } else { format!("{abs}.{}", a.name()) };
-                            if full == old_module {
-                                if let Some(tok) = a.name_token() {
-                                    edits.push((tok.text_range(), new_name.to_string()));
-                                    if a.alias().is_none() {
-                                        rename_bound.push((tok, new_name.to_string()));
-                                    }
-                                }
-                            }
+                ModuleImport::From { imp, abs, written } => {
+                    let Some(new_abs) = rewrite_dotted(&abs, &old_module, &new_module) else { continue };
+                    if let Some(d) = imp.module() {
+                        let new_written = if imp.level() > 0 { new_abs.rsplit('.').take(written.split('.').count()).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(".") } else { new_abs };
+                        edits.push((d.syntax().text_range(), new_written));
+                    }
+                }
+                ModuleImport::FromAlias { alias: a } => {
+                    if let Some(tok) = a.name_token() {
+                        edits.push((tok.text_range(), new_name.to_string()));
+                        if a.alias().is_none() {
+                            rename_bound.push((tok, new_name.to_string()));
                         }
                     }
                 }
-                _ => {}
             }
         }
         for (tok, new) in rename_bound {
@@ -970,6 +955,90 @@ pub fn rename_module(db: &Analysis, root: &Path, old_path: &Path, new_name: &str
     }
     ops.push(FileOp::Move(if is_package { package_dir } else { old_path.to_path_buf() }, new_path));
     Ok(ops)
+}
+
+/// One way an import statement names a module (or something inside it).
+enum ModuleImport {
+    /// `import module[.sub] [as x]`: the alias, its dotted name and the path written.
+    Import { alias: ast::ImportAlias, dotted: SyntaxNode, path: String },
+    /// `from module[.sub] import x` (absolute or relative): the absolute and the written module.
+    From { imp: ast::ImportFromStmt, abs: String, written: String },
+    /// `from parent import module [as x]`: the alias importing the module itself.
+    FromAlias { alias: ast::ImportAlias },
+}
+
+impl ModuleImport {
+    fn statement(&self) -> Option<SyntaxNode> {
+        match self {
+            ModuleImport::Import { alias, .. } | ModuleImport::FromAlias { alias } => alias.syntax().parent(),
+            ModuleImport::From { imp, .. } => Some(imp.syntax().clone()),
+        }
+    }
+}
+
+/// The imports in `f` (top-level and nested) that name `module` or a
+/// submodule of it.
+fn module_imports(db: &Analysis, root: &Path, f: &FileInfo, module: &str) -> Vec<ModuleImport> {
+    let fmodule = module_name_for(db, root, &f.path);
+    let mut out = Vec::new();
+    for s in top_level_statements(f).into_iter().chain(nested_imports(f)) {
+        match s {
+            ast::Stmt::Import(imp) => {
+                for a in imp.aliases() {
+                    let path = a.name();
+                    if rewrite_dotted(&path, module, module).is_none() {
+                        continue;
+                    }
+                    if let Some(dotted) = a.syntax().children().find(|c| c.kind() == SyntaxKind::DOTTED_NAME) {
+                        out.push(ModuleImport::Import { alias: a, dotted, path });
+                    }
+                }
+            }
+            ast::Stmt::ImportFrom(imp) => {
+                let level = imp.level();
+                let written = imp.module().map(|d| d.path()).unwrap_or_default();
+                let abs = if level > 0 { fmodule.as_ref().map(|m| absolute_module(m, f.is_package_init(), level, &written)).unwrap_or_default() } else { written.clone() };
+                if rewrite_dotted(&abs, module, module).is_some() {
+                    if imp.module().is_some() {
+                        out.push(ModuleImport::From { imp, abs, written });
+                    }
+                } else if !imp.is_star() {
+                    for a in imp.aliases() {
+                        let full = if abs.is_empty() { a.name() } else { format!("{abs}.{}", a.name()) };
+                        if full == module {
+                            out.push(ModuleImport::FromAlias { alias: a });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Import statements in `project_files` that import the module or package
+/// at `module_path` (or something inside it), as usages for the Find tool
+/// window. Files inside the package itself do not count.
+pub fn module_import_sites(db: &Analysis, root: &Path, module_path: &Path, project_files: &[PathBuf]) -> Vec<crate::usages::Usage> {
+    let is_init = module_path.file_name().and_then(|n| n.to_str()) == Some("__init__.py");
+    let is_package = module_path.is_dir() || is_init;
+    let package_dir = if is_init { module_path.parent().map(Path::to_path_buf).unwrap_or_default() } else { module_path.to_path_buf() };
+    let module = if is_package { module_name_for(db, root, &package_dir.join("__init__.py")) } else { module_name_for(db, root, module_path) };
+    let Some(module) = module else { return Vec::new() };
+    let mut out: Vec<crate::usages::Usage> = Vec::new();
+    for f in load_files(db, project_files) {
+        if f.path == module_path || (is_package && f.path.starts_with(&package_dir)) {
+            continue;
+        }
+        for site in module_imports(db, root, &f, &module) {
+            let Some(stmt) = site.statement() else { continue };
+            if !out.iter().any(|u| u.path == f.path && u.range == stmt.text_range()) {
+                out.push(crate::usages::usage_at(&f, stmt.text_range(), false, false));
+            }
+        }
+    }
+    out
 }
 
 /// Import statements nested in functions/classes/if-blocks (top-level ones excluded).
@@ -1150,7 +1219,6 @@ pub fn make_positional_only(db: &Analysis, file: &Arc<FileInfo>, func_offset: Te
 /// keyword arguments at call sites and the docstring entry.
 pub fn rename_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, index: usize, new_name: &str) -> Result<Refactoring, String> {
     let func_offset = crate::clamp_offset(file, func_offset);
-    let text: &str = &file.text;
     if !is_identifier(new_name) {
         return Err(format!("'{new_name}' is not a valid parameter name"));
     }
@@ -1181,23 +1249,8 @@ pub fn rename_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSi
             }
         }
     }
-    if let Some(doc) = func.docstring() {
-        let r = doc.syntax().text_range();
-        let doc_text = slice(text, r);
-        let mut pos = 0usize;
-        for line in doc_text.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            let lead = line.len() - trimmed.len();
-            let patterns = [format!(":param {old}:"), format!(":type {old}:"), format!("{old} ("), format!("{old}:")];
-            for pat in &patterns {
-                if trimmed.starts_with(pat.as_str()) {
-                    let name_off = usize::from(r.start()) + pos + lead + pat.find(&old).unwrap_or(0);
-                    ed.add_marked(rng(name_off, name_off + old.len()), new_name, vec![(0, new_name.len())]);
-                    break;
-                }
-            }
-            pos += line.len();
-        }
+    for r in crate::usages::docstring_param_ranges(file, func.syntax().text_range(), &old) {
+        ed.add_marked(r, new_name, vec![(0, new_name.len())]);
     }
     let (edits, rename_ranges) = ed.finish();
     Ok(Refactoring { title: format!("Rename parameter '{old}' to '{new_name}'"), edits, rename_ranges, name: new_name.to_string() })
@@ -1801,6 +1854,23 @@ mod tests {
         assert_eq!(fs[Path::new("/proj/pkg/mod.py")], "from . import tools\nfrom .tools import f\nfrom pkg.tools import f as g\n\ntools.f()\n");
         assert_eq!(fs[Path::new("/proj/main.py")], "import util\nimport util as u\nfrom util import f\nfrom pkg import tools as pu\n\nprint(util.f(), u.f(), f())\n");
         assert!(fs.contains_key(Path::new("/proj/pkg/tools.py")));
+    }
+
+    #[test]
+    fn module_import_sites_list_importers() {
+        let util = "def f():\n    return 1\n";
+        let main = "import util\nfrom util import f\nfrom pkg import util as pu\n\n\ndef late():\n    import util.sub\n";
+        let pkg_mod = "from . import util\nfrom .util import f\n";
+        let files = [("/proj/util.py", util), ("/proj/main.py", main), ("/proj/pkg/__init__.py", ""), ("/proj/pkg/mod.py", pkg_mod), ("/proj/pkg/util.py", util)];
+        let (db, _f) = setup(&files);
+        let lines = |sites: Vec<crate::usages::Usage>| sites.iter().map(|u| (u.path.display().to_string(), u.line + 1)).collect::<Vec<_>>();
+        let sites = module_import_sites(&db, Path::new("/proj"), Path::new("/proj/util.py"), &paths(&files));
+        assert_eq!(lines(sites), vec![("/proj/main.py".to_string(), 1), ("/proj/main.py".to_string(), 2), ("/proj/main.py".to_string(), 7)]);
+        let sites = module_import_sites(&db, Path::new("/proj"), Path::new("/proj/pkg/util.py"), &paths(&files));
+        assert_eq!(lines(sites), vec![("/proj/main.py".to_string(), 3), ("/proj/pkg/mod.py".to_string(), 1), ("/proj/pkg/mod.py".to_string(), 2)]);
+        // A package: only importers outside it.
+        let sites = module_import_sites(&db, Path::new("/proj"), Path::new("/proj/pkg/__init__.py"), &paths(&files));
+        assert_eq!(lines(sites), vec![("/proj/main.py".to_string(), 3)]);
     }
 
     #[test]
