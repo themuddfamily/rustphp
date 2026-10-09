@@ -24,9 +24,13 @@ open (`[ ]`); its status log records what changed.
   watches, evaluate), pytest/unittest runner, coverage, profiler, Python Console with variables and
   a DataFrame viewer, Jupyter-style `# %%` support in progress.
 - **Tools:** Git (commit, diff, log/graph, branches, merge/rebase basics, stash, blame, conflicts),
-  terminal, Python Packages with PyPI and OSV vulnerability checks, HTTP client, SQLite database
-  tools, Docker in Services, Endpoints (Flask/FastAPI/Django), Jinja2/Django templates, remote
-  interpreters (SSH/Docker/WSL), Tasks & Contexts, a Features Trainer.
+  terminal, Python Packages (pip or uv) with PyPI and OSV vulnerability checks, HTTP client, SQLite
+  database tools, Docker in Services, Endpoints (Flask/FastAPI/Django), Jinja2/Django templates,
+  remote interpreters (SSH/Docker/WSL), Deployment (SFTP/rsync/FTP/local folders: upload, sync,
+  remote browser), Tasks & Contexts, a Features Trainer.
+- **Data science and BDD:** Jupyter notebook editor (cells, outputs, images, kernel), SciView table
+  viewer for console variables, Gherkin `.feature` files with step navigation and behave runs.
+- **Proofreading and web:** spelling and grammar checks, Emmet abbreviations in HTML/CSS/templates.
 - **AI Assistant:** chat with editor context, AI actions (explain, refactor, tests, docstrings,
   fix errors) and commit-message generation on the Anthropic Messages API (default model Claude
   Opus 5.5; set `ANTHROPIC_API_KEY` or enter a key in Settings › Tools › AI Assistant).
