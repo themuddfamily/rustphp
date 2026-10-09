@@ -223,6 +223,7 @@ impl Builder {
         id
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind(&mut self, scope: ScopeId, name: &str, kind: BindingKind, range: TextRange, node_range: TextRange, value: Option<TextRange>, annotation: Option<TextRange>) -> BindingId {
         let id = BindingId(self.model.bindings.len() as u32);
         let name = SmolStr::new(name);

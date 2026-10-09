@@ -284,7 +284,7 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
             return Some(info);
         }
         SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::MATCH_CAPTURE_PATTERN | SyntaxKind::KEYWORD_ARG => {
-            let (id, _) = file.scopes.binding_at(offset).or_else(|| {
+            let (id, _) = file.scopes.binding_at(offset).or({
                 // Keyword argument: no binding; show the parameter type if resolvable.
                 None
             })?;
@@ -661,7 +661,7 @@ pub fn matches_prefix(label: &str, lower_prefix: &str) -> bool {
     for c in label.chars() {
         let is_start = prev == '_' || (c.is_uppercase() && !prev.is_uppercase());
         if let Some(&want) = it.peek() {
-            if c.to_lowercase().next() == Some(want) && (is_start || prev.to_lowercase().next() == it.clone().nth(0).and(None).or(Some(prev))) {
+            if c.to_lowercase().next() == Some(want) && (is_start || prev.to_lowercase().next() == it.clone().next().and(None).or(Some(prev))) {
                 it.next();
             }
         }

@@ -321,8 +321,8 @@ impl<'a> Inferer<'a> {
         if let Some(a) = b.annotation {
             let t = self.annotation_type_range(file, a);
             return match b.kind {
-                BindingKind::StarParam => Type::Instance(self.builtin_class("tuple").unwrap_or_else(|| unknown_class()), vec![t]),
-                BindingKind::StarStarParam => Type::Instance(self.builtin_class("dict").unwrap_or_else(|| unknown_class()), vec![self.instance_of("str"), t]),
+                BindingKind::StarParam => Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![t]),
+                BindingKind::StarStarParam => Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![self.instance_of("str"), t]),
                 _ => t,
             };
         }
@@ -348,8 +348,8 @@ impl<'a> Inferer<'a> {
             }
         }
         match b.kind {
-            BindingKind::StarParam => Type::Instance(self.builtin_class("tuple").unwrap_or_else(|| unknown_class()), vec![Type::Unknown]),
-            BindingKind::StarStarParam => Type::Instance(self.builtin_class("dict").unwrap_or_else(|| unknown_class()), vec![self.instance_of("str"), Type::Unknown]),
+            BindingKind::StarParam => Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown]),
+            BindingKind::StarStarParam => Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![self.instance_of("str"), Type::Unknown]),
             _ => match b.value {
                 Some(v) => {
                     let t = self.widen(self.type_of_range(file, v));
@@ -469,7 +469,7 @@ impl<'a> Inferer<'a> {
             ast::Expr::Tuple(t) => {
                 let elems: Vec<Type> = t.elements().map(|e| self.widen(self.type_of_expr(file, &e))).collect();
                 if t.elements().any(|e| matches!(e, ast::Expr::Star(_))) {
-                    Type::Instance(self.builtin_class("tuple").unwrap_or_else(|| unknown_class()), vec![Type::Unknown])
+                    Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown])
                 } else {
                     Type::Tuple(elems)
                 }
@@ -489,7 +489,7 @@ impl<'a> Inferer<'a> {
                         }
                     }
                 }
-                Type::Instance(self.builtin_class("dict").unwrap_or_else(|| unknown_class()), vec![k, v])
+                Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![k, v])
             }
             ast::Expr::ListComp(c) => self.container("list", c.element().map(|e| self.widen(self.type_of_expr(file, &e))).into_iter().collect()),
             ast::Expr::SetComp(c) => self.container("set", c.element().map(|e| self.widen(self.type_of_expr(file, &e))).into_iter().collect()),
@@ -500,7 +500,7 @@ impl<'a> Inferer<'a> {
             ast::Expr::DictComp(c) => {
                 let k = c.item().and_then(|i| i.key()).map(|k| self.widen(self.type_of_expr(file, &k))).unwrap_or(Type::Unknown);
                 let v = c.item().and_then(|i| i.value()).map(|v| self.widen(self.type_of_expr(file, &v))).unwrap_or(Type::Unknown);
-                Type::Instance(self.builtin_class("dict").unwrap_or_else(|| unknown_class()), vec![k, v])
+                Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![k, v])
             }
             ast::Expr::Attribute(a) => {
                 let Some(obj) = a.object() else { return Type::Unknown };
@@ -517,7 +517,7 @@ impl<'a> Inferer<'a> {
                             let arg = c.arg_list().unwrap().positional().next().unwrap();
                             return match self.type_of_expr(file, &arg) {
                                 Type::Instance(cr, args) => Type::Class(cr, args),
-                                Type::Literal(l) => Type::Class(self.builtin_class(literal_class_name(&l)).unwrap_or_else(|| unknown_class()), vec![]),
+                                Type::Literal(l) => Type::Class(self.builtin_class(literal_class_name(&l)).unwrap_or_else(unknown_class), vec![]),
                                 _ => self.instance_of("type"),
                             };
                         }
@@ -596,7 +596,7 @@ impl<'a> Inferer<'a> {
 
     fn container(&self, name: &str, elems: Vec<Type>) -> Type {
         let elem = Type::union(elems);
-        Type::Instance(self.builtin_class(name).unwrap_or_else(|| unknown_class()), vec![elem])
+        Type::Instance(self.builtin_class(name).unwrap_or_else(unknown_class), vec![elem])
     }
 
     fn subscript_args(&self, file: &Arc<FileInfo>, s: &ast::SubscriptExpr) -> Vec<Type> {
@@ -622,7 +622,7 @@ impl<'a> Inferer<'a> {
             },
             Type::Union(ts) => Type::union(ts.iter().map(|t| self.subscript_result(t, index)).collect()),
             Type::Literal(_) => self.subscript_result(&self.widen(base.clone()), index),
-            _ => self.dunder_call(base, "__getitem__", &[index.clone()]).unwrap_or(Type::Unknown),
+            _ => self.dunder_call(base, "__getitem__", std::slice::from_ref(index)).unwrap_or(Type::Unknown),
         }
     }
 
@@ -665,24 +665,24 @@ impl<'a> Inferer<'a> {
         if let Type::Union(ts) = &l {
             return Type::union(ts.iter().map(|t| self.binary_op(op, t, &r)).collect());
         }
-        if let Some(t) = self.dunder_call_checked(&l, name, &[r.clone()]) {
+        if let Some(t) = self.dunder_call_checked(&l, name, std::slice::from_ref(&r)) {
             if !t.is_unknown() {
                 return t;
             }
         }
-        if let Some(t) = self.dunder_call_checked(&r, rname, &[l.clone()]) {
+        if let Some(t) = self.dunder_call_checked(&r, rname, std::slice::from_ref(&l)) {
             if !t.is_unknown() {
                 return t;
             }
         }
-        if let Some(t) = self.dunder_call(&l, name, &[r.clone()]) {
+        if let Some(t) = self.dunder_call(&l, name, std::slice::from_ref(&r)) {
             if !t.is_unknown() {
                 return t;
             }
         }
         // Type-expression unions: `int | None` as a runtime value.
         if op == SyntaxKind::PIPE && matches!(l, Type::Class(..) | Type::None) {
-            return Type::Class(self.builtin_class("type").unwrap_or_else(|| unknown_class()), vec![]);
+            return Type::Class(self.builtin_class("type").unwrap_or_else(unknown_class), vec![]);
         }
         Type::Unknown
     }
@@ -1322,7 +1322,7 @@ impl<'a> Inferer<'a> {
                 }
             }
             Type::SelfType(c) => return self.all_members(&Type::Instance(c.clone(), vec![])),
-            Type::Tuple(_) => return self.all_members(&Type::Instance(self.builtin_class("tuple").unwrap_or_else(|| unknown_class()), vec![Type::Unknown])),
+            Type::Tuple(_) => return self.all_members(&Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown])),
             Type::Literal(l) => return self.all_members(&self.instance_of(literal_class_name(l))),
             Type::Union(ts) => {
                 for t in ts {
@@ -1541,12 +1541,12 @@ impl<'a> Inferer<'a> {
                         return Type::Unknown;
                     }
                     Some("LiteralString") => return self.instance_of("str"),
-                    Some("List") => return Type::Instance(self.builtin_class("list").unwrap_or_else(|| unknown_class()), vec![Type::Unknown]),
-                    Some("Dict") => return Type::Instance(self.builtin_class("dict").unwrap_or_else(|| unknown_class()), vec![Type::Unknown, Type::Unknown]),
-                    Some("Set") => return Type::Instance(self.builtin_class("set").unwrap_or_else(|| unknown_class()), vec![Type::Unknown]),
-                    Some("FrozenSet") => return Type::Instance(self.builtin_class("frozenset").unwrap_or_else(|| unknown_class()), vec![Type::Unknown]),
-                    Some("Tuple") => return Type::Instance(self.builtin_class("tuple").unwrap_or_else(|| unknown_class()), vec![Type::Unknown]),
-                    Some("Type") => return Type::Instance(self.builtin_class("type").unwrap_or_else(|| unknown_class()), vec![]),
+                    Some("List") => return Type::Instance(self.builtin_class("list").unwrap_or_else(unknown_class), vec![Type::Unknown]),
+                    Some("Dict") => return Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![Type::Unknown, Type::Unknown]),
+                    Some("Set") => return Type::Instance(self.builtin_class("set").unwrap_or_else(unknown_class), vec![Type::Unknown]),
+                    Some("FrozenSet") => return Type::Instance(self.builtin_class("frozenset").unwrap_or_else(unknown_class), vec![Type::Unknown]),
+                    Some("Tuple") => return Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown]),
+                    Some("Type") => return Type::Instance(self.builtin_class("type").unwrap_or_else(unknown_class), vec![]),
                     Some("Callable") => return Type::Callable(Arc::new(Signature { params: vec![Param { name: "args".into(), kind: ParamKind::VarArgs, ty: Type::Unknown, has_default: false, default_text: None }], ret: Type::Unknown, is_async: false, def: None, docstring: None, ret_inferred: false })),
                     _ => {}
                 }
@@ -1576,20 +1576,20 @@ impl<'a> Inferer<'a> {
                 match special.as_deref() {
                     Some("Optional") => return Type::union(vec![args.into_iter().next().unwrap_or(Type::Unknown), Type::None]),
                     Some("Union") => return Type::union(args),
-                    Some("List") => return Type::Instance(self.builtin_class("list").unwrap_or_else(|| unknown_class()), args),
+                    Some("List") => return Type::Instance(self.builtin_class("list").unwrap_or_else(unknown_class), args),
                     Some("Dict") | Some("DefaultDict") | Some("OrderedDict") | Some("Counter") | Some("ChainMap") => {
                         let name = match special.as_deref() {
                             Some("Dict") => "dict",
                             _ => "dict",
                         };
-                        return Type::Instance(self.builtin_class(name).unwrap_or_else(|| unknown_class()), args);
+                        return Type::Instance(self.builtin_class(name).unwrap_or_else(unknown_class), args);
                     }
-                    Some("Set") => return Type::Instance(self.builtin_class("set").unwrap_or_else(|| unknown_class()), args),
-                    Some("FrozenSet") => return Type::Instance(self.builtin_class("frozenset").unwrap_or_else(|| unknown_class()), args),
-                    Some("Deque") => return Type::Instance(self.builtin_class("list").unwrap_or_else(|| unknown_class()), args),
+                    Some("Set") => return Type::Instance(self.builtin_class("set").unwrap_or_else(unknown_class), args),
+                    Some("FrozenSet") => return Type::Instance(self.builtin_class("frozenset").unwrap_or_else(unknown_class), args),
+                    Some("Deque") => return Type::Instance(self.builtin_class("list").unwrap_or_else(unknown_class), args),
                     Some("Tuple") => {
                         let is_variadic = s.index().map(|i| i.text().to_string().contains("...")).unwrap_or(false);
-                        return if is_variadic { Type::Instance(self.builtin_class("tuple").unwrap_or_else(|| unknown_class()), vec![args.into_iter().next().unwrap_or(Type::Unknown)]) } else { Type::Tuple(args) };
+                        return if is_variadic { Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![args.into_iter().next().unwrap_or(Type::Unknown)]) } else { Type::Tuple(args) };
                     }
                     Some("Type") => {
                         return match args.into_iter().next() {
@@ -1673,8 +1673,8 @@ impl<'a> Inferer<'a> {
                 match base_name.rsplit('.').next().unwrap_or("") {
                     "Optional" => Type::union(vec![args.into_iter().next().unwrap_or(Type::Unknown), Type::None]),
                     "Union" => Type::union(args),
-                    "List" => Type::Instance(self.builtin_class("list").unwrap_or_else(|| unknown_class()), args),
-                    "Dict" => Type::Instance(self.builtin_class("dict").unwrap_or_else(|| unknown_class()), args),
+                    "List" => Type::Instance(self.builtin_class("list").unwrap_or_else(unknown_class), args),
+                    "Dict" => Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), args),
                     _ => match base {
                         Type::Instance(c, _) => Type::Instance(c, args),
                         other => other,
@@ -1839,7 +1839,7 @@ fn ends_with_terminal(block: &ast::Block) -> bool {
         ast::Stmt::Return(_) | ast::Stmt::Raise(_) => true,
         ast::Stmt::If(i) => i.else_clause().is_some() && i.body().is_some_and(|b| ends_with_terminal(&b)) && i.elif_clauses().all(|e| e.body().is_some_and(|b| ends_with_terminal(&b))) && i.else_clause().and_then(|e| e.body()).is_some_and(|b| ends_with_terminal(&b)),
         ast::Stmt::Try(t) => t.body().is_some_and(|b| ends_with_terminal(&b)) && t.except_clauses().all(|e| e.body().is_some_and(|b| ends_with_terminal(&b))),
-        ast::Stmt::While(w) => w.condition().is_some_and(|c| c.syntax().text().to_string() == "True"),
+        ast::Stmt::While(w) => w.condition().is_some_and(|c| c.syntax().text() == "True"),
         ast::Stmt::With(w) => w.body().is_some_and(|b| ends_with_terminal(&b)),
         ast::Stmt::Match(m) => m.cases().all(|c| c.body().is_some_and(|b| ends_with_terminal(&b))) && m.cases().any(|c| c.pattern().is_some_and(|p| p.kind() == SyntaxKind::MATCH_WILDCARD_PATTERN || p.kind() == SyntaxKind::MATCH_CAPTURE_PATTERN)),
         _ => false,
@@ -1886,7 +1886,7 @@ mod tests {
         assert_eq!(infer("[x * 2 for x in [1, 2]]\n"), "list[int]");
         assert_eq!(infer("s = {1}\ns\n"), "set[int]");
         assert_eq!(infer("f = 1.5\nf.is_integer()\n"), "bool");
-        assert_eq!(infer("print\n").starts_with("(*values"), true);
+        assert!(infer("print\n").starts_with("(*values"));
     }
 
     #[test]
@@ -1918,7 +1918,7 @@ mod tests {
         assert_eq!(infer("from typing import TypeVar, Generic\nT = TypeVar('T')\nclass Box(Generic[T]):\n    def __init__(self, item: T):\n        self.item = item\nBox('s').item\n"), "str");
         assert_eq!(infer("class Stack[T]:\n    def __init__(self) -> None:\n        self.items: list[T] = []\n    def pop(self) -> T: ...\nStack[int]().pop()\n"), "int");
         assert_eq!(infer("def first(xs: list[int]):\n    for x in xs:\n        return x\nfirst([1])\n"), "int | None");
-        assert_eq!(infer("async def f() -> int: ...\nasync def g():\n    v = await f()\n    return v\ng()\n").contains("Coroutine"), true);
+        assert!(infer("async def f() -> int: ...\nasync def g():\n    v = await f()\n    return v\ng()\n").contains("Coroutine"));
         assert_eq!(infer("async def f() -> int: ...\nasync def g():\n    return await f()\nimport asyncio\nasyncio.run(g())\n"), "int");
         assert_eq!(infer("lam = lambda x: 1\nlam(0)\n"), "int");
         assert_eq!(infer("def f(*args: int, **kw: str): return args\nf()\n"), "tuple[int]");

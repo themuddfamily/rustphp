@@ -196,8 +196,7 @@ impl ClassInfo {
                 if let Some(tok) = n.name_token() {
                     let binding = cscope.bindings.get(tok.text()).and_then(|ids| ids.first().copied());
                     let name = SmolStr::new(tok.text());
-                    let kind = if self.is_enum_like { MemberKind::ClassVar } else { MemberKind::ClassVar };
-                    self.members.entry(name.clone()).or_insert(Member { name, kind, file: file.id, range: tok.text_range(), binding, value, annotation: ann, is_stub: file.is_stub });
+                    self.members.entry(name.clone()).or_insert(Member { name, kind: MemberKind::ClassVar, file: file.id, range: tok.text_range(), binding, value, annotation: ann, is_stub: file.is_stub });
                 }
             }
             ast::Expr::Tuple(tu) => {

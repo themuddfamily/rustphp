@@ -130,14 +130,12 @@ impl ModuleResolver {
         if level == 0 {
             return self.resolve(module);
         }
-        let is_init = from_file.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == "__init__");
         let mut dir = from_file.parent()?.to_path_buf();
-        // `.` refers to the package of the current file; for __init__ that is its own dir.
-        let ups = if is_init { level - 1 } else { level - 1 };
-        for _ in 0..ups {
+        // `.` refers to the package directory of the current file (its parent
+        // dir, which for `__init__.py` is the package itself).
+        for _ in 1..level {
             dir = dir.parent()?.to_path_buf();
         }
-        let _ = is_init;
         if module.is_empty() {
             for init in ["__init__.pyi", "__init__.py"] {
                 let p = dir.join(init);
