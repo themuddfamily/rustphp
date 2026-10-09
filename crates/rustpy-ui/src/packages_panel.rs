@@ -10,6 +10,9 @@ use rustpy_packages::{InstalledPackage, PackageInfo, PipTask, PypiProject};
 
 use crate::theme::UiTheme;
 
+/// `(name, installed, latest)` rows from `pip list --outdated`.
+type OutdatedResult = Result<Vec<(String, String, String)>, String>;
+
 pub enum PackagesEvent {
     Status(String),
 }
@@ -26,7 +29,7 @@ pub struct PackagesPanel {
     info: Option<PackageInfo>,
     info_rx: Option<Receiver<Result<PackageInfo, String>>>,
     outdated: HashMap<String, String>,
-    outdated_rx: Option<Receiver<Result<Vec<(String, String, String)>, String>>>,
+    outdated_rx: Option<Receiver<OutdatedResult>>,
     pypi: Option<PypiProject>,
     pypi_rx: Option<Receiver<Result<PypiProject, String>>>,
     pypi_error: Option<String>,
@@ -197,11 +200,9 @@ impl PackagesPanel {
             if ui.button("⟳").on_hover_text("Refresh").clicked() {
                 self.refresh();
             }
-            if self.is_running() {
-                if ui.button(egui::RichText::new("■ Stop").color(theme.error)).clicked() {
-                    if let Some(t) = &mut self.task {
-                        t.stop();
-                    }
+            if self.is_running() && ui.button(egui::RichText::new("■ Stop").color(theme.error)).clicked() {
+                if let Some(t) = &mut self.task {
+                    t.stop();
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
