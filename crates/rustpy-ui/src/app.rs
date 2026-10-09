@@ -5,8 +5,11 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_core::{TextRange, TextSize};
+use rustpy_run::{Interpreter, RunConfig, RunConfigKind, RunConfigStore, RunSession};
 use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo};
 use rustpy_semantic::Analysis;
+
+use crate::run_panel::{RunPanel, RunPanelEvent};
 use rustpy_highlight::ColorScheme;
 use rustpy_settings::{OpenFileState, Settings, Workspace};
 use rustpy_text::Document;
@@ -27,6 +30,10 @@ pub struct Project {
     pub root: PathBuf,
     pub tree: ProjectTree,
     pub analysis: Arc<Analysis>,
+    pub run_configs: RunConfigStore,
+    pub interpreters: Vec<Interpreter>,
+    pub interpreter: Option<Interpreter>,
+    interpreter_rx: Option<crossbeam_channel::Receiver<Vec<Interpreter>>>,
 }
 
 /// Code completion popup state.
@@ -92,6 +99,8 @@ enum Dialog {
     None,
     GoToLine(String),
     FileStructure { query: String, selected: usize },
+    RunConfigurations,
+    InterpreterPicker,
     ConfirmClose { tab: usize, then_exit: bool },
     NewFile(String),
     About,
@@ -115,6 +124,8 @@ pub struct IdeApp {
     completion: CompletionPopup,
     hover: HoverState,
     quick_doc: Option<HoverInfo>,
+    run_panel: RunPanel,
+    next_session_id: u64,
     back_stack: Vec<(PathBuf, TextSize)>,
     forward_stack: Vec<(PathBuf, TextSize)>,
     last_edit_time: f64,
@@ -124,6 +135,8 @@ pub struct IdeApp {
     exit_requested: bool,
     /// Headless smoke test: capture a screenshot to this path after a few frames, then exit.
     pub screenshot_path: Option<PathBuf>,
+    /// Smoke test: run the opened file on startup.
+    pub run_on_start: bool,
     frame_count: u64,
 }
 
@@ -131,7 +144,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = ColorScheme::by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -162,7 +175,15 @@ impl IdeApp {
         self.tabs.clear();
         self.active = None;
         let analysis = Arc::new(Analysis::for_project(&root));
-        self.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis });
+        let run_configs = RunConfigStore::load(&root);
+        // Discover interpreters in the background.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let root_for_thread = root.clone();
+        std::thread::spawn(move || {
+            let found = rustpy_run::discover_interpreters(Some(&root_for_thread));
+            let _ = tx.send(found);
+        });
+        self.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis, run_configs, interpreters: Vec::new(), interpreter: None, interpreter_rx: Some(rx) });
         self.settings.add_recent_project(&root);
         let _ = self.settings.save();
         let ws = Workspace::load(&root);
@@ -207,6 +228,124 @@ impl IdeApp {
             }
             Err(e) => self.set_status(format!("Cannot open {}: {e}", path.display())),
         }
+    }
+
+    /// Receives interpreter discovery results and applies the workspace choice.
+    fn poll_interpreters(&mut self) {
+        let Some(p) = &mut self.project else { return };
+        let Some(rx) = &p.interpreter_rx else { return };
+        if let Ok(found) = rx.try_recv() {
+            p.interpreters = found;
+            let ws = Workspace::load(&p.root);
+            let preferred = ws.interpreter.and_then(|path| p.interpreters.iter().find(|i| i.path == path).cloned());
+            p.interpreter = preferred.or_else(|| p.interpreters.iter().find(|i| i.kind.contains("venv")).cloned()).or_else(|| p.interpreters.first().cloned());
+            p.interpreter_rx = None;
+            self.apply_interpreter_paths();
+        }
+    }
+
+    /// Updates module resolution search paths from the selected interpreter.
+    fn apply_interpreter_paths(&mut self) {
+        let Some(p) = &self.project else { return };
+        let Some(i) = &p.interpreter else { return };
+        let paths = i.search_paths();
+        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![p.root.clone()], paths, i.major_minor()));
+        // Re-sync open files into the new database.
+        let analysis = Arc::new(analysis);
+        for tab in &mut self.tabs {
+            tab.state.synced_version = None;
+            tab.state.semantic_version = None;
+        }
+        if let Some(p) = &mut self.project {
+            p.analysis = analysis;
+        }
+    }
+
+    fn select_interpreter(&mut self, i: Interpreter) {
+        if let Some(p) = &mut self.project {
+            p.interpreter = Some(i);
+        }
+        self.apply_interpreter_paths();
+        self.save_workspace();
+    }
+
+    /// Runs a configuration, opening the Run tool window.
+    fn run_config(&mut self, cfg: RunConfig) {
+        let Some(p) = &mut self.project else { return };
+        p.run_configs.upsert(cfg.clone());
+        let _ = p.run_configs.save(&p.root);
+        self.save_all();
+        let Some(p) = &self.project else { return };
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        let session = RunSession::spawn(id, &cfg, p.interpreter.as_ref(), &p.root);
+        self.run_panel.add_session(session);
+        self.bottom = Some(BottomTool::Run);
+    }
+
+    /// Runs the current file (Ctrl+Shift+F10) or the selected configuration (Shift+F10).
+    fn run_action(&mut self, context: bool) {
+        let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()).filter(|p| !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()) == Some("py"));
+        let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
+        let cfg = if context || selected.is_none() {
+            match current {
+                Some(path) => {
+                    let is_test = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("test_") || n.ends_with("_test.py"));
+                    if is_test {
+                        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                        let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
+                        RunConfig::for_pytest(&rel.to_string_lossy(), &root)
+                    } else {
+                        RunConfig::for_script(&path)
+                    }
+                }
+                None => {
+                    self.set_status("Nothing to run: open a Python file or create a run configuration");
+                    return;
+                }
+            }
+        } else {
+            selected.unwrap()
+        };
+        self.run_config(cfg);
+    }
+
+    fn stop_action(&mut self) {
+        if let Some(s) = self.run_panel.active_session_mut() {
+            if s.is_running() {
+                s.stop();
+                return;
+            }
+        }
+        for s in self.run_panel.sessions.iter_mut().filter(|s| s.is_running()) {
+            s.stop();
+        }
+    }
+
+    /// Lines of the active editor that show a ▶ gutter icon.
+    fn run_lines(&mut self, i: usize) -> Vec<usize> {
+        let tab = &mut self.tabs[i];
+        if tab.state.language != Language::Python || tab.state.path.as_ref().is_some_and(|p| p.starts_with("<typeshed>")) {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        let doc_text = tab.state.doc.text();
+        for (idx, line) in doc_text.lines().enumerate() {
+            let t = line.trim_start();
+            if t.starts_with("if __name__") && t.contains("__main__") {
+                lines.push(idx);
+            }
+            if t.starts_with("def test_") || t.starts_with("async def test_") || t.starts_with("class Test") {
+                lines.push(idx);
+            }
+        }
+        if lines.is_empty() && !doc_text.trim().is_empty() {
+            // Script without a main guard: the first statement line.
+            if let Some(first) = doc_text.lines().position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+                lines.push(first);
+            }
+        }
+        lines
     }
 
     /// Opens a read-only tab for a bundled stub (`<typeshed>/os/path.pyi`).
@@ -447,7 +586,7 @@ impl IdeApp {
             active_file: self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()),
             expanded_dirs: p.tree.expanded.iter().cloned().collect(),
             tool_windows: Default::default(),
-            interpreter: None,
+            interpreter: p.interpreter.as_ref().map(|i| i.path.clone()),
         };
         if let Err(e) = ws.save(&p.root) {
             log::warn!("cannot save workspace: {e}");
@@ -555,6 +694,11 @@ impl IdeApp {
             NavigateForward => self.navigate_history(false),
             CodeCompletion => self.open_completion(true),
             QuickDocumentation => self.quick_documentation(),
+            Run => self.run_action(false),
+            RunContext => self.run_action(true),
+            Stop => self.stop_action(),
+            ChooseRunConfiguration | EditRunConfigurations => self.dialog = Dialog::RunConfigurations,
+            ToggleRunView => self.toggle_bottom(BottomTool::Run),
             ToggleStructureView => {
                 self.settings.appearance.show_tool_window_bars = true;
                 self.left_tool = if self.left_tool == LeftTool::Structure { LeftTool::Project } else { LeftTool::Structure };
@@ -569,7 +713,6 @@ impl IdeApp {
                 }
             }
             ToggleTerminal => self.toggle_bottom(BottomTool::Terminal),
-            ToggleRunView => self.toggle_bottom(BottomTool::Run),
             ToggleProblemsView => self.toggle_bottom(BottomTool::Problems),
             ToggleTodoView => self.toggle_bottom(BottomTool::Todo),
             TogglePythonConsole => self.toggle_bottom(BottomTool::PythonConsole),
@@ -869,6 +1012,44 @@ impl IdeApp {
         }
     }
 
+    /// Main toolbar: project name, run configuration selector, Run/Debug/Stop.
+    fn main_toolbar(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        ui.horizontal(|ui| {
+            if let Some(p) = &self.project {
+                ui.label(egui::RichText::new(p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).strong());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let running = self.run_panel.has_running();
+                if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■").color(if running { theme.error } else { theme.text_disabled }))).on_hover_text("Stop (Ctrl+F2)").clicked() {
+                    self.stop_action();
+                }
+                if ui.button(egui::RichText::new("🐞").color(theme.text_dim)).on_hover_text("Debug (Shift+F9) — coming soon").clicked() {
+                    self.set_status("Debugger is not implemented yet (roadmap §3.3)");
+                }
+                if ui.button(egui::RichText::new("▶").color(theme.success)).on_hover_text("Run (Shift+F10)").clicked() {
+                    self.run_action(false);
+                }
+                let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().map(|c| c.name.clone()));
+                let names: Vec<String> = self.project.as_ref().map(|p| p.run_configs.configs.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
+                let label = selected.clone().unwrap_or_else(|| "Current File".to_string());
+                egui::ComboBox::from_id_salt("run_config_combo").selected_text(label).width(200.0).show_ui(ui, |ui| {
+                    for n in &names {
+                        if ui.selectable_label(selected.as_deref() == Some(n), n).clicked() {
+                            if let Some(p) = &mut self.project {
+                                p.run_configs.selected = Some(n.clone());
+                            }
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Edit Configurations…").clicked() {
+                        self.dialog = Dialog::RunConfigurations;
+                    }
+                });
+            });
+        });
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
@@ -901,7 +1082,10 @@ impl IdeApp {
                         ui.label(egui::RichText::new("OVR").color(theme.warning));
                     }
                 }
-                ui.label(egui::RichText::new("No interpreter").color(theme.text_dim)).on_hover_text("Python interpreter (not configured yet)");
+                let label = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.label()).unwrap_or_else(|| "No interpreter".to_string());
+                if ui.add(egui::Label::new(egui::RichText::new(label).color(theme.text)).sense(Sense::click())).on_hover_text("Python interpreter — click to change").clicked() {
+                    self.dialog = Dialog::InterpreterPicker;
+                }
             });
         });
     }
@@ -1083,13 +1267,14 @@ impl IdeApp {
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
         let request_focus = std::mem::take(&mut self.focus_editor) && !self.find.visible;
+        let run_lines = self.run_lines(i);
         let events;
         {
             let scheme = &self.scheme;
             let settings = &self.settings.editor;
             let search_highlights = if self.find.visible { self.find.matches.clone() } else { Vec::new() };
             let tab = &mut self.tabs[i];
-            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus };
+            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
         let ctx = ui.ctx().clone();
@@ -1097,6 +1282,23 @@ impl IdeApp {
             match ev {
                 ViewEvent::Action(a) => self.handle_action(a, &ctx),
                 ViewEvent::Zoom(d) => self.zoom += d,
+                ViewEvent::GutterRun(line) => {
+                    let path = self.tabs[i].state.path.clone();
+                    let line_text = self.tabs[i].state.doc.line_text(line);
+                    if let Some(path) = path {
+                        let t = line_text.trim_start();
+                        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                        if t.starts_with("def test_") || t.starts_with("async def test_") || t.starts_with("class Test") {
+                            let name = t.trim_start_matches("async ").trim_start_matches("def ").trim_start_matches("class ").split(|c: char| c == '(' || c == ':').next().unwrap_or("").to_string();
+                            let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
+                            let mut cfg = RunConfig::for_pytest(&format!("{}::{}", rel.to_string_lossy(), name), &root);
+                            cfg.name = format!("pytest {name}");
+                            self.run_config(cfg);
+                        } else {
+                            self.run_config(RunConfig::for_script(&path));
+                        }
+                    }
+                }
             }
         }
         self.after_editor(ui, i);
@@ -1301,7 +1503,48 @@ impl IdeApp {
             });
         });
         ui.separator();
-        ui.label(egui::RichText::new(format!("{} tool window — coming soon (roadmap §6)", current.title())).color(theme.text_dim));
+        match current {
+            BottomTool::Run => {
+                let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+                let events = self.run_panel.ui(ui, &theme, mono);
+                for ev in events {
+                    match ev {
+                        RunPanelEvent::Rerun(id) => {
+                            let name = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone());
+                            let cfg = name.and_then(|n| self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == n).cloned()));
+                            if let Some(cfg) = cfg {
+                                self.run_config(cfg);
+                            }
+                        }
+                        RunPanelEvent::Stop(id) => {
+                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
+                                s.stop();
+                            }
+                        }
+                        RunPanelEvent::Close(id) => {
+                            if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
+                                s.stop();
+                            }
+                            self.run_panel.sessions.retain(|s| s.id != id);
+                            self.run_panel.active = self.run_panel.sessions.last().map(|s| s.id);
+                        }
+                        RunPanelEvent::OpenFile(path, line) => {
+                            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                            let full = crate::run_panel::resolve_output_path(&root, &path);
+                            if full.is_file() {
+                                self.open_file(&full);
+                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                    tab.state.go_to_line(line, None);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            other => {
+                ui.label(egui::RichText::new(format!("{} tool window — coming soon (roadmap §6)", other.title())).color(theme.text_dim));
+            }
+        }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -1407,6 +1650,179 @@ impl IdeApp {
                     self.dialog = Dialog::FileStructure { query, selected };
                 } else {
                     self.focus_editor = true;
+                }
+            }
+            Dialog::RunConfigurations => {
+                let mut open = true;
+                let theme = self.theme.clone();
+                let mut to_run: Option<RunConfig> = None;
+                let mut changed = false;
+                let project_root = self.project.as_ref().map(|p| p.root.clone());
+                egui::Window::new("Run/Debug Configurations").collapsible(false).default_size([640.0, 420.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    let Some(p) = &mut self.project else { return };
+                    ui.horizontal(|ui| {
+                        if ui.button("+ Python").clicked() {
+                            let n = p.run_configs.configs.len() + 1;
+                            p.run_configs.upsert(RunConfig { name: format!("Python {n}"), temporary: false, working_dir: Some(p.root.clone()), ..Default::default() });
+                            changed = true;
+                        }
+                        if ui.button("+ pytest").clicked() {
+                            let mut c = RunConfig::for_pytest("", &p.root);
+                            c.temporary = false;
+                            p.run_configs.upsert(c);
+                            changed = true;
+                        }
+                        let can_remove = p.run_configs.selected.is_some();
+                        if ui.add_enabled(can_remove, egui::Button::new("− Remove")).clicked() {
+                            if let Some(sel) = p.run_configs.selected.clone() {
+                                p.run_configs.configs.retain(|c| c.name != sel);
+                                p.run_configs.selected = p.run_configs.configs.first().map(|c| c.name.clone());
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(180.0);
+                            let names: Vec<(String, bool)> = p.run_configs.configs.iter().map(|c| (c.name.clone(), c.temporary)).collect();
+                            for (n, temp) in names {
+                                let sel = p.run_configs.selected.as_deref() == Some(n.as_str());
+                                let text = egui::RichText::new(&n).color(if temp { theme.text_dim } else { theme.text });
+                                if ui.selectable_label(sel, text).clicked() {
+                                    p.run_configs.selected = Some(n.clone());
+                                }
+                            }
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            let Some(sel) = p.run_configs.selected.clone() else {
+                                ui.label(egui::RichText::new("Select or add a configuration").color(theme.text_dim));
+                                return;
+                            };
+                            let Some(cfg) = p.run_configs.configs.iter_mut().find(|c| c.name == sel) else { return };
+                            egui::Grid::new("run_cfg_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                                ui.label("Name:");
+                                let mut name = cfg.name.clone();
+                                if ui.add(egui::TextEdit::singleline(&mut name).desired_width(360.0)).changed() && !name.trim().is_empty() {
+                                    cfg.name = name.clone();
+                                    p.run_configs.selected = Some(name);
+                                    changed = true;
+                                }
+                                ui.end_row();
+                                match &mut cfg.kind {
+                                    RunConfigKind::Python { script } => {
+                                        ui.label("Script path:");
+                                        let mut sp = script.to_string_lossy().into_owned();
+                                        if ui.add(egui::TextEdit::singleline(&mut sp).desired_width(360.0)).changed() {
+                                            *script = PathBuf::from(sp);
+                                            changed = true;
+                                        }
+                                        ui.end_row();
+                                    }
+                                    RunConfigKind::PythonModule { module } => {
+                                        ui.label("Module name:");
+                                        changed |= ui.add(egui::TextEdit::singleline(module).desired_width(360.0)).changed();
+                                        ui.end_row();
+                                    }
+                                    RunConfigKind::Pytest { target, keywords } => {
+                                        ui.label("Target (file/dir/::test):");
+                                        changed |= ui.add(egui::TextEdit::singleline(target).desired_width(360.0)).changed();
+                                        ui.end_row();
+                                        ui.label("Keywords (-k):");
+                                        changed |= ui.add(egui::TextEdit::singleline(keywords).desired_width(360.0)).changed();
+                                        ui.end_row();
+                                    }
+                                    RunConfigKind::Unittest { target } => {
+                                        ui.label("Target:");
+                                        changed |= ui.add(egui::TextEdit::singleline(target).desired_width(360.0)).changed();
+                                        ui.end_row();
+                                    }
+                                    RunConfigKind::ShellScript { script } => {
+                                        ui.label("Script:");
+                                        let mut sp = script.to_string_lossy().into_owned();
+                                        if ui.add(egui::TextEdit::singleline(&mut sp).desired_width(360.0)).changed() {
+                                            *script = PathBuf::from(sp);
+                                            changed = true;
+                                        }
+                                        ui.end_row();
+                                    }
+                                }
+                                ui.label("Parameters:");
+                                changed |= ui.add(egui::TextEdit::singleline(&mut cfg.parameters).desired_width(360.0)).changed();
+                                ui.end_row();
+                                ui.label("Working directory:");
+                                let mut wd = cfg.working_dir.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                                if ui.add(egui::TextEdit::singleline(&mut wd).desired_width(360.0)).changed() {
+                                    cfg.working_dir = if wd.trim().is_empty() { None } else { Some(PathBuf::from(wd)) };
+                                    changed = true;
+                                }
+                                ui.end_row();
+                                ui.label("Interpreter options:");
+                                changed |= ui.add(egui::TextEdit::singleline(&mut cfg.interpreter_options).desired_width(360.0)).changed();
+                                ui.end_row();
+                                ui.label("Environment (K=V;…):");
+                                let mut env = cfg.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";");
+                                if ui.add(egui::TextEdit::singleline(&mut env).desired_width(360.0)).changed() {
+                                    cfg.env = env.split(';').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+                                    changed = true;
+                                }
+                                ui.end_row();
+                                ui.label("");
+                                ui.horizontal(|ui| {
+                                    changed |= ui.checkbox(&mut cfg.add_content_roots, "Add content roots to PYTHONPATH").changed();
+                                    let mut keep = !cfg.temporary;
+                                    if ui.checkbox(&mut keep, "Store permanently").changed() {
+                                        cfg.temporary = !keep;
+                                        changed = true;
+                                    }
+                                });
+                                ui.end_row();
+                            });
+                            ui.separator();
+                            if ui.button("▶ Run").clicked() {
+                                to_run = Some(cfg.clone());
+                            }
+                        });
+                    });
+                });
+                if changed {
+                    if let (Some(p), Some(root)) = (&self.project, &project_root) {
+                        let _ = p.run_configs.save(root);
+                    }
+                }
+                if let Some(cfg) = to_run {
+                    self.run_config(cfg);
+                } else if open {
+                    self.dialog = Dialog::RunConfigurations;
+                }
+            }
+            Dialog::InterpreterPicker => {
+                let mut open = true;
+                let theme = self.theme.clone();
+                let mut pick: Option<Interpreter> = None;
+                let interpreters = self.project.as_ref().map(|p| p.interpreters.clone()).unwrap_or_default();
+                let current = self.project.as_ref().and_then(|p| p.interpreter.clone());
+                let discovering = self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_some());
+                egui::Window::new("Python Interpreter").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                    if discovering {
+                        ui.label("Discovering interpreters…");
+                    } else if interpreters.is_empty() {
+                        ui.label(egui::RichText::new("No Python interpreters found on this machine.").color(theme.warning));
+                    }
+                    for i in &interpreters {
+                        let sel = current.as_ref().map(|c| c.path == i.path).unwrap_or(false);
+                        let text = format!("{}    {}", i.label(), i.path.display());
+                        if ui.selectable_label(sel, text).clicked() {
+                            pick = Some(i.clone());
+                        }
+                    }
+                });
+                if let Some(i) = pick {
+                    self.select_interpreter(i);
+                    self.set_status("Interpreter changed");
+                } else if open {
+                    self.dialog = Dialog::InterpreterPicker;
                 }
             }
             Dialog::ConfirmClose { tab, then_exit } => {
@@ -1597,9 +2013,16 @@ impl eframe::App for IdeApp {
 
         self.global_shortcuts(ui);
         let now = ctx.input(|i| i.time);
+        self.poll_interpreters();
+        if self.run_panel.poll() || self.run_panel.has_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         self.sync_analysis(now);
 
         egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
+        if self.settings.appearance.show_main_toolbar && self.project.is_some() {
+            egui::Panel::top("main_toolbar").show(ui, |ui| self.main_toolbar(ui));
+        }
         if self.settings.appearance.show_status_bar {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         }
@@ -1644,11 +2067,15 @@ impl eframe::App for IdeApp {
             });
         }
         if self.bottom.is_some() {
-            egui::Panel::bottom("bottom_tools").resizable(true).default_size(220.0).min_size(80.0).show(ui, |ui| self.bottom_panel(ui));
+            egui::Panel::bottom("bottom_tools").resizable(true).default_size(300.0).min_size(80.0).show(ui, |ui| self.bottom_panel(ui));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| self.editor_area(ui));
         self.dialogs(&ctx);
         self.frame_count += 1;
+        if self.run_on_start && self.frame_count == 3 {
+            self.run_on_start = false;
+            self.run_action(true);
+        }
         if let Some(path) = self.screenshot_path.clone() {
             ctx.request_repaint();
             // Capture once the UI has settled (semantic analysis is debounced).

@@ -49,6 +49,8 @@ pub struct ViewConfig<'a> {
     pub font_size: f32,
     pub search_highlights: &'a [TextRange],
     pub request_focus: bool,
+    /// Lines that get a ▶ run marker in the gutter.
+    pub run_lines: &'a [usize],
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -56,6 +58,8 @@ pub struct ViewConfig<'a> {
 pub enum ViewEvent {
     Action(Action),
     Zoom(f32),
+    /// The ▶ gutter icon of a line was clicked.
+    GutterRun(usize),
 }
 
 struct LineLayout {
@@ -382,6 +386,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let n = if cfg.settings.relative_line_numbers && !is_current { (line as i64 - primary_line as i64).unsigned_abs() as usize } else { line + 1 };
                 let color = if is_current { rgb(cfg.scheme.editor.line_number_current) } else { rgb(cfg.scheme.editor.line_number) };
                 painter.text(Pos2::new(gutter_rect.right() - 18.0, y), Align2::RIGHT_CENTER, n.to_string(), num_font.clone(), color);
+            }
+            if cfg.run_lines.contains(&line) {
+                let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + 9.0, y), Vec2::splat(12.0));
+                let r = ui.interact(icon, view.id.with(("run", line)), Sense::click());
+                let c = if r.hovered() { Color32::from_rgb(0x6C, 0xC6, 0x6C) } else { Color32::from_rgb(0x59, 0xA8, 0x69) };
+                let tri = [Pos2::new(icon.left() + 2.0, icon.top() + 1.0), Pos2::new(icon.right() - 1.0, icon.center().y), Pos2::new(icon.left() + 2.0, icon.bottom() - 1.0)];
+                painter.add(egui::Shape::convex_polygon(tri.to_vec(), c, Stroke::NONE));
+                if r.hovered() {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                }
+                r.clone().on_hover_text("Run (Ctrl+Shift+F10)");
+                if r.clicked() {
+                    events.push(ViewEvent::GutterRun(line));
+                }
             }
             if let Some((folded, _)) = fold_starts.get(&line) {
                 let marker = Rect::from_center_size(Pos2::new(gutter_rect.right() - 8.0, y), Vec2::splat(11.0));
@@ -808,5 +826,4 @@ fn matching_brace(state: &EditorState, caret: TextSize) -> Option<(TextSize, Tex
     None
 }
 
-#[allow(dead_code)]
-fn _unused(_: Color32) {}
+

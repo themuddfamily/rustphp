@@ -13,6 +13,7 @@ rustpy-syntax.workspace = true
 rustpy-highlight.workspace = true
 rustpy-settings.workspace = true
 rustpy-semantic.workspace = true
+rustpy-run.workspace = true
 egui.workspace = true
 eframe.workspace = true
 anyhow.workspace = true
