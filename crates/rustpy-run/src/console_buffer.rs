@@ -80,27 +80,38 @@ impl ConsoleLine {
     }
 }
 
-/// Styled console lines, built incrementally from output chunks.
-///
-/// Lines have absolute numbers that keep counting when old lines are dropped
-/// (cycle buffer) or cleared, so a view can keep positions such as a
-/// selection or search results across updates. Only the newest line can
-/// change once added, and only while [`ConsoleBuffer::last_line_open`]:
-/// every earlier line is final.
-#[derive(Clone, Debug)]
-pub struct ConsoleBuffer {
-    lines: VecDeque<ConsoleLine>,
-    /// Absolute number of `lines[0]`.
-    first: usize,
-    max_lines: usize,
+/// Decoding state of one output stream. Stdout and stderr each have their
+/// own: a carriage return, line break or cut-off escape sequence on one stream
+/// never touches the other stream's line (unbuffered `print()` writes the text
+/// and the `\n` separately, and the streams' reader threads race).
+#[derive(Clone, Debug, Default)]
+struct StreamState {
     /// SGR state (colors, bold, …) carried from chunk to chunk.
     style: SgrState,
     /// Escape sequence cut off at the end of the previous chunk.
     pending_escape: String,
     /// A `\r` was read: the next character rewrites the line (unless it is `\n`).
     pending_cr: bool,
-    /// The newest line has no line break yet.
-    open: bool,
+    /// Absolute number of this stream's line that has no line break yet.
+    open: Option<usize>,
+}
+
+/// Styled console lines, built incrementally from output chunks.
+///
+/// Lines have absolute numbers that keep counting when old lines are dropped
+/// (cycle buffer) or cleared, so a view can keep positions such as a
+/// selection or search results across updates. A line can change only while a
+/// stream still writes to it (it has no line break yet): every line before
+/// [`ConsoleBuffer::oldest_open_line`] is final.
+#[derive(Clone, Debug)]
+pub struct ConsoleBuffer {
+    lines: VecDeque<ConsoleLine>,
+    /// Absolute number of `lines[0]`.
+    first: usize,
+    max_lines: usize,
+    /// Stdout's and stderr's state; system messages (echoed input, exit
+    /// status) continue whichever stream's line is newest.
+    streams: [StreamState; 2],
     revision: u64,
 }
 
@@ -157,7 +168,7 @@ fn parse_escape(s: &str) -> Escape<'_> {
 
 impl ConsoleBuffer {
     pub fn with_max_lines(max_lines: usize) -> Self {
-        Self { lines: VecDeque::new(), first: 0, max_lines: max_lines.max(1), style: SgrState::default(), pending_escape: String::new(), pending_cr: false, open: false, revision: 0 }
+        Self { lines: VecDeque::new(), first: 0, max_lines: max_lines.max(1), streams: Default::default(), revision: 0 }
     }
 
     pub fn max_lines(&self) -> usize {
@@ -206,15 +217,23 @@ impl ConsoleBuffer {
 
     /// Whether the newest line has no line break yet and may still change.
     pub fn last_line_open(&self) -> bool {
-        self.open
+        let end = self.end_line();
+        end > self.first && self.streams.iter().any(|st| st.open == Some(end - 1))
+    }
+
+    /// The oldest line a stream still writes to (no line break yet): it and
+    /// any later line may change; every earlier line is final.
+    pub fn oldest_open_line(&self) -> Option<usize> {
+        self.streams.iter().filter_map(|st| st.open).filter(|n| (self.first..self.end_line()).contains(n)).min()
     }
 
     /// Plain text of all kept lines; terminated lines end with `\n`.
     pub fn text(&self) -> String {
+        let last_open = self.last_line_open();
         let mut out = String::new();
         for (i, l) in self.lines.iter().enumerate() {
             out.push_str(&l.text);
-            if i + 1 < self.lines.len() || !self.open {
+            if i + 1 < self.lines.len() || !last_open {
                 out.push('\n');
             }
         }
@@ -225,9 +244,26 @@ impl ConsoleBuffer {
     pub fn clear(&mut self) {
         self.first = self.end_line();
         self.lines.clear();
-        self.open = false;
-        self.pending_cr = false;
+        for st in &mut self.streams {
+            st.open = None;
+            st.pending_cr = false;
+        }
         self.revision += 1;
+    }
+
+    /// Stream state used for output of `kind`.
+    fn slot(&self, kind: OutputKind) -> usize {
+        match kind {
+            OutputKind::Stdout => 0,
+            OutputKind::Stderr => 1,
+            // Echoed input and status messages continue the newest open line.
+            OutputKind::System => (0..self.streams.len()).filter(|&s| self.open_index(s).is_some()).max_by_key(|&s| self.streams[s].open).unwrap_or(0),
+        }
+    }
+
+    /// Index into `lines` of stream `s`'s open line, if it is still kept.
+    fn open_index(&self, s: usize) -> Option<usize> {
+        self.streams[s].open.and_then(|n| n.checked_sub(self.first)).filter(|&i| i < self.lines.len())
     }
 
     /// Appends a chunk of output from `kind`'s stream. Chunks may end anywhere,
@@ -237,11 +273,12 @@ impl ConsoleBuffer {
             return;
         }
         self.revision += 1;
+        let s = self.slot(kind);
         let joined;
-        let text = if self.pending_escape.is_empty() {
+        let text = if self.streams[s].pending_escape.is_empty() {
             text
         } else {
-            joined = std::mem::take(&mut self.pending_escape) + text;
+            joined = std::mem::take(&mut self.streams[s].pending_escape) + text;
             joined.as_str()
         };
         let mut i = 0;
@@ -250,12 +287,12 @@ impl ConsoleBuffer {
                 '\x1b' => match parse_escape(&text[i..]) {
                     Escape::Incomplete => {
                         if text.len() - i <= MAX_ESCAPE_LEN {
-                            self.pending_escape = text[i..].to_string();
+                            self.streams[s].pending_escape = text[i..].to_string();
                         }
                         break;
                     }
                     Escape::Csi { params, final_byte, len } => {
-                        self.csi(params, final_byte, kind);
+                        self.csi(s, params, final_byte, kind);
                         i += len;
                         continue;
                     }
@@ -264,81 +301,83 @@ impl ConsoleBuffer {
                         continue;
                     }
                 },
-                '\n' => self.newline(kind),
-                '\r' => self.pending_cr = true,
+                '\n' => self.newline(s, kind),
+                '\r' => self.streams[s].pending_cr = true,
                 '\t' => {
-                    for _ in 0..TAB_WIDTH - self.column() % TAB_WIDTH {
-                        self.put(' ', kind);
+                    for _ in 0..TAB_WIDTH - self.column(s) % TAB_WIDTH {
+                        self.put(s, ' ', kind);
                     }
                 }
                 // Backspace: progress output steps back to overwrite.
                 '\x08' => {
-                    if self.open && !self.pending_cr {
-                        if let Some(l) = self.lines.back_mut() {
-                            l.pop();
+                    if !self.streams[s].pending_cr {
+                        if let Some(li) = self.open_index(s) {
+                            self.lines[li].pop();
                         }
                     }
                 }
                 c if c.is_control() => {}
-                c => self.put(c, kind),
+                c => self.put(s, c, kind),
             }
             i += c.len_utf8();
         }
         self.trim();
     }
 
-    /// Cursor column on the newest line.
-    fn column(&self) -> usize {
-        match self.lines.back() {
-            Some(l) if self.open && !self.pending_cr => l.chars,
+    /// Cursor column of stream `s`.
+    fn column(&self, s: usize) -> usize {
+        match self.open_index(s) {
+            Some(li) if !self.streams[s].pending_cr => self.lines[li].chars,
             _ => 0,
         }
     }
 
-    fn csi(&mut self, params: &str, final_byte: u8, kind: OutputKind) {
+    fn csi(&mut self, s: usize, params: &str, final_byte: u8, kind: OutputKind) {
         match final_byte {
-            b'm' => apply_sgr(params, &mut self.style),
+            b'm' => apply_sgr(params, &mut self.streams[s].style),
             // Erase in line. The cursor is at the end of the line, or at its
             // start after `\r` (then "to the end" empties it too).
             b'K' => {
-                if self.open && (matches!(params, "1" | "2") || self.pending_cr) {
-                    if let Some(l) = self.lines.back_mut() {
-                        l.reset(kind);
+                if let Some(li) = self.open_index(s) {
+                    if matches!(params, "1" | "2") || self.streams[s].pending_cr {
+                        self.lines[li].reset(kind);
+                        self.streams[s].pending_cr = false;
                     }
-                    self.pending_cr = false;
                 }
             }
             // Cursor to column 1 works like `\r`.
-            b'G' if matches!(params, "" | "1") => self.pending_cr = true,
+            b'G' if matches!(params, "" | "1") => self.streams[s].pending_cr = true,
             // Other cursor movement is not modelled.
             _ => {}
         }
     }
 
-    fn newline(&mut self, kind: OutputKind) {
-        self.pending_cr = false;
-        if self.open {
-            self.open = false;
-        } else {
+    fn newline(&mut self, s: usize, kind: OutputKind) {
+        self.streams[s].pending_cr = false;
+        if self.open_index(s).is_none() {
             self.lines.push_back(ConsoleLine::new(kind));
         }
+        self.streams[s].open = None;
     }
 
-    fn put(&mut self, c: char, kind: OutputKind) {
-        if !self.open {
-            self.lines.push_back(ConsoleLine::new(kind));
-            self.open = true;
-        } else if self.pending_cr {
-            // Carriage return: the new text replaces the line (progress bars).
-            if let Some(l) = self.lines.back_mut() {
-                l.reset(kind);
+    fn put(&mut self, s: usize, c: char, kind: OutputKind) {
+        let li = match self.open_index(s) {
+            Some(li) => {
+                if self.streams[s].pending_cr {
+                    // Carriage return: the new text replaces the line (progress bars).
+                    self.lines[li].reset(kind);
+                }
+                li
             }
-        }
-        self.pending_cr = false;
-        let style = self.style;
-        if let Some(l) = self.lines.back_mut() {
-            l.push(c, style, kind);
-        }
+            None => {
+                self.lines.push_back(ConsoleLine::new(kind));
+                self.streams[s].open = Some(self.end_line() - 1);
+                self.lines.len() - 1
+            }
+        };
+        self.streams[s].pending_cr = false;
+        let style = if kind == OutputKind::System { SgrState::default() } else { self.streams[s].style };
+        self.lines[li].push(c, style, kind);
     }
 
     fn trim(&mut self) {
@@ -427,6 +466,54 @@ mod tests {
         assert_eq!(line.kind, Stdout);
         let kinds: Vec<_> = line.spans().map(|(r, _, k)| (r, k)).collect();
         assert_eq!(kinds, [(0..6, Stdout), (6..9, System)]);
+    }
+
+    #[test]
+    fn streams_keep_their_own_lines() {
+        // A progress bar on stderr while unbuffered print() writes each result
+        // and its line break separately: no result is overwritten.
+        let mut b = ConsoleBuffer::default();
+        b.push(Stderr, "\r 16.8%|###");
+        b.push(Stdout, "result 68");
+        b.push(Stderr, "\r 17.0%|###");
+        b.push(Stdout, "\n");
+        b.push(Stdout, "result 69\n");
+        assert_eq!(texts(&b), [" 17.0%|###", "result 68", "result 69"]);
+        assert_eq!(b.oldest_open_line(), Some(0), "the bar can still change");
+        assert!(!b.last_line_open());
+        assert_eq!(b.text(), " 17.0%|###\nresult 68\nresult 69\n");
+        b.push(Stderr, "\r100%|##########\n");
+        assert_eq!(texts(&b)[0], "100%|##########");
+        assert_eq!(b.oldest_open_line(), None);
+
+        // Lines of the two streams never merge, and keep their stream.
+        let mut b = ConsoleBuffer::default();
+        b.push(Stdout, "epoch 81 loss=0.5");
+        b.push(Stderr, "WARNING slow batch 81\n");
+        b.push(Stdout, "\n");
+        b.push(Stdout, "out214");
+        b.push(Stderr, "err213");
+        b.push(Stderr, "\n");
+        b.push(Stdout, "\n");
+        assert_eq!(texts(&b), ["epoch 81 loss=0.5", "WARNING slow batch 81", "out214", "err213"]);
+        let kinds: Vec<_> = b.lines_from(0).map(|(_, l)| l.kind).collect();
+        assert_eq!(kinds, [Stdout, Stderr, Stdout, Stderr]);
+
+        // An escape sequence cut off on one stream does not swallow the other's text.
+        let mut b = ConsoleBuffer::default();
+        b.push(Stdout, "\x1b[3");
+        b.push(Stderr, "Traceback\n");
+        b.push(Stdout, "1mred\x1b[0m\n");
+        assert_eq!(texts(&b), ["Traceback", "red"]);
+        assert_eq!(b.line(1).unwrap().spans().next().map(|(_, st, _)| st.fg), Some(Some(1)));
+        assert_eq!(b.line(0).unwrap().spans().next().map(|(_, st, _)| st.fg), Some(None), "stdout's color does not leak into stderr");
+
+        // Echoed input continues the prompt's line.
+        let mut b = ConsoleBuffer::default();
+        b.push(Stderr, "warn\n");
+        b.push(Stdout, "Name: ");
+        b.push(System, "bob\n");
+        assert_eq!(texts(&b), ["warn", "Name: bob"]);
     }
 
     #[test]

@@ -80,6 +80,8 @@ pub struct RowIndex {
     wrap: Option<usize>,
     rows: VecDeque<VisualRow>,
     synced_end: usize,
+    /// Oldest line that could still change at the last sync.
+    synced_open: Option<usize>,
     synced_revision: Option<u64>,
     /// Longest line seen, in characters (horizontal extent without wraps).
     max_chars: usize,
@@ -96,7 +98,7 @@ impl RowIndex {
         while self.rows.front().is_some_and(|r| r.line < buf.first_line()) {
             self.rows.pop_front();
         }
-        let from = self.synced_end.saturating_sub(1).max(buf.first_line());
+        let from = self.synced_end.saturating_sub(1).min(self.synced_open.unwrap_or(usize::MAX)).max(buf.first_line());
         while self.rows.back().is_some_and(|r| r.line >= from) {
             self.rows.pop_back();
         }
@@ -108,6 +110,7 @@ impl RowIndex {
             }
         }
         self.synced_end = buf.end_line();
+        self.synced_open = buf.oldest_open_line();
         self.synced_revision = Some(buf.revision());
     }
 
@@ -184,6 +187,8 @@ pub struct FindState {
     /// Query, case option and buffer revision the hits were computed for.
     synced: Option<(String, bool, u64)>,
     synced_end: usize,
+    /// Oldest line that could still change at the last sync.
+    synced_open: Option<usize>,
     focus_query: bool,
 }
 
@@ -203,7 +208,7 @@ impl FindState {
             while self.matches.front().is_some_and(|m| m.line < buf.first_line()) {
                 self.matches.pop_front();
             }
-            let from = self.synced_end.saturating_sub(1).max(buf.first_line());
+            let from = self.synced_end.saturating_sub(1).min(self.synced_open.unwrap_or(usize::MAX)).max(buf.first_line());
             while self.matches.back().is_some_and(|m| m.line >= from) {
                 self.matches.pop_back();
             }
@@ -216,6 +221,7 @@ impl FindState {
         }
         self.synced = Some((self.query.clone(), self.case_sensitive, buf.revision()));
         self.synced_end = buf.end_line();
+        self.synced_open = buf.oldest_open_line();
         // Keep the current hit on the same text while it exists.
         self.current = current.and_then(|m| self.matches.binary_search_by(|x| (x.line, x.start).cmp(&(m.line, m.start))).ok());
         query_changed
@@ -714,6 +720,25 @@ mod tests {
         assert_eq!(idx.row_of(&b, 3, 0), Some(2));
         assert_eq!(idx.row_of(&b, 0, 0), None, "dropped line");
         assert_eq!(idx.max_chars, 6, "rebuilt from the lines still kept");
+
+        // A stream's open line that is no longer the newest still re-wraps
+        // (a stderr progress bar while stdout prints).
+        let mut b = ConsoleBuffer::default();
+        b.push(Stderr, "\r1%");
+        b.push(Stdout, "out\n");
+        let mut idx = RowIndex::default();
+        idx.sync(&b, Some(4));
+        assert_eq!(rows(&idx, &b), [(0, 0, 2), (1, 0, 3)]);
+        b.push(Stderr, "\r100% done");
+        idx.sync(&b, Some(4));
+        assert_eq!(rows(&idx, &b), [(0, 0, 4), (0, 4, 8), (0, 8, 9), (1, 0, 3)]);
+        let mut f = FindState { open: true, query: "done".into(), ..Default::default() };
+        b.push(Stderr, "\r50%");
+        f.sync(&b);
+        assert_eq!(f.count(), 0);
+        b.push(Stderr, "\rall done\n");
+        f.sync(&b);
+        assert_eq!(f.count(), 1, "hits on the older line are found once it changes");
     }
 
     #[test]
