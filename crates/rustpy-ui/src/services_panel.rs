@@ -20,6 +20,10 @@ pub enum ServicesEvent {
     StopTests,
     ShowTests,
     ShowTerminal,
+    /// Run `docker <args>` in the background (lifecycle commands).
+    Docker(Vec<String>),
+    /// Run `docker <args>` in a terminal tab (logs, exec, compose up).
+    DockerTerminal(String, Vec<String>),
 }
 
 pub struct ProcessRow {
@@ -42,6 +46,44 @@ pub struct ServicesInput<'a> {
 #[derive(Default)]
 pub struct ServicesPanel {
     pub selected_config: Option<String>,
+    pub docker: DockerState,
+}
+
+/// Docker node of the Services tool window (refreshed in the background).
+#[derive(Default)]
+pub struct DockerState {
+    pub snapshot: Option<Result<rustpy_docker::Snapshot, String>>,
+    rx: Option<std::sync::mpsc::Receiver<Result<rustpy_docker::Snapshot, String>>>,
+    last_refresh: f64,
+    pub program: String,
+    pub force_refresh: bool,
+}
+
+impl DockerState {
+    fn poll(&mut self, now: f64, ctx: &egui::Context) {
+        if let Some(rx) = &self.rx {
+            if let Ok(r) = rx.try_recv() {
+                self.snapshot = Some(r);
+                self.rx = None;
+                self.last_refresh = now;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            return;
+        }
+        let stale = self.snapshot.is_none() || now - self.last_refresh > 10.0 || self.force_refresh;
+        if stale {
+            self.force_refresh = false;
+            let program = if self.program.is_empty() { "docker".to_string() } else { self.program.clone() };
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(rustpy_docker::snapshot(&program).map_err(|e| e.to_string()));
+            });
+            self.rx = Some(rx);
+            self.last_refresh = now;
+        }
+        ctx.request_repaint_after(Duration::from_secs(10));
+    }
 }
 
 fn kind_group(kind: &RunConfigKind) -> &'static str {
@@ -55,6 +97,120 @@ fn kind_group(kind: &RunConfigKind) -> &'static str {
 }
 
 impl ServicesPanel {
+    fn docker_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, events: &mut Vec<ServicesEvent>) {
+        use rustpy_docker::{compose_args, container_args, ContainerAction};
+        let now = ui.input(|i| i.time);
+        let open = egui::CollapsingHeader::new(egui::RichText::new("Docker").strong()).id_salt("svc_docker").default_open(true).show(ui, |ui| {
+            match &self.docker.snapshot {
+                None => {
+                    ui.label(egui::RichText::new("Connecting…").color(theme.text_dim));
+                }
+                Some(Err(e)) => {
+                    ui.label(egui::RichText::new(format!("Docker is not available: {e}")).color(theme.text_dim));
+                    if ui.small_button("Retry").clicked() {
+                        self.docker.force_refresh = true;
+                    }
+                }
+                Some(Ok(snap)) => {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(format!("Engine {}", snap.server_version)).color(theme.text_dim).small());
+                        if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
+                            self.docker.force_refresh = true;
+                        }
+                    });
+                    egui::CollapsingHeader::new(format!("Containers ({})", snap.containers.len())).id_salt("svc_docker_containers").default_open(true).show(ui, |ui| {
+                        for c in &snap.containers {
+                            ui.horizontal(|ui| {
+                                let color = if c.is_running() { theme.success } else { theme.text_dim };
+                                ui.painter().circle_filled(ui.cursor().left_top() + Vec2::new(4.0, 10.0), 4.0, color);
+                                ui.add_space(12.0);
+                                let resp = ui.add(egui::Label::new(egui::RichText::new(&c.names).color(theme.text)).sense(Sense::click()));
+                                ui.label(egui::RichText::new(format!("{} · {}{}", c.image, c.status, if c.ports.is_empty() { String::new() } else { format!(" · {}", c.ports) })).color(theme.text_dim).small());
+                                let id = c.id.chars().take(12).collect::<String>();
+                                if c.is_running() {
+                                    if ui.small_button("Stop").clicked() {
+                                        events.push(ServicesEvent::Docker(container_args(ContainerAction::Stop, &id)));
+                                    }
+                                } else if ui.small_button("Start").clicked() {
+                                    events.push(ServicesEvent::Docker(container_args(ContainerAction::Start, &id)));
+                                }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Show Log").clicked() {
+                                        events.push(ServicesEvent::DockerTerminal(format!("log: {}", c.names), vec!["logs".into(), "-f".into(), "--tail".into(), "500".into(), id.clone()]));
+                                        ui.close();
+                                    }
+                                    if ui.add_enabled(c.is_running(), egui::Button::new("Open Shell (exec sh)")).clicked() {
+                                        events.push(ServicesEvent::DockerTerminal(format!("exec: {}", c.names), vec!["exec".into(), "-it".into(), id.clone(), "sh".into()]));
+                                        ui.close();
+                                    }
+                                    if ui.button("Restart").clicked() {
+                                        events.push(ServicesEvent::Docker(container_args(ContainerAction::Restart, &id)));
+                                        ui.close();
+                                    }
+                                    if ui.button("Inspect").clicked() {
+                                        events.push(ServicesEvent::DockerTerminal(format!("inspect: {}", c.names), vec!["inspect".into(), id.clone()]));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Delete").clicked() {
+                                        events.push(ServicesEvent::Docker(container_args(ContainerAction::Remove, &id)));
+                                        ui.close();
+                                    }
+                                });
+                                if resp.double_clicked() {
+                                    events.push(ServicesEvent::DockerTerminal(format!("log: {}", c.names), vec!["logs".into(), "-f".into(), "--tail".into(), "500".into(), id.clone()]));
+                                }
+                            });
+                        }
+                    });
+                    egui::CollapsingHeader::new(format!("Images ({})", snap.images.len())).id_salt("svc_docker_images").show(ui, |ui| {
+                        for im in &snap.images {
+                            ui.horizontal(|ui| {
+                                let r = im.reference();
+                                let resp = ui.add(egui::Label::new(egui::RichText::new(&r).color(theme.text)).sense(Sense::click()));
+                                ui.label(egui::RichText::new(format!("{} · {}", im.size, im.created_since)).color(theme.text_dim).small());
+                                resp.context_menu(|ui| {
+                                    if ui.button("Create and Run Container").clicked() {
+                                        events.push(ServicesEvent::DockerTerminal(format!("run: {r}"), vec!["run".into(), "--rm".into(), "-it".into(), r.clone()]));
+                                        ui.close();
+                                    }
+                                    if ui.button("Pull").clicked() {
+                                        events.push(ServicesEvent::DockerTerminal(format!("pull: {r}"), vec!["pull".into(), r.clone()]));
+                                        ui.close();
+                                    }
+                                    if ui.button("Delete").clicked() {
+                                        events.push(ServicesEvent::Docker(vec!["rmi".into(), r.clone()]));
+                                        ui.close();
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    egui::CollapsingHeader::new(format!("Compose ({})", snap.compose.len())).id_salt("svc_docker_compose").default_open(true).show(ui, |ui| {
+                        for p in &snap.compose {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(&p.name).color(theme.text));
+                                ui.label(egui::RichText::new(&p.status).color(theme.text_dim).small());
+                                if ui.small_button("Up").clicked() {
+                                    events.push(ServicesEvent::DockerTerminal(format!("compose up: {}", p.name), compose_args(p, "up -d")));
+                                }
+                                if ui.small_button("Down").clicked() {
+                                    events.push(ServicesEvent::Docker(compose_args(p, "down")));
+                                }
+                                if ui.small_button("Logs").clicked() {
+                                    events.push(ServicesEvent::DockerTerminal(format!("compose logs: {}", p.name), compose_args(p, "logs -f --tail 200")));
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        });
+        if open.fully_open() || open.openness > 0.0 {
+            self.docker.poll(now, ui.ctx());
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, input: ServicesInput<'_>) -> Vec<ServicesEvent> {
         let mut events = Vec::new();
         egui::ScrollArea::vertical().id_salt("services_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -166,6 +322,8 @@ impl ServicesPanel {
                     }
                 });
             }
+            ui.add_space(8.0);
+            self.docker_ui(ui, theme, &mut events);
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Terminals").strong());
             ui.horizontal(|ui| {

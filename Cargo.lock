@@ -3438,6 +3438,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-docker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rustpy-format"
 version = "0.1.0"
 dependencies = [
@@ -3651,6 +3660,7 @@ dependencies = [
  "rustpy-core",
  "rustpy-db",
  "rustpy-debug",
+ "rustpy-docker",
  "rustpy-format",
  "rustpy-grammar",
  "rustpy-highlight",

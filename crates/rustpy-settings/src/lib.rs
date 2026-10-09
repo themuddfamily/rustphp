@@ -312,6 +312,8 @@ pub struct Settings {
     pub quick_list: Vec<String>,
     /// Completed Learn IDE Features lessons.
     pub learned_lessons: Vec<String>,
+    /// Docker CLI used by the Services tool window (empty = `docker` on PATH).
+    pub docker_path: String,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
     pub recent_projects: Vec<PathBuf>,

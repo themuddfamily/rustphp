@@ -410,7 +410,7 @@ equivalent and are listed only for completeness.
 - [~] Database tools & SQL (DataGrip) — §6
 - [~] HTTP Client & Endpoints — §6
 - [ ] Jupyter notebooks, SciView, Scientific mode, DataFrame/array viewers, plots — §6
-- [ ] Docker / Docker Compose / Kubernetes / Vagrant — §6
+- [~] Docker / Docker Compose / Kubernetes / Vagrant — §6 — Services › Docker: containers (start/stop/restart/delete, logs, exec shell, inspect), images (run, pull, delete), Compose projects (up/down/logs) via the docker CLI; Docker interpreters via wrapper; Kubernetes/Vagrant open
 - [~] Remote interpreters (SSH/Docker/WSL/Vagrant), Deployment (SFTP/FTP), Remote Development (Gateway/dev containers) — §6
 - [~] Profiler, Concurrency diagram, Thread concurrency visualization — §3.4
 - [~] Cython support — §6 — .pyx/.pxd/.pxi highlighting (Cython keywords and C types); no Cython analysis yet
