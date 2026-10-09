@@ -4,3 +4,4 @@
 /.rustpy/workspace.json
 *.swp
 .DS_Store
+.claude/
