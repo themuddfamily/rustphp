@@ -3,6 +3,8 @@
 
 pub mod endpoints;
 pub mod runtime_types;
+pub mod calls;
+pub mod change_signature;
 pub mod classes;
 pub mod completion2;
 pub mod completion_ctx;

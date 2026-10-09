@@ -85,6 +85,54 @@ pub fn ident_at(file: &FileInfo, offset: TextSize) -> Option<SyntaxToken> {
     }
 }
 
+/// What the keyword argument `name=` of a call refers to.
+#[derive(Clone, Debug)]
+pub enum KeywordTarget {
+    /// The parameter of the called function.
+    Param(crate::infer::Definition),
+    /// The callee is known but has no parameter that can be passed by this
+    /// keyword (it takes `**kwargs`, or the parameter is positional-only).
+    NoParam,
+    /// The callee's type is unknown.
+    Unresolved,
+}
+
+/// Resolves the keyword argument whose name token is `tok` through the
+/// callee's inferred signature (constructors resolve to `__init__`).
+pub fn keyword_target(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken) -> KeywordTarget {
+    let Some(kw) = tok.parent().filter(|p| p.kind() == SyntaxKind::KEYWORD_ARG) else { return KeywordTarget::Unresolved };
+    // Keywords of a class header (`metaclass=`) are not call arguments.
+    let Some(call) = kw.parent().filter(|p| p.kind() == SyntaxKind::ARG_LIST).and_then(|l| l.parent()).and_then(ast::CallExpr::cast) else { return KeywordTarget::NoParam };
+    let Some(callee) = call.callee() else { return KeywordTarget::Unresolved };
+    let sig = match inf.type_of_expr(file, &callee) {
+        Type::Function(s) | Type::BoundMethod(s, _) => Some(s),
+        Type::Overloaded(v) => v.first().cloned(),
+        Type::Class(c, _) => inf.constructor(&c).and_then(|t| t.signature().cloned()),
+        _ => None,
+    };
+    let Some(def_ref) = sig.as_ref().and_then(|s| s.def.clone()) else { return KeywordTarget::Unresolved };
+    let name = tok.text();
+    let by_keyword = sig.as_ref().and_then(|s| s.params.iter().find(|p| p.name == name)).is_some_and(|p| !matches!(p.kind, crate::types::ParamKind::PositionalOnly | crate::types::ParamKind::VarArgs | crate::types::ParamKind::KwArgs));
+    if !by_keyword {
+        return KeywordTarget::NoParam;
+    }
+    let Some(f) = db.file(def_ref.file) else { return KeywordTarget::Unresolved };
+    let Some(scope) = f.scopes.scope_for_node(def_ref.range) else { return KeywordTarget::Unresolved };
+    match f.scopes.bindings_in(scope, name).iter().copied().find(|id| f.scopes.binding(*id).kind == BindingKind::Param) {
+        Some(binding) => KeywordTarget::Param(crate::infer::Definition { file: f, binding }),
+        None => KeywordTarget::NoParam,
+    }
+}
+
+/// The parameter a keyword argument names (`f(key=1)` → `key` of `f`), or
+/// `None` when the callee cannot be resolved or has no such parameter.
+pub fn keyword_arg_param(db: &Analysis, file: &Arc<FileInfo>, tok: &SyntaxToken) -> Option<crate::infer::Definition> {
+    match keyword_target(db, &Inferer::new(db), file, tok) {
+        KeywordTarget::Param(d) => Some(d),
+        _ => None,
+    }
+}
+
 /// Go to Declaration: definition(s) of the symbol at `offset`.
 pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);
@@ -126,35 +174,18 @@ pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
             let base = inf.type_of_expr(file, &obj);
             member_locations(db, &inf, &base, tok.text())
         }
-        SyntaxKind::KEYWORD_ARG => {
+        SyntaxKind::KEYWORD_ARG => match keyword_target(db, &inf, file, &tok) {
             // Keyword argument → parameter of the called function.
-            let Some(call) = parent.ancestors().find_map(ast::CallExpr::cast) else { return Vec::new() };
-            let Some(callee) = call.callee() else { return Vec::new() };
-            let ty = inf.type_of_expr(file, &callee);
-            let name = tok.text();
-            let sig_def = match &ty {
-                Type::Function(s) | Type::BoundMethod(s, _) => s.def.clone(),
-                Type::Overloaded(v) => v.first().and_then(|s| s.def.clone()),
-                Type::Class(c, _) => inf.constructor(c).and_then(|t| t.signature().and_then(|s| s.def.clone())),
-                _ => None,
-            };
-            if let Some(def) = sig_def {
-                if let Some(f) = db.file(def.file) {
-                    if let Some(scope) = f.scopes.scope_for_node(def.range) {
-                        if let Some(id) = f.scopes.bindings_in(scope, name).first() {
-                            return vec![Location { path: f.path.clone(), range: f.scopes.binding(*id).range, is_stub: f.is_stub }];
-                        }
-                    }
+            KeywordTarget::Param(def) => vec![Location { path: def.file.path.clone(), range: def.binding().range, is_stub: def.file.is_stub }],
+            _ => {
+                // Generated `__init__` (dataclass, NamedTuple, …): the field declaration.
+                let callee = parent.ancestors().find_map(ast::CallExpr::cast).and_then(|c| c.callee());
+                match callee.map(|c| inf.type_of_expr(file, &c)) {
+                    Some(Type::Class(c, args)) if inf.generated_constructor(&c).is_some() => member_locations(db, &inf, &Type::Instance(c, args), tok.text()),
+                    _ => Vec::new(),
                 }
             }
-            // Generated `__init__` (dataclass, NamedTuple, …): the field declaration.
-            if let Type::Class(c, args) = &ty {
-                if inf.generated_constructor(c).is_some() {
-                    return member_locations(db, &inf, &Type::Instance(c.clone(), args.clone()), name);
-                }
-            }
-            Vec::new()
-        }
+        },
         SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::GLOBAL_STMT | SyntaxKind::NONLOCAL_STMT | SyntaxKind::MATCH_CAPTURE_PATTERN => {
             vec![Location { path: file.path.clone(), range: tok.text_range(), is_stub: file.is_stub }]
         }
