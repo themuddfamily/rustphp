@@ -15,6 +15,7 @@ rustpy-text = { path = "crates/rustpy-text" }
 rustpy-syntax = { path = "crates/rustpy-syntax" }
 rustpy-highlight = { path = "crates/rustpy-highlight" }
 rustpy-settings = { path = "crates/rustpy-settings" }
+rustpy-semantic = { path = "crates/rustpy-semantic" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"
