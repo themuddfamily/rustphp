@@ -952,6 +952,16 @@ impl EditorState {
     /// Finds the next (or previous) occurrence of `needle` from the primary
     /// caret and selects it. Returns false when not found.
     pub fn find_next(&mut self, needle: &str, case_sensitive: bool, backwards: bool) -> bool {
+        self.find_impl(needle, case_sensitive, backwards, false)
+    }
+
+    /// Incremental search while typing: keeps (and extends) a match that starts
+    /// at the current selection instead of jumping past it.
+    pub fn find_incremental(&mut self, needle: &str, case_sensitive: bool) -> bool {
+        self.find_impl(needle, case_sensitive, false, true)
+    }
+
+    fn find_impl(&mut self, needle: &str, case_sensitive: bool, backwards: bool, from_start: bool) -> bool {
         if needle.is_empty() {
             return false;
         }
@@ -959,14 +969,14 @@ impl EditorState {
         let (hay, pat) = if case_sensitive { (text.clone(), needle.to_string()) } else { (text.to_lowercase(), needle.to_lowercase()) };
         if hay.len() != text.len() {
             // Case folding changed byte lengths; fall back to case-sensitive search.
-            return self.find_next(needle, true, backwards);
+            return self.find_impl(needle, true, backwards, from_start);
         }
         let k = self.primary();
         let found = if backwards {
             let from = usize::from(k.range().start());
             hay[..from].rfind(&pat).or_else(|| hay.rfind(&pat))
         } else {
-            let from = usize::from(k.range().end()).min(hay.len());
+            let from = usize::from(if from_start { k.range().start() } else { k.range().end() }).min(hay.len());
             hay[from..].find(&pat).map(|i| i + from).or_else(|| hay.find(&pat))
         };
         match found {
@@ -1043,4 +1053,23 @@ fn visual_column(line: &str, char_col: usize, tab_size: usize) -> usize {
 /// lines keep their relative indent (reformat-on-paste: indent only).
 fn reindent_paste(text: &str, _opts: &EditOptions) -> String {
     text.to_string()
+}
+
+#[cfg(test)]
+mod incremental_find_tests {
+    use super::super::state::EditorState;
+    use super::super::Language;
+
+    #[test]
+    fn typing_more_characters_extends_the_current_match() {
+        let mut s = EditorState::from_text("foo fool food", Language::PlainText);
+        assert!(s.find_incremental("fo", false));
+        assert_eq!(usize::from(s.primary().range().start()), 0);
+        assert!(s.find_incremental("foo", false), "extends in place");
+        assert_eq!(usize::from(s.primary().range().start()), 0);
+        assert!(s.find_incremental("fool", false), "moves only when the match no longer fits");
+        assert_eq!(usize::from(s.primary().range().start()), 4);
+        assert!(s.find_next("foo", false, false), "F3 moves on");
+        assert_eq!(usize::from(s.primary().range().start()), 9);
+    }
 }

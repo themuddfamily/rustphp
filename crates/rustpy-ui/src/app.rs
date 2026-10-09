@@ -4456,10 +4456,15 @@ impl IdeApp {
     }
 
     fn find_step(&mut self, backwards: bool) {
+        self.find_step_impl(backwards, false);
+    }
+
+    fn find_step_impl(&mut self, backwards: bool, incremental: bool) {
         let q = self.find.query.clone();
         let cs = self.find.case_sensitive;
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-            if !tab.state.find_next(&q, cs, backwards) {
+            let found = if incremental { tab.state.find_incremental(&q, cs) } else { tab.state.find_next(&q, cs, backwards) };
+            if !found {
                 self.find.message = "No matches".into();
             }
             self.find.matches = tab.state.find_all(&q, cs);
@@ -5163,6 +5168,7 @@ impl IdeApp {
 
     fn find_bar(&mut self, ui: &mut egui::Ui) {
         let mut do_find: Option<bool> = None;
+        let mut incremental = false;
         let mut close = false;
         let theme = self.theme.clone();
         egui::Frame::new().fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
@@ -5173,6 +5179,7 @@ impl IdeApp {
                     self.find.focus_query = false;
                 }
                 if resp.changed() {
+                    incremental = true;
                     do_find = Some(false);
                     self.find.message.clear();
                 }
@@ -5228,7 +5235,7 @@ impl IdeApp {
             }
         });
         if let Some(backwards) = do_find {
-            self.find_step(backwards);
+            self.find_step_impl(backwards, incremental);
         }
         if close {
             self.find.visible = false;

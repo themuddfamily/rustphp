@@ -146,7 +146,7 @@ equivalent and are listed only for completeness.
 - [x] Find next/previous (F3 / Shift+F3), find word at caret (Ctrl+F3), select all occurrences, add selection for next occurrence, "find in selection" mode
 - [x] Search history drop-downs, recent searches
 - [x] Occurrence counter, highlighting of all matches, error stripe marks
-- [ ] Incremental search (Emacs style, Ctrl+Alt+F? in Emacs keymap)
+- [x] Incremental search (Emacs style, Ctrl+Alt+F? in Emacs keymap) — the find bar searches as you type and extends the current match in place; Enter/F3 move on
 - [x] Highlight usages in file of symbol under caret with Ctrl+Shift+F7 and clear with Esc
 - [x] Go to line:column (Ctrl+G) accepting `line`, `line:col`, `:col`
 
