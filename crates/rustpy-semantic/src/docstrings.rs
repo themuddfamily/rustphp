@@ -925,6 +925,7 @@ fn stub_lines(format: DocstringFormat, facts: &FuncFacts) -> Vec<String> {
 /// text). `None` when the function already has a docstring or the body is on
 /// the `def` line.
 pub fn generate(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format: DocstringFormat) -> Option<(TextRange, String)> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let _ = db;
     let root = file.parse.syntax_node();
     let f = func_at(&root, func_offset)?;
@@ -958,6 +959,7 @@ pub fn generate(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, form
 /// `func_offset` (in the docstring's own format when it has one, else
 /// `format`). `None` when nothing is missing or there is no docstring.
 pub fn update(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, format: DocstringFormat) -> Option<(TextRange, String)> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let _ = db;
     let root = file.parse.syntax_node();
     let f = func_at(&root, func_offset)?;

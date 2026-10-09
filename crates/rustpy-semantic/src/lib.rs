@@ -26,3 +26,9 @@ pub use infer::{Definition, Inferer};
 pub use types::Type;
 
 pub use rustpy_core::{TextRange, TextSize};
+
+/// Clamps an editor offset to the analysed text (the editor may be a keystroke
+/// ahead of the analysis copy of a file).
+pub fn clamp_offset(file: &db::FileInfo, offset: rustpy_core::TextSize) -> rustpy_core::TextSize {
+    offset.min(rustpy_core::TextSize::of(&*file.text))
+}

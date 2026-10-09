@@ -276,6 +276,7 @@ pub(crate) fn expr_at(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
 /// Expression ranges containing the caret, innermost first (for an
 /// "extract which expression?" chooser).
 pub fn expression_candidates(file: &FileInfo, offset: TextSize) -> Vec<TextRange> {
+    let offset = crate::clamp_offset(file, offset);
     let root = file.parse.syntax_node();
     let Some(tok) = token_at(&root, offset) else { return Vec::new() };
     let mut out: Vec<TextRange> = Vec::new();
@@ -578,6 +579,7 @@ pub fn extract_variable(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, r
 /// Inlines the local variable at `offset` (a single simple assignment) into
 /// all its reads and removes the assignment.
 pub fn inline_variable(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<Refactoring, String> {
+    let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     let sym = usages::symbol_at(db, file, offset).ok_or("Place the caret on a variable")?;
@@ -1041,6 +1043,7 @@ fn line_no(text: &str, off: usize) -> usize {
 /// becomes a required positional parameter and every call in this file gets
 /// a placeholder argument named like the parameter.
 pub fn add_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, name: &str, default: Option<&str>) -> Result<Refactoring, String> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     if !is_identifier(name) {
         return Err(format!("'{name}' is not a valid parameter name"));
     }
@@ -1142,6 +1145,7 @@ pub(crate) fn element_with_comma(text: &str, node: &SyntaxNode) -> TextRange {
 /// Removes the plain parameter at `index` (counting `self`) from the function
 /// at `func_offset` and from every call in this file.
 pub fn remove_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, index: usize) -> Result<Refactoring, String> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
@@ -1183,6 +1187,7 @@ pub fn remove_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSi
 /// parameter that becomes the `i`-th one. Positional arguments at call
 /// sites are permuted accordingly.
 pub fn reorder_parameters(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, order: &[usize]) -> Result<Refactoring, String> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
@@ -1249,6 +1254,7 @@ pub fn reorder_parameters(db: &Analysis, file: &Arc<FileInfo>, func_offset: Text
 
 /// Deletes the definition at `offset` when nothing else in the file uses it.
 pub fn safe_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<Refactoring, String> {
+    let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     // Import aliases: `import os` / `from m import x` (resolved through the scope model).
@@ -1337,6 +1343,7 @@ pub fn safe_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Res
 /// Moves the nested function at `offset` out of its enclosing function to the
 /// module level (after the enclosing top-level statement).
 pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refactoring, String> {
+    let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let func = func_at(file, offset)?;
     if func.is_method() {

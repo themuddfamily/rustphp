@@ -45,6 +45,7 @@ impl Symbol {
 
 /// Identifies the symbol at `offset`.
 pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<Symbol> {
+    let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let tok = ident_at(file, offset)?;
     let parent = tok.parent()?;
@@ -124,6 +125,7 @@ fn line_info(file: &FileInfo, range: TextRange) -> (usize, String) {
 
 /// Usages of the symbol at `offset` within the same file (Highlight Usages).
 pub fn usages_in_file(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Usage> {
+    let offset = crate::clamp_offset(file, offset);
     let Some(sym) = symbol_at(db, file, offset) else { return Vec::new() };
     usages_of_in_file(db, &sym, file)
 }
@@ -241,6 +243,7 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
 /// Find Usages across the project: the symbol's file plus every project
 /// file whose text mentions the name (then verified semantically).
 pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<Usage> {
+    let offset = crate::clamp_offset(file, offset);
     let Some(sym) = symbol_at(db, file, offset) else { return Vec::new() };
     let name = sym.name().to_string();
     let mut out = usages_of_in_file(db, &sym, file);
@@ -288,6 +291,7 @@ pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, projec
 pub type RenameEdits = Vec<(PathBuf, Vec<(TextRange, String)>)>;
 
 pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf]) -> Result<RenameEdits, String> {
+    let offset = crate::clamp_offset(file, offset);
     if !rustpy_core::is_ident_start(new_name.chars().next().unwrap_or(' ')) || !new_name.chars().all(rustpy_core::is_ident_continue) {
         return Err(format!("'{new_name}' is not a valid Python identifier"));
     }

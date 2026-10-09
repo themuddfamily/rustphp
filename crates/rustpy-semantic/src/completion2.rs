@@ -71,6 +71,7 @@ pub enum ExpectedContext {
 /// The type expected for an expression typed at `offset`, if it can be derived
 /// from the surrounding call, assignment, `return`, comparison or `in` test.
 pub fn expected_type(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<(Type, ExpectedContext)> {
+    let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let text: &str = &file.text;
     let (prefix_start, _) = typed_prefix(text, offset);
@@ -476,6 +477,7 @@ fn suggestions_for(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, expe
 /// items compatible with the expected type come first (priority 0), followed
 /// by type-derived suggestions, then everything else.
 pub fn smart_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
+    let offset = crate::clamp_offset(file, offset);
     let base = features::complete(db, file, offset);
     let Some((expected, _ctx)) = expected_type(db, file, offset) else { return base };
     if expected.is_unknown() || matches!(expected, Type::Any) {
@@ -585,6 +587,7 @@ fn is_visible(db: &Analysis, file: &FileInfo, scope: ScopeId, name: &str) -> boo
 /// match the typed prefix and are not yet imported, each with the module to
 /// import them from (see [`import_edit_for`]).
 pub fn second_press_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<ImportCompletion> {
+    let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (_, prefix) = typed_prefix(text, offset);
     if prefix.is_empty() {

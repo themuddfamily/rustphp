@@ -49,6 +49,7 @@ fn node_for_class(db: &Analysis, class: &ClassRef, detail: String) -> Option<Hie
 
 /// The class definition enclosing (or at) `offset`, if any.
 pub fn class_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<ClassRef> {
+    let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     // A reference to a class: `Foo` in an expression.
     if let Some(tok) = features::ident_at(file, offset) {
@@ -74,6 +75,7 @@ pub fn class_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
 
 /// Supertypes tree rooted at the class at `offset` (bases recursively).
 pub fn supertypes(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<HierarchyNode> {
+    let offset = crate::clamp_offset(file, offset);
     let class = class_at(db, file, offset)?;
     let inf = Inferer::new(db);
     fn build(db: &Analysis, inf: &Inferer, c: &ClassRef, depth: usize) -> Option<HierarchyNode> {
@@ -127,6 +129,7 @@ pub fn direct_subclasses(db: &Analysis, class: &ClassRef, files: &[Arc<FileInfo>
 
 /// Subtypes tree rooted at the class at `offset`.
 pub fn subtypes(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Option<HierarchyNode> {
+    let offset = crate::clamp_offset(file, offset);
     let class = class_at(db, file, offset)?;
     let files = load_files(db, project_files);
     fn build(db: &Analysis, c: &ClassRef, files: &[Arc<FileInfo>], depth: usize) -> Option<HierarchyNode> {
@@ -186,6 +189,7 @@ fn member_location(db: &Analysis, class: &ClassRef, name: &str) -> Option<Locati
 
 /// Ctrl+U: the same-named methods in base classes (nearest first).
 pub fn super_methods(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
+    let offset = crate::clamp_offset(file, offset);
     let Some((class, name)) = method_at(db, file, offset) else { return Vec::new() };
     let inf = Inferer::new(db);
     let mro = inf.mro(&class);
@@ -200,6 +204,7 @@ pub fn super_methods(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
 
 /// Ctrl+Alt+B: subclasses (for a class) or overriding methods (for a method).
 pub fn implementations(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<Location> {
+    let offset = crate::clamp_offset(file, offset);
     let files = load_files(db, project_files);
     if let Some((class, name)) = method_at(db, file, offset) {
         let is_method_name = features::ident_at(file, offset).is_some_and(|t| t.text() == name);
@@ -243,6 +248,7 @@ pub fn implementations(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, pr
 
 /// Method hierarchy: the method at `offset` with its overriding methods in subclasses.
 pub fn method_hierarchy(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Option<HierarchyNode> {
+    let offset = crate::clamp_offset(file, offset);
     let (class, name) = method_at(db, file, offset)?;
     let files = load_files(db, project_files);
     fn build(db: &Analysis, c: &ClassRef, name: &str, files: &[Arc<FileInfo>], depth: usize) -> Option<HierarchyNode> {
@@ -287,6 +293,7 @@ fn enclosing_function_name(file: &FileInfo, range: TextRange) -> String {
 
 /// Callers of the function at `offset`: usages that are call expressions, grouped by the enclosing function.
 pub fn callers(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<HierarchyNode> {
+    let offset = crate::clamp_offset(file, offset);
     let found = usages::find_usages(db, file, offset, project_files);
     let mut out: Vec<HierarchyNode> = Vec::new();
     for u in found {
@@ -309,6 +316,7 @@ pub fn callers(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_fi
 
 /// Callees of the function at `offset`: resolved call targets inside its body.
 pub fn callees(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<HierarchyNode> {
+    let offset = crate::clamp_offset(file, offset);
     let root = file.parse.syntax_node();
     let Some(tok) = root.token_at_offset(offset).left_biased().or_else(|| root.token_at_offset(offset).right_biased()) else { return Vec::new() };
     let Some(func) = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF) else { return Vec::new() };

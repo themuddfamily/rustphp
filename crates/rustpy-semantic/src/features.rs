@@ -72,6 +72,7 @@ pub const PYTHON_KEYWORDS: &[&str] = &["False", "None", "True", "and", "as", "as
 
 /// Finds the identifier token at `offset`.
 pub fn ident_at(file: &FileInfo, offset: TextSize) -> Option<SyntaxToken> {
+    let offset = crate::clamp_offset(file, offset);
     let root = file.parse.syntax_node();
     let tok = root.token_at_offset(offset);
     let pick = |t: SyntaxToken| if t.kind() == SyntaxKind::IDENT || t.kind().is_keyword() { Some(t) } else { None };
@@ -84,6 +85,7 @@ pub fn ident_at(file: &FileInfo, offset: TextSize) -> Option<SyntaxToken> {
 
 /// Go to Declaration: definition(s) of the symbol at `offset`.
 pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
+    let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let Some(tok) = ident_at(file, offset) else { return Vec::new() };
     let Some(parent) = tok.parent() else { return Vec::new() };
@@ -258,6 +260,7 @@ fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -
 
 /// Hover / Quick Documentation for the symbol at `offset`.
 pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<HoverInfo> {
+    let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let tok = ident_at(file, offset)?;
     let parent = tok.parent()?;
@@ -343,6 +346,7 @@ pub struct SignatureHelp {
 }
 
 pub fn signature_help(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<SignatureHelp> {
+    let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let root = file.parse.syntax_node();
     // Find the innermost ARG_LIST whose parentheses enclose the caret.
@@ -579,6 +583,7 @@ fn has_module_getattr(m: &FileInfo) -> bool {
 
 /// Code completion at `offset`. `prefix` is the identifier typed so far.
 pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
+    let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
     let text = &file.text;
     let off = usize::from(offset).min(text.len());

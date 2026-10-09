@@ -406,6 +406,8 @@ pub struct IdeApp {
     rt_checked: f64,
     rt_mtime: Option<std::time::SystemTime>,
     rt_analysis: usize,
+    /// How often each completion was accepted (ranks the popup).
+    completion_stats: std::collections::HashMap<String, u32>,
     /// Messages from background jobs (shown in the status bar when they finish).
     background_status: Vec<std::sync::mpsc::Receiver<String>>,
     learn_seen_version: Option<u64>,
@@ -466,7 +468,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -1514,7 +1516,16 @@ impl IdeApp {
 
     fn analysis_file(&self, i: usize) -> Option<(Arc<Analysis>, Arc<rustpy_semantic::FileInfo>)> {
         let analysis = self.project.as_ref()?.analysis.clone();
-        let path = self.tabs.get(i)?.state.path.clone()?;
+        let tab = self.tabs.get(i)?;
+        let path = tab.state.path.clone()?;
+        // The editor can be a keystroke ahead of the analysis copy (it is synced
+        // once per frame); features run right after an edit must see the new text.
+        if tab.state.language == Language::Python && tab.state.synced_version != Some(tab.state.doc.version()) && !path.starts_with("<typeshed>") {
+            let text = tab.state.doc.text();
+            if analysis.file_for_path(&path).is_none_or(|f| *f.text != *text) {
+                analysis.set_file_text(&path, &text);
+            }
+        }
         let file = analysis.file_for_path(&path)?;
         Some((analysis, file))
     }
@@ -1602,6 +1613,7 @@ impl IdeApp {
         let prefs = &self.settings.completion;
         let cs = rustpy_semantic::completion2::CompletionSettings { show_as_you_type: prefs.show_as_you_type, case_sensitive: prefs.case_sensitive, match_middle: prefs.match_middle, hide_used: prefs.hide_used };
         let items = if prefix.is_empty() { items } else { rustpy_semantic::completion2::filter_items(items, prefix, &cs) };
+        let items = rank_by_usage(items, prefix, &self.completion_stats);
         // Second press of Ctrl+Space: add importable names from the project and the stdlib.
         let mut imports: Vec<Option<(String, String)>> = vec![None; items.len()];
         let mut items = items;
@@ -1611,6 +1623,9 @@ impl IdeApp {
                 items.push(ic.item);
                 imports.push(Some((ic.module, ic.name)));
             }
+        }
+        if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
+            log::info!("debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}", items.iter().take(3).map(|i| (i.label.to_string(), i.insert.clone())).collect::<Vec<_>>());
         }
         self.completion = CompletionPopup { visible: !items.is_empty(), items, imports, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), explicit };
         if explicit && !self.completion.visible {
@@ -1671,6 +1686,12 @@ impl IdeApp {
             self.apply_postfix(&item.insert, usize::from(start).saturating_sub(1));
             return;
         }
+        if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
+            log::info!("debug-completion: accept {:?} insert={:?} range={:?} caret={:?} text_before={:?}", item.label, item.insert, range, caret, tab.state.doc.slice(TextRange::new(TextSize::new(0), caret)));
+        }
+        *self.completion_stats.entry(item.label.to_string()).or_insert(0) += 1;
+        save_completion_stats(&self.completion_stats);
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
         let new_caret = start + TextSize::new(item.caret_offset.unwrap_or(item.insert.len()) as u32);
         tab.state.apply(vec![rustpy_text::Edit::replace(range, item.insert.clone())], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete"));
         tab.state.last_op = crate::editor::state::LastOp::Other;
@@ -9013,6 +9034,43 @@ fn preview_line(t: &str) -> String {
     p
 }
 
+/// Exact prefix matches first, then names accepted more often (stable otherwise).
+fn rank_by_usage(items: Vec<CompletionItem>, prefix: &str, stats: &std::collections::HashMap<String, u32>) -> Vec<CompletionItem> {
+    if stats.is_empty() || items.len() < 2 {
+        return items;
+    }
+    let mut keyed: Vec<(bool, u32, usize, CompletionItem)> = items
+        .into_iter()
+        .enumerate()
+        .map(|(k, it)| {
+            let exact = !prefix.is_empty() && it.label.as_str() == prefix;
+            let uses = if it.label.starts_with(prefix) { stats.get(it.label.as_str()).copied().unwrap_or(0) } else { 0 };
+            (!exact, u32::MAX - uses, k, it)
+        })
+        .collect();
+    keyed.sort_by_key(|(e, u, k, _)| (*e, *u, *k));
+    keyed.into_iter().map(|(_, _, _, it)| it).collect()
+}
+
+fn completion_stats_path() -> PathBuf {
+    Settings::config_dir().join("completion_stats.json")
+}
+
+fn load_completion_stats() -> std::collections::HashMap<String, u32> {
+    std::fs::read_to_string(completion_stats_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_completion_stats(stats: &std::collections::HashMap<String, u32>) {
+    // Keep the file small: the 2000 most used names.
+    let mut v: Vec<(&String, &u32)> = stats.iter().collect();
+    v.sort_by(|a, b| b.1.cmp(a.1));
+    v.truncate(2000);
+    let map: std::collections::HashMap<&String, &u32> = v.into_iter().collect();
+    if let Ok(t) = serde_json::to_string(&map) {
+        let _ = std::fs::write(completion_stats_path(), t);
+    }
+}
+
 /// Grammar issues as typo-style diagnostics plus "Replace with" quick fixes.
 type QuickFixes = Vec<(TextRange, Vec<rustpy_semantic::inspections::QuickFix>)>;
 
@@ -9131,5 +9189,24 @@ fn structure_badge(kind: crate::editor::syntax_support::StructureKind) -> (&'sta
         K::Method => ("m", Color32::from_rgb(0x59, 0xA8, 0x69)),
         K::Variable => ("v", Color32::from_rgb(0xB0, 0x8A, 0x2E)),
         K::Import => ("i", Color32::from_rgb(0x80, 0x80, 0x80)),
+    }
+}
+
+#[cfg(test)]
+mod usage_rank_tests {
+    use super::*;
+
+    fn item(label: &str) -> CompletionItem {
+        CompletionItem { label: label.into(), kind: CompletionKind::Variable, detail: String::new(), insert: label.into(), caret_offset: None, priority: 100 }
+    }
+
+    #[test]
+    fn exact_first_then_most_used_prefix_matches() {
+        let items = vec![item("pardir"), item("path"), item("pathsep"), item("pa")];
+        let mut stats = std::collections::HashMap::new();
+        stats.insert("path".to_string(), 5);
+        stats.insert("pathsep".to_string(), 1);
+        let ranked: Vec<String> = rank_by_usage(items, "pa", &stats).into_iter().map(|i| i.label.to_string()).collect();
+        assert_eq!(ranked, vec!["pa", "path", "pathsep", "pardir"]);
     }
 }

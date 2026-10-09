@@ -12,7 +12,8 @@
 //! up 600 137
 //! drag 320 96 600 137 [ctrl]   # press, interpolated moves, release
 //! key S ctrl               # key press + release (egui key names)
-//! type hello               # text input
+//! type hello               # text input, one character per frame
+//! typefast hello           # the whole string in one event
 //! paste echo a\necho b     # clipboard paste (\n = newline)
 //! ```
 
@@ -106,7 +107,13 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                 let key = Key::from_name(name).ok_or_else(|| format!("line {}: unknown key `{name}`", n + 1))?;
                 out.push_back(Step::Key { key, mods: parse_mods(&words[2..]) });
             }
-            "type" => out.push_back(Step::Text(line.trim_start_matches("type").trim_start().to_string())),
+            // One character per frame, like a real keyboard.
+            "type" => {
+                for c in line.trim_start_matches("type").trim_start().chars() {
+                    out.push_back(Step::Text(c.to_string()));
+                }
+            }
+            "typefast" => out.push_back(Step::Text(line.trim_start_matches("typefast").trim_start().to_string())),
             "paste" => out.push_back(Step::Paste(line.trim_start_matches("paste").trim_start().replace("\\n", "\n"))),
             other => return Err(format!("line {}: unknown command `{other}`", n + 1)),
         }
@@ -204,7 +211,7 @@ mod tests {
         assert_eq!(steps[0], Step::Wait(0.5));
         assert!(matches!(steps[1], Step::Mods(m) if m.ctrl));
         assert!(steps.iter().any(|s| matches!(s, Step::Key { key: Key::S, mods } if mods.ctrl)));
-        assert_eq!(steps.back(), Some(&Step::Text("hi there".into())));
+        assert_eq!(steps.back(), Some(&Step::Text("e".into())), "type sends one character per step");
         assert!(parse("bogus 1").is_err());
         assert_eq!(parse("paste a\\nb").unwrap()[0], Step::Paste("a\nb".into()));
     }

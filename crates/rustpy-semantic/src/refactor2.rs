@@ -487,6 +487,7 @@ fn resolve_base(db: &Analysis, file: &Arc<FileInfo>, class: &ast::ClassDef, targ
 
 /// Moves `members` of the class at `class_offset` into its base `target_base`.
 pub fn pull_members_up(db: &Analysis, file: &Arc<FileInfo>, class_offset: TextSize, members: &[String], target_base: &str) -> Result<MultiFileRefactoring, String> {
+    let class_offset = crate::clamp_offset(file, class_offset);
     let text: &str = &file.text;
     let class = class_at(file, class_offset)?;
     if members.is_empty() {
@@ -512,6 +513,7 @@ pub fn pull_members_up(db: &Analysis, file: &Arc<FileInfo>, class_offset: TextSi
 /// Copies `members` of the class at `class_offset` into every direct subclass
 /// and removes them from the class.
 pub fn push_members_down(db: &Analysis, file: &Arc<FileInfo>, class_offset: TextSize, members: &[String], project_files: &[PathBuf]) -> Result<MultiFileRefactoring, String> {
+    let class_offset = crate::clamp_offset(file, class_offset);
     let text: &str = &file.text;
     let class = class_at(file, class_offset)?;
     if members.is_empty() {
@@ -545,6 +547,7 @@ pub fn push_members_down(db: &Analysis, file: &Arc<FileInfo>, class_offset: Text
 /// Creates `class new_name` above the class at `class_offset` holding
 /// `members`, and makes the class inherit from it.
 pub fn extract_superclass(db: &Analysis, file: &Arc<FileInfo>, class_offset: TextSize, new_name: &str, members: &[String]) -> Result<Refactoring, String> {
+    let class_offset = crate::clamp_offset(file, class_offset);
     let _ = db;
     let text: &str = &file.text;
     if !is_identifier(new_name) {
@@ -597,6 +600,7 @@ fn is_abstract(func: &ast::FuncDef) -> bool {
 /// Marks the method at `method_offset` abstract (`@abstractmethod`, `ABC`
 /// base, `abc` import).
 pub fn make_abstract(db: &Analysis, file: &Arc<FileInfo>, method_offset: TextSize) -> Result<Refactoring, String> {
+    let method_offset = crate::clamp_offset(file, method_offset);
     let _ = db;
     let text: &str = &file.text;
     let func = func_at(file, method_offset)?;
@@ -632,6 +636,7 @@ pub fn make_abstract(db: &Analysis, file: &Arc<FileInfo>, method_offset: TextSiz
 /// Adds stubs for abstract methods of the bases that the class at
 /// `class_offset` does not implement.
 pub fn implement_abstract_methods(db: &Analysis, file: &Arc<FileInfo>, class_offset: TextSize) -> Result<Refactoring, String> {
+    let class_offset = crate::clamp_offset(file, class_offset);
     let text: &str = &file.text;
     let class = class_at(file, class_offset)?;
     let inf = Inferer::new(db);
@@ -762,6 +767,7 @@ fn top_level_def_at(file: &FileInfo, offset: TextSize) -> Result<(SyntaxNode, St
 /// carrying the imports it needs and updating `from source import name`
 /// statements across `project_files`.
 pub fn move_symbol(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, target_module_path: &Path, root: &Path, project_files: &[PathBuf]) -> Result<Vec<FileOp>, String> {
+    let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (def, name) = top_level_def_at(file, offset)?;
     if target_module_path == file.path {
@@ -1027,6 +1033,7 @@ fn plain_index_to_all(all: &[ast::AnyParam], index: usize) -> Option<usize> {
 /// inserting a `*` separator; positional arguments at call sites are
 /// converted to keyword arguments.
 pub fn make_keyword_only(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, index: usize) -> Result<Refactoring, String> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
@@ -1072,6 +1079,7 @@ pub fn make_keyword_only(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextS
 /// by inserting a `/` separator; keyword arguments at call sites are
 /// converted to positional ones.
 pub fn make_positional_only(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, index: usize) -> Result<Refactoring, String> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
@@ -1141,6 +1149,7 @@ pub fn make_positional_only(db: &Analysis, file: &Arc<FileInfo>, func_offset: Te
 /// Renames the plain parameter `index`: definition, body references,
 /// keyword arguments at call sites and the docstring entry.
 pub fn rename_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, index: usize, new_name: &str) -> Result<Refactoring, String> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     if !is_identifier(new_name) {
         return Err(format!("'{new_name}' is not a valid parameter name"));
@@ -1196,6 +1205,7 @@ pub fn rename_parameter(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSi
 
 /// Sets (or removes with `None`) the default value of the plain parameter `index`.
 pub fn set_default(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize, index: usize, default: Option<&str>) -> Result<Refactoring, String> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
@@ -1359,6 +1369,7 @@ pub fn introduce_type_alias(file: &Arc<FileInfo>, range: TextRange, name: &str) 
 /// Inlines the module-level type alias (`Name = expr` or `type Name = expr`)
 /// at `offset` into its usages and removes it.
 pub fn inline_type_alias(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<Refactoring, String> {
+    let offset = crate::clamp_offset(file, offset);
     let _ = db;
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
@@ -1396,6 +1407,7 @@ pub fn inline_type_alias(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) 
 /// Converts a class with a trivial `__init__` (only `self.x = x` assignments)
 /// into a `@dataclass` with annotated fields.
 pub fn convert_to_dataclass(db: &Analysis, file: &Arc<FileInfo>, class_offset: TextSize) -> Result<Refactoring, String> {
+    let class_offset = crate::clamp_offset(file, class_offset);
     let text: &str = &file.text;
     let class = class_at(file, class_offset)?;
     if class.decorators().any(|d| d.name_text().as_deref().is_some_and(|n| n.ends_with("dataclass"))) {
@@ -1528,6 +1540,7 @@ fn displayable(ty: &Type) -> Option<String> {
 /// Annotates unannotated parameters (from their default values) and the
 /// return type (inferred from the body) of the function at `func_offset`.
 pub fn add_type_hints(db: &Analysis, file: &Arc<FileInfo>, func_offset: TextSize) -> Result<Refactoring, String> {
+    let func_offset = crate::clamp_offset(file, func_offset);
     let text: &str = &file.text;
     let func = func_at(file, func_offset)?;
     let params = func.params().ok_or("The function has no parameter list")?;
