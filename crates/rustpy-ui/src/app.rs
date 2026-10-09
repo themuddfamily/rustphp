@@ -213,6 +213,7 @@ enum BottomTool {
     HttpClient,
     Database,
     Diagram,
+    Endpoints,
     Problems,
     Todo,
     PythonConsole,
@@ -240,6 +241,7 @@ impl BottomTool {
             BottomTool::HttpClient => "HTTP Client",
             BottomTool::Database => "Database",
             BottomTool::Diagram => "Diagram",
+            BottomTool::Endpoints => "Endpoints",
         }
     }
 }
@@ -399,6 +401,7 @@ pub struct IdeApp {
     pub input_player: Option<crate::input_script::InputPlayer>,
     /// Help › Learn IDE Features.
     learn: crate::learn_panel::LearnPanel,
+    endpoints_panel: crate::endpoints_panel::EndpointsPanel,
     learn_seen_version: Option<u64>,
     /// Tasks & Contexts of the open project (loaded lazily).
     tasks: Option<rustpy_settings::tasks::TaskStore>,
@@ -457,7 +460,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap: Keymap::default_keymap(), project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, endpoints_panel: Default::default(), learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -1274,6 +1277,31 @@ impl IdeApp {
             out.push((text, band, tip));
         }
         self.blame = Some((path, version, out));
+    }
+
+    /// Re-scans the project's Python files for HTTP routes.
+    fn scan_endpoints(&mut self) {
+        let files: Vec<PathBuf> = self.project_files().into_iter().filter(|p| p.extension().is_some_and(|e| e == "py")).take(5000).collect();
+        let sources: Vec<(PathBuf, String)> = files
+            .iter()
+            .filter_map(|p| {
+                let open = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(p.as_path())).map(|t| t.state.doc.text());
+                open.or_else(|| std::fs::read_to_string(p).ok()).map(|t| (p.clone(), t))
+            })
+            .collect();
+        self.endpoints_panel.files_scanned = sources.len();
+        self.endpoints_panel.endpoints = rustpy_semantic::endpoints::scan_project(&sources);
+        self.endpoints_panel.scanned = true;
+    }
+
+    /// Opens `path` with the caret at the start of 0-based `line`.
+    fn goto_file_line(&mut self, path: &Path, line: usize) {
+        self.open_file(path);
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+            tab.state.move_primary_to(rustpy_core::Position::new(line as u32, 0));
+            tab.state.scroll_to_caret = true;
+        }
+        self.focus_editor = true;
     }
 
     fn project_files(&self) -> Vec<PathBuf> {
@@ -4052,6 +4080,7 @@ impl IdeApp {
             ToggleHttpClientView => self.toggle_bottom(BottomTool::HttpClient),
             ToggleDatabaseView => self.toggle_bottom(BottomTool::Database),
             ToggleDiagramView => self.toggle_bottom(BottomTool::Diagram),
+            ToggleEndpointsView => self.toggle_bottom(BottomTool::Endpoints),
             ShowUmlDiagram => self.show_diagram(),
             UpdateCopyright => self.update_copyright(),
             CopyFile => {
@@ -4648,7 +4677,7 @@ impl IdeApp {
                     }
                 });
                 ui.menu_button("Tool Windows", |ui| {
-                    for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView] {
+                    for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView, Action::ToggleEndpointsView] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -5791,7 +5820,7 @@ impl IdeApp {
         let Some(current) = self.bottom else { return };
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Packages, BottomTool::Services, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo] {
+            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Packages, BottomTool::Services, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo, BottomTool::Endpoints] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -5933,6 +5962,53 @@ impl IdeApp {
                             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                                 tab.state.go_to_line(line, None);
                             }
+                        }
+                    }
+                }
+            }
+            BottomTool::Endpoints => {
+                use crate::endpoints_panel::EndpointsEvent;
+                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                let events = self.endpoints_panel.ui(ui, &theme, &root);
+                for ev in events {
+                    match ev {
+                        EndpointsEvent::Refresh => self.scan_endpoints(),
+                        EndpointsEvent::Navigate(p, line) => self.goto_file_line(&p, line),
+                        EndpointsEvent::GenerateRequest(e) => {
+                            let req = rustpy_semantic::endpoints::http_request(&e, crate::endpoints_panel::base_url(e.framework));
+                            let path = Settings::config_dir().join("scratches").join("generated-requests.http");
+                            let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+                            let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+                            if !text.is_empty() && !text.ends_with("\n\n") {
+                                text.push('\n');
+                            }
+                            text.push_str(&req);
+                            match std::fs::write(&path, &text) {
+                                Ok(()) => {
+                                    if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                                        self.close_tab(i);
+                                    }
+                                    self.open_file(&path);
+                                    let last = self.active.map(|i| self.tabs[i].state.doc.line_count().saturating_sub(1)).unwrap_or(0);
+                                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                        tab.state.move_primary_to(rustpy_core::Position::new(last as u32, 0));
+                                    }
+                                }
+                                Err(e) => self.set_status(format!("Cannot write {}: {e}", path.display())),
+                            }
+                        }
+                        EndpointsEvent::OpenInBrowser(e) => {
+                            let url = format!("{}{}", crate::endpoints_panel::base_url(e.framework), e.path);
+                            let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+                            match std::process::Command::new(opener).arg(&url).spawn() {
+                                Ok(_) => self.set_status(format!("Opened {url}")),
+                                Err(err) => self.set_status(format!("Cannot open a browser: {err}")),
+                            }
+                        }
+                        EndpointsEvent::CopyUrl(e) => {
+                            let url = format!("{}{}", crate::endpoints_panel::base_url(e.framework), e.path);
+                            ui.ctx().copy_text(url.clone());
+                            self.set_status(format!("Copied {url}"));
                         }
                     }
                 }
@@ -8444,6 +8520,7 @@ impl eframe::App for IdeApp {
                 "http" => Some(BottomTool::HttpClient),
                 "database" => Some(BottomTool::Database),
                 "diagram" => Some(BottomTool::Diagram),
+                "endpoints" => Some(BottomTool::Endpoints),
                 "profiler" => Some(BottomTool::Profiler),
                 "gitlog" => {
                     self.git_panel.tab = crate::git_panel::GitTab::Log;

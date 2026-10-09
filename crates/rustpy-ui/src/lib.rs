@@ -5,6 +5,7 @@ pub mod app;
 pub mod console_panel;
 pub mod input_script;
 pub mod learn_panel;
+pub mod endpoints_panel;
 pub mod coverage_panel;
 pub mod db_panel;
 pub mod diagram_panel;

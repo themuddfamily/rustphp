@@ -137,6 +137,7 @@ actions! {
     CopyFile => ("CopyElement", "Copy File…", ["F5"]),
     ShowUmlDiagram => ("ShowUmlDiagram", "Show Diagram (classes)", ["Ctrl+Alt+Shift+U"]),
     ToggleDiagramView => ("ActivateDiagramToolWindow", "Diagram", []),
+    ToggleEndpointsView => ("ActivateEndpointsToolWindow", "Endpoints", []),
     FillParagraph => ("FillParagraph", "Fill Paragraph", []),
     OptimizeImports => ("OptimizeImports", "Optimize Imports", ["Ctrl+Alt+O"]),
     ShowIntentionActions => ("ShowIntentionActions", "Show Context Actions", ["Alt+Enter"]),
