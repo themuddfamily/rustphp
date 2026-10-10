@@ -197,6 +197,37 @@ pub struct TestResult {
     /// pytest xfail/xpass marker.
     #[serde(default)]
     pub xfail: bool,
+    /// For a failed equality assertion (`assert actual == expected`,
+    /// `assertEqual(expected, actual)`): the expected value, pretty-printed
+    /// (strings verbatim). Set together with [`TestResult::actual`].
+    #[serde(default)]
+    pub expected: Option<String>,
+    /// The actual value of a failed equality assertion (see [`TestResult::expected`]).
+    #[serde(default)]
+    pub actual: Option<String>,
+}
+
+impl TestResult {
+    /// `(expected, actual)` when the failure was an equality comparison
+    /// whose values can be shown side by side.
+    pub fn comparison(&self) -> Option<(&str, &str)> {
+        Some((self.expected.as_deref()?, self.actual.as_deref()?))
+    }
+}
+
+/// Process options of a test run, usually taken from a run configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestRunOptions {
+    /// Environment variables applied over the defaults. A `PYTHONPATH` here
+    /// replaces the default (project root + inherited `PYTHONPATH`); runner
+    /// directories that Twisted Trial needs are still put in front of it.
+    pub env: Vec<(String, String)>,
+    /// Working directory of the test process (pytest and unittest; relative
+    /// paths are resolved against the project root). Node ids stay relative
+    /// to the project root. behave and Trial always run in the project root.
+    pub cwd: Option<PathBuf>,
+    /// Interpreter options placed before the runner (`-X dev`, `-W error`).
+    pub interpreter_options: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -314,6 +345,34 @@ fn relative_target(root: &Path, target: &str) -> String {
     }
 }
 
+/// The inverse of [`relative_target`] for targets whose file exists under `root`.
+fn absolute_target(root: &Path, target: &str) -> String {
+    let file_part = target.split("::").next().unwrap_or(target);
+    let p = Path::new(file_part);
+    if !file_part.is_empty() && !p.is_absolute() && root.join(p).exists() {
+        root.join(target).to_string_lossy().into_owned()
+    } else {
+        target.to_string()
+    }
+}
+
+/// Whether unittest arguments ask for unittest's own discovery, as
+/// `python -m unittest discover` takes them: the word `discover` or a start
+/// directory, file pattern or top-level directory option (`-s`, `-p`, `-t`).
+fn unittest_discovery_requested(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let name = a.split('=').next().unwrap_or(a);
+        if a == "discover" || matches!(name, "--start-directory" | "--pattern" | "--top-level-directory") || ["-s", "-p", "-t"].iter().any(|o| a.starts_with(o)) {
+            return true;
+        }
+        if a == "-k" || a == "--durations" {
+            args.next(); // the option's value
+        }
+    }
+    false
+}
+
 impl TestRun {
     /// Starts a test run. `targets` are node ids (`tests/test_x.py::TestA::test_b`),
     /// file or directory paths (absolute or relative to `project_root`), or for
@@ -321,23 +380,55 @@ impl TestRun {
     /// behave, targets are `.feature` files, directories, feature / scenario
     /// ids (`features/x.feature::Feature::Scenario`) or `file:line` locations.
     /// `extra_args` are passed to pytest (any option), unittest (`-k pattern`,
-    /// `-f`), behave (any option; `-k EXPR` becomes `--name EXPR`) or trial
-    /// (any option; `-k EXPR` selects the matching tests statically).
+    /// `-f`, and the discovery arguments of `python -m unittest discover`:
+    /// `-s`/`-p`/`-t` or positional values after `discover`; with no targets
+    /// they make unittest discover the tests itself, a pattern also filters
+    /// the files of directory targets), behave (any option; `-k EXPR` becomes
+    /// `--name EXPR`) or trial (any option; `-k EXPR` selects the matching
+    /// tests statically).
+    /// `env` is applied over the default environment (see [`TestRunOptions::env`]).
     pub fn start(id: u64, framework: Framework, interpreter: &Path, project_root: &Path, targets: &[String], extra_args: &[String], env: &[(String, String)]) -> anyhow::Result<TestRun> {
+        let options = TestRunOptions { env: env.to_vec(), ..Default::default() };
+        Self::start_with(id, framework, interpreter, project_root, targets, extra_args, &options)
+    }
+
+    /// [`TestRun::start`] with process options (environment, working
+    /// directory, interpreter options) from a run configuration.
+    pub fn start_with(id: u64, framework: Framework, interpreter: &Path, project_root: &Path, targets: &[String], extra_args: &[String], options: &TestRunOptions) -> anyhow::Result<TestRun> {
         let reporter_dir = tempfile::Builder::new().prefix("rustpy-test-").tempdir().context("cannot create temp dir for the test reporter")?;
         let mut targets: Vec<String> = targets.iter().map(|t| relative_target(project_root, t)).collect();
         let mut extra_pythonpath: Vec<PathBuf> = Vec::new();
+        let reporter_cwd = match framework {
+            Framework::Pytest | Framework::Unittest => options.cwd.as_ref().filter(|d| !d.as_os_str().is_empty()).map(|d| if d.is_absolute() { d.clone() } else { project_root.join(d) }).filter(|d| d != project_root),
+            Framework::Behave | Framework::Trial => None,
+        };
         let (args, mode, pending) = match framework {
             Framework::Pytest | Framework::Unittest => {
                 let script = reporter_dir.path().join("rustpy_test_reporter.py");
                 std::fs::write(&script, REPORTER).context("cannot write the test reporter")?;
-                if targets.is_empty() && framework == Framework::Unittest {
-                    // unittest's own discovery skips directories without __init__.py; use ours.
+                if targets.is_empty() && framework == Framework::Unittest && !unittest_discovery_requested(extra_args) {
+                    // unittest's own discovery skips directories without __init__.py; use ours
+                    // (unless the arguments ask for unittest's discovery: `-s tests -p "*_test.py"`).
                     targets = crate::discover_project(project_root).into_iter().map(|m| m.id).collect();
                 }
-                let mut args: Vec<String> = vec!["-u".into(), script.to_string_lossy().into_owned(), "--framework".into(), framework.label().into(), "--root".into(), project_root.to_string_lossy().into_owned(), "--".into()];
-                args.extend(extra_args.iter().cloned());
-                args.extend(targets);
+                if reporter_cwd.is_some() && framework == Framework::Pytest {
+                    // pytest resolves paths against the working directory; node ids stay root-relative.
+                    targets = targets.into_iter().map(|t| absolute_target(project_root, &t)).collect();
+                }
+                let mut args: Vec<String> = vec!["-u".into(), script.to_string_lossy().into_owned(), "--framework".into(), framework.label().into(), "--root".into(), project_root.to_string_lossy().into_owned()];
+                if let Some(cwd) = &reporter_cwd {
+                    args.extend(["--cwd".to_string(), cwd.to_string_lossy().into_owned()]);
+                }
+                args.push("--".into());
+                if framework == Framework::Unittest {
+                    // Targets first: values after a `discover` word in the
+                    // arguments are its start directory, pattern and top level.
+                    args.extend(targets);
+                    args.extend(extra_args.iter().cloned());
+                } else {
+                    args.extend(extra_args.iter().cloned());
+                    args.extend(targets);
+                }
                 (args, Mode::Reporter, Vec::new())
             }
             Framework::Behave => {
@@ -358,30 +449,40 @@ impl TestRun {
             }
         };
 
+        if let Some(cwd) = reporter_cwd.as_ref().filter(|d| !d.is_dir()) {
+            anyhow::bail!("The working directory {} does not exist", cwd.display());
+        }
+        // Interpreter options go before `-u <runner>`.
+        let args: Vec<String> = options.interpreter_options.iter().cloned().chain(args).collect();
+
         let mut envs: BTreeMap<String, String> = BTreeMap::new();
         envs.insert("PYTHONUNBUFFERED".into(), "1".into());
         envs.insert("PYTHONIOENCODING".into(), "utf-8".into());
         let sep = if cfg!(windows) { ';' } else { ':' };
-        let mut pp = String::new();
-        for dir in &extra_pythonpath {
-            pp.push_str(&dir.to_string_lossy());
-            pp.push(sep);
-        }
-        pp.push_str(&project_root.to_string_lossy());
-        if let Ok(existing) = std::env::var("PYTHONPATH") {
-            if !existing.is_empty() {
-                pp.push(sep);
-                pp.push_str(&existing);
+        let base_pythonpath = match options.env.iter().rev().find(|(k, _)| k == "PYTHONPATH") {
+            Some((_, v)) => v.clone(),
+            None => {
+                let mut pp = project_root.to_string_lossy().into_owned();
+                if let Ok(existing) = std::env::var("PYTHONPATH") {
+                    if !existing.is_empty() {
+                        pp.push(sep);
+                        pp.push_str(&existing);
+                    }
+                }
+                pp
             }
-        }
-        envs.insert("PYTHONPATH".into(), pp);
-        for (k, v) in env {
-            envs.insert(k.clone(), v.clone());
+        };
+        let pp: Vec<String> = extra_pythonpath.iter().map(|d| d.to_string_lossy().into_owned()).chain(std::iter::once(base_pythonpath)).filter(|p| !p.is_empty()).collect();
+        envs.insert("PYTHONPATH".into(), pp.join(&sep.to_string()));
+        for (k, v) in &options.env {
+            if k != "PYTHONPATH" {
+                envs.insert(k.clone(), v.clone());
+            }
         }
         let command_line = std::iter::once(interpreter.to_string_lossy().into_owned()).chain(args.iter().cloned()).map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a }).collect::<Vec<_>>().join(" ");
 
         let mut cmd = Command::new(interpreter);
-        cmd.args(&args).current_dir(project_root).envs(&envs).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(&args).current_dir(reporter_cwd.as_deref().unwrap_or(project_root)).envs(&envs).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -871,6 +972,165 @@ class SampleCase(unittest.TestCase):
         assert!(matches!(events.last(), Some(TestEvent::Exited(0))));
     }
 
+    /// A src-layout project whose tests read the environment, the working
+    /// directory and interpreter flags.
+    const OPTIONS_TEST: &str = r#"import os
+import sys
+
+from mypkg import VALUE
+
+
+def test_imports_from_src():
+    assert VALUE == 42
+
+
+def test_env_cwd_and_flags():
+    assert os.environ.get("RUSTPY_OPT") == "from-config"
+    assert os.path.basename(os.getcwd()) == "workdir"
+    assert sys.flags.dev_mode
+
+
+def test_fails_first():
+    assert False
+
+
+def test_never_runs_with_x():
+    pass
+"#;
+
+    fn options_project() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src/mypkg")).unwrap();
+        std::fs::write(root.join("src/mypkg/__init__.py"), "VALUE = 42\n").unwrap();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(root.join("tests/test_opts.py"), OPTIONS_TEST).unwrap();
+        std::fs::create_dir_all(root.join("workdir")).unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn pytest_honours_run_options() {
+        let Some(py) = python() else { return };
+        if !pytest_available(&py) {
+            return;
+        }
+        let (_dir, root) = options_project();
+        let src = root.join("src").to_string_lossy().into_owned();
+        let options = TestRunOptions { env: vec![("RUSTPY_OPT".into(), "from-config".into()), ("PYTHONPATH".into(), format!("{}:{src}", root.display()))], cwd: Some(PathBuf::from("workdir")), interpreter_options: vec!["-X".into(), "dev".into()] };
+        // `-x` stops at the first failure: the last test never runs.
+        let mut run = TestRun::start_with(20, Framework::Pytest, &py, &root, &["tests/test_opts.py".into()], &["-x".into()], &options).unwrap();
+        assert!(run.command_line.contains(&format!("{} -X dev -u", py.display())), "{}", run.command_line);
+        assert!(run.command_line.contains("--cwd"), "{}", run.command_line);
+        let events = run_to_end(&mut run);
+        let results = results_of(&events);
+        assert_eq!(results, vec![("tests/test_opts.py::test_imports_from_src".to_string(), Outcome::Passed), ("tests/test_opts.py::test_env_cwd_and_flags".to_string(), Outcome::Passed), ("tests/test_opts.py::test_fails_first".to_string(), Outcome::Failed)], "{events:#?}");
+        // Without the configuration's PYTHONPATH the src layout cannot be imported.
+        let mut run = TestRun::start(21, Framework::Pytest, &py, &root, &["tests/test_opts.py::test_imports_from_src".into()], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert!(results_of(&events).iter().all(|(_, o)| o.is_problem()), "{events:#?}");
+    }
+
+    #[test]
+    fn unittest_honours_run_options() {
+        let Some(py) = python() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src/mypkg")).unwrap();
+        std::fs::write(root.join("src/mypkg/__init__.py"), "VALUE = 42\n").unwrap();
+        std::fs::create_dir_all(root.join("workdir")).unwrap();
+        std::fs::write(root.join("test_case.py"), "import os, sys, unittest\nfrom mypkg import VALUE\n\nclass Case(unittest.TestCase):\n    def test_all(self):\n        self.assertEqual(VALUE, 42)\n        self.assertEqual(os.environ['RUSTPY_OPT'], 'x')\n        self.assertEqual(os.path.basename(os.getcwd()), 'workdir')\n        self.assertTrue(sys.flags.dev_mode)\n").unwrap();
+        let src = root.join("src").to_string_lossy().into_owned();
+        let options = TestRunOptions { env: vec![("RUSTPY_OPT".into(), "x".into()), ("PYTHONPATH".into(), src)], cwd: Some(root.join("workdir")), interpreter_options: vec!["-X".into(), "dev".into()] };
+        let mut run = TestRun::start_with(22, Framework::Unittest, &py, &root, &[], &[], &options).unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(results_of(&events), vec![("test_case.py::Case::test_all".to_string(), Outcome::Passed)], "{events:#?}");
+        // A missing working directory is reported instead of a spawn error.
+        let bad = TestRunOptions { cwd: Some(PathBuf::from("nope")), ..Default::default() };
+        let err = TestRun::start_with(23, Framework::Unittest, &py, &root, &[], &[], &bad).err().expect("missing cwd");
+        assert!(err.to_string().contains("does not exist"), "{err}");
+    }
+
+    const DIFF_TEST: &str = r#"import unittest
+
+
+def test_dicts():
+    actual = {"name": "rustpy", "tags": ["a", "b"], "n": 1}
+    assert actual == {"name": "rustpy", "tags": ["a", "c"], "n": 1}
+
+
+def test_strings():
+    assert "line 1\nline 2\n" == "line 1\nline two\n"
+
+
+def test_not_equality():
+    assert 3 < 2
+
+
+def test_caught_then_other_failure():
+    try:
+        assert [1] == [2]
+    except AssertionError:
+        pass
+    raise ValueError("unrelated")
+
+
+class Case(unittest.TestCase):
+    def test_assert_equal(self):
+        self.assertEqual({"k": [1, 2]}, {"k": [1, 3]})
+
+    def test_multiline(self):
+        self.assertMultiLineEqual("a\nb\n", "a\nc\n")
+
+    def test_other_failure(self):
+        self.assertTrue(False)
+"#;
+
+    fn comparison_of(events: &[TestEvent], id: &str) -> Option<(String, String)> {
+        last_result(events, id).comparison().map(|(e, a)| (e.to_string(), a.to_string()))
+    }
+
+    #[test]
+    fn pytest_reports_compared_values() {
+        let Some(py) = python() else { return };
+        if !pytest_available(&py) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_diff.py"), DIFF_TEST).unwrap();
+        let mut run = TestRun::start(24, Framework::Pytest, &py, &root, &[], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(comparison_of(&events, "test_diff.py::test_dicts"), Some(("{'n': 1, 'name': 'rustpy', 'tags': ['a', 'c']}".into(), "{'n': 1, 'name': 'rustpy', 'tags': ['a', 'b']}".into())));
+        assert_eq!(comparison_of(&events, "test_diff.py::test_strings"), Some(("line 1\nline two\n".into(), "line 1\nline 2\n".into())));
+        assert_eq!(comparison_of(&events, "test_diff.py::test_not_equality"), None);
+        assert_eq!(comparison_of(&events, "test_diff.py::test_caught_then_other_failure"), None);
+        // unittest assertions inside pytest runs are captured too (expected first).
+        assert_eq!(comparison_of(&events, "test_diff.py::Case::test_assert_equal"), Some(("{'k': [1, 2]}".into(), "{'k': [1, 3]}".into())));
+        assert_eq!(comparison_of(&events, "test_diff.py::Case::test_other_failure"), None);
+        // pytest's own explanation is unchanged and the wrapper frame stays hidden.
+        let dicts = last_result(&events, "test_diff.py::test_dicts");
+        assert!(dicts.traceback.contains("Differing items"), "{}", dicts.traceback);
+        let ut = last_result(&events, "test_diff.py::Case::test_assert_equal");
+        assert!(!ut.traceback.contains("rustpy_test_reporter"), "{}", ut.traceback);
+    }
+
+    #[test]
+    fn unittest_reports_compared_values() {
+        let Some(py) = python() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_diff.py"), DIFF_TEST).unwrap();
+        let mut run = TestRun::start(25, Framework::Unittest, &py, &root, &["test_diff.py::Case".into()], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(comparison_of(&events, "test_diff.py::Case::test_assert_equal"), Some(("{'k': [1, 2]}".into(), "{'k': [1, 3]}".into())));
+        assert_eq!(comparison_of(&events, "test_diff.py::Case::test_multiline"), Some(("a\nb\n".into(), "a\nc\n".into())));
+        assert_eq!(comparison_of(&events, "test_diff.py::Case::test_other_failure"), None);
+        let r = last_result(&events, "test_diff.py::Case::test_assert_equal");
+        assert!(!r.traceback.contains("rustpy_test_reporter"), "the capturing wrapper must not show in tracebacks: {}", r.traceback);
+        assert_eq!(parse_failure_location(&r.traceback, &root), Some((root.join("test_diff.py"), 27)));
+    }
+
     #[test]
     fn broken_module_reports_an_error_result() {
         let Some(py) = python() else { return };
@@ -888,6 +1148,187 @@ class SampleCase(unittest.TestCase):
             .unwrap_or_else(|| panic!("{events:#?}"));
         assert!(err.message.contains("does_not_exist") || err.traceback.contains("does_not_exist"), "{err:?}");
         assert!(events.iter().any(|e| matches!(e, TestEvent::Done(s) if s.errors == 1)));
+    }
+
+    const KEYWORD_ASSERTS: &str = r#"import unittest
+
+
+class Keywords(unittest.TestCase):
+    def test_keyword_calls(self):
+        self.assertDictEqual(d1={"a": 1}, d2={"a": 1})
+        self.assertListEqual(list1=[1], list2=[1])
+        self.assertTupleEqual(tuple1=(1,), tuple2=(1,))
+        self.assertSetEqual(set1={1}, set2={1})
+        self.assertSequenceEqual(seq1=[1], seq2=[1])
+        self.assertEqual(first=1, second=1)
+
+    def test_failing_keyword_call(self):
+        self.assertDictEqual(d2={"a": 2}, d1={"a": 1})
+
+    def test_wrong_arguments_raise_type_error(self):
+        with self.assertRaises(TypeError):
+            self.assertListEqual([1])
+"#;
+
+    /// The equality-capturing wrappers accept every call the assertions
+    /// accept (keyword arguments included), in unittest and pytest runs.
+    #[test]
+    fn equality_capture_keeps_keyword_arguments() {
+        let Some(py) = python() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_kw.py"), KEYWORD_ASSERTS).unwrap();
+        let mut frameworks = vec![Framework::Unittest];
+        if pytest_available(&py) {
+            frameworks.push(Framework::Pytest);
+        }
+        for (n, framework) in frameworks.into_iter().enumerate() {
+            let mut run = TestRun::start(30 + n as u64, framework, &py, &root, &["test_kw.py".into()], &[], &[]).unwrap();
+            let events = run_to_end(&mut run);
+            let expected = vec![("test_kw.py::Keywords::test_failing_keyword_call".to_string(), Outcome::Failed), ("test_kw.py::Keywords::test_keyword_calls".to_string(), Outcome::Passed), ("test_kw.py::Keywords::test_wrong_arguments_raise_type_error".to_string(), Outcome::Passed)];
+            let mut results = results_of(&events);
+            results.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(results, expected, "{framework:?}: {events:#?}");
+            // Values passed by keyword are captured by parameter, not by position.
+            assert_eq!(comparison_of(&events, "test_kw.py::Keywords::test_failing_keyword_call"), Some(("{'a': 1}".into(), "{'a': 2}".into())), "{framework:?}");
+        }
+    }
+
+    const STALE_COMPARISONS: &str = r#"import pytest
+
+
+def test_raises_then_message():
+    with pytest.raises(AssertionError):
+        assert {"a": 1} == {"a": 2}
+    x = 0
+    assert x, "x must be truthy"
+
+
+def test_caught_then_other_assert():
+    try:
+        assert [1] == [2]
+    except AssertionError:
+        pass
+    assert 3 < 2
+
+
+def check(a, b):
+    assert a == b
+
+
+def test_helper_caught_then_other():
+    try:
+        check(1, 2)
+    except AssertionError:
+        pass
+    assert not True
+
+
+def test_helper_compare():
+    check([1, 2], [1, 5])
+
+
+def test_reraised_from_a_loop():
+    for i in range(2):
+        try:
+            assert i == 5
+        except AssertionError:
+            if i == 1:
+                raise
+
+
+def test_later_compare_fails():
+    try:
+        assert "x" == "y"
+    except AssertionError:
+        pass
+    assert "left" == (
+        "right"
+    )
+
+
+@pytest.fixture
+def broken_teardown():
+    yield
+    assert False, "teardown problem"
+
+
+def test_teardown_error(broken_teardown):
+    assert 1 == 2
+"#;
+
+    /// "Click to see difference" shows the comparison of the assert that
+    /// failed: one that failed earlier (and was caught) or in another phase
+    /// of the test is not offered.
+    #[test]
+    fn pytest_comparison_belongs_to_the_failing_assert() {
+        let Some(py) = python() else { return };
+        if !pytest_available(&py) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_stale.py"), STALE_COMPARISONS).unwrap();
+        let mut run = TestRun::start(33, Framework::Pytest, &py, &root, &[], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(comparison_of(&events, "test_stale.py::test_raises_then_message"), None);
+        assert_eq!(comparison_of(&events, "test_stale.py::test_caught_then_other_assert"), None);
+        assert_eq!(comparison_of(&events, "test_stale.py::test_helper_caught_then_other"), None);
+        assert_eq!(comparison_of(&events, "test_stale.py::test_helper_compare"), Some(("[1, 5]".into(), "[1, 2]".into())));
+        assert_eq!(comparison_of(&events, "test_stale.py::test_reraised_from_a_loop"), Some(("5".into(), "1".into())));
+        assert_eq!(comparison_of(&events, "test_stale.py::test_later_compare_fails"), Some(("right".into(), "left".into())));
+        // The call keeps its diff; the teardown error that follows has none.
+        let teardown: Vec<&TestResult> = events.iter().filter_map(|e| match e {
+            TestEvent::Result(r) if r.id == "test_stale.py::test_teardown_error" => Some(r),
+            _ => None,
+        }).collect();
+        assert_eq!(teardown.iter().map(|r| (r.outcome, r.comparison())).collect::<Vec<_>>(), vec![(Outcome::Failed, Some(("2", "1"))), (Outcome::Error, None)], "{events:#?}");
+    }
+
+    /// The discovery arguments of `python -m unittest discover` in a
+    /// configuration's Parameters work in the Test Runner (they used to be
+    /// taken as test names: "cannot import *_test.py").
+    #[test]
+    fn unittest_discovery_arguments() {
+        let Some(py) = python() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(root.join("tests/thing_test.py"), "import unittest\n\n\nclass Thing(unittest.TestCase):\n    def test_one(self):\n        pass\n").unwrap();
+        std::fs::write(root.join("tests/test_other.py"), "import unittest\n\n\nclass Other(unittest.TestCase):\n    def test_other(self):\n        pass\n").unwrap();
+        let args = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<String>>();
+        let thing = vec![("tests/thing_test.py::Thing::test_one".to_string(), Outcome::Passed)];
+        let cases: Vec<(Vec<String>, Vec<String>)> = vec![
+            // Discovery with options, long options, or `discover` and positional values.
+            (vec![], args(&["-s", "tests", "-p", "*_test.py"])),
+            (vec![], args(&["--start-directory=tests", "--pattern", "*_test.py", "-v"])),
+            (vec![], args(&["discover", "tests", "*_test.py"])),
+            // Rerunning one test of such a run: the target, not the discovery.
+            (vec!["tests/thing_test.py::Thing::test_one".into()], args(&["discover", "tests"])),
+            // A pattern also selects the files of a directory target.
+            (vec!["tests".into()], args(&["-p", "*_test.py"])),
+        ];
+        for (n, (targets, extra)) in cases.into_iter().enumerate() {
+            let mut run = TestRun::start(34 + n as u64, Framework::Unittest, &py, &root, &targets, &extra, &[]).unwrap();
+            let events = run_to_end(&mut run);
+            assert_eq!(results_of(&events), thing, "{targets:?} {extra:?}: {events:#?}");
+            assert_eq!(done_of(&events).exit_code, Some(0), "{extra:?}");
+        }
+        // `discover -s tests` alone uses unittest's default pattern `test*.py`.
+        let mut run = TestRun::start(39, Framework::Unittest, &py, &root, &[], &args(&["discover", "-s", "tests"]), &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(results_of(&events), vec![("tests/test_other.py::Other::test_other".to_string(), Outcome::Passed)], "{events:#?}");
+    }
+
+    #[test]
+    fn unittest_discovery_requests() {
+        let args = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<String>>();
+        for yes in [&["-s", "tests"][..], &["-p*_test.py"], &["discover"], &["--pattern=*_t.py"], &["-v", "--top-level-directory", "."]] {
+            assert!(unittest_discovery_requested(&args(yes)), "{yes:?}");
+        }
+        for no in [&[][..], &["-v", "-f"], &["-k", "-slow"], &["-k", "discover"], &["tests"], &["--durations", "5"]] {
+            assert!(!unittest_discovery_requested(&args(no)), "{no:?}");
+        }
     }
 
     fn copy_dir(src: &Path, dst: &Path) {

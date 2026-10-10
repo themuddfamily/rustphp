@@ -4,14 +4,22 @@ Runs pytest or unittest and streams one JSON event per line to stdout, each
 prefixed with ``##rustpy-test## `` so the IDE can separate them from normal
 program output.  Usage (invoked by the IDE):
 
-    python -u reporter.py --framework pytest|unittest --root DIR -- [args...] [targets...]
+    python -u reporter.py --framework pytest|unittest --root DIR [--cwd DIR] -- [args...] [targets...]
+
+``--root`` is the project root (node ids are relative to it), ``--cwd`` the
+working directory of the tests (default: the root).
 
 Events: collected, start, result, done, error (see the Rust side for fields).
+A failed equality assertion adds ``expected`` / ``actual`` to its result.
 """
+import fnmatch
+import functools
 import inspect
 import io
 import json
 import os
+import pprint
+import re
 import sys
 import time
 import traceback
@@ -19,11 +27,131 @@ import unittest
 
 PREFIX = "##rustpy-test## "
 REAL_STDOUT = sys.stdout
+# Frames of this module are runner internals: unittest cuts failure tracebacks
+# at them (the equality-capturing wrappers below would show up otherwise).
+__unittest = True
+
+MAX_COMPARED_CHARS = 200000
 
 
 def emit(**event):
     REAL_STDOUT.write(PREFIX + json.dumps(event, ensure_ascii=False, default=str) + "\n")
     REAL_STDOUT.flush()
+
+
+def compared_text(value):
+    """A compared value as shown in the IDE's diff viewer: strings verbatim,
+    anything else pretty-printed (sorted dict keys), capped in size."""
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = pprint.pformat(value, width=88)
+        except Exception:
+            try:
+                text = repr(value)
+            except Exception:
+                text = "<unprintable %s>" % type(value).__name__
+    if len(text) > MAX_COMPARED_CHARS:
+        text = text[:MAX_COMPARED_CHARS] + "\n... (truncated)"
+    return text
+
+
+# The last failing unittest equality assertion: (exception, expected, actual).
+CAPTURED = {"value": None}
+
+EQUALITY_ASSERTIONS = (
+    "assertEqual",
+    "assertMultiLineEqual",
+    "assertSequenceEqual",
+    "assertListEqual",
+    "assertTupleEqual",
+    "assertSetEqual",
+    "assertDictEqual",
+    "assertCountEqual",
+)
+
+
+def compared_values(signature, args, kwargs):
+    """The two values an equality assertion compared: its first two
+    parameters after ``self`` (``first``/``second``, ``d1``/``d2``,
+    ``list1``/``list2``…), passed by position or by keyword."""
+    if signature is None:
+        return (args[0], args[1]) if len(args) >= 2 else None
+    names = list(signature.parameters)[1:3]
+    bound = signature.bind(None, *args, **kwargs).arguments
+    if len(names) == 2 and names[0] in bound and names[1] in bound:
+        return bound[names[0]], bound[names[1]]
+    return None
+
+
+def install_equality_capture():
+    """Wraps the TestCase equality assertions so that a failing one records
+    its two values (``first`` is the expected value, as in PyCharm). The
+    wrapper passes every call through unchanged, keyword arguments included."""
+
+    def wrap(original):
+        try:
+            signature = inspect.signature(original)
+        except (TypeError, ValueError):
+            signature = None
+
+        @functools.wraps(original)
+        def wrapper(self, *args, **kwargs):
+            __tracebackhide__ = True  # noqa: F841 - hides this frame in pytest
+            try:
+                return original(self, *args, **kwargs)
+            except AssertionError as e:
+                try:
+                    values = compared_values(signature, args, kwargs)
+                    if values is not None:
+                        CAPTURED["value"] = (e, compared_text(values[0]), compared_text(values[1]))
+                except Exception:
+                    pass
+                raise
+
+        wrapper._rustpy_wrapped = True
+        return wrapper
+
+    for name in EQUALITY_ASSERTIONS:
+        original = getattr(unittest.TestCase, name, None)
+        if original is not None and not getattr(original, "_rustpy_wrapped", False):
+            setattr(unittest.TestCase, name, wrap(original))
+
+
+def captured_for(exc):
+    """``(expected, actual)`` recorded for the exception ``exc``, if any."""
+    value = CAPTURED["value"]
+    if value is not None and exc is not None and value[0] is exc:
+        return value[1], value[2]
+    return None
+
+
+# Packages whose frames lie between a failing `assert` statement and the
+# pytest_assertrepr_compare hook (assertion rewriting, the plugin manager).
+HOOK_CALLER_PACKAGES = ("_pytest", "pluggy")
+
+
+def assert_location():
+    """``(frame, line)`` of the ``assert`` statement pytest is explaining:
+    the innermost caller outside pytest, pluggy and this module."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        module = frame.f_globals.get("__name__") or ""
+        if frame.f_globals is not globals() and module.split(".")[0] not in HOOK_CALLER_PACKAGES:
+            return frame, frame.f_lineno
+        frame = frame.f_back
+    return None
+
+
+def raise_location(exc):
+    """``(frame, line)`` where ``exc`` was raised (its innermost traceback entry)."""
+    tb = getattr(exc, "__traceback__", None)
+    if tb is None:
+        return None
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb.tb_frame, tb.tb_lineno
 
 
 def rel(path, root):
@@ -53,8 +181,58 @@ class PytestReporter:
     def __init__(self, root):
         self.root = root
         self.counts = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
-        self.started = time.time()
+        self.started = time.perf_counter()
         self.reported = set()
+        # (assert location, expected, actual) of the failing `==` assertions
+        # explained so far in the current test (values None when the operands
+        # do not differ), and the exception of the phase being reported.
+        self.comparisons = []
+        self.last_exc = None
+
+    def pytest_assertrepr_compare(self, config, op, left, right):
+        # Called while pytest explains a failed `assert`, just before it
+        # raises; record the values of an `==` with the location of that
+        # assert and keep pytest's own explanation (return None).
+        if op != "==":
+            return None
+        try:
+            differ = bool(left != right)
+        except Exception:
+            differ = True
+        try:
+            values = (compared_text(right), compared_text(left)) if differ else (None, None)
+            self.comparisons.append((assert_location(),) + values)
+        except Exception:
+            pass
+        return None
+
+    def pytest_runtest_makereport(self, item, call):
+        excinfo = getattr(call, "excinfo", None)
+        self.last_exc = excinfo.value if excinfo is not None else None
+        return None
+
+    def pytest_runtest_logfinish(self, nodeid, location):
+        # The recorded assert locations hold frames: release them with the test.
+        self.comparisons = []
+        self.last_exc = None
+
+    def _comparison(self):
+        exc = self.last_exc
+        found = captured_for(exc)
+        if found is not None:
+            return found
+        if not isinstance(exc, AssertionError):
+            return None
+        # Only the explanation of the assert that raised `exc` describes it: a
+        # comparison that failed earlier (and was caught, or belongs to another
+        # phase) is another assertion.
+        where = raise_location(exc)
+        if where is None:
+            return None
+        for location, expected, actual in reversed(self.comparisons):
+            if location is not None and location[0] is where[0] and location[1] == where[1]:
+                return (expected, actual) if expected is not None else None
+        return None
 
     def pytest_itemcollected(self, item):
         try:
@@ -85,6 +263,9 @@ class PytestReporter:
             )
 
     def pytest_runtest_logstart(self, nodeid, location):
+        self.comparisons = []
+        self.last_exc = None
+        CAPTURED["value"] = None
         emit(event="start", id=nodeid)
 
     def _message(self, report):
@@ -120,6 +301,7 @@ class PytestReporter:
         message = self._message(report)
         if when == "teardown":
             message = "teardown failed: " + message
+        comparison = self._comparison() if outcome in ("failed", "error") else None
         emit(
             event="result",
             id=nodeid,
@@ -130,6 +312,8 @@ class PytestReporter:
             stdout=getattr(report, "capstdout", "") or "",
             stderr=getattr(report, "capstderr", "") or "",
             xfail=hasattr(report, "wasxfail"),
+            expected=comparison[0] if comparison else None,
+            actual=comparison[1] if comparison else None,
         )
 
     def pytest_sessionfinish(self, session, exitstatus):
@@ -137,7 +321,7 @@ class PytestReporter:
             code = int(exitstatus)
         except Exception:
             code = -1
-        emit(event="done", duration=time.time() - self.started, exit_code=code, **self.counts)
+        emit(event="done", duration=time.perf_counter() - self.started, exit_code=code, **self.counts)
 
 
 def run_pytest(root, args):
@@ -209,8 +393,9 @@ class UnittestReporter(unittest.TestResult):
 
     def startTest(self, test):
         super().startTest(test)
-        self._current = {"outcome": "passed", "message": "", "traceback": ""}
-        self._t0 = time.time()
+        self._current = {"outcome": "passed", "message": "", "traceback": "", "expected": None, "actual": None}
+        CAPTURED["value"] = None
+        self._t0 = time.perf_counter()
         self._orig = (sys.stdout, sys.stderr)
         self._bufs = (io.StringIO(), io.StringIO())
         sys.stdout, sys.stderr = self._bufs
@@ -228,15 +413,22 @@ class UnittestReporter(unittest.TestResult):
             event="result",
             id=unittest_node_id(test, self.root),
             outcome=cur["outcome"],
-            duration=time.time() - self._t0,
+            duration=time.perf_counter() - self._t0,
             message=cur["message"],
             traceback=cur["traceback"],
             stdout=out,
             stderr=err,
+            expected=cur.get("expected"),
+            actual=cur.get("actual"),
         )
         self._current = None
         self._bufs = None
         self._orig = None
+
+    def _note_comparison(self, err):
+        found = captured_for(err[1] if err else None)
+        if found is not None and self._current is not None:
+            self._current["expected"], self._current["actual"] = found
 
     def _set(self, outcome, message, tb=""):
         cur = self._current
@@ -265,12 +457,14 @@ class UnittestReporter(unittest.TestResult):
     def addFailure(self, test, err):
         super().addFailure(test, err)
         self._set("failed", self._exc_message(err), self._exc_info_to_string(err, test))
+        self._note_comparison(err)
 
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
         if err is not None:
             outcome = "failed" if issubclass(err[0], test.failureException) else "error"
             self._set(outcome, "%s: %s" % (subtest.id(), self._exc_message(err)), self._exc_info_to_string(err, test))
+            self._note_comparison(err)
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
@@ -301,13 +495,22 @@ def is_test_file(relpath):
     return any(p in ("tests", "test", "testing") for p in parts)
 
 
-def walk_test_files(directory, root):
+MODULE_FILE = re.compile(r"[_a-z]\w*\.py$", re.IGNORECASE)
+
+
+def walk_test_files(directory, root, pattern=None):
+    """Test modules under ``directory``: the files whose names match the glob
+    ``pattern`` (``-p``) when one is given, else those ``is_test_file`` accepts."""
     out = []
     for dirpath, dirnames, filenames in os.walk(directory):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
         for f in sorted(filenames):
             full = os.path.join(dirpath, f)
-            if is_test_file(rel(full, root)):
+            if pattern:
+                wanted = f != "__init__.py" and MODULE_FILE.match(f) is not None and fnmatch.fnmatch(f, pattern)
+            else:
+                wanted = is_test_file(rel(full, root))
+            if wanted:
                 out.append(full)
     return out
 
@@ -384,37 +587,86 @@ def load_file_tests(loader, path, rest, target, root, suites):
     return 0
 
 
-def run_unittest(root, args):
-    targets = []
-    pattern = None
-    failfast = False
+# Options of `python -m unittest [discover]` that take a value, and where it goes.
+UNITTEST_VALUE_OPTIONS = {
+    "-k": "patterns",
+    "-s": "start",
+    "--start-directory": "start",
+    "-p": "pattern",
+    "--pattern": "pattern",
+    "-t": "top",
+    "--top-level-directory": "top",
+    "--durations": None,
+}
+
+
+def parse_unittest_args(args):
+    """Reads ``python -m unittest`` arguments: test names (targets), ``-k``
+    name patterns, ``-f``, and the arguments of ``python -m unittest
+    discover``: ``-s``/``-p``/``-t`` (start directory, file pattern,
+    top-level directory) or, after the word ``discover``, up to three
+    positional values in that order. The IDE passes its targets before the
+    configuration's arguments. Other flags (``-v``, ``-b``, ``--locals``…)
+    do not affect the JSON stream."""
+    opts = {"targets": [], "patterns": [], "failfast": False, "discover": False, "start": None, "pattern": None, "top": None}
+    positional = None  # discovery values a `discover` word still accepts
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("-k", "--pattern") and i + 1 < len(args):
-            pattern = args[i + 1]
-            i += 2
-            continue
-        if a.startswith("-k") and len(a) > 2:
-            pattern = a[2:]
-        elif a in ("-f", "--failfast"):
-            failfast = True
-        elif a.startswith("-"):
-            pass  # verbosity and other flags do not affect the JSON stream
-        else:
-            targets.append(a)
         i += 1
+        name, value = a, None
+        if a.startswith("--") and "=" in a:
+            name, value = a.split("=", 1)
+        elif len(a) > 2 and a[:2] in ("-k", "-s", "-p", "-t"):
+            name, value = a[:2], a[2:]
+        if name in UNITTEST_VALUE_OPTIONS:
+            if value is None:
+                if i >= len(args):
+                    break
+                value = args[i]
+                i += 1
+            key = UNITTEST_VALUE_OPTIONS[name]
+            if key == "patterns":
+                opts["patterns"].append(value)
+            elif key is not None:
+                opts[key] = value
+                opts["discover"] = True
+        elif a in ("-f", "--failfast") or (len(a) > 2 and a[0] == "-" and a[1] != "-" and "f" in a and set(a[1:]) <= set("fcbvq")):
+            opts["failfast"] = True
+        elif a.startswith("-") and a != "-":
+            pass
+        elif a == "discover" and positional is None:
+            opts["discover"] = True
+            positional = ["start", "pattern", "top"]
+        elif positional:
+            opts[positional.pop(0)] = a
+        else:
+            opts["targets"].append(a)
+    return opts
+
+
+def run_unittest(root, args):
+    opts = parse_unittest_args(args)
+    targets = opts["targets"]
+    failfast = opts["failfast"]
     loader = unittest.TestLoader()
-    if pattern:
-        loader.testNamePatterns = [pattern if any(ch in pattern for ch in "*?[") else "*%s*" % pattern]
+    if opts["patterns"]:
+        loader.testNamePatterns = [p if any(ch in p for ch in "*?[") else "*%s*" % p for p in opts["patterns"]]
     suites = []
     load_errors = 0
-    if not targets:
-        targets = [root]
-    for t in targets:
+    if not targets and opts["discover"]:
+        # As `python -m unittest discover`: unittest's own discovery from the
+        # working directory (or -s) with its default file pattern.
+        start = opts["start"] or "."
+        try:
+            suites.append(loader.discover(start, pattern=opts["pattern"] or "test*.py", top_level_dir=opts["top"]))
+        except Exception as e:
+            load_error(start, "cannot discover tests in %s: %s: %s" % (start, type(e).__name__, e))
+            load_errors += 1
+    for t in targets or ([] if opts["discover"] else [root]):
         kind, value, rest = to_unittest_target(t, root)
         if kind == "dir":
-            for f in walk_test_files(value, root):
+            for f in walk_test_files(value, root, opts["pattern"]):
                 load_errors += load_file_tests(loader, f, None, rel(f, root), root, suites)
         elif kind == "file":
             load_errors += load_file_tests(loader, value, rest, t, root, suites)
@@ -449,19 +701,20 @@ def run_unittest(root, args):
         )
     result = UnittestReporter(root)
     result.failfast = failfast
-    started = time.time()
+    started = time.perf_counter()
     suite = unittest.TestSuite(tests)
     suite.run(result)
     counts = dict(result.counts)
     counts["errors"] += load_errors
     ok = result.wasSuccessful() and load_errors == 0
-    emit(event="done", duration=time.time() - started, exit_code=0 if ok else 1, **counts)
+    emit(event="done", duration=time.perf_counter() - started, exit_code=0 if ok else 1, **counts)
     return 0 if ok else 1
 
 
 def main(argv):
     framework = "pytest"
     root = os.getcwd()
+    cwd = None
     rest = []
     i = 0
     while i < len(argv):
@@ -471,6 +724,9 @@ def main(argv):
             i += 2
         elif a == "--root" and i + 1 < len(argv):
             root = argv[i + 1]
+            i += 2
+        elif a == "--cwd" and i + 1 < len(argv):
+            cwd = argv[i + 1]
             i += 2
         elif a == "--":
             rest = argv[i + 1 :]
@@ -482,9 +738,11 @@ def main(argv):
     if root not in sys.path:
         sys.path.insert(0, root)
     try:
-        os.chdir(root)
+        # Tests run in the configured working directory; node ids stay relative to the root.
+        os.chdir(os.path.abspath(cwd) if cwd else root)
     except OSError:
         pass
+    install_equality_capture()
     if framework == "unittest":
         return run_unittest(root, rest)
     return run_pytest(root, rest)

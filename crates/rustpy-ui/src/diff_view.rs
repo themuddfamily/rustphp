@@ -82,6 +82,8 @@ impl SideBySide {
         ui.horizontal(|ui| {
             let w = ui.available_width() / 2.0;
             ui.allocate_ui_with_layout(Vec2::new(w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // Keep the full half width so the right title sits over the right column.
+                ui.set_min_width(w);
                 ui.label(egui::RichText::new(left_title).color(theme.text_dim).small());
             });
             ui.label(egui::RichText::new(right_title).color(theme.text_dim).small());

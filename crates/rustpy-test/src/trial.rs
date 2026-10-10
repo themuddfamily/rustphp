@@ -512,7 +512,7 @@ impl TrialParser {
 
     fn result(&self, i: usize) -> TestResult {
         let t = &self.tests[i];
-        TestResult { id: t.id.clone(), outcome: t.outcome.unwrap_or(Outcome::Error), duration: t.duration, message: t.message.clone(), traceback: t.traceback.clone(), stdout: t.output.join("\n"), stderr: String::new(), xfail: t.xfail }
+        TestResult { id: t.id.clone(), outcome: t.outcome.unwrap_or(Outcome::Error), duration: t.duration, message: t.message.clone(), traceback: t.traceback.clone(), stdout: t.output.join("\n"), stderr: String::new(), xfail: t.xfail, expected: None, actual: None }
     }
 
     fn summary_line(&mut self, line: &str, events: &mut Vec<TestEvent>) {

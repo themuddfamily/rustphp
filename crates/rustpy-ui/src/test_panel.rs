@@ -5,13 +5,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, Sense, Vec2};
-use rustpy_test::{discover_file_in, discover_project, parse_failure_location, Framework, Outcome, Summary, TestEvent, TestItem, TestKind, TestResult, TestRun};
+use rustpy_test::{discover_file_in, discover_project, parse_failure_location, Framework, Outcome, Summary, TestEvent, TestItem, TestKind, TestResult, TestRun, TestRunOptions};
 
+use crate::diff_view::SideBySide;
 use crate::theme::UiTheme;
 
 pub enum TestPanelEvent {
     Navigate(PathBuf, usize),
     Status(String),
+    /// Debug this test / class / file (node id) with the last run's settings.
+    Debug(String),
 }
 
 #[derive(Clone)]
@@ -30,8 +33,20 @@ impl Node {
     }
 }
 
-/// `(framework, interpreter, project root, targets, extra args)` of the last run.
-type LastRun = (Framework, PathBuf, PathBuf, Vec<String>, Vec<String>);
+/// Everything needed to repeat a run (Rerun, Rerun Failed, running a node).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastRun {
+    pub framework: Framework,
+    pub interpreter: PathBuf,
+    pub root: PathBuf,
+    pub targets: Vec<String>,
+    pub args: Vec<String>,
+    /// Environment, working directory and interpreter options of the run configuration.
+    pub options: TestRunOptions,
+}
+
+/// The "Click to see difference" window: `(test id, expected, actual, diff)`.
+type DiffWindow = (String, String, String, SideBySide);
 
 #[derive(Default)]
 pub struct TestPanel {
@@ -49,6 +64,24 @@ pub struct TestPanel {
     last: Option<LastRun>,
     pub next_id: u64,
     total_planned: usize,
+    diff: Option<DiffWindow>,
+}
+
+/// `args` without `-k EXPR` / `-kEXPR` (a keyword filter could deselect
+/// explicitly chosen tests).
+fn without_keyword_filter(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+        } else if a == "-k" {
+            skip = true;
+        } else if !(a.starts_with("-k") && a.len() > 2 && !a.starts_with("--")) {
+            out.push(a.clone());
+        }
+    }
+    out
 }
 
 impl TestPanel {
@@ -60,8 +93,26 @@ impl TestPanel {
         self.last.is_some()
     }
 
+    /// The settings of the last run (for debugging one of its tests).
+    pub fn last_run(&self) -> Option<&LastRun> {
+        self.last.as_ref()
+    }
+
     /// Starts a test run for `targets` (node ids / paths; empty = whole project).
     pub fn start(&mut self, framework: Framework, interpreter: &Path, root: &Path, targets: Vec<String>, extra_args: Vec<String>) -> Result<(), String> {
+        self.start_with(framework, interpreter, root, targets, extra_args, TestRunOptions::default())
+    }
+
+    /// Runs the given node ids again with the last run's framework, interpreter, options and arguments (minus `-k`).
+    pub fn run_nodes(&mut self, ids: Vec<String>) -> Result<(), String> {
+        let Some(last) = self.last.clone() else { return Err("No previous test run".into()) };
+        let args = without_keyword_filter(&last.args);
+        self.start_with(last.framework, &last.interpreter, &last.root, ids, args, last.options)
+    }
+
+    /// [`TestPanel::start`] with the environment, working directory and
+    /// interpreter options of a run configuration; Rerun and Rerun Failed keep them.
+    pub fn start_with(&mut self, framework: Framework, interpreter: &Path, root: &Path, targets: Vec<String>, extra_args: Vec<String>, options: TestRunOptions) -> Result<(), String> {
         if let Some(r) = &mut self.run {
             r.stop();
         }
@@ -76,34 +127,18 @@ impl TestPanel {
             self.tree = discover_project(root).iter().map(Node::from_item).collect();
         } else {
             for t in &targets {
-                let (file_part, _) = t.split_once("::").unwrap_or((t.as_str(), ""));
-                let path = if Path::new(file_part).is_absolute() { PathBuf::from(file_part) } else { root.join(file_part) };
-                if path.is_dir() {
-                    for it in discover_project(&path) {
-                        self.tree.push(Node::from_item(&it));
-                    }
-                } else if let Ok(text) = std::fs::read_to_string(&path) {
-                    for it in discover_file_in(root, &path, &text) {
-                        let mut node = Node::from_item(&it);
-                        if t.contains("::") {
-                            // Narrow to the selected class / function.
-                            node.children.retain(|c| t.starts_with(&c.id) || c.id.starts_with(t.as_str()));
-                            for c in &mut node.children {
-                                c.children.retain(|g| t.starts_with(&g.id) || g.id.starts_with(t.as_str()));
-                            }
-                        }
-                        self.tree.push(node);
-                    }
-                }
+                let nodes = planned_nodes(root, t);
+                merge_nodes(&mut self.tree, nodes);
             }
         }
         self.total_planned = self.tree.iter().map(count_leaves).sum();
         self.next_id += 1;
-        match TestRun::start(self.next_id, framework, interpreter, root, &targets, &extra_args, &[]) {
+        self.diff = None;
+        match TestRun::start_with(self.next_id, framework, interpreter, root, &targets, &extra_args, &options) {
             Ok(run) => {
                 self.output.push((format!("$ {}", run.command_line), false));
                 self.run = Some(run);
-                self.last = Some((framework, interpreter.to_path_buf(), root.to_path_buf(), targets, extra_args));
+                self.last = Some(LastRun { framework, interpreter: interpreter.to_path_buf(), root: root.to_path_buf(), targets, args: extra_args, options });
                 Ok(())
             }
             Err(e) => {
@@ -114,17 +149,17 @@ impl TestPanel {
     }
 
     pub fn rerun(&mut self) -> Result<(), String> {
-        let Some((fw, interp, root, targets, args)) = self.last.clone() else { return Err("No previous test run".into()) };
-        self.start(fw, &interp, &root, targets, args)
+        let Some(last) = self.last.clone() else { return Err("No previous test run".into()) };
+        self.start_with(last.framework, &last.interpreter, &last.root, last.targets, last.args, last.options)
     }
 
     pub fn rerun_failed(&mut self) -> Result<(), String> {
-        let Some((fw, interp, root, _, args)) = self.last.clone() else { return Err("No previous test run".into()) };
+        let Some(last) = self.last.clone() else { return Err("No previous test run".into()) };
         let failed: Vec<String> = self.results.values().filter(|r| r.outcome.is_problem()).map(|r| r.id.clone()).filter(|id| id.contains("::")).map(|id| id.split('[').next().unwrap_or(&id).to_string()).collect::<HashSet<_>>().into_iter().collect();
         if failed.is_empty() {
             return Err("No failed tests to rerun".into());
         }
-        self.start(fw, &interp, &root, failed, args)
+        self.start_with(last.framework, &last.interpreter, &last.root, failed, last.args, last.options)
     }
 
     pub fn stop(&mut self) {
@@ -314,7 +349,7 @@ impl TestPanel {
                         if r.xfail {
                             ui.label(egui::RichText::new("xfail").color(theme.text_dim));
                         }
-                        let root = self.last.as_ref().map(|l| l.2.clone()).unwrap_or_default();
+                        let root = self.last.as_ref().map(|l| l.root.clone()).unwrap_or_default();
                         if let Some((p, l)) = parse_failure_location(&r.traceback, &root) {
                             if ui.small_button("Jump to failure").clicked() {
                                 events.push(TestPanelEvent::Navigate(p, l));
@@ -324,9 +359,15 @@ impl TestPanel {
                     if !r.message.is_empty() {
                         ui.label(egui::RichText::new(&r.message).font(mono.clone()).color(if r.outcome.is_problem() { theme.error } else { theme.text }));
                     }
+                    if let Some((expected, actual)) = r.comparison() {
+                        let link = egui::RichText::new("<Click to see difference>").color(theme.accent).underline();
+                        if ui.add(egui::Label::new(link).sense(Sense::click())).on_hover_text("Compare the expected and actual values side by side").clicked() {
+                            self.diff = Some((id.clone(), expected.to_string(), actual.to_string(), SideBySide::new(expected, actual)));
+                        }
+                    }
                     if !r.traceback.is_empty() {
                         ui.separator();
-                        let root = self.last.as_ref().map(|l| l.2.clone()).unwrap_or_default();
+                        let root = self.last.as_ref().map(|l| l.root.clone()).unwrap_or_default();
                         for line in r.traceback.lines() {
                             let trimmed = line.trim();
                             let link = trimmed.strip_prefix("File \"").and_then(|rest| rest.split_once("\", line ")).and_then(|(f, rest)| rest.split(',').next().and_then(|n| n.trim().parse::<usize>().ok()).map(|n| (f.to_string(), n)))
@@ -361,7 +402,38 @@ impl TestPanel {
                 }
             }
         });
+        self.diff_window(ui.ctx(), theme, mono);
         events
+    }
+
+    /// The "Comparison Failure" window opened from "<Click to see difference>".
+    fn diff_window(&mut self, ctx: &egui::Context, theme: &UiTheme, mono: egui::FontId) {
+        let Some((id, expected, actual, diff)) = &self.diff else { return };
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new(format!("Comparison Failure: {}", id.rsplit("::").next().unwrap_or(id))).id(egui::Id::new("test_comparison_failure")).collapsible(false).resizable(true).default_size([860.0, 480.0]).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).open(&mut open).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(id).color(theme.text_dim).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                    if ui.button("Copy Actual").clicked() {
+                        ui.ctx().copy_text(actual.clone());
+                    }
+                    if ui.button("Copy Expected").clicked() {
+                        ui.ctx().copy_text(expected.clone());
+                    }
+                    let n = diff.changes;
+                    ui.label(egui::RichText::new(if n == 0 { "No textual difference (the values differ in type or identity)".to_string() } else { format!("{n} changed line{}", if n == 1 { "" } else { "s" }) }).color(theme.text_dim));
+                });
+            });
+            ui.separator();
+            diff.ui(ui, theme, mono, "Expected", "Actual");
+        });
+        if !open || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.diff = None;
+        }
     }
 
     fn node_ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, node: &Node, depth: usize, events: &mut Vec<TestPanelEvent>) {
@@ -406,15 +478,44 @@ impl TestPanel {
                 self.selected = Some(node.id.clone());
             }
         }
-        if resp.double_clicked() {
+        let source = || -> Option<(PathBuf, usize)> {
             if let (Some(p), Some(l)) = (&node.path, node.line) {
-                events.push(TestPanelEvent::Navigate(p.clone(), l));
-            } else if let Some(r) = self.results.get(&node.id) {
-                let root = self.last.as_ref().map(|l| l.2.clone()).unwrap_or_default();
-                if let Some((p, l)) = parse_failure_location(&r.traceback, &root) {
+                return Some((p.clone(), l));
+            }
+            let root = self.last.as_ref().map(|l| l.root.clone()).unwrap_or_default();
+            self.results.get(&node.id).and_then(|r| parse_failure_location(&r.traceback, &root))
+        };
+        let source = source();
+        if resp.double_clicked() {
+            if let Some((p, l)) = source.clone() {
+                events.push(TestPanelEvent::Navigate(p, l));
+            }
+        }
+        let mut run_node = false;
+        resp.context_menu(|ui| {
+            let has_run = self.last.is_some();
+            let debuggable = self.last.as_ref().is_some_and(|l| matches!(l.framework, Framework::Pytest | Framework::Unittest));
+            if ui.add_enabled(has_run, egui::Button::new(format!("▶ Run '{}'", node.name))).clicked() {
+                run_node = true;
+                ui.close();
+            }
+            if ui.add_enabled(debuggable, egui::Button::new(format!("🐞 Debug '{}'", node.name))).on_disabled_hover_text("Debugging is available for pytest and unittest runs").clicked() {
+                events.push(TestPanelEvent::Debug(node.id.clone()));
+                ui.close();
+            }
+            ui.separator();
+            if ui.add_enabled(source.is_some(), egui::Button::new("Jump to Source")).clicked() {
+                if let Some((p, l)) = source.clone() {
                     events.push(TestPanelEvent::Navigate(p, l));
                 }
+                ui.close();
             }
+        });
+        if run_node {
+            if let Err(e) = self.run_nodes(vec![node.id.clone()]) {
+                events.push(TestPanelEvent::Status(e));
+            }
+            return;
         }
         if !collapsed {
             for c in &node.children {
@@ -511,6 +612,72 @@ fn count_status(panel: &TestPanel, n: &Node, st: Status) -> usize {
     }
 }
 
+/// The statically discovered tests a target will run, with root-relative
+/// ids: a directory's modules, a file's tests, or the path down to one
+/// class / test of a file.
+fn planned_nodes(root: &Path, target: &str) -> Vec<Node> {
+    let (file_part, rest) = match target.split_once("::") {
+        Some((f, r)) => (f, Some(r)),
+        None => (target, None),
+    };
+    let path = if Path::new(file_part).is_absolute() { PathBuf::from(file_part) } else { root.join(file_part) };
+    let rel = path.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| file_part.to_string());
+    if path.is_dir() {
+        return discover_project(&path)
+            .iter()
+            .map(|it| {
+                let mut n = Node::from_item(it);
+                if !rel.is_empty() {
+                    rebase(&mut n, &rel);
+                }
+                n
+            })
+            .collect();
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
+    let items: Vec<Node> = discover_file_in(root, &path, &text).iter().map(Node::from_item).collect();
+    match rest {
+        Some(rest) => narrow(items, &format!("{rel}::{rest}")),
+        None => items,
+    }
+}
+
+/// Prefixes ids discovered relative to a sub-directory with that directory.
+fn rebase(node: &mut Node, dir: &str) {
+    node.id = format!("{dir}/{}", node.id);
+    for c in &mut node.children {
+        rebase(c, dir);
+    }
+}
+
+/// Keeps the nodes on the way to `target` and everything below it.
+fn narrow(nodes: Vec<Node>, target: &str) -> Vec<Node> {
+    nodes
+        .into_iter()
+        .filter_map(|mut n| {
+            let below_or_same = n.id == target || n.id.starts_with(&format!("{target}::")) || n.id.starts_with(&format!("{target}["));
+            if below_or_same || target.starts_with(&format!("{}[", n.id)) {
+                Some(n)
+            } else if target.starts_with(&format!("{}::", n.id)) {
+                n.children = narrow(n.children, target);
+                Some(n)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Adds `nodes` to `tree`, merging nodes with the same id.
+fn merge_nodes(tree: &mut Vec<Node>, nodes: Vec<Node>) {
+    for n in nodes {
+        match tree.iter_mut().find(|t| t.id == n.id) {
+            Some(existing) => merge_nodes(&mut existing.children, n.children),
+            None => tree.push(n),
+        }
+    }
+}
+
 fn find_node<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
     for n in nodes {
         if n.id == id {
@@ -555,5 +722,88 @@ mod run_status_tests {
         assert!(!panel.has_problems());
         assert_eq!(panel.summary_text(&theme).1, theme.success);
         assert!(!panel.show_output);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run_context::tests::ScratchDir;
+
+    fn python() -> Option<PathBuf> {
+        let ok = std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success());
+        ok.then(|| PathBuf::from("python3"))
+    }
+
+    fn wait(panel: &mut TestPanel) {
+        let start = std::time::Instant::now();
+        while panel.is_running() && start.elapsed().as_secs() < 60 {
+            panel.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panel.poll();
+    }
+
+    fn ids(nodes: &[Node]) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in nodes {
+            out.push(n.id.clone());
+            out.extend(ids(&n.children));
+        }
+        out
+    }
+
+    #[test]
+    fn planned_tree_uses_root_relative_ids() {
+        let dir = ScratchDir::new("plan");
+        let root = dir.0.as_path();
+        std::fs::create_dir_all(root.join("tests/unit")).unwrap();
+        std::fs::write(root.join("tests/unit/test_a.py"), "def test_one():\n    pass\n\n\ndef test_two():\n    pass\n\n\nclass TestK:\n    def test_x(self):\n        pass\n\n    def test_xy(self):\n        pass\n").unwrap();
+        let f = "tests/unit/test_a.py";
+        // A directory target: the modules below it, ids relative to the project root.
+        assert_eq!(ids(&planned_nodes(root, "tests")), vec![f.to_string(), format!("{f}::test_one"), format!("{f}::test_two"), format!("{f}::TestK"), format!("{f}::TestK::test_x"), format!("{f}::TestK::test_xy")]);
+        // A method target keeps only the way down to it (not `test_xy`, not the functions).
+        assert_eq!(ids(&planned_nodes(root, &format!("{f}::TestK::test_x"))), vec![format!("{f}::TestK"), format!("{f}::TestK::test_x")]);
+        let abs = format!("{}::test_two", root.join(f).display());
+        assert_eq!(ids(&planned_nodes(root, &abs)), vec![format!("{f}::test_two")]);
+        assert_eq!(ids(&planned_nodes(root, &format!("{f}::test_one[1-2]"))), vec![format!("{f}::test_one")]);
+        // Several targets in one file share their class node.
+        let mut tree = Vec::new();
+        merge_nodes(&mut tree, planned_nodes(root, &format!("{f}::TestK::test_x")));
+        merge_nodes(&mut tree, planned_nodes(root, &format!("{f}::TestK::test_xy")));
+        assert_eq!(ids(&tree), vec![format!("{f}::TestK"), format!("{f}::TestK::test_x"), format!("{f}::TestK::test_xy")]);
+    }
+
+    #[test]
+    fn keyword_filters_are_dropped_for_node_runs() {
+        let args: Vec<String> = ["-x", "-k", "slow", "-kfast", "--keep", "-v"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(without_keyword_filter(&args), vec!["-x", "--keep", "-v"]);
+    }
+
+    #[test]
+    fn reruns_keep_the_configuration_options() {
+        let Some(py) = python() else { return };
+        let dir = ScratchDir::new("panel");
+        let root = dir.0.clone();
+        std::fs::write(root.join("test_env.py"), "import os, unittest\n\nclass Case(unittest.TestCase):\n    def test_env(self):\n        self.assertEqual(os.environ.get('RUSTPY_PANEL'), 'yes')\n\n    def test_values(self):\n        self.assertEqual([1, 2], [1, 3])\n").unwrap();
+        let options = TestRunOptions { env: vec![("RUSTPY_PANEL".into(), "yes".into())], ..Default::default() };
+        let mut panel = TestPanel::default();
+        panel.start_with(Framework::Unittest, &py, &root, Vec::new(), vec!["-k".into(), "test_".into()], options.clone()).unwrap();
+        wait(&mut panel);
+        let id = "test_env.py::Case::test_env";
+        assert_eq!(panel.results.get(id).map(|r| r.outcome), Some(Outcome::Passed), "{:?}", panel.results);
+        let values = panel.results.get("test_env.py::Case::test_values").expect("test_values ran");
+        assert_eq!(values.comparison(), Some(("[1, 2]", "[1, 3]")));
+        for rerun in [TestPanel::rerun as fn(&mut TestPanel) -> Result<(), String>, TestPanel::rerun_failed] {
+            rerun(&mut panel).unwrap();
+            assert_eq!(panel.last_run().map(|l| &l.options), Some(&options));
+            wait(&mut panel);
+        }
+        assert_eq!(panel.last_run().map(|l| l.targets.clone()), Some(vec!["test_env.py::Case::test_values".to_string()]));
+        // Running one node keeps the environment but not the keyword filter.
+        panel.run_nodes(vec![id.to_string()]).unwrap();
+        assert_eq!(panel.last_run().map(|l| (l.args.clone(), l.options.clone())), Some((Vec::new(), options)));
+        wait(&mut panel);
+        assert_eq!(panel.results.get(id).map(|r| r.outcome), Some(Outcome::Passed));
     }
 }

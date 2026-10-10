@@ -71,6 +71,7 @@ impl RunSession {
         let mut args: Vec<String> = Vec::new();
         let mut program = python.clone();
         let interp_opts = RunConfig::split_args(&cfg.interpreter_options);
+        let cwd = Self::working_dir_for(cfg, project_root);
         match &cfg.kind {
             RunConfigKind::Python { script } => {
                 args.extend(interp_opts);
@@ -85,7 +86,15 @@ impl RunSession {
                 args.extend(interp_opts);
                 args.extend(["-m".to_string(), "pytest".to_string()]);
                 if !target.is_empty() {
-                    args.push(target.clone());
+                    // Node ids are relative to the project root; keep them
+                    // valid when the process runs in another directory.
+                    let file_part = target.split("::").next().unwrap_or(target);
+                    let rel = Path::new(file_part);
+                    if cwd != project_root && !rel.is_absolute() && project_root.join(rel).exists() {
+                        args.push(project_root.join(target).to_string_lossy().into_owned());
+                    } else {
+                        args.push(target.clone());
+                    }
                 }
                 if !keywords.is_empty() {
                     args.push("-k".into());
@@ -95,11 +104,7 @@ impl RunSession {
             RunConfigKind::Unittest { target } => {
                 args.extend(interp_opts);
                 args.extend(["-m".to_string(), "unittest".to_string()]);
-                if !target.is_empty() {
-                    args.push(target.clone());
-                } else {
-                    args.push("discover".into());
-                }
+                args.extend(crate::config::unittest_cli_args(target, project_root));
             }
             RunConfigKind::ShellScript { script } => {
                 program = PathBuf::from(if cfg!(windows) { "cmd" } else { "sh" });
@@ -107,8 +112,10 @@ impl RunSession {
             }
         }
         args.extend(RunConfig::split_args(&cfg.parameters));
-        let cwd = cfg.working_dir.clone().unwrap_or_else(|| project_root.to_path_buf());
-        let mut env = cfg.env.clone();
+        let (mut env, errors) = cfg.load_env(project_root);
+        for e in errors {
+            log::warn!("{}: {e}", cfg.name);
+        }
         env.entry("PYTHONUNBUFFERED".into()).or_insert("1".into());
         env.entry("PYTHONIOENCODING".into()).or_insert("utf-8".into());
         if cfg.add_content_roots {
@@ -124,20 +131,32 @@ impl RunSession {
         (program, args, cwd, env)
     }
 
-    /// Spawns the configuration's process.
+    /// The configuration's working directory (see [`RunConfig::working_dir_in`]).
+    pub fn working_dir_for(cfg: &RunConfig, project_root: &Path) -> PathBuf {
+        cfg.working_dir_in(project_root)
+    }
+
+    /// Spawns the configuration's process; its "Redirect input from" file
+    /// becomes the standard input (see [`config_stdin`]).
     pub fn spawn(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> RunSession {
         let (program, args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
-        Self::spawn_command(id, &cfg.name, &program, &args, &cwd, &env)
+        Self::spawn_command_with_stdin(id, &cfg.name, &program, &args, &cwd, &env, config_stdin(cfg, project_root))
     }
 
     /// Spawns an explicit command line as a run session.
     pub fn spawn_command(id: u64, name: &str, program: &Path, args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> RunSession {
+        Self::spawn_command_with_stdin(id, name, program, args, cwd, env, None)
+    }
+
+    /// [`RunSession::spawn_command`] with the given standard input; `None`
+    /// is a pipe that [`RunSession::write_stdin`] writes to.
+    pub fn spawn_command_with_stdin(id: u64, name: &str, program: &Path, args: &[String], cwd: &Path, env: &BTreeMap<String, String>, stdin: Option<Stdio>) -> RunSession {
         let command_line = std::iter::once(program.to_string_lossy().into_owned()).chain(args.iter().cloned()).map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a }).collect::<Vec<_>>().join(" ");
         let (tx, rx) = unbounded();
         let (status_tx, status_rx) = unbounded();
         let mut session = RunSession { id, name: name.to_string(), command_line: command_line.clone(), started: Instant::now(), status: SessionStatus::Running, output: Vec::new(), console: ConsoleBuffer::default(), output_bytes: 0, finished_at: None, config: None, child: None, rx, status_rx, stdin: None };
         let mut cmd = Command::new(program);
-        cmd.args(args).current_dir(cwd).envs(env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args).current_dir(cwd).envs(env).stdin(stdin.unwrap_or_else(Stdio::piped)).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -284,6 +303,21 @@ impl RunSession {
     }
 }
 
+/// The standard input of a configuration's process (run, debug, coverage,
+/// profile): its "Redirect input from" file, or `None` for the default. A
+/// file that cannot be opened gives an empty input; launchers report
+/// [`RunConfig::input_problem`] instead of starting.
+pub fn config_stdin(cfg: &RunConfig, project_root: &Path) -> Option<Stdio> {
+    let path = cfg.input_file(project_root)?;
+    Some(match std::fs::File::open(&path) {
+        Ok(f) => Stdio::from(f),
+        Err(e) => {
+            log::warn!("{}: cannot redirect input from {}: {e}", cfg.name, path.display());
+            Stdio::null()
+        }
+    })
+}
+
 #[cfg(unix)]
 unsafe fn libc_kill(pid: i32, sig: i32) {
     extern "C" {
@@ -412,6 +446,90 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!s.is_running());
+    }
+
+    fn wait_for_exit(s: &mut RunSession) {
+        let start = Instant::now();
+        while s.is_running() && start.elapsed().as_secs() < 20 {
+            s.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        s.poll();
+    }
+
+    #[test]
+    fn redirects_input_from_a_file() {
+        let Ok(py) = which::which("python3") else { return };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("s.py"), "import sys\nprint('got:' + sys.stdin.read().strip())\n").unwrap();
+        std::fs::write(dir.path().join("input.txt"), "from the file\n").unwrap();
+        let mut cfg = RunConfig::for_script(&dir.path().join("s.py"));
+        cfg.interpreter = Some(py);
+        cfg.redirect_input = Some(PathBuf::from("input.txt"));
+        assert_eq!(cfg.input_problem(dir.path()), None);
+        let mut s = RunSession::spawn(3, &cfg, None, dir.path());
+        wait_for_exit(&mut s);
+        assert!(s.text().contains("got:from the file"), "{}", s.text());
+        // A missing file is reported before launching; if it disappears in
+        // between, the process reads an empty input instead of waiting forever.
+        cfg.redirect_input = Some(PathBuf::from("missing.txt"));
+        assert!(cfg.input_problem(dir.path()).is_some_and(|p| p.contains("missing.txt")));
+        let mut s = RunSession::spawn(4, &cfg, None, dir.path());
+        wait_for_exit(&mut s);
+        assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
+        // (Some sandboxes have a regular file as /dev/null; its content is the input then.)
+        if std::fs::read("/dev/null").is_ok_and(|b| b.is_empty()) {
+            assert!(s.text().contains("got:\n"), "{}", s.text());
+        }
+    }
+
+    /// Debug, Coverage and Profile run unittest targets as processes: a
+    /// directory target runs its tests, as a plain directory or a package
+    /// (`python -m unittest tests` used to report "Ran 0 tests").
+    #[test]
+    fn unittest_directory_target_runs_its_tests() {
+        let Ok(py) = which::which("python3") else { return };
+        for package in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("tests")).unwrap();
+            if package {
+                std::fs::write(root.join("tests/__init__.py"), "").unwrap();
+                std::fs::write(root.join("tests/helpers.py"), "VALUE = 1\n").unwrap();
+            }
+            let import = if package { "from tests.helpers import VALUE" } else { "VALUE = 1" };
+            std::fs::write(root.join("tests/test_a.py"), format!("import unittest\n{import}\n\n\nclass A(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(VALUE, 1)\n\n    def test_two(self):\n        pass\n")).unwrap();
+            let cfg = RunConfig { name: "u".into(), kind: RunConfigKind::Unittest { target: "tests".into() }, interpreter: Some(py.clone()), ..Default::default() };
+            let mut s = RunSession::spawn(10, &cfg, None, &root);
+            wait_for_exit(&mut s);
+            assert_eq!(s.status, SessionStatus::Exited(0), "package={package}: {}", s.text());
+            assert!(s.text().contains("Ran 2 tests"), "package={package}: {}", s.text());
+        }
+    }
+
+    #[test]
+    fn command_uses_env_files_and_resolves_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join(".env"), "TOKEN=secret\nPYTHONUNBUFFERED=0\n").unwrap();
+        let mut cfg = RunConfig { name: "t".into(), kind: RunConfigKind::Unittest { target: "tests/test_x.py::Case::test_a".into() }, working_dir: Some(PathBuf::from("sub")), env_files: vec![PathBuf::from(".env")], ..Default::default() };
+        cfg.env.insert("EXTRA".into(), "1".into());
+        let (_, args, cwd, env) = RunSession::command_for(&cfg, None, root);
+        assert_eq!(cwd, root.join("sub"));
+        assert_eq!(args, vec!["-m", "unittest", "tests.test_x.Case.test_a"]);
+        assert_eq!(env.get("TOKEN").map(String::as_str), Some("secret"));
+        assert_eq!(env.get("EXTRA").map(String::as_str), Some("1"));
+        assert_eq!(env.get("PYTHONUNBUFFERED").map(String::as_str), Some("0"), "the configuration's environment wins over defaults");
+        // pytest node ids stay valid from another working directory.
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(root.join("tests/test_x.py"), "").unwrap();
+        cfg.kind = RunConfigKind::Pytest { target: "tests/test_x.py::test_a".into(), keywords: String::new() };
+        let (_, args, _, _) = RunSession::command_for(&cfg, None, root);
+        assert_eq!(args[2], root.join("tests/test_x.py::test_a").to_string_lossy());
+        cfg.working_dir = None;
+        let (_, args, cwd, _) = RunSession::command_for(&cfg, None, root);
+        assert_eq!((args[2].as_str(), cwd.as_path()), ("tests/test_x.py::test_a", root));
     }
 
     #[test]

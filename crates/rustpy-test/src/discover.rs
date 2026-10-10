@@ -72,17 +72,29 @@ pub fn discover_file(path: &Path, text: &str) -> Vec<TestItem> {
 
 /// Discovers tests in `path` with node ids relative to `root`.
 pub fn discover_file_in(root: &Path, path: &Path, text: &str) -> Vec<TestItem> {
+    discover_parsed_in(root, path, text, &rustpy_syntax::parse(text))
+}
+
+/// [`discover_file_in`] for a file that is already parsed (`parse` is the
+/// parse of `text`), e.g. an open editor's syntax tree.
+pub fn discover_parsed_in(root: &Path, path: &Path, text: &str, parse: &rustpy_syntax::Parse) -> Vec<TestItem> {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let prefix = rel.to_string_lossy().replace('\\', "/");
-    discover_with_prefix(&prefix, path, text)
+    discover_tree(&prefix, path, text, parse)
 }
 
 fn discover_with_prefix(prefix: &str, path: &Path, text: &str) -> Vec<TestItem> {
-    let parse = rustpy_syntax::parse(text);
+    discover_tree(prefix, path, text, &rustpy_syntax::parse(text))
+}
+
+fn discover_tree(prefix: &str, path: &Path, text: &str, parse: &rustpy_syntax::Parse) -> Vec<TestItem> {
     let Some(module) = ast::Module::cast(parse.syntax_node()) else { return Vec::new() };
+    // Line starts, for the line of each `def` / `class` (counting newlines
+    // from the start for every test made discovery quadratic in file size).
+    let lines: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let mut out = Vec::new();
     for stmt in module.statements() {
-        collect_stmt(&stmt, prefix, path, text, &mut out);
+        collect_stmt(&stmt, prefix, path, &lines, &mut out);
     }
     out
 }
@@ -91,32 +103,32 @@ fn block_stmts(block: Option<ast::Block>) -> Vec<Stmt> {
     block.into_iter().flat_map(|b| b.statements().collect::<Vec<_>>()).collect()
 }
 
-fn collect_stmt(stmt: &Stmt, prefix: &str, path: &Path, text: &str, out: &mut Vec<TestItem>) {
+fn collect_stmt(stmt: &Stmt, prefix: &str, path: &Path, lines: &[usize], out: &mut Vec<TestItem>) {
     match stmt {
         Stmt::FuncDef(f) => {
             let name = f.name_text();
             if is_test_name(&name) {
-                out.push(TestItem { id: format!("{prefix}::{name}"), name, kind: TestKind::Function, path: path.to_path_buf(), line: line_of_token(text, f.def_token()), children: Vec::new() });
+                out.push(TestItem { id: format!("{prefix}::{name}"), name, kind: TestKind::Function, path: path.to_path_buf(), line: line_of_token(lines, f.def_token()), children: Vec::new() });
             }
         }
         Stmt::ClassDef(c) => {
-            if let Some(item) = collect_class(c, prefix, path, text) {
+            if let Some(item) = collect_class(c, prefix, path, lines) {
                 out.push(item);
             }
         }
         // Tests guarded by conditions (`if sys.platform == ...:`) are still shown.
         Stmt::If(i) => {
             for s in block_stmts(i.body()) {
-                collect_stmt(&s, prefix, path, text, out);
+                collect_stmt(&s, prefix, path, lines, out);
             }
             for clause in i.elif_clauses() {
                 for s in block_stmts(clause.body()) {
-                    collect_stmt(&s, prefix, path, text, out);
+                    collect_stmt(&s, prefix, path, lines, out);
                 }
             }
             if let Some(e) = i.else_clause() {
                 for s in block_stmts(e.body()) {
-                    collect_stmt(&s, prefix, path, text, out);
+                    collect_stmt(&s, prefix, path, lines, out);
                 }
             }
         }
@@ -124,7 +136,7 @@ fn collect_stmt(stmt: &Stmt, prefix: &str, path: &Path, text: &str, out: &mut Ve
     }
 }
 
-fn collect_class(c: &ast::ClassDef, prefix: &str, path: &Path, text: &str) -> Option<TestItem> {
+fn collect_class(c: &ast::ClassDef, prefix: &str, path: &Path, lines: &[usize]) -> Option<TestItem> {
     if !is_test_class(c) {
         return None;
     }
@@ -136,18 +148,18 @@ fn collect_class(c: &ast::ClassDef, prefix: &str, path: &Path, text: &str) -> Op
             Stmt::FuncDef(f) => {
                 let mname = f.name_text();
                 if is_test_name(&mname) {
-                    children.push(TestItem { id: format!("{id}::{mname}"), name: mname, kind: TestKind::Function, path: path.to_path_buf(), line: line_of_token(text, f.def_token()), children: Vec::new() });
+                    children.push(TestItem { id: format!("{id}::{mname}"), name: mname, kind: TestKind::Function, path: path.to_path_buf(), line: line_of_token(lines, f.def_token()), children: Vec::new() });
                 }
             }
             Stmt::ClassDef(inner) => {
-                if let Some(item) = collect_class(inner, &id, path, text) {
+                if let Some(item) = collect_class(inner, &id, path, lines) {
                     children.push(item);
                 }
             }
             _ => {}
         }
     }
-    Some(TestItem { id, name, kind: TestKind::Class, path: path.to_path_buf(), line: line_of_token(text, c.class_token()), children })
+    Some(TestItem { id, name, kind: TestKind::Class, path: path.to_path_buf(), line: line_of_token(lines, c.class_token()), children })
 }
 
 /// pytest's default `python_functions = test*` / unittest's `testMethodPrefix = "test"`.
@@ -173,10 +185,10 @@ fn base_name(e: &Expr) -> Option<String> {
     }
 }
 
-fn line_of_token(text: &str, tok: Option<SyntaxToken>) -> usize {
+/// 1-based line of a token, from the file's line starts.
+fn line_of_token(lines: &[usize], tok: Option<SyntaxToken>) -> usize {
     let off: usize = tok.map(|t| t.text_range().start().into()).unwrap_or(0);
-    let off = off.min(text.len());
-    text.as_bytes()[..off].iter().filter(|&&b| b == b'\n').count() + 1
+    lines.partition_point(|&start| start <= off).max(1)
 }
 
 /// Walks the project (honoring `.gitignore`, skipping virtualenvs and caches)
@@ -322,6 +334,18 @@ class AsyncCase(unittest.IsolatedAsyncioTestCase):
         let items = discover_file_in(root, Path::new("/proj/tests/test_a.py"), "def test_x():\n    pass\n");
         assert_eq!(items[0].id, "tests/test_a.py::test_x");
         assert_eq!(items[0].path, Path::new("/proj/tests/test_a.py"));
+    }
+
+    #[test]
+    fn discovery_on_an_existing_parse_tree() {
+        let root = Path::new("/proj");
+        let path = Path::new("/proj/test_crlf.py");
+        // CRLF line endings; the last test is on the last line of the file.
+        let text = "import os\r\n\r\nclass TestA:\r\n    def test_one(self):\r\n        pass\r\n\r\ndef test_two(): pass";
+        let items = discover_parsed_in(root, path, text, &rustpy_syntax::parse(text));
+        assert_eq!(items, discover_file_in(root, path, text));
+        let lines: Vec<(&str, usize)> = items.iter().flat_map(|i| i.walk()).map(|i| (i.id.as_str(), i.line)).collect();
+        assert_eq!(lines, vec![("test_crlf.py::TestA", 3), ("test_crlf.py::TestA::test_one", 4), ("test_crlf.py::test_two", 7)]);
     }
 
     #[test]
