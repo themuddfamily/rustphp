@@ -115,9 +115,40 @@ pub(super) struct FindBar {
     /// frame (egui drops it on Enter and Escape before the bar sees the key).
     query_focused: bool,
     replacement_focused: bool,
+    /// Who had the keyboard before the pointer went down (see [`keyboard_owner`]).
+    owner: KeyboardOwner,
 }
 
 type SearchKey = (egui::Id, u64, String, FindOptions);
+
+/// Where the keyboard is while the find bar is shown. The bar's buttons, like
+/// PyCharm's, never keep it: a click on one gives it back to its owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum KeyboardOwner {
+    #[default]
+    Elsewhere,
+    Query,
+    Replacement,
+    Editor,
+}
+
+/// The keyboard owner to remember for this frame. While a pointer button is
+/// down or being released it stays as it was: clicking one of the bar's
+/// buttons takes the focus from the field or the editor (egui drops it on a
+/// click elsewhere) that the click then gives back.
+fn keyboard_owner(previous: KeyboardOwner, pointer_busy: bool, query: bool, replacement: bool, editor: bool) -> KeyboardOwner {
+    if pointer_busy {
+        previous
+    } else if query {
+        KeyboardOwner::Query
+    } else if replacement {
+        KeyboardOwner::Replacement
+    } else if editor {
+        KeyboardOwner::Editor
+    } else {
+        KeyboardOwner::Elsewhere
+    }
+}
 
 impl FindBar {
     fn options(&self, scope: Option<TextRange>) -> FindOptions {
@@ -184,6 +215,18 @@ impl IdeApp {
     pub(super) fn find_step(&mut self, backwards: bool) {
         self.find_step_impl(backwards, false);
         self.find.remember_query();
+    }
+
+    /// Hides the bar (Escape, ×, Alt+Enter) and gives the keyboard back to the editor.
+    pub(super) fn close_find_bar(&mut self) {
+        self.find.visible = false;
+        self.find.matches.clear();
+        self.find.computed = None;
+        self.find.query_focused = false;
+        self.find.replacement_focused = false;
+        // F3 / Shift+F3 after closing search the whole file again.
+        self.find.scope = None;
+        self.focus_editor = true;
     }
 
     /// The search scope for the active editor, following edits made since it was set.
@@ -288,6 +331,12 @@ impl IdeApp {
         let mut replace_one = false;
         let mut replace_all = false;
         let mut exclude = false;
+        // A click on one of the bar's buttons gives the keyboard back to its owner.
+        let mut bar_click = false;
+        let (mut query_id, mut replacement_id) = (None, None);
+        let editor_focused = self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.view.focused);
+        let pointer_busy = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        self.find.owner = keyboard_owner(self.find.owner, pointer_busy, self.find.query_focused, self.find.replacement_focused, editor_focused);
         let theme = self.theme.clone();
         let options_before = self.find.options(None);
         let scope_before = self.find.scope.is_some();
@@ -304,6 +353,7 @@ impl IdeApp {
                             self.find.query = h;
                             do_find = Some(false);
                             incremental = true;
+                            bar_click = true;
                             ui.close();
                         }
                     }
@@ -311,10 +361,14 @@ impl IdeApp {
                 .response
                 .on_hover_text("Search history");
                 let resp = ui.add(egui::TextEdit::singleline(&mut self.find.query).desired_width(260.0).hint_text(if self.find.regex { "Regex" } else { "Search" }));
+                query_id = Some(resp.id);
                 if self.find.focus_query {
                     resp.request_focus();
                     crate::theme::select_all_text(ui, &resp, &self.find.query);
                     self.find.focus_query = false;
+                    // The field takes the keyboard: a pending request for the
+                    // editor (drawn after the bar) must not take it back.
+                    self.focus_editor = false;
                 }
                 if resp.changed() {
                     incremental = true;
@@ -335,19 +389,22 @@ impl IdeApp {
                     }
                 }
                 self.find.query_focused = resp.has_focus();
-                ui.toggle_value(&mut self.find.case_sensitive, "Cc").on_hover_text("Match Case");
-                ui.toggle_value(&mut self.find.whole_words, "W").on_hover_text("Words");
-                ui.toggle_value(&mut self.find.regex, ".*").on_hover_text("Regex: $1 / ${name} groups and \\u \\l \\U \\L \\E case conversions in the replacement");
+                bar_click |= ui.toggle_value(&mut self.find.case_sensitive, "Cc").on_hover_text("Match Case").clicked();
+                bar_click |= ui.toggle_value(&mut self.find.whole_words, "W").on_hover_text("Words").clicked();
+                bar_click |= ui.toggle_value(&mut self.find.regex, ".*").on_hover_text("Regex: $1 / ${name} groups and \\u \\l \\U \\L \\E case conversions in the replacement").clicked();
                 let mut in_selection = self.find.scope.is_some();
                 let can_scope = in_selection || self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.state.primary().has_selection());
                 if ui.add_enabled(can_scope, egui::Button::new("In Selection").selected(in_selection)).on_hover_text("Search only in the selected text").on_disabled_hover_text("Select text to search in it").clicked() {
+                    bar_click = true;
                     in_selection = !in_selection;
                     self.find.scope = if in_selection { self.active.and_then(|i| self.tabs.get(i)).map(|t| FindScope { tab: t.view.id, range: t.state.primary().range(), version: t.state.doc.version() }) } else { None };
                 }
                 if arrow_button(ui, true, theme.text).on_hover_text("Previous Occurrence (Shift+F3)").clicked() {
+                    bar_click = true;
                     do_find = Some(true);
                 }
                 if arrow_button(ui, false, theme.text).on_hover_text("Next Occurrence (F3)").clicked() {
+                    bar_click = true;
                     do_find = Some(false);
                 }
                 if ui.button("Select All").on_hover_text("Select all occurrences (Alt+Enter)").clicked() {
@@ -367,6 +424,7 @@ impl IdeApp {
                         close = true;
                     }
                     if ui.selectable_label(self.find.replace_mode, "Replace").clicked() {
+                        bar_click = true;
                         self.find.replace_mode = !self.find.replace_mode;
                     }
                 });
@@ -382,6 +440,7 @@ impl IdeApp {
                         for h in items {
                             if ui.button(&h).clicked() {
                                 self.find.replacement = h;
+                                bar_click = true;
                                 ui.close();
                             }
                         }
@@ -389,6 +448,7 @@ impl IdeApp {
                     .response
                     .on_hover_text("Replacement history");
                     let resp = ui.add(egui::TextEdit::singleline(&mut self.find.replacement).desired_width(260.0).hint_text("Replace"));
+                    replacement_id = Some(resp.id);
                     if self.find.replacement_focused || resp.has_focus() {
                         if take_enter(ui).is_some() {
                             replace_one = true;
@@ -400,15 +460,18 @@ impl IdeApp {
                     }
                     self.find.replacement_focused = resp.has_focus();
                     if ui.button("Replace").clicked() {
+                        bar_click = true;
                         replace_one = true;
                     }
                     if ui.button("Replace All").clicked() {
+                        bar_click = true;
                         replace_all = true;
                     }
                     if ui.button("Exclude").on_hover_text("Leave the current occurrence out of Replace All").clicked() {
+                        bar_click = true;
                         exclude = true;
                     }
-                    ui.add_enabled(!self.find.regex, egui::Checkbox::new(&mut self.find.preserve_case, "Preserve case")).on_hover_text("foo → bar, Foo → Bar, FOO → BAR").on_disabled_hover_text("Not available with regular expressions");
+                    bar_click |= ui.add_enabled(!self.find.regex, egui::Checkbox::new(&mut self.find.preserve_case, "Preserve case")).on_hover_text("foo → bar, Foo → Bar, FOO → BAR").on_disabled_hover_text("Not available with regular expressions").clicked();
                 });
             }
         });
@@ -454,14 +517,23 @@ impl IdeApp {
         self.refresh_find_matches();
         self.update_find_counter();
         if close {
-            self.find.visible = false;
-            self.find.matches.clear();
-            self.find.computed = None;
-            self.find.query_focused = false;
-            self.find.replacement_focused = false;
-            // F3 / Shift+F3 after closing search the whole file again.
-            self.find.scope = None;
-            self.focus_editor = true;
+            self.close_find_bar();
+        } else if bar_click {
+            // Like PyCharm's (which are not focusable), the bar's buttons leave
+            // the keyboard where it was: typing goes on in the field, Escape
+            // and the arrows keep working in the editor.
+            let field = match self.find.owner {
+                KeyboardOwner::Query => query_id,
+                KeyboardOwner::Replacement => replacement_id.or(query_id),
+                KeyboardOwner::Editor => {
+                    self.focus_editor = true;
+                    None
+                }
+                KeyboardOwner::Elsewhere => None,
+            };
+            if let Some(id) = field {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
         }
     }
 
@@ -541,6 +613,23 @@ mod tests {
         // Replace All leaves the excluded occurrences alone.
         assert_eq!(state.replace_all_with("foo", "x", &opts, &moved).unwrap(), 1);
         assert_eq!(state.doc.text(), "barbaz foo x foo");
+    }
+
+    #[test]
+    fn a_click_on_a_bar_button_gives_the_keyboard_back_to_its_owner() {
+        use KeyboardOwner::*;
+        // Typing in the query; clicking a toggle takes the focus from the field
+        // (egui drops it on a click elsewhere) but the owner stays the query ...
+        let owner = keyboard_owner(Elsewhere, false, true, false, false);
+        assert_eq!(owner, Query);
+        assert_eq!(keyboard_owner(owner, true, false, false, false), Query, "while the button is held and released");
+        // ... same for the replacement field and the editor (Next Occurrence clicked from the editor).
+        assert_eq!(keyboard_owner(Replacement, true, false, false, false), Replacement);
+        assert_eq!(keyboard_owner(Query, false, false, false, true), Editor);
+        assert_eq!(keyboard_owner(Editor, true, false, false, false), Editor);
+        // Once the pointer is up, the owner follows the focus again.
+        assert_eq!(keyboard_owner(Editor, false, false, true, false), Replacement);
+        assert_eq!(keyboard_owner(Query, false, false, false, false), Elsewhere);
     }
 
     #[test]

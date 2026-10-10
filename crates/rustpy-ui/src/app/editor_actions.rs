@@ -80,6 +80,11 @@ impl IdeApp {
     pub(super) fn editor_action_performed(&mut self, i: usize, action: Action) {
         self.learn_observe(action);
         self.macro_record_action(action);
+        // Escape in the editor closes the find bar too (and still drops extra
+        // carets and the selection), as in PyCharm.
+        if action == Action::Escape && self.find.visible {
+            self.close_find_bar();
+        }
         if action == Action::Enter && self.settings.editor.insert_docstring_stub && self.active == Some(i) && self.tabs.get_mut(i).is_some_and(|t| t.state.prepare_docstring_stub()) {
             let version = self.tabs[i].state.doc.version();
             self.generate_docstring();

@@ -469,6 +469,19 @@ mod tests {
     }
 
     #[test]
+    fn each_replace_takes_the_next_occurrence() {
+        // Two clicks on Replace change occurrences 1 and 2: Replace moves on by
+        // itself, so the bar must not step once more after it (that skipped one).
+        let mut e = EditorState::from_text("def f(prefix):\n    self.prefix = prefix\n", Language::Python);
+        assert!(e.find_with("prefix", &opts(), false, true).unwrap().is_some());
+        assert!(e.replace_current_with("prefix", "pfx", &opts()).unwrap());
+        assert!(e.replace_current_with("prefix", "pfx", &opts()).unwrap());
+        assert_eq!(e.doc.text(), "def f(pfx):\n    self.pfx = prefix\n");
+        assert_eq!(e.doc.slice(e.primary().range()), "prefix", "the remaining occurrence is next");
+        assert_eq!(e.primary().range().start(), ts(27));
+    }
+
+    #[test]
     fn in_selection_replace_all_and_select_all_matches() {
         let mut e = EditorState::from_text("x x\nx x\nx x\n", Language::PlainText);
         let scoped = FindOptions { scope: Some(TextRange::new(ts(4), ts(7))), ..opts() };
