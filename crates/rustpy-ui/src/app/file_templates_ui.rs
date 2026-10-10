@@ -8,12 +8,16 @@ use std::collections::BTreeMap;
 use super::*;
 use rustpy_templates::file::{self as ft, FileTemplate, Origin, TemplateSet, TemplateStore};
 
-/// New › <template>: the name of the file to create.
+/// New › <template> and File › New File…: the template and the name of the file to create.
 pub(super) struct NewFromTemplateState {
     pub dir: PathBuf,
     /// Template name; empty: an empty file.
     pub template: String,
     pub name: String,
+    /// The name proposed for the template (replaced when another template is picked, unless edited).
+    pub proposed: String,
+    /// Templates of the New menu, to pick another one.
+    pub templates: Vec<String>,
     pub error: Option<String>,
     /// The name field was focused and its text selected.
     pub focused: bool,
@@ -56,6 +60,14 @@ impl FileTemplatesPage {
 
 fn is_python(file_name: &str) -> bool {
     file_name.ends_with(".py") || file_name.ends_with(".pyw")
+}
+
+/// The file name the New dialog proposes for `template` (empty: an empty file).
+fn proposed_name(set: &TemplateSet, template: &str) -> String {
+    if template.is_empty() {
+        return "file.txt".into();
+    }
+    set.template(template).map(FileTemplate::default_file_name).unwrap_or_else(|| "untitled".into())
 }
 
 /// Template variables for a new file at `path` in the project at `root`, with
@@ -112,8 +124,25 @@ impl IdeApp {
 
     /// New › <template> (or New › File for an empty `template`) in `dir`.
     pub(super) fn open_new_file_dialog(&mut self, dir: PathBuf, template: String) {
-        let name = if template.is_empty() { "file.txt".to_string() } else { self.template_set().template(&template).map(FileTemplate::default_file_name).unwrap_or_else(|| "untitled".into()) };
-        self.dialog = Dialog::NewFromTemplate(Box::new(NewFromTemplateState { dir, template, name, error: None, focused: false }));
+        let set = self.template_set();
+        let name = proposed_name(&set, &template);
+        self.dialog = Dialog::NewFromTemplate(Box::new(NewFromTemplateState { dir, template, proposed: name.clone(), name, templates: set.new_menu(), error: None, focused: false }));
+    }
+
+    /// File › New File… (Ctrl+Alt+Insert): in the Project view's selected
+    /// folder (a selected file's folder, else the project root), from a
+    /// template picked in the dialog (first: the Python File template).
+    pub(super) fn new_file_from_action(&mut self) {
+        let dir = match &self.project {
+            Some(p) => match &p.tree.selected {
+                Some(s) if s.is_dir() => s.clone(),
+                Some(s) => s.parent().filter(|d| d.starts_with(&p.root)).map(Path::to_path_buf).unwrap_or_else(|| p.root.clone()),
+                None => p.root.clone(),
+            },
+            None => PathBuf::from("."),
+        };
+        let first = self.template_set().new_menu().into_iter().next().unwrap_or_default();
+        self.open_new_file_dialog(dir, first);
     }
 
     /// Template variables for a new file at `path`.
@@ -149,8 +178,23 @@ impl IdeApp {
         let (mut create, mut cancel) = (false, false);
         let theme = self.theme.clone();
         let title = if st.template.is_empty() { "New File".to_string() } else { format!("New {}", st.template) };
-        egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        let mut picked: Option<String> = None;
+        egui::Window::new(title).id(egui::Id::new("new_from_template")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.label(egui::RichText::new(format!("in {}", st.dir.display())).color(theme.text_dim).small());
+            if !st.templates.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label("Template");
+                    let shown = if st.template.is_empty() { "File (empty)".to_string() } else { st.template.clone() };
+                    egui::ComboBox::from_id_salt("new_file_template").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                        for name in std::iter::once(String::new()).chain(st.templates.iter().cloned()) {
+                            let label = if name.is_empty() { "File (empty)".to_string() } else { name.clone() };
+                            if ui.selectable_label(st.template == name, label).clicked() {
+                                picked = Some(name);
+                            }
+                        }
+                    });
+                });
+            }
             let r = ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(320.0));
             if !st.focused {
                 r.request_focus();
@@ -178,6 +222,16 @@ impl IdeApp {
                 cancel = true;
             }
         });
+        if let Some(name) = picked.filter(|n| *n != st.template) {
+            let proposed = proposed_name(&self.template_set(), &name);
+            // A name the user typed stays; the proposed one follows the template.
+            if st.name == st.proposed {
+                st.name = proposed.clone();
+            }
+            st.proposed = proposed;
+            st.template = name;
+            st.error = None;
+        }
         if create {
             match self.create_from_template(&st.dir, &st.template, &st.name) {
                 Ok(path) => {

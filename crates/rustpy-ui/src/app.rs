@@ -290,7 +290,6 @@ enum Dialog {
     InterpreterPicker,
     Branches,
     ConfirmClose { tab: usize, then_exit: bool },
-    NewFile(String),
     /// New file with a template kind in a directory.
     NewFileKind { dir: PathBuf, kind: &'static str, name: String },
     RenamePath { path: PathBuf, name: String },
@@ -3859,7 +3858,7 @@ impl IdeApp {
                     self.open_file(&p);
                 }
             }
-            NewFile => self.dialog = Dialog::NewFile(String::new()),
+            NewFile => self.new_file_from_action(),
             SaveFileAsTemplate => self.save_file_as_template(),
             NewScratchFile => {
                 let mut s = EditorState::from_text("", Language::Python);
@@ -7378,48 +7377,6 @@ impl IdeApp {
                     }
                     Some(_) => {}
                     None => self.dialog = Dialog::ConfirmClose { tab, then_exit },
-                }
-            }
-            Dialog::NewFile(mut name) => {
-                let mut open = true;
-                let mut create = false;
-                let mut cancel = false;
-                egui::Window::new("New File").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("Name (relative to the selected directory):");
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0).hint_text("main.py"));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        create = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
-                            create = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                if cancel {
-                    open = false;
-                }
-                if create && !name.trim().is_empty() {
-                    let dir = self.project.as_ref().map(|p| p.tree.selected.clone().filter(|s| s.is_dir()).unwrap_or_else(|| p.root.clone())).unwrap_or_else(|| PathBuf::from("."));
-                    let path = dir.join(name.trim());
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if !path.exists() {
-                        if let Err(e) = std::fs::write(&path, "") {
-                            self.set_status(format!("Cannot create file: {e}"));
-                        }
-                    }
-                    if let Some(p) = &mut self.project {
-                        p.tree.invalidate_all();
-                    }
-                    self.open_file(&path);
-                } else if open && !create {
-                    self.dialog = Dialog::NewFile(name);
                 }
             }
             Dialog::NewFileKind { dir, kind, mut name } => {
