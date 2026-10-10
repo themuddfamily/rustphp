@@ -6,14 +6,16 @@ fn fmt(src: &str) -> String {
     format_source(src, &FormatOptions::black()).unwrap()
 }
 
+/// Formats `src` and checks the expected output (generated with Black 26 for
+/// the default options), idempotency and that the program is unchanged.
 fn check(src: &str, expected: &str) {
     let out = fmt(src);
     assert_eq!(out, expected);
     assert_eq!(fmt(&out), expected, "not idempotent");
     assert_eq!(
-        significant_tokens(&out),
-        significant_tokens(src),
-        "token stream changed"
+        semantic_fingerprint(&out),
+        semantic_fingerprint(src),
+        "program changed"
     );
 }
 
@@ -41,11 +43,11 @@ fn spacing_operators_commas_brackets() {
     );
     check(
         "@ dec\ndef f ( ) : ...\nclass A ( B , metaclass = M ) : ...\n",
-        "@dec\ndef f(): ...\n\n\nclass A(B, metaclass=M): ...\n",
+        "@dec\ndef f(): ...\nclass A(B, metaclass=M): ...\n",
     );
     check(
         "a.b.c(d)[e]( f )\nimport a.b\nfrom . import x\nfrom .. m import (y)\n",
-        "a.b.c(d)[e](f)\nimport a.b\nfrom . import x\nfrom ..m import (y)\n",
+        "a.b.c(d)[e](f)\nimport a.b\nfrom . import x\nfrom ..m import y\n",
     );
     check("x = a if b else c; y = 2\n", "x = a if b else c\ny = 2\n");
     check(
@@ -74,11 +76,11 @@ fn spacing_operators_commas_brackets() {
     );
     check(
         "def f(a, /, b, *, c): ...\ntype X = list[int]\nprint(1 .real)\n",
-        "def f(a, /, b, *, c): ...\n\n\ntype X = list[int]\nprint(1 .real)\n",
+        "def f(a, /, b, *, c): ...\n\n\ntype X = list[int]\nprint((1).real)\n",
     );
     check(
         "x = (yield)\ny = yield z\nif (n := len(a)) > 10: pass\n",
-        "x = (yield)\ny = yield z\nif (n := len(a)) > 10:\n    pass\n",
+        "x = yield\ny = yield z\nif (n := len(a)) > 10:\n    pass\n",
     );
     check(
         "x = 1 + \\\n    2\nwith a as b, \\\n     c as d: pass\n",
@@ -89,7 +91,8 @@ fn spacing_operators_commas_brackets() {
 #[test]
 fn blank_lines_and_indentation() {
     let src = "import os\nimport sys\ndef f():\n\n\n    x = 1\n\n\n\n    return x\nclass A:\n    y = 1\n    def m(self):\n        pass\n\n\n\n    def n(self):\n\n        pass\nz = 2\n";
-    let expected = "import os\nimport sys\n\n\ndef f():\n    x = 1\n\n    return x\n\n\nclass A:\n    y = 1\n\n    def m(self):\n        pass\n\n    def n(self):\n        pass\n\n\nz = 2\n";
+    // Black keeps (at most) one user blank line at the start of a block.
+    let expected = "import os\nimport sys\n\n\ndef f():\n\n    x = 1\n\n    return x\n\n\nclass A:\n    y = 1\n\n    def m(self):\n        pass\n\n    def n(self):\n\n        pass\n\n\nz = 2\n";
     check(src, expected);
     // Tabs and odd indentation are normalized; decorators stay attached.
     check(
@@ -113,7 +116,7 @@ fn blank_lines_and_indentation() {
     // Consecutive stub defs (overloads) stay together with their implementation.
     check(
         "@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x):\n    return x\ndef g(): ...\ndef h(): ...\n",
-        "@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x):\n    return x\n\n\ndef g(): ...\n\n\ndef h(): ...\n",
+        "@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x):\n    return x\n\n\ndef g(): ...\ndef h(): ...\n",
     );
     // Nested function inside a function: one blank line around it.
     check(
@@ -144,8 +147,10 @@ fn trailing_whitespace_and_final_newline() {
     check("x = 1   \ny = 2\t\n\n\n\n", "x = 1\ny = 2\n");
     check("x = 1", "x = 1\n");
     check("", "");
-    check("\n\n", "");
-    check("x = 1\r\ny = 2\r\n", "x = 1\ny = 2\n");
+    check("\n\n", "\n");
+    // Like Black, the first line's separator is used for the whole output.
+    check("x = 1\r\ny = 2\r\n", "x = 1\r\ny = 2\r\n");
+    check("x = 1\ny = 2\r\n", "x = 1\ny = 2\n");
 }
 
 #[test]
@@ -203,10 +208,11 @@ fn long_lines_split_with_trailing_comma() {
     assert!(out.lines().count() > 3, "{out}");
     assert!(out.lines().all(|l| l.chars().count() <= 88), "{out}");
     assert_eq!(fmt(&out), out);
-    assert_eq!(significant_tokens(&out), significant_tokens(src5));
-    // Lines with no brackets are left alone even when too long.
+    assert_eq!(semantic_fingerprint(&out), semantic_fingerprint(src5));
+    // Lines without brackets get invisible parentheses made visible (Black).
     let long = format!("x = {}\n", "a + ".repeat(40).trim_end_matches(" + "));
-    assert_eq!(fmt(&long), long);
+    let expected = format!("x = (\n    a\n{})\n", "    + a\n".repeat(39));
+    check(&long, &expected);
     // Multi-line strings don't count towards the width of their first line.
     let s = "x = call(\"\"\"\nvery long text inside a multi line string literal that goes beyond the limit for sure ok\n\"\"\")\n";
     assert_eq!(fmt(s), s);
@@ -214,13 +220,15 @@ fn long_lines_split_with_trailing_comma() {
     let g = "total = sum_of_everything(element_value_computation(item) for item in some_long_iterable_name)\n";
     check(g, "total = sum_of_everything(\n    element_value_computation(item) for item in some_long_iterable_name\n)\n");
     // Parenthesized imports explode like any other bracket; an over-long
-    // import without parentheses is left alone (no parentheses are invented).
+    // import without parentheses gets them (Black).
     check(
         "from package.module import (first_name, second_name, third_name, fourth_name, fifth_name, sixth_name, seventh_name, eighth)\n",
         "from package.module import (\n    first_name,\n    second_name,\n    third_name,\n    fourth_name,\n    fifth_name,\n    sixth_name,\n    seventh_name,\n    eighth,\n)\n",
     );
-    let bare = "from package.module import first_name, second_name, third_name, fourth_name, fifth_name, sixth, seventh\n";
-    assert_eq!(fmt(bare), bare);
+    check(
+        "from package.module import first_name, second_name, third_name, fourth_name, fifth_name, sixth, seventh\n",
+        "from package.module import (\n    first_name,\n    second_name,\n    third_name,\n    fourth_name,\n    fifth_name,\n    sixth,\n    seventh,\n)\n",
+    );
     // Bodies without commas split at delimiters: comprehension clauses,
     // then boolean operators, then arithmetic.
     check(
@@ -261,7 +269,7 @@ fn comments_are_preserved() {
         "x = [\n    1,  # first\n    2,\n    # about three\n    3,\n]\n",
         "x = [\n    1,  # first\n    2,\n    # about three\n    3,\n]\n",
     );
-    check("call(a,   # c1\n  b)\n", "call(a,  # c1\n    b)\n");
+    check("call(a,   # c1\n  b)\n", "call(a, b)  # c1\n");
     // Comment after a block keeps block-relative indentation.
     check(
         "def f():\n    x = 1\n    # trailing in block\n# top level\ny = 2\n",
@@ -341,12 +349,12 @@ fn idempotent_on_samples() {
     for s in samples {
         let once = fmt(s);
         assert_eq!(fmt(&once), once, "not idempotent for {s:?}");
-        assert_eq!(significant_tokens(&once), significant_tokens(s));
+        assert_eq!(semantic_fingerprint(&once), semantic_fingerprint(s));
     }
 }
 
 /// Formats the CPython standard library (when present): must not panic, must
-/// preserve the token stream, must produce parseable output and be idempotent.
+/// preserve the program, must produce parseable output and be idempotent.
 #[test]
 fn stdlib_roundtrip() {
     let dir = std::path::Path::new("/usr/lib/python3.12");
@@ -370,22 +378,14 @@ fn stdlib_roundtrip() {
         let out = match format_source(&src, &opts) {
             Ok(o) => o,
             Err(FormatError::SyntaxError(_)) => continue,
+            Err(e @ FormatError::Unsafe(_)) => {
+                failures.push(format!("{}: {e}", path.display()));
+                continue;
+            }
         };
         formatted += 1;
-        if significant_tokens(&out) != significant_tokens(&src) {
-            let a = significant_tokens(&out);
-            let b = significant_tokens(&src);
-            let first = a
-                .iter()
-                .zip(b.iter())
-                .position(|(x, y)| x != y)
-                .unwrap_or(a.len().min(b.len()));
-            failures.push(format!(
-                "{}: token stream changed at #{first}: {:?} vs {:?}",
-                path.display(),
-                a.get(first),
-                b.get(first)
-            ));
+        if semantic_fingerprint(&out) != semantic_fingerprint(&src) {
+            failures.push(format!("{}: program changed", path.display()));
             continue;
         }
         let reparse = rustpy_syntax::parse(&out);
@@ -424,5 +424,661 @@ fn stdlib_roundtrip() {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Black 26 behaviours (expected outputs generated with `black -q -`)
+
+/// Blank lines: one after imports, two around top-level defs, one between methods.
+#[test]
+fn black_blank_lines_imports_and_defs() {
+    check(
+        "import os\nimport sys\nx = 1\ndef f():\n    pass\nclass A:\n    a = 1\n    def m(self):\n        pass\n    def n(self):\n        pass\ny = 2\n",
+        "import os\nimport sys\n\nx = 1\n\n\ndef f():\n    pass\n\n\nclass A:\n    a = 1\n\n    def m(self):\n        pass\n\n    def n(self):\n        pass\n\n\ny = 2\n",
+    );
+    check(
+        "import os\ndef f():\n    import sys\n    x = 1\n",
+        "import os\n\n\ndef f():\n    import sys\n\n    x = 1\n",
+    );
+    check(
+        "try:\n    import a\nexcept ImportError:\n    a = None\nelse:\n    pass\nx = 1\n",
+        "try:\n    import a\nexcept ImportError:\n    a = None\nelse:\n    pass\nx = 1\n",
+    );
+}
+
+/// User blank lines are kept but capped (2 at top level, 1 inside blocks); none at file start.
+#[test]
+fn black_blank_lines_user_counts_capped() {
+    check(
+        "\n\n\nx = 1\n\n\n\n\ny = 2\ndef f():\n\n\n\n    a = 1\n\n\n\n    b = 2\n",
+        "x = 1\n\n\ny = 2\n\n\ndef f():\n\n    a = 1\n\n    b = 2\n",
+    );
+    check(
+        "if x:\n\n    y = 1\nwhile z:\n\n\n    pass\n",
+        "if x:\n\n    y = 1\nwhile z:\n\n    pass\n",
+    );
+    check(
+        "def f():\n\n    x = 1\n",
+        "def f():\n\n    x = 1\n",
+    );
+}
+
+/// Module docstrings get one blank line after them; class docstrings too; function docstrings none before.
+#[test]
+fn black_blank_lines_docstrings() {
+    check(
+        "\"\"\"Module.\"\"\"\nimport os\n",
+        "\"\"\"Module.\"\"\"\n\nimport os\n",
+    );
+    check(
+        "\"\"\"Module.\"\"\"\n\n\n\nx = 1\n",
+        "\"\"\"Module.\"\"\"\n\nx = 1\n",
+    );
+    check(
+        "#!/usr/bin/env python\n\"\"\"Module.\"\"\"\nx = 1\n",
+        "#!/usr/bin/env python\n\"\"\"Module.\"\"\"\n\nx = 1\n",
+    );
+    check(
+        "class A:\n\n    \"\"\"Doc.\"\"\"\n    x = 1\n",
+        "class A:\n    \"\"\"Doc.\"\"\"\n\n    x = 1\n",
+    );
+    check(
+        "def f():\n\n    \"\"\"Doc.\"\"\"\n\n    return 1\n",
+        "def f():\n    \"\"\"Doc.\"\"\"\n\n    return 1\n",
+    );
+    check(
+        "class A:\n    \"\"\"Doc.\"\"\"\n    def f(self):\n        pass\n",
+        "class A:\n    \"\"\"Doc.\"\"\"\n\n    def f(self):\n        pass\n",
+    );
+}
+
+/// Comments directly before a def/class belong to it: the blank lines go before the comment block.
+#[test]
+fn black_blank_lines_comments_before_defs() {
+    check(
+        "x = 1\n# about f\n# more\ndef f():\n    pass\n",
+        "x = 1\n\n\n# about f\n# more\ndef f():\n    pass\n",
+    );
+    check(
+        "x = 1\n\n# unrelated\n\ny = 2\n# about g\ndef g():\n    pass\n",
+        "x = 1\n\n# unrelated\n\ny = 2\n\n\n# about g\ndef g():\n    pass\n",
+    );
+    check(
+        "class A:\n    x = 1\n    # about m\n    def m(self):\n        pass\n",
+        "class A:\n    x = 1\n\n    # about m\n    def m(self):\n        pass\n",
+    );
+    check(
+        "@decorator\n# comment\ndef f():\n    pass\n",
+        "@decorator\n# comment\ndef f():\n    pass\n",
+    );
+    check(
+        "def f():\n    pass\n# trailing comment\nx = 1\n",
+        "def f():\n    pass\n\n\n# trailing comment\nx = 1\n",
+    );
+}
+
+/// Nested defs get one blank line; stub defs without user blank lines stay together (overloads).
+#[test]
+fn black_blank_lines_nested_and_overloads() {
+    check(
+        "def f():\n    x = 1\n    def g():\n        pass\n    return g\n",
+        "def f():\n    x = 1\n\n    def g():\n        pass\n\n    return g\n",
+    );
+    check(
+        "@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x):\n    return x\n",
+        "@overload\ndef f(x: int) -> int: ...\n@overload\ndef f(x: str) -> str: ...\ndef f(x):\n    return x\n",
+    );
+    check(
+        "class P(Protocol):\n    def a(self): ...\n    def b(self): ...\n\n    def c(self): ...\n",
+        "class P(Protocol):\n    def a(self): ...\n    def b(self): ...\n\n    def c(self): ...\n",
+    );
+    check(
+        "if x:\n    def f(): pass\nelse:\n    def f(): pass\ny = 1\n",
+        "if x:\n\n    def f():\n        pass\n\nelse:\n\n    def f():\n        pass\n\n\ny = 1\n",
+    );
+    check(
+        "def f():\n    if x:\n        def g(): pass\n    y = 1\n",
+        "def f():\n    if x:\n\n        def g():\n            pass\n\n    y = 1\n",
+    );
+}
+
+/// Decorators stay attached; dependent clauses after an indented def get one blank line.
+#[test]
+fn black_blank_lines_decorators_and_flow() {
+    check(
+        "@a\n\n@b\n\ndef f():\n    pass\n",
+        "@a\n@b\ndef f():\n    pass\n",
+    );
+    check(
+        "try:\n    def f():\n        pass\nexcept E:\n    pass\n",
+        "try:\n\n    def f():\n        pass\n\nexcept E:\n    pass\n",
+    );
+    check(
+        "x = 1\n@property\ndef f():\n    pass\n",
+        "x = 1\n\n\n@property\ndef f():\n    pass\n",
+    );
+    check(
+        "if TYPE_CHECKING:\n    import os\n    def f(): pass\n",
+        "if TYPE_CHECKING:\n    import os\n\n    def f():\n        pass\n",
+    );
+}
+
+/// Whitespace: binary operators, keyword arguments, annotations with defaults, unary operators, star args.
+#[test]
+fn black_whitespace_operators_and_calls() {
+    check(
+        "x=1+2*3-4/5//6%7@m\ny = - x\nz = not(x)\nf(a , b = 1 , * args , ** kw)\n",
+        "x = 1 + 2 * 3 - 4 / 5 // 6 % 7 @ m\ny = -x\nz = not (x)\nf(a, b=1, *args, **kw)\n",
+    );
+    check(
+        "def f(a,b:int=1,*args:str,c=2,**kw)->int:pass\n",
+        "def f(a, b: int = 1, *args: str, c=2, **kw) -> int:\n    pass\n",
+    );
+    check(
+        "lambda x,y=1,*a,**k:x\nprint(*a, ** k)\n{** a, 'b': 1}\n[* a, * b]\n",
+        "lambda x, y=1, *a, **k: x\nprint(*a, **k)\n{**a, \"b\": 1}\n[*a, *b]\n",
+    );
+    check(
+        "x[a+1 :]\nx[1:2]\nx[::2]\nx[fn(a) : fn(b)]\nx[a.b : c.d]\nx[-1:]\nx[:-1]\nx[a, b]\n",
+        "x[a + 1 :]\nx[1:2]\nx[::2]\nx[fn(a) : fn(b)]\nx[a.b : c.d]\nx[-1:]\nx[:-1]\nx[a, b]\n",
+    );
+    check(
+        "x = a if b else c\ny = a<b<=c!=d\nz = a is not b and c not in d\n",
+        "x = a if b else c\ny = a < b <= c != d\nz = a is not b and c not in d\n",
+    );
+    check(
+        "print(a.b.c(d)[e]( f ))\n@ decorator\ndef f(): pass\n",
+        "print(a.b.c(d)[e](f))\n\n\n@decorator\ndef f():\n    pass\n",
+    );
+}
+
+/// Whitespace in imports, dotted names, except*, print chevron-free calls and walrus.
+#[test]
+fn black_whitespace_imports_and_misc() {
+    check(
+        "from . import x\nfrom .. m import y\nfrom ...a.b import (c)\nimport a . b as c\n",
+        "from . import x\nfrom ..m import y\nfrom ...a.b import c\nimport a.b as c\n",
+    );
+    check(
+        "try:\n    pass\nexcept* ValueError as e:\n    pass\n",
+        "try:\n    pass\nexcept* ValueError as e:\n    pass\n",
+    );
+    check(
+        "if (n:=len(a)) > 10: pass\nprint(x:=1)\n",
+        "if (n := len(a)) > 10:\n    pass\nprint(x := 1)\n",
+    );
+    check(
+        "def f[T: int, *Ts, **P](x: T) -> T: ...\ntype X[T] = list[T]\n",
+        "def f[T: int, *Ts, **P](x: T) -> T: ...\n\n\ntype X[T] = list[T]\n",
+    );
+}
+
+/// `**` hugs simple operands (names, numbers, attribute chains, unary minus) only.
+#[test]
+fn black_power_operator_hugging() {
+    check(
+        "x = a**2 + b ** -c + d.e ** f.g\ny = f(x) ** 2\nz = 5 ** f(x)\nw = (-1) ** n\nv = x[1] ** 2\nu = -x ** 2\n",
+        "x = a**2 + b**-c + d.e**f.g\ny = f(x) ** 2\nz = 5 ** f(x)\nw = (-1) ** n\nv = x[1] ** 2\nu = -(x**2)\n",
+    );
+    check(
+        "i = i ** -1\nj = j ** k ** l\nk = lambda x: x ** 2\n",
+        "i = i**-1\nj = j**k**l\nk = lambda x: x**2\n",
+    );
+}
+
+/// `-x ** y` gets explicit parentheses; number literals before an attribute are parenthesized.
+#[test]
+fn black_unary_power_and_number_attributes() {
+    check(
+        "x = -2 ** 8\ny = +a ** b\nprint(1 .real, 1.5 .real, 0x1F .real, 1j .real, 1e5 .imag)\n",
+        "x = -(2**8)\ny = +(a**b)\nprint((1).real, (1.5).real, 0x1F.real, 1j.real, (1e5).imag)\n",
+    );
+}
+
+/// Numeric literals: lowercase prefixes/exponents/suffixes, uppercase hex digits, `1.` and `.5` completed.
+#[test]
+fn black_numeric_literals() {
+    check(
+        "x = 0XABcd + 0O17 + 0B101 + 1E5 + 1E+5 + 1e-5 + 10J + 1.5J + 1. + .5 + 1_000E1_0\n",
+        "x = 0xABCD + 0o17 + 0b101 + 1e5 + 1e5 + 1e-5 + 10j + 1.5j + 1.0 + 0.5 + 1_000e1_0\n",
+    );
+}
+
+/// String prefixes are lowercased (except R), `u` dropped; double quotes preferred unless they need more escapes.
+#[test]
+fn black_string_prefix_and_quotes() {
+    check(
+        "a = 'x'\nb = 'it\\'s'\nc = 'say \"hi\"'\nd = r'\\d'\ne = B'bytes'\nf = U'u'\ng = F'{x}'\nh = Rb'raw'\ni = bR'raw'\nj = ''\nk = \"\\'\"\n",
+        "a = \"x\"\nb = \"it's\"\nc = 'say \"hi\"'\nd = r\"\\d\"\ne = b\"bytes\"\nf = \"u\"\ng = f\"{x}\"\nh = Rb\"raw\"\ni = Rb\"raw\"\nj = \"\"\nk = \"'\"\n",
+    );
+    check(
+        "a = '''x'''\nb = '''say \"hi\"'''\nc = 'a\\\\'\nd = 'mixed \\' and \"'\ne = f'{x!r}'\nf = f'{x[\"k\"]}'\ng = rb'\\x'\n",
+        "a = \"\"\"x\"\"\"\nb = '''say \"hi\"'''\nc = \"a\\\\\"\nd = \"mixed ' and \\\"\"\ne = f\"{x!r}\"\nf = f'{x[\"k\"]}'\ng = rb\"\\x\"\n",
+    );
+}
+
+/// Escape sequences: lowercase hex digits, uppercase `\N{...}` names; raw strings untouched.
+#[test]
+fn black_unicode_escapes() {
+    check(
+        "x = '\\xAB\\uABCD\\U0001F600\\N{en dash}'\ny = r'\\xAB'\nz = b'\\xAB'\nw = '\\\\xAB'\n",
+        "x = \"\\xab\\uabcd\\U0001f600\\N{EN DASH}\"\ny = r\"\\xAB\"\nz = b\"\\xab\"\nw = \"\\\\xAB\"\n",
+    );
+}
+
+/// Docstrings: re-indented, trailing whitespace and surrounding blank lines stripped, quotes normalized.
+#[test]
+fn black_docstrings() {
+    check(
+        "def f():\n    '''   Doc.   '''\n",
+        "def f():\n    \"\"\"Doc.\"\"\"\n",
+    );
+    check(
+        "def f():\n    \"\"\"\n       Indented.\n         More.\n    \"\"\"\n",
+        "def f():\n    \"\"\"\n    Indented.\n      More.\n    \"\"\"\n",
+    );
+    check(
+        "class A:\n    '''Doc ending with quote\"'''\n",
+        "class A:\n    '''Doc ending with quote\"'''\n",
+    );
+    check(
+        "def f():\n    \"\"\"Ends with backslash\\\\\"\"\"\n",
+        "def f():\n    \"\"\"Ends with backslash\\\\\"\"\"\n",
+    );
+    check(
+        "def f():\n\t\"\"\"Tabbed.\n\n\tSecond.\n\t\"\"\"\n",
+        "def f():\n    \"\"\"Tabbed.\n\n    Second.\n    \"\"\"\n",
+    );
+    check(
+        "def f():\n    \"\"\"\"\"\"\n",
+        "def f():\n    \"\"\"\"\"\"\n",
+    );
+    check(
+        "def f():\n    ''\n",
+        "def f():\n    \"\"\"\"\"\"\n",
+    );
+    check(
+        "def f():\n    r'''Raw \\d docstring.'''\n",
+        "def f():\n    r\"\"\"Raw \\d docstring.\"\"\"\n",
+    );
+    check(
+        "def f():\n    \"\"\"Docstring with a very long last line that ends right at the limit of the line length xxx.\n    \"\"\"\n",
+        "def f():\n    \"\"\"Docstring with a very long last line that ends right at the limit of the line length xxx.\"\"\"\n",
+    );
+    check(
+        "def f():\n    \"\"\"First line.\n    Last line that is long enough to push the closing quotes over the limit abcde.\"\"\"\n",
+        "def f():\n    \"\"\"First line.\n    Last line that is long enough to push the closing quotes over the limit abcde.\"\"\"\n",
+    );
+    check(
+        "if x:\n    'block docstring'\n",
+        "if x:\n    \"block docstring\"\n",
+    );
+}
+
+/// Comments: `#x` gets a space, shebang/`#!`/`#:` kept, type comments normalized, trailing comment spacing.
+#[test]
+fn black_comments() {
+    check(
+        "#!/usr/bin/env python\n#comment\n#!not shebang\n#:special\nx = 1 #trailing\ny = 2  #type:int\n",
+        "#!/usr/bin/env python\n# comment\n#!not shebang\n#:special\nx = 1  # trailing\ny = 2  # type: int\n",
+    );
+    check(
+        "def f():\n    pass\n    # in block\n  # dedented\n# top\nx = 1\n",
+        "def f():\n    pass\n    # in block\n\n\n# dedented\n# top\nx = 1\n",
+    );
+    check(
+        "if x:\n    pass\n    # c1\n\n    # c2\nelse:\n    pass\n",
+        "if x:\n    pass\n    # c1\n\n    # c2\nelse:\n    pass\n",
+    );
+}
+
+/// Comments inside brackets: trailing ones move behind the joined line, standalone ones force a split.
+#[test]
+fn black_comments_inside_brackets() {
+    check(
+        "call(a,   # c1\n  b)\n",
+        "call(a, b)  # c1\n",
+    );
+    check(
+        "x = [  # opening\n    1, 2,\n]\n",
+        "x = [  # opening\n    1,\n    2,\n]\n",
+    );
+    check(
+        "x = [\n    1,\n    # standalone\n    2\n]\n",
+        "x = [\n    1,\n    # standalone\n    2,\n]\n",
+    );
+    check(
+        "foo(**{'a': 1,  # one\n       'b': 2})\n",
+        "foo(**{\"a\": 1, \"b\": 2})  # one\n",
+    );
+}
+
+/// Redundant parentheses are removed after statement keywords and `=`; visible ones kept where needed.
+#[test]
+fn black_redundant_parentheses() {
+    check(
+        "x = (1)\nreturn_value = (yield)\nfor (a, b) in (c):\n    pass\nif (x):\n    pass\nwhile (y): pass\n",
+        "x = 1\nreturn_value = yield\nfor a, b in c:\n    pass\nif x:\n    pass\nwhile y:\n    pass\n",
+    );
+    check(
+        "def f():\n    return (x)\n\n\nprint((1))\ndel (a, b)\ndel (a), (b)\nassert (x, y)\n",
+        "def f():\n    return x\n\n\nprint((1))\ndel (a, b)\ndel (a), (b)\nassert (x, y)\n",
+    );
+    check(
+        "with (open(f)) as g:\n    pass\nx = (  # comment\n    1\n)\n",
+        "with open(f) as g:\n    pass\nx = 1  # comment\n",
+    );
+    check(
+        "async def f():\n    await (x)\n    await (a ** b)\n    await (a.b())\n",
+        "async def f():\n    await x\n    await (a**b)\n    await a.b()\n",
+    );
+    check(
+        "class A():\n    pass\nclass B(object):\n    pass\n",
+        "class A:\n    pass\n\n\nclass B(object):\n    pass\n",
+    );
+}
+
+/// One-tuples keep their comma; magic trailing commas explode brackets; single-element subscripts do not.
+#[test]
+fn black_one_tuples_and_magic_commas() {
+    check(
+        "t = (1,)\nfor x in 1,:\n    pass\nv = d[1,]\nw = d[1, 2,]\n",
+        "t = (1,)\nfor x in (1,):\n    pass\nv = d[1,]\nw = d[\n    1,\n    2,\n]\n",
+    );
+    check(
+        "x = [1, 2, 3,]\ny = {'a': 1,}\nf(a,)\ndef g(a, b,): pass\n",
+        "x = [\n    1,\n    2,\n    3,\n]\ny = {\n    \"a\": 1,\n}\nf(\n    a,\n)\n\n\ndef g(\n    a,\n    b,\n):\n    pass\n",
+    );
+    check(
+        "f(a, [1, 2,])\n",
+        "f(\n    a,\n    [\n        1,\n        2,\n    ],\n)\n",
+    );
+    check(
+        "from a import (b,)\nfrom a import b,c\n",
+        "from a import (\n    b,\n)\nfrom a import b, c\n",
+    );
+}
+
+/// Over-long lines split at the last opening bracket; the body is one line when it fits.
+#[test]
+fn black_split_right_hand() {
+    check(
+        "result = some_function_name(argument_number_one, argument_number_two, argument_number_three)\n",
+        "result = some_function_name(\n    argument_number_one, argument_number_two, argument_number_three\n)\n",
+    );
+    check(
+        "value = compute_something_rather_long(alpha_parameter, beta_parameter, gamma_parameter, delta)\n",
+        "value = compute_something_rather_long(\n    alpha_parameter, beta_parameter, gamma_parameter, delta\n)\n",
+    );
+    check(
+        "result = session.query(models.Customer.id).filter(models.Customer.account_id == 10000, models.Customer.email == email_address,).count()\n",
+        "result = (\n    session.query(models.Customer.id)\n    .filter(\n        models.Customer.account_id == 10000,\n        models.Customer.email == email_address,\n    )\n    .count()\n)\n",
+    );
+    check(
+        "zero(one,).two(three,).four(five,)\n",
+        "zero(\n    one,\n).two(\n    three,\n).four(\n    five,\n)\n",
+    );
+    check(
+        "assert some_type_of_boolean_expression, \"followed by a really really really long string that is used to explain the assertion error message\"\n",
+        "assert (\n    some_type_of_boolean_expression\n), \"followed by a really really really long string that is used to explain the assertion error message\"\n",
+    );
+}
+
+/// Bracket contents split at the loosest delimiter: commas (adding a trailing comma), comprehensions, boolean, arithmetic.
+#[test]
+fn black_split_delimiters() {
+    check(
+        "result = [item.name for item in self.items if item.enabled and item.visible and not item.deleted]\n",
+        "result = [\n    item.name\n    for item in self.items\n    if item.enabled and item.visible and not item.deleted\n]\n",
+    );
+    check(
+        "ok = check(first_condition_value and second_condition_value and third_condition_value or fallback)\n",
+        "ok = check(\n    first_condition_value\n    and second_condition_value\n    and third_condition_value\n    or fallback\n)\n",
+    );
+    check(
+        "total = compute(first_operand_value * second_operand_value + third_operand_value * fourth_operand_value)\n",
+        "total = compute(\n    first_operand_value * second_operand_value\n    + third_operand_value * fourth_operand_value\n)\n",
+    );
+    check(
+        "label = translate(\"a very long first part of the message text \" \"and the second part of the message text\")\n",
+        "label = translate(\n    \"a very long first part of the message text \"\n    \"and the second part of the message text\"\n)\n",
+    );
+    check(
+        "value = pick(first_alternative_value_here if some_condition_holds_here else second_alternative_value)\n",
+        "value = pick(\n    first_alternative_value_here\n    if some_condition_holds_here\n    else second_alternative_value\n)\n",
+    );
+    check(
+        "obj = build(name=\"value\", callback=make_callback(first_argument_value, second_argument_value, 33333))\n",
+        "obj = build(\n    name=\"value\",\n    callback=make_callback(first_argument_value, second_argument_value, 33333),\n)\n",
+    );
+    check(
+        "parser.add_argument(\"--flag\", action=\"store_true\", default=False, help=\"some help text that is long\")\n",
+        "parser.add_argument(\n    \"--flag\", action=\"store_true\", default=False, help=\"some help text that is long\"\n)\n",
+    );
+}
+
+/// Long right-hand sides and conditions get invisible parentheses made visible when that is the only way to fit.
+#[test]
+fn black_split_optional_parentheses() {
+    check(
+        "some_variable_name = first_operand_value_long + second_operand_value_long + third_operand_x\n",
+        "some_variable_name = (\n    first_operand_value_long + second_operand_value_long + third_operand_x\n)\n",
+    );
+    check(
+        "def f():\n    return first_condition_value_long and second_condition_value_long or third_value\n",
+        "def f():\n    return first_condition_value_long and second_condition_value_long or third_value\n",
+    );
+    check(
+        "if first_condition_value_long and second_condition_value_long or third_condition_value_x:\n    pass\n",
+        "if (\n    first_condition_value_long\n    and second_condition_value_long\n    or third_condition_value_x\n):\n    pass\n",
+    );
+    check(
+        "this_is_a_very_long_variable_name_for_testing = some_object.some_method_name(argument)\n",
+        "this_is_a_very_long_variable_name_for_testing = some_object.some_method_name(argument)\n",
+    );
+    check(
+        "x = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        "x = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+    );
+    check(
+        "for element_with_long_name in collection_with_a_long_name.method_call(argument_value_long):\n    pass\n",
+        "for element_with_long_name in collection_with_a_long_name.method_call(\n    argument_value_long\n):\n    pass\n",
+    );
+}
+
+/// Dots after calls are delimiters; subscripts and attribute chains split at their brackets.
+#[test]
+fn black_split_method_chains_and_subscripts() {
+    check(
+        "result = some_object.method_one(argument_one).method_two(argument_two).method_three(argument_three_x)\n",
+        "result = (\n    some_object.method_one(argument_one)\n    .method_two(argument_two)\n    .method_three(argument_three_x)\n)\n",
+    );
+    check(
+        "value = dictionary_with_long_name[\"first_key_name\"][\"second_key_name\"][\"third_key_name_x\"]\n",
+        "value = dictionary_with_long_name[\"first_key_name\"][\"second_key_name\"][\n    \"third_key_name_x\"\n]\n",
+    );
+    check(
+        "x = a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p\n",
+        "x = a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p\n",
+    );
+}
+
+/// Function definitions split their parameters (left-hand split), adding a trailing comma when exploded.
+#[test]
+fn black_split_defs() {
+    check(
+        "def function_with_many_parameters(self, first_parameter, second_parameter, third_parameter=None):\n    pass\n",
+        "def function_with_many_parameters(\n    self, first_parameter, second_parameter, third_parameter=None\n):\n    pass\n",
+    );
+    check(
+        "def function_with_many_parameters(self, first_parameter, second_parameter, third_parameter=None, fourth=1) -> int:\n    pass\n",
+        "def function_with_many_parameters(\n    self, first_parameter, second_parameter, third_parameter=None, fourth=1\n) -> int:\n    pass\n",
+    );
+    check(
+        "def f(a,) -> Set[\"Muy\", \"Long\", \"Annotation\", \"That\", \"Does\", \"Not\", \"Fit\", \"On\", \"One\", \"Line\"]:\n    pass\n",
+        "def f(\n    a,\n) -> Set[\n    \"Muy\", \"Long\", \"Annotation\", \"That\", \"Does\", \"Not\", \"Fit\", \"On\", \"One\", \"Line\"\n]:\n    pass\n",
+    );
+    check(
+        "def xxxxxxxxxxxxxxxxxxxxxxxxxxxx() -> Set[\"Muy\", \"Long\", \"Annotation\", \"That\", \"Does\", \"Not\", \"Fit\"]:\n    pass\n",
+        "def xxxxxxxxxxxxxxxxxxxxxxxxxxxx() -> (\n    Set[\"Muy\", \"Long\", \"Annotation\", \"That\", \"Does\", \"Not\", \"Fit\"]\n):\n    pass\n",
+    );
+    check(
+        "class SomeClassName(FirstBaseClassName, SecondBaseClassName, ThirdBaseClassName, Fourth):\n    pass\n",
+        "class SomeClassName(\n    FirstBaseClassName, SecondBaseClassName, ThirdBaseClassName, Fourth\n):\n    pass\n",
+    );
+}
+
+/// Nested brackets explode recursively, inner ones only when they do not fit.
+#[test]
+fn black_split_nested_brackets() {
+    check(
+        "config = {\"servers\": [{\"host\": \"example.com\", \"port\": 8080}, {\"host\": \"example.org\", \"port\": 9090}], \"timeout\": 30}\n",
+        "config = {\n    \"servers\": [\n        {\"host\": \"example.com\", \"port\": 8080},\n        {\"host\": \"example.org\", \"port\": 9090},\n    ],\n    \"timeout\": 30,\n}\n",
+    );
+    check(
+        "call(arg)(another_argument_value)(yet_another_argument_value)(and_the_last_argument_value_x)\n",
+        "call(arg)(another_argument_value)(yet_another_argument_value)(\n    and_the_last_argument_value_x\n)\n",
+    );
+    check(
+        "foo(bar(baz(qux(quux(corge(grault(garply(waldo(fred(plugh(xyzzy(thud(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)))))))))))))\n",
+        "foo(\n    bar(\n        baz(\n            qux(\n                quux(\n                    corge(\n                        grault(\n                            garply(\n                                waldo(\n                                    fred(\n                                        plugh(\n                                            xyzzy(thud(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa))\n                                        )\n                                    )\n                                )\n                            )\n                        )\n                    )\n                )\n            )\n        )\n    )\n)\n",
+    );
+}
+
+/// A trailing comma after `*args`/`**kwargs` is only added when the file already needs Python 3.6+ (here: an f-string).
+#[test]
+fn black_split_trailing_comma_target_versions() {
+    check(
+        "function_name_long(argument_one, argument_two, argument_three, *args_long_name, **kwargs_long)\n",
+        "function_name_long(\n    argument_one, argument_two, argument_three, *args_long_name, **kwargs_long\n)\n",
+    );
+    check(
+        "function_name_long(argument_one, argument_two, argument_three, *args_long_name, **kwargs_long)\nf'{x}'\n",
+        "function_name_long(\n    argument_one, argument_two, argument_three, *args_long_name, **kwargs_long\n)\nf\"{x}\"\n",
+    );
+}
+
+/// Long `with` statements: parenthesized context managers only when the target versions allow them.
+#[test]
+fn black_split_with_statements() {
+    check(
+        "with make_context_manager(1) as cm1, make_context_manager(2) as cm2, make_context_manager(3) as cm3:\n    pass\n",
+        "with make_context_manager(1) as cm1, make_context_manager(\n    2\n) as cm2, make_context_manager(3) as cm3:\n    pass\n",
+    );
+    check(
+        "with make_context_manager(1) as cm1, make_context_manager(2) as cm2, make_context_manager(3) as cm3:\n    pass\nmatch x:\n    case 1:\n        pass\n",
+        "with (\n    make_context_manager(1) as cm1,\n    make_context_manager(2) as cm2,\n    make_context_manager(3) as cm3,\n):\n    pass\nmatch x:\n    case 1:\n        pass\n",
+    );
+}
+
+/// Multi-line strings: calls with a single triple-quoted argument hug it; others split.
+#[test]
+fn black_multiline_strings() {
+    check(
+        "x = call(\"\"\"\nvery long text inside a multi line string literal that goes beyond the limit for sure ok\n\"\"\")\n",
+        "x = call(\"\"\"\nvery long text inside a multi line string literal that goes beyond the limit for sure ok\n\"\"\")\n",
+    );
+    check(
+        "parser.usage += textwrap.dedent(\"\"\"\n    text\n\"\"\") + other\n",
+        "parser.usage += textwrap.dedent(\"\"\"\n    text\n\"\"\") + other\n",
+    );
+    check(
+        "call(arg1, arg2, \"\"\"\nshort\n\"\"\", arg3=True)\n",
+        "call(\n    arg1,\n    arg2,\n    \"\"\"\nshort\n\"\"\",\n    arg3=True,\n)\n",
+    );
+}
+
+/// Backslash continuations are joined; semicolon-separated statements go on their own lines.
+#[test]
+fn black_backslashes_and_semicolons() {
+    check(
+        "x = 1 + \\\n    2\nif a and \\\n   b:\n    pass\n",
+        "x = 1 + 2\nif a and b:\n    pass\n",
+    );
+    check(
+        "a = 1; b = 2;\nif x: y = 1; z = 2\n",
+        "a = 1\nb = 2\nif x:\n    y = 1\n    z = 2\n",
+    );
+    check(
+        "assert some_type_of_boolean_expression, \\\n    'message'\n",
+        "assert some_type_of_boolean_expression, \"message\"\n",
+    );
+}
+
+/// Conditional expressions get invisible parentheses so long ones split inside them.
+#[test]
+fn black_conditional_expression_parentheses() {
+    check(
+        "value = some_function_name(argument_one) if some_condition_is_true_here else other_value_x\n",
+        "value = (\n    some_function_name(argument_one) if some_condition_is_true_here else other_value_x\n)\n",
+    );
+    check(
+        "result = [item for item in collection_with_long_name if item is not None] if collection_long else []\n",
+        "result = (\n    [item for item in collection_with_long_name if item is not None]\n    if collection_long\n    else []\n)\n",
+    );
+}
+
+/// Commas in lambda parameters and comprehension targets never split a line.
+#[test]
+fn black_lambda_and_comprehension_targets() {
+    check(
+        "result = sorted(items_with_a_long_name, key=lambda item, other_param=1: (item.first, item.second, other))\n",
+        "result = sorted(\n    items_with_a_long_name,\n    key=lambda item, other_param=1: (item.first, item.second, other),\n)\n",
+    );
+    check(
+        "pairs = {key_name: value_name for key_name, value_name in dictionary_with_long_name.items() if value_name}\n",
+        "pairs = {\n    key_name: value_name\n    for key_name, value_name in dictionary_with_long_name.items()\n    if value_name\n}\n",
+    );
+}
+
+/// Match statements: patterns get Black spacing, long subjects and guards split.
+#[test]
+fn black_match_statements() {
+    check(
+        "match command.split():\n    case [action]:\n        pass\n    case [action, obj]:\n        pass\n    case Point(x=0,y=0):\n        pass\n    case {'x': x, **rest}:\n        pass\n    case _:\n        pass\n",
+        "match command.split():\n    case [action]:\n        pass\n    case [action, obj]:\n        pass\n    case Point(x=0, y=0):\n        pass\n    case {\"x\": x, **rest}:\n        pass\n    case _:\n        pass\n",
+    );
+    check(
+        "match x:\n    case 1|2|3 if y>0:\n        pass\n",
+        "match x:\n    case 1 | 2 | 3 if y > 0:\n        pass\n",
+    );
+}
+
+/// Return annotations: redundant parentheses removed, long ones split inside their brackets.
+#[test]
+fn black_return_annotations() {
+    check(
+        "def f() -> (int):\n    pass\ndef g() -> (\"str\"):\n    pass\n",
+        "def f() -> int:\n    pass\n\n\ndef g() -> \"str\":\n    pass\n",
+    );
+    check(
+        "def very_long_function_name_for_testing(argument) -> Dict[str, List[Tuple[int, int]]]:\n    pass\n",
+        "def very_long_function_name_for_testing(argument) -> Dict[str, List[Tuple[int, int]]]:\n    pass\n",
+    );
+}
+
+/// Empty input stays empty; whitespace-only input becomes a single newline; trailing whitespace goes.
+#[test]
+fn black_empty_and_whitespace_only_files() {
+    check(
+        "",
+        "",
+    );
+    check(
+        "\n\n",
+        "\n",
+    );
+    check(
+        "   \n",
+        "\n",
+    );
+    check(
+        "x = 1   \ny = 2\t\n\n\n\n",
+        "x = 1\ny = 2\n",
+    );
+    check(
+        "x = 1",
+        "x = 1\n",
     );
 }

@@ -14,6 +14,9 @@ use rustpy_syntax::rowan::NodeOrToken;
 use rustpy_syntax::SyntaxKind::{self, *};
 use rustpy_syntax::SyntaxNode;
 
+mod black;
+mod equiv;
+
 /// Preferred string quote style.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum QuoteStyle {
@@ -69,12 +72,55 @@ impl Default for FormatOptions {
 pub enum FormatError {
     #[error("cannot format: {0}")]
     SyntaxError(String),
+    /// The formatted code would not be equivalent to the input (a formatter
+    /// bug); the source is left untouched instead.
+    #[error("cannot format safely: {0}")]
+    Unsafe(String),
 }
 
 /// Formats a whole module. Files with syntax errors are left untouched (`Err`).
+///
+/// Black-compatible options (4-space indents or any other width, double or
+/// preserved quotes, Black's blank-line counts) use the port of Black's
+/// algorithm in [`black`]; other combinations (single quotes, custom blank
+/// lines) and files with `# fmt: off` / `# fmt: skip` directives use the
+/// simpler token-based formatter below. Like Black, the output uses the line
+/// separator that ends the first line of `src`.
 pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
-    let src = normalize_newlines(src);
-    let parse = rustpy_syntax::parse(&src);
+    let newline = newline_style(src);
+    let out = format_lf(&normalize_newlines(src), opts)?;
+    Ok(if newline == "\n" { out } else { out.replace('\n', newline) })
+}
+
+/// Black's choice of output line separator (`decode_bytes`): the one ending
+/// the first line (a lone `\r` inside that line means old Mac endings).
+fn newline_style(src: &str) -> &'static str {
+    let first = match src.find('\n') {
+        Some(i) => &src[..=i],
+        None => src,
+    };
+    if let Some(body) = first.strip_suffix("\r\n") {
+        if body.contains('\r') {
+            "\r"
+        } else {
+            "\r\n"
+        }
+    } else if let Some(body) = first.strip_suffix('\n') {
+        if body.contains('\r') {
+            "\r"
+        } else {
+            "\n"
+        }
+    } else if first.contains('\r') {
+        "\r"
+    } else {
+        "\n"
+    }
+}
+
+/// [`format_source`] on text with `\n` line endings, producing `\n` endings.
+fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
+    let parse = rustpy_syntax::parse(src);
     if let Some(e) = parse.errors().first() {
         let start = usize::from(e.range.start()).min(src.len());
         let line = src[..start].matches('\n').count() + 1;
@@ -83,10 +129,26 @@ pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatEr
             e.message
         )));
     }
-    let (tokens, _) = rustpy_syntax::tokenize(&src);
-    let root = parse.syntax_node();
-    let items = Scanner::new(&src, &tokens, &root, opts).scan();
-    Ok(Emitter::new(opts).emit(&items))
+    let (tokens, _) = rustpy_syntax::tokenize(src);
+    let out = if uses_black_engine(opts, src, &tokens) {
+        let mode = black::Mode {
+            line_length: opts.max_line_length,
+            string_normalization: opts.quote == QuoteStyle::Double,
+            magic_trailing_comma: opts.magic_trailing_comma,
+            indent: opts.indent.max(1),
+        };
+        black::format_str(src, &mode).map_err(|e| {
+            FormatError::SyntaxError(format!("line {}: {}", e.line, e.message))
+        })?
+    } else {
+        let root = parse.syntax_node();
+        let items = Scanner::new(src, &tokens, &root, opts).scan();
+        Emitter::new(opts).emit(&items)
+    };
+    if out != src {
+        check_equivalent(&parse.syntax_node(), &out)?;
+    }
+    Ok(out)
 }
 
 /// Formats the file and returns the minimal single edit that turns `src` into
@@ -98,8 +160,8 @@ pub fn format_range(
     opts: &FormatOptions,
 ) -> Result<Vec<(TextRange, String)>, FormatError> {
     let _ = range;
-    let formatted = format_source(src, opts)?;
     let src = normalize_newlines(src);
+    let formatted = format_lf(&src, opts)?;
     if formatted == src {
         return Ok(Vec::new());
     }
@@ -124,6 +186,43 @@ pub fn format_range(
         TextRange::new(TextSize::new(prefix as u32), TextSize::new(old_end as u32)),
         formatted[prefix..new_end].to_string(),
     )])
+}
+
+/// Refuses output that does not parse or is not equivalent to the input.
+fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
+    let after = rustpy_syntax::parse(out);
+    if let Some(e) = after.errors().first() {
+        return Err(FormatError::Unsafe(format!("output does not parse: {}", e.message)));
+    }
+    let (a, b) = (equiv::fingerprint(before), equiv::fingerprint(&after.syntax_node()));
+    if a != b {
+        let i = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+        return Err(FormatError::Unsafe(format!(
+            "the program would change near {:?} / {:?}",
+            a.get(i),
+            b.get(i)
+        )));
+    }
+    Ok(())
+}
+
+/// Semantic fingerprint (see [`equiv`]): equal fingerprints mean the two
+/// sources are the same program up to formatting.
+pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
+    let parse = rustpy_syntax::parse(&normalize_newlines(src));
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    Some(equiv::fingerprint(&parse.syntax_node()))
+}
+
+fn uses_black_engine(opts: &FormatOptions, src: &str, tokens: &[Token]) -> bool {
+    opts.quote != QuoteStyle::Single
+        && opts.blank_lines_top_level == 2
+        && opts.blank_lines_in_class == 1
+        && !tokens
+            .iter()
+            .any(|t| t.kind == COMMENT && black::is_fmt_off_or_skip(&src[t.range]))
 }
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
@@ -972,7 +1071,7 @@ fn prepare_line(mut toks: Vec<Tok>, opts: &FormatOptions) -> Vec<Tok> {
                     d += 1;
                 } else if CLOSE.contains(&t.kind) {
                     d = d.saturating_sub(1);
-                } else if d == 0 && t.kind == COMMA {
+                } else if d == 0 && t.kind == COMMA && !has_for {
                     commas += 1;
                 } else if d == 0 && t.kind == FOR_KW {
                     has_for = true;
@@ -1508,17 +1607,21 @@ fn split_delimiters(body: &[Tok]) -> Vec<&[Tok]> {
     chunks
 }
 
-/// Splits bracket contents at depth-0 commas, keeping each comma with its element.
+/// Splits bracket contents at depth-0 commas, keeping each comma with its
+/// element (commas in a comprehension's target list do not separate elements).
 fn split_elements(body: &[Tok]) -> Vec<&[Tok]> {
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut start = 0usize;
+    let mut in_comprehension = false;
     for (i, t) in body.iter().enumerate() {
         if OPEN.contains(&t.kind) {
             depth += 1;
         } else if CLOSE.contains(&t.kind) {
             depth = depth.saturating_sub(1);
-        } else if t.kind == COMMA && depth == 0 {
+        } else if t.kind == FOR_KW && depth == 0 {
+            in_comprehension = true;
+        } else if t.kind == COMMA && depth == 0 && !in_comprehension {
             out.push(&body[start..=i]);
             start = i + 1;
         }
