@@ -19,8 +19,8 @@ pub enum TreeAction {
     /// Double-click: open as a regular (non-preview) tab.
     OpenFileDoubleClick(PathBuf),
     SelectDir(PathBuf),
-    /// New file in a directory with a template kind.
-    NewFile(PathBuf, &'static str),
+    /// New file in a directory from a file template (empty name: an empty file).
+    NewFile(PathBuf, String),
     NewDirectory(PathBuf),
     NewPackage(PathBuf),
     Rename(PathBuf),
@@ -49,13 +49,15 @@ pub struct ProjectTree {
     reveal: Option<PathBuf>,
     /// VCS status per path (files and propagated directories).
     pub vcs_status: HashMap<PathBuf, rustpy_vcs::FileStatus>,
+    /// File templates of the New menu, with the template generation they were loaded at.
+    new_menu: Option<(u64, Vec<String>)>,
 }
 
 const HIDDEN_DIRS: &[&str] = &[".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "node_modules", ".rustpy"];
 
 impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
-        let mut t = Self { root: root.clone(), expanded: HashSet::new(), source_roots: HashSet::new(), excluded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None, vcs_status: HashMap::new() };
+        let mut t = Self { root: root.clone(), expanded: HashSet::new(), source_roots: HashSet::new(), excluded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None, vcs_status: HashMap::new(), new_menu: None };
         t.expanded.insert(root);
         t
     }
@@ -80,6 +82,19 @@ impl ProjectTree {
             }
             self.selected = Some(path.to_path_buf());
             self.reveal = Some(path.to_path_buf());
+        }
+    }
+
+    /// File templates offered in the New menu (IDE-level and this project's), reloaded after a change.
+    fn new_menu_templates(&mut self) -> Vec<String> {
+        let generation = rustpy_templates::file::generation();
+        match &self.new_menu {
+            Some((g, names)) if *g == generation => names.clone(),
+            _ => {
+                let names = rustpy_templates::file::load(&rustpy_settings::Settings::config_dir(), Some(&self.root)).new_menu();
+                self.new_menu = Some((generation, names.clone()));
+                names
+            }
         }
     }
 
@@ -178,13 +193,18 @@ impl ProjectTree {
         resp.context_menu(|ui| {
             self.selected = Some(entry.path.clone());
             ui.menu_button("New", |ui| {
-                for (label, kind) in [("Python File", "python"), ("Python Unit Test", "unittest"), ("Python pytest", "pytest"), ("Python Stub (.pyi)", "stub"), ("File", "file"), ("Markdown File", "markdown"), ("JSON File", "json"), ("requirements.txt", "requirements")] {
-                    if ui.button(label).clicked() {
-                        *action = Some(TreeAction::NewFile(dir_for_new.clone(), kind));
+                // Settings › Editor › File and Code Templates.
+                for name in self.new_menu_templates() {
+                    if ui.button(&name).clicked() {
+                        *action = Some(TreeAction::NewFile(dir_for_new.clone(), name));
                         ui.close();
                     }
                 }
                 ui.separator();
+                if ui.button("File").clicked() {
+                    *action = Some(TreeAction::NewFile(dir_for_new.clone(), String::new()));
+                    ui.close();
+                }
                 if ui.button("Python Package").clicked() {
                     *action = Some(TreeAction::NewPackage(dir_for_new.clone()));
                     ui.close();

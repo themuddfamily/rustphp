@@ -29,6 +29,7 @@ pub(super) enum SettingsPage {
     WebBrowsers,
     AiAssistant,
     LiveTemplates,
+    FileTemplates,
     Interpreter,
     Terminal,
     VersionControl,
@@ -57,6 +58,7 @@ impl SettingsPage {
             SettingsPage::AiAssistant => "Tools › AI Assistant",
             SettingsPage::Inspections => "Editor › Inspections",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
+            SettingsPage::FileTemplates => "Editor › File and Code Templates",
             SettingsPage::Interpreter => "Project › Python Interpreter",
             SettingsPage::Terminal => "Tools › Terminal",
             SettingsPage::VersionControl => "Version Control › Git",
@@ -69,7 +71,7 @@ impl SettingsPage {
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
+    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("File and Code Templates", SettingsPage::FileTemplates)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
@@ -102,6 +104,8 @@ pub(super) struct SettingsUi {
     pub keymap_file: String,
     /// The selected preset without the user's changes: `(preset, keymap)`.
     pub keymap_base: Option<(String, Keymap)>,
+    /// Editor › File and Code Templates.
+    pub file_templates: super::file_templates_ui::FileTemplatesPage,
     /// State when the dialog opened (or was last applied): Cancel restores it.
     pub snapshot: Option<Box<SettingsSnapshot>>,
     pub trusted_location_input: String,
@@ -168,7 +172,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs,
         SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
-        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
+        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::FileTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
     }
 }
 
@@ -731,6 +735,7 @@ impl IdeApp {
                     }
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
+                    SettingsPage::FileTemplates => self.page_file_templates(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
                     SettingsPage::VersionControl => self.page_vcs(ui),

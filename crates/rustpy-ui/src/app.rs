@@ -14,6 +14,7 @@ use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
 mod editor_actions;
+mod file_templates_ui;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
@@ -333,6 +334,8 @@ enum Dialog {
     CompareFilePick(Box<FileBrowser>),
     /// External Tools: the value of `$Prompt$` before the tool runs.
     ToolPrompt(Box<tools_ui::ToolPromptState>),
+    /// New › <file template>: the name of the new file.
+    NewFromTemplate(Box<file_templates_ui::NewFromTemplateState>),
 }
 
 pub struct IdeApp {
@@ -3854,6 +3857,7 @@ impl IdeApp {
                 }
             }
             NewFile => self.dialog = Dialog::NewFile(String::new()),
+            SaveFileAsTemplate => self.save_file_as_template(),
             NewScratchFile => {
                 let mut s = EditorState::from_text("", Language::Python);
                 s.language = Language::Python;
@@ -5184,7 +5188,7 @@ impl IdeApp {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
-                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList] {
+                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList, Action::SaveFileAsTemplate] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("Deployment", |ui| {
@@ -7456,12 +7460,12 @@ impl IdeApp {
                             std::fs::create_dir_all(&p).and_then(|_| std::fs::write(p.join("__init__.py"), "")).map(|_| Some(p.join("__init__.py")))
                         }
                         _ => {
-                            let file_name = ensure_extension(&name, kind);
-                            let path = dir.join(&file_name);
+                            // Files from templates go through `Dialog::NewFromTemplate`.
+                            let path = dir.join(&name);
                             if path.exists() {
                                 Ok(Some(path))
                             } else {
-                                std::fs::write(&path, file_template(kind, &file_name)).map(|_| Some(path))
+                                std::fs::write(&path, "").map(|_| Some(path))
                             }
                         }
                     };
@@ -7935,6 +7939,7 @@ impl IdeApp {
             }
             Dialog::OpenTask(st) => self.draw_open_task(ctx, st),
             Dialog::ToolPrompt(st) => self.tool_prompt_dialog(ctx, st),
+            Dialog::NewFromTemplate(st) => self.new_from_template_dialog(ctx, st),
             Dialog::ManageSettings { mode, mut path, mut result } => {
                 let theme = self.theme.clone();
                 let title = ["Export Settings", "Import Settings", "Restore Default Settings"][mode.min(2) as usize];
@@ -8807,7 +8812,7 @@ impl eframe::App for IdeApp {
                             t.preview = false;
                         }
                     }
-                    Some(TreeAction::NewFile(dir, kind)) => self.dialog = Dialog::NewFileKind { dir, kind, name: default_name_for(kind).into() },
+                    Some(TreeAction::NewFile(dir, template)) => self.open_new_file_dialog(dir, template),
                     Some(TreeAction::NewDirectory(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "directory", name: "new_dir".into() },
                     Some(TreeAction::NewPackage(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "package", name: "new_package".into() },
                     Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
@@ -8947,6 +8952,7 @@ impl eframe::App for IdeApp {
                     "font" => settings_ui::SettingsPage::EditorFont,
                     "scheme" => settings_ui::SettingsPage::ColorScheme,
                     "templates" => settings_ui::SettingsPage::LiveTemplates,
+                    "filetemplates" => settings_ui::SettingsPage::FileTemplates,
                     "interpreter" => settings_ui::SettingsPage::Interpreter,
                     "inspections" => settings_ui::SettingsPage::Inspections,
                     _ => settings_ui::SettingsPage::Appearance,
@@ -9129,51 +9135,6 @@ fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
     }
     out.sort();
     out
-}
-
-fn default_name_for(kind: &str) -> &'static str {
-    match kind {
-        "python" => "script.py",
-        "unittest" => "test_something.py",
-        "pytest" => "test_something.py",
-        "stub" => "module.pyi",
-        "markdown" => "README.md",
-        "json" => "data.json",
-        "requirements" => "requirements.txt",
-        _ => "file.txt",
-    }
-}
-
-fn ensure_extension(name: &str, kind: &str) -> String {
-    let ext = match kind {
-        "python" | "unittest" | "pytest" => ".py",
-        "stub" => ".pyi",
-        "markdown" => ".md",
-        "json" => ".json",
-        _ => "",
-    };
-    if ext.is_empty() || name.contains('.') {
-        name.to_string()
-    } else {
-        format!("{name}{ext}")
-    }
-}
-
-/// File and Code Templates (Settings › Editor › File and Code Templates equivalent).
-fn file_template(kind: &str, file_name: &str) -> String {
-    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let class_name: String = stem.split(['_', '-']).map(|p| { let mut c = p.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect();
-    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-    match kind {
-        "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
-        "unittest" => format!("import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"),
-        "pytest" => "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string(),
-        "stub" => "from typing import Any\n\ndef function(arg: Any) -> Any: ...\n".to_string(),
-        "markdown" => format!("# {stem}\n\n"),
-        "json" => "{\n}\n".to_string(),
-        "requirements" => "# Project dependencies (pip install -r requirements.txt)\n".to_string(),
-        _ => String::new(),
-    }
 }
 
 const HELP_TEXT: &str = r#"# RustPy Help

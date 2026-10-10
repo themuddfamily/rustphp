@@ -36,6 +36,7 @@ actions! {
     // ----- File ------------------------------------------------------------
     NewFile => ("NewFile", "New File…", ["Ctrl+Alt+Insert"]),
     NewScratchFile => ("NewScratchFile", "New Scratch File", ["Ctrl+Alt+Shift+Insert"]),
+    SaveFileAsTemplate => ("SaveFileAsTemplate", "Save File as Template…", []),
     OpenProject => ("OpenFile", "Open…", ["Ctrl+O"]),
     NewProject => ("NewProject", "New Project…", []),
     CloseProject => ("CloseProject", "Close Project", []),
@@ -587,7 +588,7 @@ impl Keymap {
 
     /// Settings › Keymap › Import: `(preset, overrides, skipped entries)` from an
     /// exported keymap (a preset file's `bindings` map is accepted too).
-    pub fn import_json(text: &str) -> Result<(String, Vec<(String, Vec<String>)>, Vec<String>), String> {
+    pub fn import_json(text: &str) -> Result<(String, rustpy_settings::ShortcutOverrides, Vec<String>), String> {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not a JSON keymap: {e}"))?;
         let bindings = v["bindings"].as_object().ok_or("the file has no \"bindings\" object")?;
         let parent = v["parent"].as_str().unwrap_or("Default");

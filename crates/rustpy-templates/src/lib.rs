@@ -1,6 +1,8 @@
 //! RustPy IDE — live templates, surround-with templates and postfix
-//! completion (roadmap §1.7). Pure logic, no UI dependencies.
+//! completion, and File and Code Templates (roadmap §1.7). Pure logic, no UI
+//! dependencies.
 
+pub mod file;
 pub mod live;
 pub mod postfix;
 

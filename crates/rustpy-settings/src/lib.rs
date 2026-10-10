@@ -57,6 +57,10 @@ pub struct AiSettings {
     pub refusal_fallback: bool,
 }
 
+/// Shortcut changes of a keymap preset: `(action id, shortcuts)`; an empty
+/// list unbinds the action.
+pub type ShortcutOverrides = Vec<(String, Vec<String>)>;
+
 /// Editor → General / Appearance / Font / Code Style basics.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -354,7 +358,7 @@ pub struct Settings {
     pub custom_shortcuts: Vec<(String, Vec<String>)>,
     /// The overrides of the other presets, `(preset, overrides)`: each preset keeps
     /// its own changes, which come back when it is selected again.
-    pub keymap_overrides: Vec<(String, Vec<(String, Vec<String>)>)>,
+    pub keymap_overrides: Vec<(String, ShortcutOverrides)>,
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub vcs: VcsSettings,
