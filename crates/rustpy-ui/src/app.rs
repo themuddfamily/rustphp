@@ -15,6 +15,7 @@ use rustpy_semantic::Analysis;
 
 mod console_exec;
 mod editor_actions;
+mod git_workflows;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
@@ -28,6 +29,7 @@ mod signature_ui;
 mod structural_ui;
 mod tasks_ui;
 mod textmate_bundles;
+mod vcs_gutter;
 
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
@@ -291,6 +293,7 @@ enum Dialog {
     RunConfigurations,
     InterpreterPicker,
     Branches,
+    UpdateProject(git_workflows::UpdateDialog),
     ConfirmClose { tab: usize, then_exit: bool },
     NewFile(String),
     /// New file with a template kind in a directory.
@@ -4754,7 +4757,7 @@ impl IdeApp {
             }
             ChooseRunConfiguration | EditRunConfigurations => self.dialog = Dialog::RunConfigurations,
             ToggleGitView | VcsPopup => self.toggle_bottom(BottomTool::Git),
-            Commit => {
+            Commit | ToggleCommitView => {
                 self.save_all();
                 self.bottom = Some(BottomTool::Git);
                 self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
@@ -4766,19 +4769,10 @@ impl IdeApp {
                 }
             }
             Push => self.push_in_background(),
-            UpdateProject => {
-                let msg = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))).map(|(g, root)| {
-                    crate::git_panel::snapshot_working_tree(g, root, "Before update", false);
-                    match g.run_git(&["pull", "--ff-only"]) {
-                        Ok(o) => format!("Updated: {}", o.lines().last().unwrap_or("done")),
-                        Err(e) => e.to_string(),
-                    }
-                });
-                if let Some(m) = msg {
-                    self.set_status(m);
-                    self.reload_changed_files();
-                }
-            }
+            UpdateProject => self.update_project(),
+            ShowDiff => self.show_diff_with_head(),
+            VcsShowNextChangeMarker => self.goto_change(true),
+            VcsShowPrevChangeMarker => self.goto_change(false),
             ToggleRunView => self.toggle_bottom(BottomTool::Run),
             ToggleStructureView => {
                 self.settings.appearance.show_tool_window_bars = true;
@@ -5068,6 +5062,9 @@ impl IdeApp {
         let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
         let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
         for (key, physical_key, mods) in pressed {
+            if editor_focused && self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.view.clones_caret(key, mods)) {
+                continue; // Ctrl, Ctrl+Up/Down: the editor clones the caret
+            }
             let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else { continue };
             if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
                 continue; // the Run console has its own find bar
@@ -5309,7 +5306,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Git", |ui| {
-                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::ShowDiff, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView] {
+                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::ShowDiff, Action::VcsShowNextChangeMarker, Action::VcsShowPrevChangeMarker, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5899,6 +5896,7 @@ impl IdeApp {
                         }
                     }
                 }
+                ViewEvent::ChangeMarkerClick(line) => self.open_change_popup(i, line, ctx.input(|inp| inp.pointer.interact_pos())),
                 ViewEvent::GutterRun(line) if self.tabs[i].state.language == Language::Http => {
                     self.run_http_at(i, line);
                 }
@@ -5935,6 +5933,7 @@ impl IdeApp {
                 }
             }
         }
+        self.change_popup_ui(ui, i);
         self.after_editor(ui, i);
     }
 
@@ -6444,6 +6443,7 @@ impl IdeApp {
                 }
             }
             BottomTool::Git => {
+                self.save_before_git_panel_input(ui);
                 let now = ui.input(|i| i.time);
                 let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                 let events = {
@@ -6480,6 +6480,7 @@ impl IdeApp {
                             refresh = true;
                         }
                         GitEvent::Push => self.push_in_background(),
+                        GitEvent::Update => self.update_project(),
                         GitEvent::GenerateCommitMessage => {
                             let (diff, recent) = {
                                 let git = self.project.as_ref().and_then(|p| p.git.as_ref());
@@ -7311,132 +7312,8 @@ impl IdeApp {
                     self.dialog = Dialog::RunConfigurations;
                 }
             }
-            Dialog::Branches => {
-                let mut open = true;
-                let theme = self.theme.clone();
-                let mut msg: Option<String> = None;
-                let mut files_changed = false;
-                // Checkout and merge rewrite files: copy the changed ones to Local History first.
-                let hist_root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                let before = |git: &GitRepo, label: &str| crate::git_panel::snapshot_working_tree(git, &hist_root, label, false);
-                egui::Window::new("Git Branches").collapsible(false).resizable(true).default_width(360.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else {
-                        ui.label("Not a Git repository");
-                        return;
-                    };
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.git_panel.new_branch_name).hint_text("New branch name").desired_width(220.0));
-                        if ui.add_enabled(!self.git_panel.new_branch_name.trim().is_empty(), egui::Button::new("Create & Checkout")).clicked() {
-                            let name = self.git_panel.new_branch_name.trim().to_string();
-                            msg = Some(match git.create_branch(&name, true) {
-                                Ok(()) => format!("Switched to new branch '{name}'"),
-                                Err(e) => e.to_string(),
-                            });
-                            self.git_panel.new_branch_name.clear();
-                        }
-                    });
-                    ui.separator();
-                    let branches = git.branches();
-                    let (local, remote): (Vec<_>, Vec<_>) = branches.into_iter().partition(|b| !b.is_remote);
-                    ui.label(egui::RichText::new("Local Branches").strong().color(theme.text_dim));
-                    let mut compare: Option<(String, Vec<rustpy_vcs::FileDiff>)> = None;
-                    for b in &local {
-                        let text = if b.is_current { format!("● {}", b.name) } else { format!("   {}", b.name) };
-                        let resp = ui.selectable_label(b.is_current, egui::RichText::new(text).color(theme.text));
-                        if resp.clicked() && !b.is_current {
-                            before(git, "Before checkout");
-                            msg = Some(match git.checkout_branch(&b.name) {
-                                Ok(()) => format!("Checked out '{}'", b.name),
-                                Err(e) => e.to_string(),
-                            });
-                            files_changed = true;
-                        }
-                        resp.context_menu(|ui| {
-                            if !b.is_current {
-                                if ui.button(format!("Merge '{}' into current", b.name)).clicked() {
-                                    before(git, "Before merge");
-                                    msg = Some(match git.merge_branch(&b.name) {
-                                        Ok(o) if o.up_to_date => "Already up to date".into(),
-                                        Ok(o) if !o.conflicts.is_empty() => format!("Merge has {} conflict(s): resolve them in the Git tool window", o.conflicts.len()),
-                                        Ok(o) if o.fast_forward => format!("Fast-forwarded to '{}'", b.name),
-                                        Ok(_) => format!("Merged '{}'", b.name),
-                                        Err(e) => e.to_string(),
-                                    });
-                                    files_changed = true;
-                                    ui.close();
-                                }
-                                if ui.button("Compare with current").clicked() {
-                                    compare = Some((b.name.clone(), git.compare_with_branch(&b.name).unwrap_or_default()));
-                                    ui.close();
-                                }
-                                if ui.button("Delete").clicked() {
-                                    msg = Some(match git.delete_branch(&b.name, false) {
-                                        Ok(()) => format!("Deleted branch '{}'", b.name),
-                                        Err(e) => e.to_string(),
-                                    });
-                                    ui.close();
-                                }
-                            }
-                            if ui.button("Rename to the name typed above").clicked() {
-                                let new = self.git_panel.new_branch_name.trim().to_string();
-                                if new.is_empty() {
-                                    msg = Some("Type the new name in the field above first".into());
-                                } else {
-                                    msg = Some(match git.rename_branch(&b.name, &new) {
-                                        Ok(()) => format!("Renamed '{}' to '{new}'", b.name),
-                                        Err(e) => e.to_string(),
-                                    });
-                                    self.git_panel.new_branch_name.clear();
-                                }
-                                ui.close();
-                            }
-                        });
-                    }
-                    let tags = git.tags().unwrap_or_default();
-                    if !tags.is_empty() {
-                        ui.label(egui::RichText::new("Tags").strong().color(theme.text_dim));
-                        for (name, target) in &tags {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("   {name}")).color(theme.text));
-                                ui.label(egui::RichText::new(target).color(theme.text_dim).small());
-                                if ui.small_button("×").on_hover_text("Delete tag").clicked() {
-                                    msg = Some(match git.delete_tag(name) { Ok(()) => format!("Deleted tag {name}"), Err(e) => e.to_string() });
-                                }
-                            });
-                        }
-                    }
-                    if let Some((branch, diffs)) = compare {
-                        self.pending_dialog = Some(Dialog::CompareBranch { branch, diffs, selected: 0 });
-                    }
-                    if !remote.is_empty() {
-                        ui.label(egui::RichText::new("Remote Branches").strong().color(theme.text_dim));
-                        for b in &remote {
-                            if ui.selectable_label(false, egui::RichText::new(format!("   {}", b.name)).color(theme.text_dim)).clicked() {
-                                before(git, "Before checkout");
-                                msg = Some(match git.checkout_branch(&b.name) {
-                                    Ok(()) => format!("Checked out '{}' (detached)", b.name),
-                                    Err(e) => e.to_string(),
-                                });
-                                files_changed = true;
-                            }
-                        }
-                    }
-                });
-                if let Some(d) = self.pending_dialog.take() {
-                    self.dialog = d;
-                } else if let Some(m) = msg {
-                    self.set_status(m);
-                    if let Some(p) = &mut self.project {
-                        p.git_refreshed = -100.0;
-                    }
-                    self.git_panel.last_refresh = -100.0;
-                    if files_changed {
-                        self.reload_changed_files();
-                    }
-                } else if open {
-                    self.dialog = Dialog::Branches;
-                }
-            }
+            Dialog::Branches => self.branches_dialog(ctx),
+            Dialog::UpdateProject(st) => self.update_project_dialog(ctx, st),
             Dialog::InterpreterPicker => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -8735,6 +8612,7 @@ impl eframe::App for IdeApp {
                 if let Some(p) = &mut self.project {
                     p.git_refreshed = -100.0;
                 }
+                self.after_background_job();
             }
             for m in done {
                 self.set_status(m);

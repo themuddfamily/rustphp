@@ -42,11 +42,34 @@ pub struct EditorView {
     dnd: Option<TextRange>,
     /// Where the dragged text would be dropped.
     dnd_target: Option<TextSize>,
+    /// VCS change popup opened from a gutter marker (managed by the app):
+    /// the marked line and the screen position to show it at (`None`: below the caret).
+    pub change_popup: Option<(usize, Option<Pos2>)>,
+    /// "Ctrl, Ctrl+Up/Down" (Clone Caret Above/Below): when Ctrl was last pressed
+    /// and whether it was pressed twice and is still held.
+    last_ctrl_press: f64,
+    ctrl_twice: bool,
 }
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, last_click_pos: egui::Pos2::ZERO, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, last_click_pos: egui::Pos2::ZERO, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None, change_popup: None, last_ctrl_press: -10.0, ctrl_twice: false }
+    }
+
+    /// Whether `key` continues the "press Ctrl twice and hold, then Up/Down"
+    /// gesture (PyCharm's Clone Caret Above/Below), which the editor handles.
+    pub fn clones_caret(&self, key: egui::Key, mods: egui::Modifiers) -> bool {
+        self.ctrl_twice && mods.ctrl && !mods.alt && !mods.shift && matches!(key, egui::Key::ArrowUp | egui::Key::ArrowDown)
+    }
+
+    /// Tracks Ctrl presses for [`EditorView::clones_caret`].
+    fn track_ctrl(&mut self, pressed: bool, mods: egui::Modifiers, time: f64) {
+        if !pressed {
+            self.ctrl_twice = false;
+        } else if !mods.alt && !mods.shift {
+            self.ctrl_twice = time - self.last_ctrl_press < 0.4;
+            self.last_ctrl_press = time;
+        }
     }
 }
 
@@ -88,6 +111,8 @@ pub enum ViewEvent {
     GutterRun(usize),
     /// The gutter of a line was clicked (toggle breakpoint).
     GutterClick(usize),
+    /// The VCS change marker of a line was clicked (show the change popup).
+    ChangeMarkerClick(usize),
     /// Text was copied or cut to the clipboard.
     Copied(String),
     /// A paste larger than [`LARGE_PASTE_BYTES`] waits for confirmation.
@@ -98,6 +123,44 @@ pub enum ViewEvent {
 
 /// Pastes above this size ask for confirmation first.
 pub const LARGE_PASTE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Distance of the VCS change bar's centre from the gutter's right edge.
+const CHANGE_BAR_INSET: f32 = 4.0;
+
+/// Whether a gutter click at `x` hits the VCS change bar of its line. The bar
+/// is 3 px wide, so the target reaches a few pixels either side. A fold marker's
+/// box covers the bar, so on a fold-start line only the box's right part opens
+/// the change popup and its left part (with the −/+ sign) still folds.
+fn hits_change_bar(x: f32, gutter_right: f32, under_fold_marker: bool) -> bool {
+    let d = x - (gutter_right - CHANGE_BAR_INSET);
+    if under_fold_marker {
+        (-3.0..=6.0).contains(&d)
+    } else {
+        d.abs() <= 6.0
+    }
+}
+
+#[cfg(test)]
+mod change_bar_tests {
+    use super::*;
+
+    #[test]
+    fn change_bar_click_target() {
+        let right = 303.0;
+        let bar = right - CHANGE_BAR_INSET;
+        // The painted bar (bar ± 1.5) opens the popup, with or without a fold marker over it.
+        for x in [bar - 1.5, bar, bar + 1.5] {
+            assert!(hits_change_bar(x, right, false) && hits_change_bar(x, right, true), "{x}");
+        }
+        // The fold box (centred 8 px from the edge, 11 px wide) keeps its sign and left half.
+        let fold_centre = right - 8.0;
+        assert!(!hits_change_bar(fold_centre, right, true));
+        assert!(!hits_change_bar(fold_centre - 5.0, right, true));
+        assert!(hits_change_bar(fold_centre, right, false), "without a fold marker the target is wider");
+        // Line numbers (right-aligned 18 px from the edge) still toggle breakpoints.
+        assert!(!hits_change_bar(right - 18.0, right, false));
+    }
+}
 
 struct LineLayout {
     line: usize,
@@ -583,7 +646,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         painter.line_segment([Pos2::new(gutter_rect.right(), clip.top()), Pos2::new(gutter_rect.right(), clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)));
         // VCS change markers along the gutter's right edge.
         for ch in cfg.line_changes {
-            let x0 = gutter_rect.right() - 4.0;
+            let x0 = gutter_rect.right() - CHANGE_BAR_INSET;
             match ch.kind {
                 rustpy_vcs::ChangeKind::Deleted => {
                     if let Some(row) = line_row(ch.start.min(line_count.saturating_sub(1))) {
@@ -702,7 +765,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     }
                 }
                 if r.clicked() {
-                    fold_clicks.push(line);
+                    // The box is on top of the change bar: a click on the bar still opens the change popup.
+                    let on_bar = r.interact_pointer_pos().is_some_and(|p| hits_change_bar(p.x, gutter_rect.right(), true)) && rustpy_vcs::change_at_line(cfg.line_changes, line, line_count).is_some();
+                    if on_bar {
+                        events.push(ViewEvent::ChangeMarkerClick(line));
+                    } else {
+                        fold_clicks.push(line);
+                    }
                 }
             }
         }
@@ -945,11 +1014,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);
                 view.blink_anchor = time;
+                let mut marker_click = false;
                 if pointer.x < text_origin.x - 6.0 && resp.clicked() {
                     // Gutter click (line numbers and the breakpoint strip) toggles a
                     // breakpoint, as in PyCharm; the fold-marker column is separate.
-                    if pointer.x < gutter_rect.right() - 14.0 {
-                        events.push(ViewEvent::GutterClick(pos.line as usize));
+                    // A VCS change marker (right edge) opens the change popup.
+                    let line = pos.line as usize;
+                    if hits_change_bar(pointer.x, gutter_rect.right(), false) && rustpy_vcs::change_at_line(cfg.line_changes, line, line_count).is_some() {
+                        events.push(ViewEvent::ChangeMarkerClick(line));
+                        marker_click = true;
+                    } else if pointer.x < gutter_rect.right() - 14.0 {
+                        events.push(ViewEvent::GutterClick(line));
                     }
                     view.click_count = 0;
                 } else if resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt {
@@ -976,6 +1051,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                         let lr = state.doc.line_range_with_newline(pos.line as usize);
                         state.set_carets(vec![Caret::new(lr.start(), lr.end())]);
                     }
+                    // The change popup leaves the caret and selection alone.
+                    _ if marker_click => {}
                     _ => {
                         if mods.shift {
                             let mut p = state.primary();
@@ -1094,6 +1171,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                         let t = state.cut();
                         ui.ctx().copy_text(t.clone());
                         events.push(ViewEvent::Copied(t));
+                    }
+                    egui::Event::Key { key: egui::Key::ControlLeft | egui::Key::ControlRight, pressed, repeat: false, modifiers, .. } => view.track_ctrl(pressed, modifiers, time),
+                    egui::Event::Key { key, pressed: true, modifiers, .. } if view.clones_caret(key, modifiers) => {
+                        let action = if key == egui::Key::ArrowUp { Action::AddCaretAbove } else { Action::AddCaretBelow };
+                        view.blink_anchor = time;
+                        handle_editor_action(action, state, cfg.opts);
+                        events.push(ViewEvent::Performed(action));
+                        // Ctrl+Up/Down must not also reach the IDE keymap (Scroll Up/Down).
+                        consumed.push((key, modifiers));
                     }
                     egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
                         if let Some(action) = cfg.keymap.lookup_key(key, physical_key, modifiers) {
@@ -1467,6 +1553,33 @@ fn matching_brace(state: &EditorState, caret: TextSize) -> Option<(TextSize, Tex
         }
     }
     None
+}
+
+#[cfg(test)]
+mod clone_caret_gesture_tests {
+    use super::*;
+    use egui::{Key, Modifiers};
+
+    #[test]
+    fn ctrl_pressed_twice_and_held_turns_arrows_into_clone_caret() {
+        let mut v = EditorView::new(egui::Id::new("gesture"));
+        let ctrl = Modifiers::CTRL;
+        assert!(!v.clones_caret(Key::ArrowUp, ctrl), "plain Ctrl+Up is Scroll Up");
+        v.track_ctrl(true, ctrl, 1.0);
+        assert!(!v.clones_caret(Key::ArrowUp, ctrl), "one Ctrl press");
+        v.track_ctrl(false, Modifiers::NONE, 1.1);
+        v.track_ctrl(true, ctrl, 1.25);
+        assert!(v.clones_caret(Key::ArrowUp, ctrl) && v.clones_caret(Key::ArrowDown, ctrl));
+        assert!(!v.clones_caret(Key::ArrowLeft, ctrl));
+        assert!(!v.clones_caret(Key::ArrowUp, ctrl | Modifiers::SHIFT | Modifiers::ALT), "Ctrl+Alt+Shift+Up is Previous Change");
+        v.track_ctrl(false, Modifiers::NONE, 1.6);
+        assert!(!v.clones_caret(Key::ArrowUp, ctrl), "released");
+        // Two presses too far apart do not arm it.
+        v.track_ctrl(true, ctrl, 5.0);
+        v.track_ctrl(false, Modifiers::NONE, 5.1);
+        v.track_ctrl(true, ctrl, 5.6);
+        assert!(!v.clones_caret(Key::ArrowDown, ctrl));
+    }
 }
 
 

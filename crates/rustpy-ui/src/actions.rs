@@ -85,8 +85,9 @@ actions! {
     AddSelectionForNextOccurrence => ("SelectNextOccurrence", "Add Selection for Next Occurrence", ["Alt+J"]),
     UnselectOccurrence => ("UnselectPreviousOccurrence", "Unselect Occurrence", ["Alt+Shift+J"]),
     SelectAllOccurrences => ("SelectAllOccurrences", "Select All Occurrences", ["Ctrl+Alt+Shift+J"]),
-    AddCaretAbove => ("EditorCloneCaretAbove", "Clone Caret Above", ["Ctrl+Alt+Shift+ArrowUp"]),
-    AddCaretBelow => ("EditorCloneCaretBelow", "Clone Caret Below", ["Ctrl+Alt+Shift+ArrowDown"]),
+    // As in PyCharm: press Ctrl twice and hold it, then Up/Down (see `EditorView::clones_caret`).
+    AddCaretAbove => ("EditorCloneCaretAbove", "Clone Caret Above", []),
+    AddCaretBelow => ("EditorCloneCaretBelow", "Clone Caret Below", []),
     ToggleColumnSelectionMode => ("EditorToggleColumnMode", "Column Selection Mode", ["Alt+Shift+Insert"]),
     DuplicateLine => ("EditorDuplicate", "Duplicate Line or Selection", ["Ctrl+D"]),
     DeleteLine => ("EditorDeleteLine", "Delete Line", ["Ctrl+Y"]),
@@ -355,6 +356,8 @@ actions! {
     UpdateProject => ("Vcs.UpdateProject", "Update Project…", ["Ctrl+T"]),
     VcsPopup => ("Vcs.QuickListPopupAction", "VCS Operations", ["Alt+Backtick"]),
     ShowDiff => ("Compare.SameVersion", "Show Diff", []),
+    VcsShowNextChangeMarker => ("VcsShowNextChangeMarker", "Next Change", ["Ctrl+Alt+Shift+ArrowDown"]),
+    VcsShowPrevChangeMarker => ("VcsShowPrevChangeMarker", "Previous Change", ["Ctrl+Alt+Shift+ArrowUp"]),
     // ----- Help --------------------------------------------------------------
     About => ("About", "About", []),
     HelpTopics => ("HelpTopics", "Help", ["F1"]),
@@ -606,6 +609,10 @@ mod tests {
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+T").unwrap()), Some(Action::GoToTest));
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+B").unwrap()), Some(Action::GoToTypeDeclaration));
         assert_eq!(km.lookup(KeyChord::parse("Alt+Shift+E").unwrap()), Some(Action::ExecuteInConsole));
+        // Next/Previous Change as in PyCharm (Clone Caret uses the double-Ctrl gesture).
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Alt+Shift+ArrowDown").unwrap()), Some(Action::VcsShowNextChangeMarker));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Alt+Shift+ArrowUp").unwrap()), Some(Action::VcsShowPrevChangeMarker));
+        assert!(km.is_default(Action::AddCaretAbove) && km.is_default(Action::VcsShowPrevChangeMarker));
         // Every action id must be unique.
         let mut ids: Vec<_> = Action::ALL.iter().map(|a| a.id()).collect();
         ids.sort();
