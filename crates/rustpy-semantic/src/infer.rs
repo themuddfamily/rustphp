@@ -873,7 +873,7 @@ impl<'a> Inferer<'a> {
 
     // ----- calls ------------------------------------------------------------------
 
-    fn call_args(&self, file: &Arc<FileInfo>, c: &ast::CallExpr) -> (Vec<Type>, Vec<(SmolStr, Type)>) {
+    pub(crate) fn call_args(&self, file: &Arc<FileInfo>, c: &ast::CallExpr) -> (Vec<Type>, Vec<(SmolStr, Type)>) {
         let mut pos = Vec::new();
         let mut kw = Vec::new();
         if let Some(args) = c.arg_list() {
@@ -1065,7 +1065,7 @@ impl<'a> Inferer<'a> {
         sigs.last().cloned().unwrap_or_else(|| Arc::new(Signature { params: vec![], ret: Type::Unknown, is_async: false, def: None, docstring: None, ret_inferred: false }))
     }
 
-    fn arguments_fit(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> bool {
+    pub(crate) fn arguments_fit(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> bool {
         let mut pos_iter = pos.iter();
         let has_varargs = sig.params.iter().any(|p| p.kind == ParamKind::VarArgs);
         for p in &sig.params {

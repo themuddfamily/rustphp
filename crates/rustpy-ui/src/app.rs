@@ -14,6 +14,7 @@ use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
 mod local_history;
+mod param_info;
 mod project_dialogs;
 mod settings_ui;
 mod structural_ui;
@@ -6062,33 +6063,6 @@ impl IdeApp {
                 self.quick_doc = None;
             }
         }
-    }
-
-    fn draw_param_info(&mut self, ui: &mut egui::Ui, caret: Rect, h: &SignatureHelp) {
-        let theme = self.theme.clone();
-        let pos = Pos2::new(caret.left() - 8.0, caret.top() - 30.0);
-        egui::Area::new(ui.id().with("param_info")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
-                let mut job = egui::text::LayoutJob::default();
-                let font = egui::FontId::new(13.0, crate::theme::mono_family(false, false));
-                let bold = egui::FontId::new(13.0, crate::theme::mono_family(true, false));
-                let mut pos = 0usize;
-                let active = h.active.and_then(|a| h.params.get(a).copied());
-                if let Some((s, e)) = active {
-                    job.append(&h.label[..s], 0.0, egui::text::TextFormat { font_id: font.clone(), color: theme.text, ..Default::default() });
-                    job.append(&h.label[s..e], 0.0, egui::text::TextFormat { font_id: bold, color: theme.accent, background: theme.hover_bg, ..Default::default() });
-                    pos = e;
-                }
-                job.append(&h.label[pos..], 0.0, egui::text::TextFormat { font_id: font, color: theme.text, ..Default::default() });
-                ui.label(job);
-                if let Some(d) = &h.docstring {
-                    ui.label(egui::RichText::new(d).color(theme.text_dim).small());
-                }
-                if h.overloads > 1 {
-                    ui.label(egui::RichText::new(format!("+{} overloads", h.overloads - 1)).color(theme.text_dim).small());
-                }
-            });
-        });
     }
 
     fn draw_intentions(&mut self, ui: &mut egui::Ui, caret: Rect, fixes: &[QuickFix], selected: usize) {
