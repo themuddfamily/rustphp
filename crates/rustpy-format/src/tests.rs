@@ -1113,6 +1113,167 @@ fn black_empty_and_whitespace_only_files() {
         "x = 1\n",
     );
 }
+
+/// Like Black's `assert_stable`, output that one more pass would change is
+/// refused (Black 26 reports "produced different code on the second pass"
+/// for this input), so formatting is always idempotent.
+#[test]
+fn black_unstable_output_is_refused() {
+    let src = "class A:\n    def f(self):\n        (np.frombuffer(surface.get_data(), np.uint32)\n         .reshape((sh, sw))[sly, slx]) = region._data\n";
+    assert!(
+        matches!(format_source(src, &FormatOptions::black()), Err(FormatError::Unsafe(_))),
+        "Black refuses this file"
+    );
+}
+
+/// Like Black's safety check (which parses with `type_comments=True`),
+/// output that would merge a `# type: ignore` or `# type:` comment into
+/// another comment is refused; other comments may share a line.
+#[test]
+fn black_type_comments_are_not_merged() {
+    let merges_ignores = "def f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # type: ignore[y]\n            b\n        )\n    )\n";
+    assert!(
+        matches!(format_source(merges_ignores, &FormatOptions::black()), Err(FormatError::Unsafe(_))),
+        "Black refuses this file"
+    );
+    check(
+        "def f():\n    return (\n        g(a)  # noqa\n        or (  # pylint: disable=x\n            b\n        )\n    )\n",
+        "def f():\n    return g(a) or (b)  # noqa  # pylint: disable=x\n",
+    );
+    check(
+        "def f():\n    return (\n        g(a)  # type: ignore[x]\n        or (  # noqa\n            b\n        )\n    )\n",
+        "def f():\n    return g(a) or (b)  # type: ignore[x]  # noqa\n",
+    );
+    // A `# type:` comment Python does not accept there: no type information
+    // on either side, so Black formats it.
+    check(
+        "def f():\n    return (\n        g(a)  # type: int\n        or (  # noqa\n            b\n        )\n    )\n",
+        "def f():\n    return g(a) or (  # type: int  # noqa\n        b\n    )\n",
+    );
+    check("x = [1,\n 2]  # type: List[int]\n", "x = [1, 2]  # type: List[int]\n");
+    check(
+        "def f(a,  # type: int\n      b):\n    # type: (...) -> None\n    pass\n",
+        "def f(\n    a,  # type: int\n    b,\n):\n    # type: (...) -> None\n    pass\n",
+    );
+    check("x = 1  #type:ignore\ny = 2  # type:  int  \n", "x = 1  # type: ignore\ny = 2  # type: int\n");
+}
+
+/// Where Python accepts a `# type:` comment (verdicts from CPython 3.12's
+/// `ast.parse(src, type_comments=True)`): only then does the fingerprint
+/// keep type information, since Black's safety check otherwise falls back to
+/// an AST without type comments.
+#[test]
+fn type_comment_positions_match_cpython() {
+    let cases: &[(&str, bool)] = &[
+        ("x = 1  # type: int\n", true),
+        ("x = y = 1  # type: int\n", true),
+        ("x = yield  # type: int\n", true),
+        ("x: int = 1  # type: int\n", false),
+        ("x += 1  # type: int\n", false),
+        ("f(x)  # type: int\n", false),
+        ("return_ = 1; y = 2  # type: int\n", true),
+        ("x = 1;  # type: int\n", false),
+        ("if x: y = 1  # type: int\n", true),
+        ("if x:  # type: int\n    pass\n", false),
+        ("while x:  # type: int\n    pass\n", false),
+        ("class A:  # type: int\n    pass\n", false),
+        ("for x in y:  # type: int\n    pass\n", true),
+        ("async def f():\n    async for x in y:  # type: int\n        pass\n", true),
+        ("for x in y: z = 1  # type: int\n", true),
+        ("for x in y:\n    pass\nelse:  # type: int\n    pass\n", false),
+        ("with a as b:  # type: int\n    pass\n", true),
+        ("with a as b, c as d:  # type: int\n    pass\n", true),
+        ("with (a as b):  # type: int\n    pass\n", false),
+        ("with (a):  # type: int\n    pass\n", true),
+        ("with (a, b):  # type: int\n    pass\n", true),
+        ("with (a as b, c):  # type: int\n    pass\n", false),
+        ("async def f():\n    async with a as b:  # type: int\n        pass\n", true),
+        ("def f():  # type: int\n    pass\n", true),
+        ("async def f():  # type: int\n    pass\n", true),
+        ("def f():\n    # type: int\n    pass\n", true),
+        ("def f():\n    # hello\n    # type: int\n    pass\n", true),
+        ("def f():\n\n    # type: int\n    pass\n", true),
+        ("def f():  # type: int\n    # type: int\n    pass\n", false),
+        ("def f():\n    # type: int\n    # type: int\n    pass\n", false),
+        ("def f():\n    pass\n    # type: int\n", false),
+        ("def f():\n    x = 1\n    # type: int\n", false),
+        ("def f(): pass  # type: int\n", false),
+        ("def f(): x = 1  # type: int\n", true),
+        ("class A:\n    # type: int\n    pass\n", false),
+        ("def f(a,  # type: int\n      b):\n    pass\n", true),
+        ("def f(a  # type: int\n      ):\n    pass\n", true),
+        ("def f(a,  # type: int\n      ):\n    pass\n", true),
+        ("def f(  # type: int\n      a):\n    pass\n", false),
+        ("def f(a=1,  # type: int\n      b=2):\n    pass\n", true),
+        ("def f(a: int = 1,  # type: int\n      b=2):\n    pass\n", true),
+        ("def f(*args,  # type: int\n      **kw):\n    pass\n", true),
+        ("def f(*args  # type: int\n      ):\n    pass\n", true),
+        ("def f(**kw  # type: int\n      ):\n    pass\n", true),
+        ("def f(**kw,  # type: int\n      ):\n    pass\n", true),
+        ("def f(*,  # type: int\n      a):\n    pass\n", false),
+        ("def f(a, /,  # type: int\n      b):\n    pass\n", false),
+        ("def f(a,  # type: int\n      /, b):\n    pass\n", true),
+        ("def f(a, *,  # type: int\n      b):\n    pass\n", false),
+        ("def f(a, *, b,  # type: int\n      c):\n    pass\n", true),
+        ("f = (lambda a,  # type: int\n  b: 0)\n", false),
+        ("x = [1,  # type: int\n  2]\n", false),
+        ("x = [\n    1,\n]  # type: int\n", true),
+        ("x = [  # type: int\n    1,\n]\n", false),
+        ("f(a,  # type: int\n  b)\n", false),
+        ("# type: int\nx = 1\n", false),
+        ("x = 1\n# type: int\n", false),
+        ("x = 1 + \\\n    2  # type: int\n", true),
+        ("@dec  # type: int\ndef f():\n    pass\n", false),
+        ("def f[T](a,  # type: int\n         b):\n    pass\n", true),
+        ("def f(a) -> int:  # type: int\n    pass\n", true),
+        ("try:  # type: int\n    pass\nexcept E:\n    pass\n", false),
+        ("x = 1  # type: ignore\ny = [1,  # type: ignore\n  2]\n", true),
+        ("x = 1  # foo  # type: int\n", true),
+        ("x = 1  #type:int\n", true),
+        ("x = 1  # type: ignoreme\n", true),
+        ("x = 1  # type: ignore_me\n", true),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter(|(src, cpython)| {
+            let fp = semantic_fingerprint(src).unwrap_or_else(|| panic!("does not parse: {src:?}"));
+            fp.iter().any(|s| s.starts_with("type-ignores:")) != *cpython
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Values: ignores by count, other type comments by value (trailing
+    // whitespace removed), in order.
+    let fp = |s: &str| semantic_fingerprint(s).unwrap();
+    assert_eq!(fp("x = 1  # type: ignore[a]\n"), fp("x = 1  #type:ignore\n"));
+    assert_ne!(fp("x = 1  # type: ignore\n"), fp("x = 1\n"));
+    assert_ne!(fp("x = 1  # type: ignore\n"), fp("x = 1  # type: ignoreme\n"));
+    assert_eq!(fp("x = 1  # type: int  \n"), fp("x = 1  # type:int\n"));
+    assert_ne!(fp("x = 1  # type: int\n"), fp("x = 1  # type: str\n"));
+    assert_eq!(fp("x = 1  # noqa  # type: ignore\n"), fp("x = 1  # noqa\n"));
+}
+
+/// A UTF-8 byte-order mark is kept in front of the formatted code, like Black
+/// does when it reads and writes the file as `utf-8-sig`.
+#[test]
+fn black_byte_order_mark() {
+    check("\u{feff}x  =  1\n", "\u{feff}x = 1\n");
+    check(
+        "\u{feff}# c\ndef f():\n\treturn  1\n",
+        "\u{feff}# c\ndef f():\n    return 1\n",
+    );
+    check("\u{feff}", "\u{feff}");
+    check("\u{feff}\n\n", "\u{feff}\n");
+    check("\u{feff}x = 1\r\ny = 2\r\n", "\u{feff}x = 1\r\ny = 2\r\n");
+    assert!(semantic_fingerprint("\u{feff}x = 1\n").is_some());
+    let src = "\u{feff}x  =  1\n";
+    let whole = TextRange::new(TextSize::new(0), TextSize::new(src.len() as u32));
+    let edits = format_range(src, whole, &FormatOptions::black()).unwrap();
+    let mut applied = src.to_string();
+    for (range, text) in edits.iter().rev() {
+        applied.replace_range(usize::from(range.start())..usize::from(range.end()), text);
+    }
+    assert_eq!(applied, "\u{feff}x = 1\n");
+}
 /// `# fmt: off` / `# fmt: on` regions are kept verbatim (statements, decorators, comment-only blocks, `yapf: disable`).
 #[test]
 fn black_fmt_off_regions() {

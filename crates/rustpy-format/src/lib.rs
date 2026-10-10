@@ -13,8 +13,11 @@
 //!   splits), used for the remaining option combinations.
 //!
 //! Either way the result must parse and have the same semantic fingerprint
-//! as the input ([`semantic_fingerprint`]); otherwise formatting fails with
-//! [`FormatError::Unsafe`] and the code is left alone.
+//! as the input ([`semantic_fingerprint`], which also covers `# type:`
+//! comments the way Black's AST check does); otherwise formatting fails with
+//! [`FormatError::Unsafe`] and the code is left alone. Like Black's safe mode,
+//! the Black engine also refuses output that another formatting pass would
+//! change, so the inputs Black refuses are refused here as well.
 //!
 //! Compatibility is measured with the differential harness
 //! `examples/black_diff.rs` (see its docs): it formats a fixed sample of
@@ -138,6 +141,11 @@ fn newline_style(src: &str) -> &'static str {
 
 /// [`format_source`] on text with `\n` line endings, producing `\n` endings.
 fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
+    // A UTF-8 byte-order mark stays in front of the formatted code, as with
+    // Black (which reads and writes such files as `utf-8-sig`).
+    if let Some(code) = src.strip_prefix('\u{feff}') {
+        return Ok(format!("\u{feff}{}", format_lf(code, opts)?));
+    }
     let parse = rustpy_syntax::parse(src);
     if let Some(e) = parse.errors().first() {
         let start = usize::from(e.range.start()).min(src.len());
@@ -148,14 +156,14 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
         )));
     }
     let (tokens, _) = rustpy_syntax::tokenize(src);
-    let out = if uses_black_engine(opts) {
-        let mode = black::Mode {
-            line_length: opts.max_line_length,
-            string_normalization: opts.quote == QuoteStyle::Double,
-            magic_trailing_comma: opts.magic_trailing_comma,
-            indent: opts.indent.max(1),
-        };
-        black::format_str(src, &mode).map_err(|e| {
+    let black_mode = uses_black_engine(opts).then(|| black::Mode {
+        line_length: opts.max_line_length,
+        string_normalization: opts.quote == QuoteStyle::Double,
+        magic_trailing_comma: opts.magic_trailing_comma,
+        indent: opts.indent.max(1),
+    });
+    let out = if let Some(mode) = &black_mode {
+        black::format_str(src, mode).map_err(|e| {
             FormatError::SyntaxError(format!("line {}: {}", e.line, e.message))
         })?
     } else {
@@ -165,6 +173,12 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
     };
     if out != src {
         check_equivalent(&parse.syntax_node(), &out)?;
+        // Black's `assert_stable`: one more pass must leave the result alone.
+        if black_mode.is_some_and(|mode| !black::is_stable(&out, &mode)) {
+            return Err(FormatError::Unsafe(
+                "formatting the result again would change it (Black refuses such files too)".into(),
+            ));
+        }
     }
     Ok(out)
 }
@@ -227,6 +241,7 @@ fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
 /// Semantic fingerprint (see the `equiv` module): equal fingerprints mean the two
 /// sources are the same program up to formatting.
 pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let parse = rustpy_syntax::parse(&normalize_newlines(src));
     if !parse.errors().is_empty() {
         return None;

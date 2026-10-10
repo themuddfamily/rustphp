@@ -272,6 +272,12 @@ fn format_once(src: &str, mode: &Mode) -> Result<String, ParseError> {
     Ok(out)
 }
 
+/// Black's `assert_stable`: a single further formatting pass (not two, which
+/// could hide output bouncing between two versions) leaves `dst` unchanged.
+pub fn is_stable(dst: &str, mode: &Mode) -> bool {
+    format_once(dst, mode).is_ok_and(|again| again == dst)
+}
+
 /// Formats a module like `black.format_str` (two passes when the first one
 /// changed something). `src` must use `\n` line endings.
 pub fn format_str(src: &str, mode: &Mode) -> Result<String, ParseError> {

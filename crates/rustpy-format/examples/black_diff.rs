@@ -221,11 +221,11 @@ def norm(tree):
 for line in sys.stdin:
     src, dst = line.rstrip("\n").split("\t")
     try:
-        a = norm(ast.parse(open(src, encoding="utf-8").read()))
+        a = norm(ast.parse(open(src, encoding="utf-8-sig").read()))
     except Exception as e:
         print("SRCERR"); sys.stdout.flush(); continue
     try:
-        b = norm(ast.parse(open(dst, encoding="utf-8").read()))
+        b = norm(ast.parse(open(dst, encoding="utf-8-sig").read()))
     except Exception as e:
         print("DSTERR " + str(e).replace("\n", " ")); sys.stdout.flush(); continue
     print("OK" if a == b else "DIFF"); sys.stdout.flush()
@@ -530,6 +530,9 @@ fn main() {
             for o in v {
                 println!("[{c}] {}", o.path.display());
             }
+        }
+        for o in outcomes.iter().filter(|o| o.black_err) {
+            println!("[black error] {}", o.path.display());
         }
     }
     if args.examples > 0 || args.diff {

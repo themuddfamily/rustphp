@@ -4,17 +4,137 @@
 //! optional commas; strings are compared by value (docstrings with their
 //! indentation normalized, as Black's own AST safety check does) and numbers
 //! by their normalized spelling.
+//!
+//! Comments are dropped except for what the AST holds when Python parses with
+//! `type_comments=True`, as Black's safety check does: the number of
+//! `# type: ignore` comments and the values of the other `# type:` comments,
+//! in order. Two comments that end up on one line become one comment, which
+//! can hide a type comment from type checkers; Black refuses such output and
+//! so does this check. Like Black, a module with a `# type:` comment where
+//! Python does not accept one (it then only parses without type comments)
+//! contributes no type information.
 
 use rustpy_syntax::ast::decode_string_literal;
 use rustpy_syntax::rowan::{NodeOrToken, WalkEvent};
 use rustpy_syntax::SyntaxKind::{self, *};
-use rustpy_syntax::{SyntaxNode, SyntaxToken};
+use rustpy_syntax::{SyntaxElement, SyntaxNode, SyntaxToken};
 
 use crate::black::{normalize_numeric_literal, normalize_unicode_escape_sequences, py_splitlines, py_strip};
+
+/// How CPython's tokenizer reads a comment when parsing with
+/// `type_comments=True`.
+#[derive(Debug, PartialEq, Eq)]
+enum TypeComment<'a> {
+    None,
+    /// `# type: ignore…`: kept in `Module.type_ignores`.
+    Ignore,
+    /// Any other `# type: …` comment, with its value.
+    Comment(&'a str),
+}
+
+/// CPython's rule: `#`, spaces or tabs, `type:`, spaces or tabs; `ignore`
+/// followed by the end or an ASCII character that is not alphanumeric makes
+/// a type-ignore.
+fn type_comment(text: &str) -> TypeComment<'_> {
+    let Some(rest) = text.strip_prefix('#') else {
+        return TypeComment::None;
+    };
+    let Some(rest) = rest.trim_start_matches([' ', '\t']).strip_prefix("type:") else {
+        return TypeComment::None;
+    };
+    let value = rest.trim_start_matches([' ', '\t']);
+    match value.strip_prefix("ignore").map(|after| after.bytes().next()) {
+        Some(None) => TypeComment::Ignore,
+        Some(Some(b)) if b.is_ascii() && !b.is_ascii_alphanumeric() => TypeComment::Ignore,
+        _ => TypeComment::Comment(value),
+    }
+}
+
+fn is_type_comment(e: &SyntaxElement) -> bool {
+    e.as_token()
+        .is_some_and(|t| t.kind() == COMMENT && matches!(type_comment(t.text()), TypeComment::Comment(_)))
+}
+
+fn prev_non_ws(e: SyntaxElement) -> Option<SyntaxElement> {
+    let mut cur = e.prev_sibling_or_token();
+    while cur.as_ref().is_some_and(|c| c.kind() == WHITESPACE) {
+        cur = cur.and_then(|c| c.prev_sibling_or_token());
+    }
+    cur
+}
+
+/// The next sibling that is not whitespace, a line break inside brackets or
+/// a comment.
+fn next_significant(e: SyntaxElement) -> Option<SyntaxElement> {
+    let mut cur = e.next_sibling_or_token();
+    while cur.as_ref().is_some_and(|c| matches!(c.kind(), WHITESPACE | NL | COMMENT)) {
+        cur = cur.and_then(|c| c.next_sibling_or_token());
+    }
+    cur
+}
+
+/// Whether CPython's grammar takes a `# type:` comment (other than an
+/// ignore) at the position of `t`: at the end of an assignment, after the
+/// colon of a `def`, `for` or `with` header, on the line opening a function
+/// body, or after a function parameter followed by `,` or `)`. Anywhere else
+/// parsing with `type_comments=True` fails.
+fn type_comment_allowed(t: &SyntaxToken) -> bool {
+    let Some(parent) = t.parent() else {
+        return false;
+    };
+    let me = SyntaxElement::Token(t.clone());
+    let prev = prev_non_ws(me.clone());
+    let prev_kind = prev.as_ref().map(|e| e.kind());
+    let grandparent = parent.parent().map(|p| p.kind());
+    match parent.kind() {
+        MODULE | BLOCK if prev_kind == Some(ASSIGN_STMT) => {
+            let next = me.next_sibling_or_token().filter(|e| e.kind() != WHITESPACE);
+            matches!(next.map(|e| e.kind()), None | Some(NEWLINE))
+        }
+        FUNC_DEF | FOR_STMT if prev_kind == Some(COLON) => true,
+        // `with (a as b):` takes no type comment; `with (a, b):` (a tuple) does.
+        WITH_STMT if prev_kind == Some(COLON) => {
+            !parent.children_with_tokens().any(|e| e.kind() == L_PAREN)
+                || !parent.children().any(|item| item.kind() == WITH_ITEM && item.children_with_tokens().any(|e| e.kind() == AS_KW))
+        }
+        PARAM_LIST if grandparent == Some(FUNC_DEF) => {
+            let is_param = |e: &SyntaxElement| matches!(e.kind(), PARAM | STAR_PARAM | STAR_STAR_PARAM);
+            match prev {
+                Some(comma) if comma.kind() == COMMA => prev_non_ws(comma).is_some_and(|p| is_param(&p)),
+                Some(param) if is_param(&param) => next_significant(me).is_some_and(|e| e.kind() == R_PAREN),
+                _ => false,
+            }
+        }
+        // `def f(a, b):` / `# type: (int, str) -> None` / body.
+        BLOCK if grandparent == Some(FUNC_DEF) => {
+            let def = parent.parent().expect("grandparent");
+            if def.children_with_tokens().any(|e| is_type_comment(&e)) {
+                return false;
+            }
+            let mut opened = false;
+            for e in parent.children_with_tokens() {
+                if e.as_token() == Some(t) {
+                    return opened;
+                }
+                match e.kind() {
+                    NEWLINE if !opened => opened = true,
+                    WHITESPACE | NL => {}
+                    COMMENT if !is_type_comment(&e) => {}
+                    _ => return false,
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
 
 /// Fingerprint of a parsed module (see the module docs).
 pub fn fingerprint(root: &SyntaxNode) -> Vec<String> {
     let mut out = Vec::new();
+    let mut type_ignores = 0usize;
+    let mut type_comments = Vec::new();
+    let mut type_comments_parse = true;
     for event in root.preorder_with_tokens() {
         match event {
             WalkEvent::Enter(NodeOrToken::Node(n)) => {
@@ -31,9 +151,26 @@ pub fn fingerprint(root: &SyntaxNode) -> Vec<String> {
                     out.push(")".into());
                 }
             }
-            WalkEvent::Enter(NodeOrToken::Token(t)) => token(&t, &mut out),
+            WalkEvent::Enter(NodeOrToken::Token(t)) => {
+                if t.kind() == COMMENT {
+                    match type_comment(t.text()) {
+                        TypeComment::None => {}
+                        TypeComment::Ignore => type_ignores += 1,
+                        // Black compares type comments without trailing whitespace.
+                        TypeComment::Comment(v) if type_comment_allowed(&t) => {
+                            type_comments.push(format!("type-comment:{}", v.trim_end()))
+                        }
+                        TypeComment::Comment(_) => type_comments_parse = false,
+                    }
+                }
+                token(&t, &mut out)
+            }
             WalkEvent::Leave(NodeOrToken::Token(_)) => {}
         }
+    }
+    if type_comments_parse {
+        out.push(format!("type-ignores:{type_ignores}"));
+        out.extend(type_comments);
     }
     out
 }
