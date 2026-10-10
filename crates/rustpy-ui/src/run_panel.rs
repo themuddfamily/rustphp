@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rustpy_run::{OutputKind, RunConfig, RunSession, SessionStatus};
+use rustpy_run::{OutputKind, RunConfig, RunConfigStore, RunSession, SessionStatus};
 
 use crate::console_view::{ConsoleAction, ConsoleView};
 use crate::run_anything::CommandSpec;
@@ -67,19 +67,20 @@ impl RunPanel {
 
     /// What Rerun of session `id` starts; the app resolves it before it
     /// stops anything. A configuration session reruns its configuration as
-    /// stored now (edits apply), else as it was launched (a temporary
-    /// configuration may have been evicted since); a Run Anything session
-    /// reruns its command. `None`: nothing to start.
-    pub fn rerun_plan(&self, id: u64, configs: &[RunConfig]) -> Option<RerunPlan> {
+    /// stored now (edits apply), else as it was launched, as a temporary
+    /// configuration (see [`RunConfigStore::config_for_rerun`]: a temporary
+    /// configuration may have been evicted since, and its name taken by a
+    /// configuration for another script); a Run Anything session reruns its
+    /// command. `None`: nothing to start.
+    pub fn rerun_plan(&self, id: u64, store: &RunConfigStore) -> Option<RerunPlan> {
         let name = &self.sessions.iter().find(|s| s.id == id)?.name;
-        let stored = || configs.iter().find(|c| &c.name == name).cloned();
         if let Some(launched) = self.launcher.launched.get(&id) {
-            return Some(RerunPlan::Config(stored().unwrap_or_else(|| launched.clone())));
+            return store.config_for_rerun(name, Some(launched)).map(RerunPlan::Config);
         }
         if let Some(spec) = self.launcher.commands.get(name) {
             return Some(RerunPlan::Command(name.clone(), spec.clone()));
         }
-        stored().map(RerunPlan::Config)
+        store.config_for_rerun(name, None).map(RerunPlan::Config)
     }
 
     /// Stops session `id` and closes its tab if it is still running (a
@@ -219,7 +220,6 @@ pub fn resolve_output_path(root: &Path, path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustpy_run::RunConfigStore;
 
     #[cfg(unix)]
     fn long_running(id: u64, name: &str) -> RunSession {
@@ -243,21 +243,21 @@ mod tests {
             store.upsert(RunConfig::for_script(Path::new(&format!("/proj/a{n}.py"))));
         }
         assert!(!store.configs.iter().any(|c| c.name == server.name), "the temporary configuration was evicted");
-        assert_eq!(panel.rerun_plan(1, &store.configs), Some(RerunPlan::Config(server.clone())));
+        assert_eq!(panel.rerun_plan(1, &store), Some(RerunPlan::Config(server.clone())));
         // The configuration as stored now wins (edits apply).
         let mut edited = server.clone();
         edited.parameters = "--port 81".into();
         store.upsert(edited.clone());
-        assert_eq!(panel.rerun_plan(1, &store.configs), Some(RerunPlan::Config(edited)));
+        assert_eq!(panel.rerun_plan(1, &store), Some(RerunPlan::Config(edited)));
         // A Run Anything session reruns its command.
         let spec = CommandSpec { program: PathBuf::from("pip"), args: vec!["list".into()], cwd: PathBuf::from("/proj"), env: Vec::new() };
         panel.launcher.commands.insert("pip list".into(), spec.clone());
         panel.add_session(long_running(2, "pip list"));
-        assert_eq!(panel.rerun_plan(2, &store.configs), Some(RerunPlan::Command("pip list".into(), spec)));
+        assert_eq!(panel.rerun_plan(2, &store), Some(RerunPlan::Command("pip list".into(), spec)));
         // Nothing to rerun: no plan, so the app leaves the running session alone.
         panel.add_session(long_running(3, "orphan"));
-        assert_eq!(panel.rerun_plan(3, &store.configs), None);
-        assert_eq!(panel.rerun_plan(99, &store.configs), None);
+        assert_eq!(panel.rerun_plan(3, &store), None);
+        assert_eq!(panel.rerun_plan(99, &store), None);
         // Replacing a running session stops it and closes its tab.
         panel.add_session(long_running(4, "closed"));
         panel.record_launch(4, server.clone());
@@ -270,5 +270,45 @@ mod tests {
         for s in &mut panel.sessions {
             s.stop();
         }
+    }
+
+    /// Rerun of a session whose evicted temporary configuration's name now
+    /// belongs to a context configuration for another script (a/main.py and
+    /// b/main.py) reruns the session's own script; it used to stop the
+    /// session and start the other script. A deleted permanent configuration
+    /// reruns as a temporary one, so the rerun does not store it again.
+    #[cfg(unix)]
+    #[test]
+    fn rerun_runs_the_sessions_own_configuration() {
+        let root = Path::new("/proj");
+        let mut store = RunConfigStore::default();
+        let a = RunConfig::for_script(Path::new("/proj/a/main.py"));
+        store.upsert(a.clone());
+        let mut panel = RunPanel::default();
+        panel.add_session(long_running(1, &a.name));
+        panel.record_launch(1, a.clone());
+        for n in 0..5 {
+            store.upsert(RunConfig::for_script(Path::new(&format!("/proj/s{n}.py"))));
+        }
+        let b = store.resolve_temporary(RunConfig::for_script(Path::new("/proj/b/main.py")), true, root);
+        assert_eq!(b.name, a.name, "the evicted name is free again");
+        store.upsert(b.clone());
+        let plan_a = panel.rerun_plan(1, &store);
+        let srv = RunConfig { name: "srv".into(), temporary: false, ..RunConfig::for_script(Path::new("/proj/srv.py")) };
+        store.upsert(srv.clone());
+        panel.add_session(long_running(2, "srv"));
+        panel.record_launch(2, srv.clone());
+        store.configs.retain(|c| c.name != "srv");
+        let plan_srv = panel.rerun_plan(2, &store);
+        // Edits of a permanent configuration apply, to its script too.
+        let moved = RunConfig { kind: rustpy_run::RunConfigKind::Python { script: PathBuf::from("/proj/v2/srv.py") }, ..srv.clone() };
+        store.upsert(moved.clone());
+        let plan_moved = panel.rerun_plan(2, &store);
+        for s in &mut panel.sessions {
+            s.stop();
+        }
+        assert_eq!(plan_a, Some(RerunPlan::Config(a)), "reruns the session's own script");
+        assert_eq!(plan_srv, Some(RerunPlan::Config(RunConfig { temporary: true, ..srv })), "a deleted configuration reruns as a temporary one");
+        assert_eq!(plan_moved, Some(RerunPlan::Config(moved)));
     }
 }

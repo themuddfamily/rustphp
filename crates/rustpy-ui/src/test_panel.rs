@@ -67,17 +67,19 @@ pub struct TestPanel {
     diff: Option<DiffWindow>,
 }
 
-/// `args` without `-k EXPR` / `-kEXPR` (a keyword filter could deselect
-/// explicitly chosen tests).
-fn without_keyword_filter(args: &[String]) -> Vec<String> {
+/// `args` without the options that select tests: `-k EXPR` / `-kEXPR` and,
+/// for pytest, the marker expression `-m EXPR` / `-mEXPR` (such a filter
+/// could deselect explicitly chosen tests; behave's `-m` is a flag).
+fn without_selection_filters(args: &[String], framework: Framework) -> Vec<String> {
+    let options: &[&str] = if framework == Framework::Pytest { &["-k", "-m"] } else { &["-k"] };
     let mut out = Vec::new();
     let mut skip = false;
     for a in args {
         if skip {
             skip = false;
-        } else if a == "-k" {
+        } else if options.contains(&a.as_str()) {
             skip = true;
-        } else if !(a.starts_with("-k") && a.len() > 2 && !a.starts_with("--")) {
+        } else if !options.iter().any(|o| a.starts_with(o) && a.len() > 2) {
             out.push(a.clone());
         }
     }
@@ -103,10 +105,10 @@ impl TestPanel {
         self.start_with(framework, interpreter, root, targets, extra_args, TestRunOptions::default())
     }
 
-    /// Runs the given node ids again with the last run's framework, interpreter, options and arguments (minus `-k`).
+    /// Runs the given node ids again with the last run's framework, interpreter, options and arguments (minus `-k` / pytest's `-m`).
     pub fn run_nodes(&mut self, ids: Vec<String>) -> Result<(), String> {
         let Some(last) = self.last.clone() else { return Err("No previous test run".into()) };
-        let args = without_keyword_filter(&last.args);
+        let args = without_selection_filters(&last.args, last.framework);
         self.start_with(last.framework, &last.interpreter, &last.root, ids, args, last.options)
     }
 
@@ -774,10 +776,35 @@ mod tests {
         assert_eq!(ids(&tree), vec![format!("{f}::TestK"), format!("{f}::TestK::test_x"), format!("{f}::TestK::test_xy")]);
     }
 
+    /// Running a test of a pytest run made with `-m "not slow"` (a slow test
+    /// the tree shows as not run) runs it: the marker filter used to be kept
+    /// ("1 deselected", nothing ran).
+    #[test]
+    fn node_runs_drop_the_marker_filter() {
+        let Some(py) = python() else { return };
+        if !rustpy_test::pytest_available(&py) {
+            return;
+        }
+        let dir = ScratchDir::new("marker");
+        let root = dir.0.clone();
+        std::fs::write(root.join("pytest.ini"), "[pytest]\nmarkers =\n    slow: slow tests\n").unwrap();
+        std::fs::write(root.join("test_m.py"), "import pytest\n\n\n@pytest.mark.slow\ndef test_slow():\n    pass\n\n\ndef test_fast():\n    pass\n").unwrap();
+        let mut panel = TestPanel::default();
+        panel.start_with(Framework::Pytest, &py, &root, Vec::new(), vec!["-p".into(), "no:cacheprovider".into(), "-m".into(), "not slow".into()], TestRunOptions::default()).unwrap();
+        wait(&mut panel);
+        assert_eq!(panel.results.get("test_m.py::test_fast").map(|r| r.outcome), Some(Outcome::Passed));
+        assert!(!panel.results.contains_key("test_m.py::test_slow"));
+        panel.run_nodes(vec!["test_m.py::test_slow".into()]).unwrap();
+        wait(&mut panel);
+        assert_eq!(panel.results.get("test_m.py::test_slow").map(|r| r.outcome), Some(Outcome::Passed), "{:?} {:?}", panel.summary, panel.output);
+    }
+
     #[test]
     fn keyword_filters_are_dropped_for_node_runs() {
-        let args: Vec<String> = ["-x", "-k", "slow", "-kfast", "--keep", "-v"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(without_keyword_filter(&args), vec!["-x", "--keep", "-v"]);
+        let args: Vec<String> = ["-x", "-k", "slow", "-kfast", "--keep", "-v", "-m", "not slow", "-mdb", "--maxfail", "2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(without_selection_filters(&args, Framework::Pytest), vec!["-x", "--keep", "-v", "--maxfail", "2"]);
+        // Only pytest's -m is a selection (behave's -m is --no-multiline).
+        assert_eq!(without_selection_filters(&args, Framework::Behave), vec!["-x", "--keep", "-v", "-m", "not slow", "-mdb", "--maxfail", "2"]);
     }
 
     #[test]

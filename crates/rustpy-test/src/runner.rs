@@ -1237,6 +1237,15 @@ def test_reraised_from_a_loop():
                 raise
 
 
+def test_loop_fails_again_before_the_compare():
+    for c, a in [(True, 1), (False, 1)]:
+        try:
+            assert c and a == 2
+        except AssertionError:
+            if not c:
+                raise
+
+
 def test_later_compare_fails():
     try:
         assert "x" == "y"
@@ -1276,6 +1285,9 @@ def test_teardown_error(broken_teardown):
         assert_eq!(comparison_of(&events, "test_stale.py::test_helper_caught_then_other"), None);
         assert_eq!(comparison_of(&events, "test_stale.py::test_helper_compare"), Some(("[1, 5]".into(), "[1, 2]".into())));
         assert_eq!(comparison_of(&events, "test_stale.py::test_reraised_from_a_loop"), Some(("5".into(), "1".into())));
+        // The same assert failed again without reaching its `==` (`c` is false):
+        // the comparison of its first, caught failure is not this failure's diff.
+        assert_eq!(comparison_of(&events, "test_stale.py::test_loop_fails_again_before_the_compare"), None);
         assert_eq!(comparison_of(&events, "test_stale.py::test_later_compare_fails"), Some(("right".into(), "left".into())));
         // The call keeps its diff; the teardown error that follows has none.
         let teardown: Vec<&TestResult> = events.iter().filter_map(|e| match e {

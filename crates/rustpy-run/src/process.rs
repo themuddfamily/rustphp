@@ -53,10 +53,11 @@ pub struct RunSession {
     pub console: ConsoleBuffer,
     output_bytes: usize,
     pub finished_at: Option<Instant>,
-    /// The configuration the session was started from, as stored (set by
-    /// the launcher; `None` for a bare command line). Rerun falls back to it
-    /// when the store no longer has the configuration, e.g. a temporary one
-    /// that newer runs evicted.
+    /// The configuration the session runs, as launched (macros expanded; set
+    /// by [`RunSession::spawn`], `None` for a bare command line). Rerun of an
+    /// External Tool's session repeats it; a Run configuration's Rerun goes
+    /// through the stored configuration (see
+    /// [`RunConfigStore::config_for_rerun`](crate::RunConfigStore::config_for_rerun)).
     pub config: Option<RunConfig>,
     child: Option<Arc<Mutex<Child>>>,
     rx: Receiver<OutputChunk>,

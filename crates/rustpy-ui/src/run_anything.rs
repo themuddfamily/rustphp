@@ -54,8 +54,9 @@ pub enum LauncherEvent {
     Command { line: String, debug: bool },
     /// Stop the given processes (all of them for "Stop All").
     Stop(Vec<StopItem>),
-    /// The `$Prompt$` answer for a configuration launch.
-    Prompted { cfg: Box<RunConfig>, mode: RunMode, answer: String },
+    /// The `$Prompt$` answer for a configuration launch; `replaces` is the
+    /// Run session a Rerun replaces once the launch starts.
+    Prompted { cfg: Box<RunConfig>, mode: RunMode, answer: String, replaces: Option<u64> },
 }
 
 /// How a Run Anything command line is executed.
@@ -185,7 +186,7 @@ pub enum Popup {
     Anything(AnythingState),
     Chooser { debug: bool, selected: usize },
     Stop { items: Vec<StopItem>, selected: usize },
-    Prompt { cfg: Box<RunConfig>, mode: RunMode, input: String, focus: bool },
+    Prompt { cfg: Box<RunConfig>, mode: RunMode, input: String, focus: bool, replaces: Option<u64> },
 }
 
 /// Launcher popups and their persistent bits (lives in the Run tool window state).
@@ -248,8 +249,10 @@ impl Launcher {
         self.popup = Some(Popup::Stop { items, selected: 0 });
     }
 
-    pub fn open_prompt(&mut self, cfg: RunConfig, mode: RunMode) {
-        self.popup = Some(Popup::Prompt { cfg: Box::new(cfg), mode, input: String::new(), focus: true });
+    /// Asks for the `$Prompt$` value of a launch; `replaces`: the Run session
+    /// a Rerun replaces (it keeps running when the prompt is cancelled).
+    pub fn open_prompt(&mut self, cfg: RunConfig, mode: RunMode, replaces: Option<u64>) {
+        self.popup = Some(Popup::Prompt { cfg: Box::new(cfg), mode, input: String::new(), focus: true, replaces });
     }
 
     fn load_history(&mut self, root: &Path) {
@@ -479,7 +482,7 @@ impl Launcher {
                     Some(Popup::Stop { items, selected })
                 }
             }
-            Popup::Prompt { cfg, mode, mut input, mut focus } => {
+            Popup::Prompt { cfg, mode, mut input, mut focus, replaces } => {
                 let mut done: Option<bool> = None;
                 egui::Window::new("Enter Parameters").id(egui::Id::new("run_prompt")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                     ui.label(format!("Value for $Prompt$ in '{}':", cfg.name));
@@ -502,11 +505,11 @@ impl Launcher {
                 });
                 match done {
                     Some(true) => {
-                        events.push(LauncherEvent::Prompted { cfg, mode, answer: input });
+                        events.push(LauncherEvent::Prompted { cfg, mode, answer: input, replaces });
                         None
                     }
                     Some(false) => None,
-                    None => Some(Popup::Prompt { cfg, mode, input, focus }),
+                    None => Some(Popup::Prompt { cfg, mode, input, focus, replaces }),
                 }
             }
         };

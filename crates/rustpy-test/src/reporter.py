@@ -154,6 +154,31 @@ def raise_location(exc):
     return tb.tb_frame, tb.tb_lineno
 
 
+def count_assert_explanations(reporter):
+    """Tells ``reporter`` each time an ``assert`` was explained: pytest's
+    rewritten asserts call ``_format_explanation`` once per failure (and per
+    pass with the assertion-pass hook), after the comparison hooks and
+    just before they raise. Without that helper nothing is counted."""
+    try:
+        from _pytest.assertion import rewrite
+    except Exception:
+        return
+    original = getattr(rewrite, "_format_explanation", None)
+    if original is None or getattr(original, "_rustpy_wrapped", False):
+        return
+
+    @functools.wraps(original)
+    def _format_explanation(explanation):
+        try:
+            reporter.assert_explained(sys._getframe(1))
+        except Exception:
+            pass
+        return original(explanation)
+
+    _format_explanation._rustpy_wrapped = True
+    rewrite._format_explanation = _format_explanation
+
+
 def rel(path, root):
     try:
         p = os.path.abspath(path)
@@ -183,11 +208,19 @@ class PytestReporter:
         self.counts = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
         self.started = time.perf_counter()
         self.reported = set()
-        # (assert location, expected, actual) of the failing `==` assertions
-        # explained so far in the current test (values None when the operands
-        # do not differ), and the exception of the phase being reported.
+        # (assert location, explanations at that location before it,
+        # expected, actual) of the failing `==` assertions explained so far in
+        # the current test (values None when the operands do not differ), how
+        # many asserts were explained at each location (see
+        # count_assert_explanations), and the exception of the phase being
+        # reported.
         self.comparisons = []
+        self.explained = {}
         self.last_exc = None
+
+    def assert_explained(self, frame):
+        location = (frame, frame.f_lineno)
+        self.explained[location] = self.explained.get(location, 0) + 1
 
     def pytest_assertrepr_compare(self, config, op, left, right):
         # Called while pytest explains a failed `assert`, just before it
@@ -201,7 +234,9 @@ class PytestReporter:
             differ = True
         try:
             values = (compared_text(right), compared_text(left)) if differ else (None, None)
-            self.comparisons.append((assert_location(),) + values)
+            location = assert_location()
+            before = self.explained.get(location, 0) if location is not None else 0
+            self.comparisons.append((location, before) + values)
         except Exception:
             pass
         return None
@@ -214,6 +249,7 @@ class PytestReporter:
     def pytest_runtest_logfinish(self, nodeid, location):
         # The recorded assert locations hold frames: release them with the test.
         self.comparisons = []
+        self.explained = {}
         self.last_exc = None
 
     def _comparison(self):
@@ -229,8 +265,14 @@ class PytestReporter:
         where = raise_location(exc)
         if where is None:
             return None
-        for location, expected, actual in reversed(self.comparisons):
+        explained = self.explained.get(where)
+        for location, before, expected, actual in reversed(self.comparisons):
             if location is not None and location[0] is where[0] and location[1] == where[1]:
+                # The same assert can fail again (in a loop, the first failure
+                # caught) without reaching its `==`: that comparison then
+                # belongs to the earlier failure.
+                if explained is not None and before != explained - 1:
+                    return None
                 return (expected, actual) if expected is not None else None
         return None
 
@@ -264,6 +306,7 @@ class PytestReporter:
 
     def pytest_runtest_logstart(self, nodeid, location):
         self.comparisons = []
+        self.explained = {}
         self.last_exc = None
         CAPTURED["value"] = None
         emit(event="start", id=nodeid)
@@ -335,7 +378,9 @@ def run_pytest(root, args):
         )
         return 2
     full = ["--rootdir", root, "--capture=sys"] + list(args)
-    code = pytest.main(full, plugins=[PytestReporter(root)])
+    reporter = PytestReporter(root)
+    count_assert_explanations(reporter)
+    code = pytest.main(full, plugins=[reporter])
     try:
         return int(code)
     except Exception:
