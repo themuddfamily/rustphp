@@ -33,7 +33,7 @@ use rowan::{GreenNodeData, GreenToken, GreenTokenData, NodeOrToken, TokenAtOffse
 use rustpy_core::{Diagnostic, TextRange, TextSize};
 
 use crate::lexer::{tokenize, Token};
-use crate::parser::{parse, parse_statement_run, Parse, RunMismatch, StatementList};
+use crate::parser::{parse, parse_statement_run, Parse, RunContext, RunMismatch, StatementList, BLOCK_COST};
 use crate::syntax_kind::SyntaxKind::{self, *};
 use crate::syntax_kind::{SyntaxNode, SyntaxToken};
 
@@ -318,6 +318,17 @@ const MIN_ABANDON_BYTES: usize = 64 * 1024;
 const MAX_ATTEMPTS: usize = 8;
 
 fn reparse_statements(old: &Parse, edit: &Edit<'_>) -> Option<Parse> {
+    // State a statement run cannot reconstruct from the tree: trees flattened
+    // by the depth limits, and `<>` after `from __future__ import
+    // barry_as_FLUFL`. The lexer's recovery from a bracket that is never
+    // closed depends on the whole file: then only edits that cannot change
+    // bracket, string, comment or line structure are reparsed locally.
+    if old.errors().iter().any(|e| e.message.starts_with("too many nested")) || edit.new_text.contains("barry_as_FLUFL") {
+        return None;
+    }
+    if old.errors().iter().any(|e| is_bracket_error(&e.message)) && edit.deleted().chars().chain(edit.inserted.chars()).any(|c| "()[]{}'\"#\\\n\r".contains(c)) {
+        return None;
+    }
     let root = old.syntax_node();
     let mut node = match root.covering_element(edit.range()) {
         NodeOrToken::Node(n) => Some(n),
@@ -623,6 +634,12 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
     };
     let text = [prefix, body, sentinel].concat();
     let (tokens, lex_errors) = tokenize(&text);
+    // A bracket left open in the run is cut off where the whole file's lexer
+    // would cut it only if the rest of the file has balanced brackets (its
+    // recovery passes look at every bracket still open at the end).
+    if lex_errors.iter().any(|d| d.message.ends_with("was never closed")) && old.errors().iter().any(|e| is_bracket_error(&e.message)) {
+        return Attempt::Skip;
+    }
     let base = TextSize::of(prefix);
     let body_end = base + TextSize::of(body);
     let first = if list.level.is_some() {
@@ -660,7 +677,11 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
     }
 
     let list_kind = if list.module { StatementList::Module } else { StatementList::Block };
-    let (run, parse_errors) = match parse_statement_run(&text, &tokens[first..], list_kind, stop - first) {
+    // Blocks entered through an unexpected indent use nesting budget without a
+    // BLOCK node: the run may start up to that much deeper in the full parse.
+    let slack = old.errors().iter().filter(|e| e.message.starts_with("unexpected indent")).count() as u32 * BLOCK_COST;
+    let ctx = RunContext { depth: node.ancestors().filter(|a| a.kind() == BLOCK).count() as u32 * BLOCK_COST, slack, tree_depth: node.ancestors().count() };
+    let (run, parse_errors) = match parse_statement_run(&text, &tokens[first..], list_kind, stop - first, ctx) {
         Ok(run) => run,
         Err(RunMismatch::Overran) if matches!(end, RunEnd::Statement(_)) => return Attempt::LaterEnd,
         Err(_) => return Attempt::Skip,
@@ -684,6 +705,11 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
 
     let new_list = node.green().splice_children(k_idx..j_idx, run.children().map(|c| c.to_owned()));
     Attempt::Done(Parse::new(node.replace_with(new_list), new_errors))
+}
+
+/// Lexer diagnostics about unbalanced brackets.
+fn is_bracket_error(message: &str) -> bool {
+    message.ends_with("was never closed") || message.starts_with("unmatched '") || message == "f-string: unmatched bracket"
 }
 
 /// Checks that the parser and lexer decisions made *before* the run start
