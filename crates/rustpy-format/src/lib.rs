@@ -89,19 +89,24 @@ pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatEr
     Ok(Emitter::new(opts).emit(&items))
 }
 
-/// Formats the file and returns the minimal single edit that turns `src` into
-/// the formatted text (empty when nothing changes). The `range` only has to
-/// intersect the file; whole-file semantics keep blank-line rules consistent.
+/// Formats the file and returns the edits that turn `src` into the formatted
+/// text (empty when nothing changes). The file is formatted as a whole, so
+/// blank-line rules stay consistent; when `range` does not cover the whole
+/// file, only the changed lines that touch it are returned (Reformat Code on a
+/// selection).
 pub fn format_range(
     src: &str,
     range: TextRange,
     opts: &FormatOptions,
 ) -> Result<Vec<(TextRange, String)>, FormatError> {
-    let _ = range;
     let formatted = format_source(src, opts)?;
     let src = normalize_newlines(src);
     if formatted == src {
         return Ok(Vec::new());
+    }
+    let whole = usize::from(range.start()) == 0 && usize::from(range.end()) >= src.len();
+    if !whole {
+        return Ok(edits_touching(&src, &formatted, range));
     }
     let prefix = src
         .bytes()
@@ -124,6 +129,74 @@ pub fn format_range(
         TextRange::new(TextSize::new(prefix as u32), TextSize::new(old_end as u32)),
         formatted[prefix..new_end].to_string(),
     )])
+}
+
+/// The line hunks of the diff from `src` to `formatted` whose source lines
+/// touch the lines of `range`, as edits of `src`.
+fn edits_touching(src: &str, formatted: &str, range: TextRange) -> Vec<(TextRange, String)> {
+    let line_starts: Vec<usize> = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let line_of = |off: usize| line_starts.partition_point(|&s| s <= off).saturating_sub(1);
+    let first = line_of(usize::from(range.start()).min(src.len()));
+    // A selection ending at a line start does not include that line.
+    let end = usize::from(range.end()).min(src.len());
+    let last = if end > usize::from(range.start()) && line_starts.contains(&end) { line_of(end).saturating_sub(1) } else { line_of(end) };
+    let new_lines: Vec<&str> = formatted.split_inclusive('\n').collect();
+    let byte_of_line = |l: usize| line_starts.get(l).copied().unwrap_or(src.len());
+    let mut edits = Vec::new();
+    // `old` source lines replaced by the `new` formatted lines.
+    let mut push = |old: std::ops::Range<usize>, new: std::ops::Range<usize>| {
+        // Insertions count when they sit next to the selection's lines.
+        let touches = if old.is_empty() { old.start >= first && old.start <= last + 1 } else { old.start <= last && old.end > first };
+        if touches {
+            let text: String = new_lines[new.start..new.end.min(new_lines.len())].concat();
+            edits.push((TextRange::new(TextSize::new(byte_of_line(old.start) as u32), TextSize::new(byte_of_line(old.end) as u32)), text));
+        }
+    };
+    // Each run of changed lines pairs its deleted and inserted lines one by one,
+    // so a change next to the selection does not pull in its neighbours.
+    let diff = similar::TextDiff::from_lines(src, formatted);
+    let mut deleted: Vec<usize> = Vec::new();
+    let mut inserted: Vec<usize> = Vec::new();
+    let mut old_pos = 0usize;
+    let mut flush = |deleted: &mut Vec<usize>, inserted: &mut Vec<usize>, at: usize| {
+        let pairs = deleted.len().min(inserted.len());
+        for k in 0..pairs {
+            push(deleted[k]..deleted[k] + 1, inserted[k]..inserted[k] + 1);
+        }
+        for &d in &deleted[pairs..] {
+            push(d..d + 1, 0..0);
+        }
+        if inserted.len() > pairs {
+            let pos = if pairs > 0 { deleted[pairs - 1] + 1 } else { deleted.first().copied().unwrap_or(at) };
+            push(pos..pos, inserted[pairs]..inserted[inserted.len() - 1] + 1);
+        }
+        deleted.clear();
+        inserted.clear();
+    };
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Equal => {
+                flush(&mut deleted, &mut inserted, old_pos);
+                old_pos = change.old_index().map_or(old_pos, |i| i + 1);
+            }
+            similar::ChangeTag::Delete => {
+                if let Some(i) = change.old_index() {
+                    deleted.push(i);
+                    old_pos = i + 1;
+                }
+            }
+            similar::ChangeTag::Insert => {
+                if let Some(i) = change.new_index() {
+                    inserted.push(i);
+                }
+            }
+        }
+    }
+    flush(&mut deleted, &mut inserted, old_pos);
+    drop(flush);
+    // Pure deletions and insertions at the same place must not overlap.
+    edits.sort_by_key(|(r, _): &(TextRange, String)| (r.start(), r.end()));
+    edits
 }
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {
@@ -1570,3 +1643,26 @@ pub fn significant_tokens(src: &str) -> Vec<(SyntaxKind, String)> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+
+    #[test]
+    fn reformat_selection_changes_only_the_selected_lines() {
+        let src = "x=1\ny=2\n\n\n\n\ndef f( a ):\n    return a\n";
+        let opts = FormatOptions::pep8();
+        // Select line 2 (`y=2`) only.
+        let start = src.find("y=2").unwrap() as u32;
+        let edits = format_range(src, TextRange::new(TextSize::new(start), TextSize::new(start + 3)), &opts).unwrap();
+        let mut out = src.to_string();
+        for (r, t) in edits.iter().rev() {
+            out.replace_range(usize::from(r.start())..usize::from(r.end()), t);
+        }
+        assert!(out.starts_with("x=1\ny = 2\n"), "{out:?}");
+        assert!(out.contains("def f( a ):"), "outside the selection is untouched: {out:?}");
+        // The whole file: everything.
+        let all = format_range(src, TextRange::new(TextSize::new(0), TextSize::new(src.len() as u32)), &opts).unwrap();
+        assert_eq!(all.len(), 1);
+    }
+}

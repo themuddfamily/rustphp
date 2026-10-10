@@ -204,6 +204,12 @@ impl Default for BackgroundState {
     }
 }
 
+/// Seconds since the Unix epoch (Search Everywhere's index age: an idle UI
+/// renders few frames, so frame counts are no clock).
+pub(super) fn wall_clock_secs() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
 /// `(name, module)` for each symbol whose file has a module name in `db`.
 fn module_symbols(db: &Analysis, symbols: &[Symbol], progress: &ProgressReporter) -> Result<Vec<(String, String)>, rustpy_core::Cancelled> {
     let mut modules: HashMap<&Path, Option<String>> = HashMap::new();
@@ -402,6 +408,31 @@ impl IdeApp {
         self.start_indexing();
     }
 
+    /// Folders marked *Excluded* in the Project view: project-wide searches skip them.
+    pub(super) fn excluded_dirs(&self) -> Vec<PathBuf> {
+        self.project.as_ref().map(|p| p.tree.excluded.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Symbols of modified open editors replace their files' indexed ones:
+    /// Go to Symbol finds unsaved functions too (the index reads the disk).
+    pub(super) fn overlay_editor_symbols(&mut self) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        let modified: Vec<(PathBuf, String)> = self
+            .tabs
+            .iter()
+            .filter(|t| t.state.doc.is_modified())
+            .filter_map(|t| t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)).map(|p| (p.clone(), t.state.doc.text())))
+            .collect();
+        if modified.is_empty() {
+            return;
+        }
+        let symbols = Arc::make_mut(&mut self.everywhere.symbols);
+        for (path, text) in &modified {
+            symbols.retain(|(_, _, sp, _)| sp != path);
+            symbols.extend(crate::search_ui::symbols_in_text(path, text));
+        }
+    }
+
     /// Picks up a finished index; true when the symbols changed.
     fn poll_index(&mut self) -> bool {
         let mut updated = false;
@@ -410,7 +441,8 @@ impl IdeApp {
             match result {
                 Ok((symbols, modules)) if self.project.as_ref().is_some_and(|p| p.root == job.root) => {
                     log::info!("project index: {} symbols in {} ms", symbols.len(), job.handle.elapsed().as_millis());
-                    self.everywhere.set_symbols(symbols, self.frame_count as f64 / 60.0);
+                    self.everywhere.set_symbols(symbols, wall_clock_secs());
+                    self.overlay_editor_symbols();
                     self.bg.project_symbols = Arc::new(modules);
                     self.bg.symbols_db = job.db;
                     updated = true;
@@ -464,10 +496,11 @@ impl IdeApp {
         let Some((analysis, file)) = self.analysis_file(i) else { return false };
         let caret = self.tabs[i].state.primary().head();
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let excluded = self.excluded_dirs();
         let title = format!("Finding usages of '{}'", crate::progress_ui::ellipsize(&name, 40));
         let handle = TaskManager::global().task(title).exclusive(USAGES_TASK).spawn(move |progress| {
             progress.set_text("Searching for usages");
-            let files = if usages::searches_project(&analysis, &file, caret) { rustpy_search::project_files_with_progress(&root, progress) } else { Vec::new() };
+            let files = if usages::searches_project(&analysis, &file, caret) { rustpy_search::project_files_with_progress(&root, &excluded, progress) } else { Vec::new() };
             Ok(usages::find_usages_with_progress(&analysis, &file, caret, &files, progress)?)
         });
         self.bg.usages = Some(UsagesJob { name, purpose, handle });
@@ -584,12 +617,13 @@ impl IdeApp {
         let old_name = usages::symbol_at(&analysis, &file, caret).map(|s| s.name().to_string()).ok_or("Cannot find a symbol to rename")?;
         usages::check_rename_at(&analysis, &file, caret)?;
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let excluded = self.excluded_dirs();
         let versions: Vec<(PathBuf, u64)> = self.tabs.iter().filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version()))).collect();
         let (db, name) = (analysis.clone(), new_name.to_string());
         let title = format!("Renaming '{}' to '{}'", crate::progress_ui::ellipsize(&old_name, 30), crate::progress_ui::ellipsize(new_name, 30));
         let handle = TaskManager::global().task(title).exclusive(RENAME_TASK).spawn(move |progress| {
             progress.set_text("Searching for usages");
-            let files = if usages::searches_project(&db, &file, caret) { rustpy_search::project_files_with_progress(&root, progress) } else { Vec::new() };
+            let files = if usages::searches_project(&db, &file, caret) { rustpy_search::project_files_with_progress(&root, &excluded, progress) } else { Vec::new() };
             progress.check()?;
             let edits = usages::rename_with_progress(&db, &file, caret, &name, &files, progress);
             progress.check()?;

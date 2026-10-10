@@ -66,13 +66,14 @@ impl IdeApp {
     pub(super) fn inspect_project(&mut self) {
         let Some(p) = &self.project else { return };
         let (root, db) = (p.root.clone(), p.analysis.clone());
+        let excluded = self.excluded_dirs();
         // Open editors' texts are what gets inspected.
         self.sync_open_tabs_now();
         let opts = self.analysis_inputs().inspections;
         self.bg.problems.cancel();
         let handle = TaskManager::global().task("Inspecting project").exclusive(INSPECT_TASK).spawn(move |progress| {
             progress.set_text("Inspecting project files");
-            let files: Vec<PathBuf> = rustpy_search::project_files_with_progress(&root, progress).into_iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py")).collect();
+            let files: Vec<PathBuf> = rustpy_search::project_files_with_progress(&root, &excluded, progress).into_iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py")).collect();
             progress.check()?;
             let found = inspections::inspect_files(&db, &files, &opts, progress)?;
             let errors: Vec<FileErrors> = found

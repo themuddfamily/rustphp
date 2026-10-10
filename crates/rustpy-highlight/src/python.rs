@@ -215,8 +215,8 @@ fn starts_module_docstring(prev: Option<Token>) -> bool {
 }
 
 fn is_todo_comment(text: &str) -> bool {
-    let upper = text.to_ascii_uppercase();
-    ["TODO", "FIXME", "XXX", "HACK", "BUG"].iter().any(|m| upper.contains(m))
+    // As a word only: `debug`, `Mastodon` or `HackerNews` are not TODOs.
+    crate::common::is_todo_comment(text)
 }
 
 fn is_soft_keyword_use(t: &str, next: Option<Token>, next2: Option<Token>, ends_with_colon: bool) -> bool {

@@ -332,8 +332,12 @@ impl Document {
     }
 
     /// Replaces the whole content without recording undo history (used for reload).
+    /// The version still increases (with no change log entry), so caches keyed
+    /// by it see the new text and incremental consumers do a full refresh.
     pub fn reset(&mut self, text: &str) {
+        let version = self.version + 1;
         *self = Self::new(text);
+        self.version = version;
     }
 
     /// Replaces the entire text as a single undoable step.
@@ -529,6 +533,24 @@ mod tests {
         d.edit(vec![Edit::insert(ts(1), "\r\nX")], &[], &[], EditGroup::Separate, None).unwrap();
         assert_eq!(d.text(), "a\nX\nb\n");
         assert_eq!(d.to_bytes(), b"a\r\nX\r\nb\r\n");
+    }
+
+    #[test]
+    fn reset_keeps_the_version_increasing() {
+        // A freshly opened (version 0) document reloaded from disk must not
+        // look unchanged to caches keyed by the version.
+        let mut d = Document::new("old\n");
+        assert_eq!(d.version(), 0);
+        d.reset("new text\n");
+        assert_eq!(d.version(), 1);
+        assert_eq!(d.text(), "new text\n");
+        assert!(!d.is_modified());
+        assert!(!d.can_undo());
+        // The change log does not cover the reload: consumers refresh fully.
+        assert_eq!(d.changes_since(0), None);
+        d.edit(vec![Edit::insert(ts(0), "x")], &[], &[], EditGroup::Separate, None).unwrap();
+        assert_eq!(d.version(), 2);
+        assert_eq!(d.changes_since(1).map(|c| c.len()), Some(1));
     }
 
     #[test]

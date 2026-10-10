@@ -52,12 +52,18 @@ impl IdeApp {
     pub(super) fn snapshot(&mut self, i: usize, label: &str) {
         let Some(tab) = self.tabs.get(i) else { return };
         let Some(path) = tab.state.path.clone() else { return };
+        let text = tab.state.doc.text();
+        self.snapshot_text(&path, &text, label);
+    }
+
+    /// Stores `text` as a Local History snapshot of `path` — also for files
+    /// that are not open (before Replace in Files rewrites them on disk).
+    pub(super) fn snapshot_text(&self, path: &Path, text: &str, label: &str) {
         if path.starts_with("<typeshed>") {
             return;
         }
-        let text = tab.state.doc.text();
         let root = self.history_root();
-        history_store::snapshot_text(&history_store::base_dir(), root.as_deref(), &path, &text, label);
+        history_store::snapshot_text(&history_store::base_dir(), root.as_deref(), path, text, label);
     }
 
     /// Snapshots `paths` (folders recursively) before they are deleted: open

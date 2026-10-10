@@ -426,3 +426,17 @@ fn non_ascii_statement_ends_do_not_panic() {
     }
     assert!(has(&run("café\n"), "PyStatementEffect", ""), "{}", dump(&run("café\n")));
 }
+
+#[test]
+fn imports_binding_the_same_name_are_all_used() {
+    // `import xml.dom` and `import xml.sax` both bind `xml`.
+    let src = "import xml.dom\nimport xml.sax\n\nxml.dom.minidom\nxml.sax.parse\n";
+    assert!(messages(&run(src), "PyUnusedImports").is_empty(), "{}", dump(&run(src)));
+    let src = "try:\n    import json\nexcept ImportError:\n    import simplejson as json\n\njson.dumps({})\n";
+    assert!(messages(&run(src), "PyUnusedImports").is_empty(), "{}", dump(&run(src)));
+    // A forward reference in a string annotation uses the import.
+    let src = "from decimal import Decimal\n\ndef f(x: \"Decimal\") -> \"Decimal\":\n    return x\n";
+    assert!(messages(&run(src), "PyUnusedImports").is_empty(), "{}", dump(&run(src)));
+    // A genuinely unused import is still reported.
+    assert_eq!(messages(&run("import os\nimport sys\nsys.exit()\n"), "PyUnusedImports").len(), 1);
+}

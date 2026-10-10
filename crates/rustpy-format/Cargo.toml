@@ -9,6 +9,7 @@ description = "RustPy IDE: Black / PEP 8 style Python code formatter"
 [dependencies]
 rustpy-core.workspace = true
 rustpy-syntax.workspace = true
+similar.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
