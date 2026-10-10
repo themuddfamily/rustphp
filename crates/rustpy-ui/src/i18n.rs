@@ -1,7 +1,9 @@
 //! UI localization (roadmap §8 "Internationalization") on top of `rustpy-i18n`.
 //!
 //! * **Language setting.** `appearance.language` holds a locale code (`zh-CN`, `ja`, …) or
-//!   is empty for the system language (`LC_ALL` / `LC_MESSAGES` / `LANG`). [`sync_language`]
+//!   is empty for the system language ([`rustpy_i18n::system_locale`]: GNU `LANGUAGE`, then
+//!   `LC_ALL` / `LC_MESSAGES` / `LANG`; only the environment is read, so on Windows and
+//!   macOS, where GUI apps usually have no `LANG`, it is English). [`sync_language`]
 //!   runs at the start of every frame and applies it when it changed, so the Settings
 //!   dialog, its Cancel, Import Settings and Restore Defaults all take effect at once.
 //! * **Strings.** UI code translates English source strings with [`tr`] / [`tr_static`]
@@ -278,8 +280,24 @@ mod tests {
         let menu_bar = &menu_bar[..menu_bar[1..].find("\n    fn ").map_or(menu_bar.len(), |end| end + 1)];
         assert!(menu_bar.contains("LocalizedUi::new(ui)"), "IdeApp::menu_bar builds its menus on crate::i18n::LocalizedUi");
         let view = include_str!("editor/view.rs");
-        let context_menu = &view[view.find(".context_menu(|ui| {").expect("the editor context menu")..];
-        assert!(context_menu[..context_menu.len().min(300)].contains("LocalizedUi::new(ui)"), "the editor context menu is built on crate::i18n::LocalizedUi");
+        assert!(context_menu_prologue(view).contains("LocalizedUi::new(ui)"), "the editor context menu is built on crate::i18n::LocalizedUi");
+    }
+
+    /// The editor context menu's closure up to its first item (`run(ui, …)`): where its `ui`
+    /// has to become a `LocalizedUi` for the submenus to be translated.
+    fn context_menu_prologue(view: &str) -> &str {
+        let body = &view[view.find(".context_menu(|ui| {").expect("the editor context menu")..];
+        &body[..body.find("run(ui, ").expect("the context menu adds its items with run(ui, …)")]
+    }
+
+    #[test]
+    fn the_context_menu_check_reads_the_whole_prologue() {
+        // Main's has_cells line, merged in before the wrapper, pushed it past the 300 characters
+        // the check used to read.
+        let long = format!(".context_menu(|ui| {{\n    let has_cells = {};\n    let ui = &mut crate::i18n::LocalizedUi::new(ui);\n    let mut run = |ui: &mut egui::Ui, a: Action| {{}};\n    run(ui, Action::Cut);\n", "x".repeat(400));
+        assert!(context_menu_prologue(&long).contains("LocalizedUi::new(ui)"));
+        let late = ".context_menu(|ui| {\n    run(ui, Action::Cut);\n    let ui = &mut crate::i18n::LocalizedUi::new(ui);\n";
+        assert!(!context_menu_prologue(late).contains("LocalizedUi::new(ui)"), "a wrapper after the first item does not count");
     }
 
     /// The texts painted by a frame.

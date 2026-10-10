@@ -35,7 +35,9 @@ pub struct AppearanceSettings {
     pub dark_scheme: String,
     pub light_scheme: String,
     /// UI language: a locale code such as `zh-CN`, `ja` or `de`, or empty for the
-    /// system default (detected from `LC_ALL` / `LC_MESSAGES` / `LANG`).
+    /// system default (detected from the environment only: GNU `LANGUAGE`, then `LC_ALL` /
+    /// `LC_MESSAGES` / `LANG`; `LANGUAGE` counts only when one of those is set and is not
+    /// `C`; English when none of them names a translated language).
     pub language: String,
 }
 

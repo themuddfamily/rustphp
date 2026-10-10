@@ -9,14 +9,16 @@
 //!   Settings) and becomes the first fallback.
 //! * **Text that needs it.** Nothing else is loaded up front. After each frame the plugin
 //!   looks at the painted text (only galleys that were not painted in the previous frame)
-//!   for CJK characters no installed font has, and looks up a font for their script in the
-//!   background: Hangul in a Korean font, kana in a Japanese one, Han in the variant of the
-//!   UI or system language, then in the others. The same Han characters are drawn
-//!   differently in Chinese, Japanese and Korean typography, and a font for one language
-//!   often lacks the characters of another (Microsoft YaHei has no Hangul; Malgun Gothic and
-//!   Yu Gothic lack many simplified Chinese characters), so a further font is added when
-//!   painted text needs it. A face that adds none of the missing characters is not tried
-//!   again, and a script with nothing left to try is no longer looked at.
+//!   for CJK characters that no font of their family draws (egui's emoji fonts draw a few,
+//!   such as ㊙ and 〽), and looks up a font for their script in the background: Hangul in a
+//!   Korean font, kana in a Japanese one, Han in the variant of the UI or system language,
+//!   then in the others. The same Han characters are drawn differently in Chinese, Japanese
+//!   and Korean typography, and a font for one language often lacks the characters of
+//!   another (Microsoft YaHei has no Hangul; Malgun Gothic and Yu Gothic lack many
+//!   simplified Chinese characters), so a further font is added when painted text needs it.
+//!   The CJK characters of every face looked at are remembered: a face is read again only
+//!   for characters it has, and characters that none of the faces has (a rare ideograph,
+//!   say) are not looked up again, while the other characters of their script still are.
 //!
 //! egui centers a fallback font's line box in the one of the family's first font, so a font
 //! whose ascent, descent and line gap are split differently sits above or below the Latin
@@ -24,20 +26,22 @@
 //! the `FontTweak::y_offset_factor` that puts its baseline on the family's.
 //!
 //! A font file is read when it is first needed and kept for the rest of the session (5 to
-//! 20 MB; fonts are only ever added or reordered). Its bytes are static: egui copies owned
-//! font data each time it rebuilds its fonts. Every font installed is logged with the time
-//! its lookup took.
+//! 20 MB; fonts are only ever added or reordered), once per file: the faces of a collection
+//! (`NotoSansCJK-Regular.ttc` has the Japanese, Korean and Chinese ones) share it. Its bytes
+//! are static: egui copies owned font data each time it rebuilds its fonts. Every font
+//! installed is logged with the time its lookup took.
 
+use std::borrow::Cow;
 use std::fmt;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use crossbeam_channel::{Receiver, TryRecvError};
 use egui::epaint::ClippedShape;
 use egui::text::Galley;
-use egui::{Context, FontData, FontDefinitions, FontTweak, FullOutput, RawInput, Shape};
-use rustc_hash::FxHashMap;
+use egui::{Context, FontData, FontDefinitions, FontFamily, FontTweak, FullOutput, RawInput, Shape};
+use rustc_hash::{FxHashMap, FxHashSet};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::MetadataProvider;
 
@@ -46,6 +50,9 @@ const NAME_PREFIX: &str = "rustpy-cjk:";
 
 /// Missing characters kept per script for the next lookup.
 const SAMPLE: usize = 8;
+
+/// A font face: its file and its index in the file (0 unless the file is a collection).
+pub(crate) type FaceKey = (PathBuf, u32);
 
 /// Writing systems with their own font needs, in the order fonts are looked up for them:
 /// Korean and Japanese fonts have most Han characters too, Chinese fonts often no Hangul.
@@ -140,13 +147,38 @@ pub(crate) fn vertical_center(bytes: &[u8], index: u32) -> Option<f32> {
     (em > 0.0).then(|| (m.ascent + m.descent - m.leading) / em / 2.0)
 }
 
+/// The CJK characters of face `index` of a font file, by its charmap as egui finds the face
+/// for a character (a character mapped to the `.notdef` glyph is not in the face).
+pub(crate) fn cjk_chars(bytes: &[u8], index: u32) -> Result<CharSet, String> {
+    cjk_chars_where(bytes, index, |_| true)
+}
+
+/// [`cjk_chars`] that `keep` accepts.
+fn cjk_chars_where(bytes: &[u8], index: u32, keep: impl Fn(char) -> bool) -> Result<CharSet, String> {
+    let face = skrifa::FontRef::from_index(bytes, index).map_err(|e| e.to_string())?;
+    let mapped = face.charmap().mappings().filter(|&(_, glyph)| glyph != skrifa::GlyphId::NOTDEF);
+    Ok(CharSet::from_chars(mapped.filter_map(|(u, _)| char::from_u32(u)).filter(|&c| script_of(c).is_some() && keep(c))))
+}
+
+/// Whether egui never draws `c` with its built-in font `name` although the font maps it: epaint
+/// leaves 卍 and 卐 out of its own fonts (`FontFace::ignore_character`), and `emoji-icon-font`
+/// has both.
+fn egui_ignores(name: &str, c: char) -> bool {
+    matches!(c, '\u{534D}' | '\u{5350}') && FontDefinitions::builtin_font_names().contains(&name)
+}
+
+/// The CJK characters egui draws with the font `name` (`data`); none for data skrifa cannot read.
+fn drawn_cjk_chars(name: &str, data: &FontData) -> CharSet {
+    cjk_chars_where(&data.font, data.index, |c| !egui_ignores(name, c)).unwrap_or_default()
+}
+
 /// A font face read from disk.
 pub(crate) struct LoadedFont {
     path: PathBuf,
     index: u32,
     /// The locale it was looked up for, which decides its Han glyph forms.
     locale: String,
-    /// The font file (static: see the module documentation).
+    /// The font file, kept by [`FontFiles`] (static: see the module documentation).
     data: &'static [u8],
     /// [`vertical_center`] of the face.
     center: f32,
@@ -159,8 +191,7 @@ impl LoadedFont {
     /// data egui cannot use: egui panics on a font its parser rejects, so the face is opened
     /// with the same parser (skrifa) first.
     pub(crate) fn inspect(bytes: &[u8], index: u32) -> Result<(CharSet, f32), String> {
-        let face = skrifa::FontRef::from_index(bytes, index).map_err(|e| e.to_string())?;
-        let chars = CharSet::from_chars(face.charmap().mappings().filter_map(|(u, _)| char::from_u32(u)).filter(|&c| script_of(c).is_some()));
+        let chars = cjk_chars(bytes, index)?;
         if chars.is_empty() {
             return Err("no Chinese, Japanese or Korean characters".into());
         }
@@ -168,13 +199,52 @@ impl LoadedFont {
         Ok((chars, center))
     }
 
-    /// Keeps `bytes` (inspected with [`LoadedFont::inspect`]) for the rest of the session.
-    pub(crate) fn new(path: PathBuf, index: u32, locale: &str, bytes: Vec<u8>, chars: CharSet, center: f32) -> Self {
-        Self { path, index, locale: locale.to_owned(), data: Box::leak(bytes.into_boxed_slice()), center, chars }
+    /// Face `index` of the font file `data` (kept by [`FontFiles`]), inspected with
+    /// [`LoadedFont::inspect`].
+    pub(crate) fn new(path: PathBuf, index: u32, locale: &str, data: &'static [u8], chars: CharSet, center: f32) -> Self {
+        Self { path, index, locale: locale.to_owned(), data, center, chars }
     }
 
-    fn key(&self) -> (PathBuf, u32) {
+    fn key(&self) -> FaceKey {
         (self.path.clone(), self.index)
+    }
+}
+
+/// The font files of installed faces, each read once and kept for the rest of the session:
+/// the faces of a collection share one copy.
+pub(crate) struct FontFiles {
+    read: fn(&Path) -> std::io::Result<Vec<u8>>,
+    kept: Mutex<Vec<(PathBuf, &'static [u8])>>,
+}
+
+impl FontFiles {
+    /// Files read with `read` (`std::fs::read`, or a stand-in in tests).
+    pub(crate) const fn new(read: fn(&Path) -> std::io::Result<Vec<u8>>) -> Self {
+        Self { read, kept: Mutex::new(Vec::new()) }
+    }
+
+    /// The content of the font file `path`: the kept copy, else read from disk.
+    fn bytes(&self, path: &Path) -> std::io::Result<Cow<'static, [u8]>> {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(p, _)| p == path).map(|&(_, data)| data);
+        match kept {
+            Some(data) => Ok(Cow::Borrowed(data)),
+            None => (self.read)(path).map(Cow::Owned),
+        }
+    }
+
+    /// Keeps `bytes`, the content of `path`, for the rest of the session (once per file).
+    fn keep(&self, path: &Path, bytes: Cow<'static, [u8]>) -> &'static [u8] {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&(_, data)) = kept.iter().find(|(p, _)| p == path) {
+            return data;
+        }
+        let data: &'static [u8] = match bytes {
+            Cow::Borrowed(data) => data,
+            Cow::Owned(bytes) => Box::leak(bytes.into_boxed_slice()),
+        };
+        log::info!("keeping the font file {} ({:.1} MB) for the session", path.display(), data.len() as f64 / 1e6);
+        kept.push((path.to_owned(), data));
+        data
     }
 }
 
@@ -204,9 +274,9 @@ pub(crate) struct Request {
     /// Locales to look fonts up for, best first.
     pub locales: Vec<String>,
     /// Installed faces (file, index).
-    pub installed: Vec<(PathBuf, u32)>,
-    /// Faces tried before that did not help.
-    pub tried: Vec<(PathBuf, u32)>,
+    pub installed: Vec<FaceKey>,
+    /// Faces read before that have none of `chars` (or cannot be used): not read again.
+    pub skip: Vec<FaceKey>,
     /// Characters the font should have (one of them is enough); empty for the UI language.
     pub chars: Vec<char>,
 }
@@ -217,7 +287,8 @@ pub(crate) enum Found {
     New(LoadedFont),
     /// The UI language's face, which is installed already.
     Installed(PathBuf, u32),
-    /// No new face that helps.
+    /// No face that is not installed has any of the characters (or, for the UI language,
+    /// can be read).
     Nothing,
     /// The system has no CJK font at all.
     NoCjkFonts,
@@ -226,50 +297,83 @@ pub(crate) enum Found {
 /// The result of a [`Request`].
 pub(crate) struct Outcome {
     pub found: Found,
-    /// Faces looked at that did not help.
-    pub tried: Vec<(PathBuf, u32)>,
+    /// Faces read that have none of the requested characters, with their CJK characters
+    /// (none for a face that cannot be used).
+    pub inspected: Vec<(FaceKey, CharSet)>,
 }
 
 /// Runs a [`Request`]: [`load_system_font`], or a stand-in in tests.
 pub(crate) type Loader = Arc<dyn Fn(&Request) -> Outcome + Send + Sync>;
 
-/// Looks up a font with `rustpy_i18n::find_fallback_font` for each locale of `request` in
-/// turn and reads the first face that is neither installed nor tried before and has one of
-/// the requested characters.
+/// [`load_font`] on the system's fonts. `rustpy_i18n::find_fallback_font` walks the font
+/// directories, so its answer for a locale is reused for the rest of the session.
 pub(crate) fn load_system_font(request: &Request) -> Outcome {
+    fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+    static FILES: FontFiles = FontFiles::new(read);
+    static FOUND: Mutex<Vec<(String, Option<FaceKey>)>> = Mutex::new(Vec::new());
+    let find = |locale: &str| {
+        let known = FOUND.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(l, _)| l == locale).map(|(_, found)| found.clone());
+        known.unwrap_or_else(|| {
+            let found = rustpy_i18n::find_fallback_font(locale);
+            FOUND.lock().unwrap_or_else(PoisonError::into_inner).push((locale.to_owned(), found.clone()));
+            found
+        })
+    };
+    load_font(request, &find, &FILES)
+}
+
+/// Looks up a font with `find` (`rustpy_i18n::find_fallback_font`) for each locale of
+/// `request` in turn and takes the first face that is neither installed nor skipped and has
+/// one of the requested characters (any face for the UI language). Its file is kept in
+/// `files`.
+pub(crate) fn load_font(request: &Request, find: &dyn Fn(&str) -> Option<FaceKey>, files: &FontFiles) -> Outcome {
     let start = Instant::now();
-    let mut tried = Vec::new();
+    let mut inspected: Vec<(FaceKey, CharSet)> = Vec::new();
     let mut found_any = false;
     for locale in &request.locales {
-        let Some(key) = rustpy_i18n::find_fallback_font(locale) else { continue };
+        let Some(key) = find(locale) else { continue };
         found_any = true;
         if request.installed.contains(&key) {
             if matches!(request.need, Need::UiLanguage(_)) {
-                return Outcome { found: Found::Installed(key.0, key.1), tried };
+                return Outcome { found: Found::Installed(key.0, key.1), inspected };
             }
             continue;
         }
-        if request.tried.contains(&key) || tried.contains(&key) {
+        if request.skip.contains(&key) || inspected.iter().any(|(k, _)| *k == key) {
             continue;
         }
         let (path, index) = (&key.0, key.1);
-        let read = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| LoadedFont::inspect(&bytes, index).map(|(chars, center)| (bytes, chars, center)));
-        match read {
+        let read = files.bytes(path).map_err(|e| e.to_string()).and_then(|bytes| LoadedFont::inspect(&bytes, index).map(|(chars, center)| (bytes, chars, center)));
+        let chars = match read {
             Ok((bytes, chars, center)) if request.chars.is_empty() || request.chars.iter().any(|&c| chars.contains(c)) => {
-                log::info!("CJK fallback font for {}: {} (face {index}, {} CJK characters), loaded in {:.0} ms", request.need, path.display(), chars.len(), start.elapsed().as_secs_f64() * 1000.0);
-                return Outcome { found: Found::New(LoadedFont::new(path.clone(), index, locale, bytes, chars, center)), tried };
+                let shared = if matches!(bytes, Cow::Borrowed(_)) { ", file already in memory" } else { "" };
+                log::info!("CJK fallback font for {}: {} (face {index}, {} CJK characters{shared}), loaded in {:.0} ms", request.need, path.display(), chars.len(), start.elapsed().as_secs_f64() * 1000.0);
+                let data = files.keep(path, bytes);
+                return Outcome { found: Found::New(LoadedFont::new(path.clone(), index, locale, data, chars, center)), inspected };
             }
-            Ok(_) => log::info!("the CJK font {} (face {index}) has none of {:?}", path.display(), request.chars),
-            Err(e) => log::warn!("ignoring the CJK font {} (face {index}): {e}", path.display()),
-        }
-        tried.push(key);
+            Ok((_, chars, _)) => {
+                log::info!("the CJK font {} (face {index}) has none of {:?}", path.display(), request.chars);
+                chars
+            }
+            Err(e) => {
+                log::warn!("ignoring the CJK font {} (face {index}): {e}", path.display());
+                CharSet::default()
+            }
+        };
+        inspected.push((key, chars));
     }
     if !found_any {
         log::warn!("no Chinese, Japanese or Korean font found, such text shows as boxes: install Noto Sans CJK (e.g. the fonts-noto-cjk package)");
-        return Outcome { found: Found::NoCjkFonts, tried };
+        return Outcome { found: Found::NoCjkFonts, inspected };
     }
-    log::info!("no further CJK font for {} ({:.0} ms)", request.need, start.elapsed().as_secs_f64() * 1000.0);
-    Outcome { found: Found::Nothing, tried }
+    if request.chars.is_empty() {
+        log::info!("no further CJK font for {} ({:.0} ms)", request.need, start.elapsed().as_secs_f64() * 1000.0);
+    } else {
+        log::info!("no CJK font for {} has any of {:?}: they show as boxes ({:.0} ms)", request.need, request.chars, start.elapsed().as_secs_f64() * 1000.0);
+    }
+    Outcome { found: Found::Nothing, inspected }
 }
 
 /// Locales to look fonts up for, for characters of `script`: Hangul in Korean fonts, kana in
@@ -325,6 +429,22 @@ pub(crate) fn with_fallbacks(mut defs: FontDefinitions, fonts: &[Arc<LoadedFont>
     defs
 }
 
+/// Which font data a font name stands for: the address and length of the file and the face
+/// index. The IDE's font names keep their data, but anything may call `Context::set_fonts`.
+type FontIdentity = (usize, usize, u32);
+
+fn font_identity(data: &FontData) -> FontIdentity {
+    (data.font.as_ptr() as usize, data.font.len(), data.index)
+}
+
+/// A lookup running in the background.
+struct Pending {
+    need: Need,
+    /// The characters it looks for.
+    chars: Vec<char>,
+    result: Receiver<Outcome>,
+}
+
 /// The egui plugin installing CJK fallback fonts (see the module documentation).
 pub(crate) struct CjkFonts {
     loader: Loader,
@@ -337,16 +457,25 @@ pub(crate) struct CjkFonts {
     /// The environment's message locale (`ja_JP.UTF-8`), for the glyph forms of Han text in a
     /// UI in another language.
     system_tag: Option<String>,
-    /// Painted characters no installed font has: a sample per script, for the next lookup.
+    /// Painted characters no font draws: a sample per script, for the next lookup.
     wanted: [Vec<char>; 3],
-    /// Scripts no further font is looked up for.
+    /// The CJK characters egui draws with its fonts other than the fallbacks, by font name,
+    /// with the font data they were read from: no fallback is needed for them (egui's emoji
+    /// fonts have ㊙ and 〽, rustphp Mono ｛ and ｝).
+    own_chars: FxHashMap<String, (FontIdentity, Arc<CharSet>)>,
+    /// Painted characters that none of the fonts found for their script has: they show as
+    /// boxes and are not looked up again (the other characters of the script still are).
+    unfixable: FxHashSet<char>,
+    /// Faces read that are not installed, with their CJK characters (none when unusable): a
+    /// lookup reads one again only for characters it has.
+    known: Vec<(FaceKey, CharSet)>,
+    /// Scripts no further font is looked up for: their lookup failed, or the system has no
+    /// CJK font.
     exhausted: [bool; 3],
-    /// Faces tried that did not help.
-    tried: Vec<(PathBuf, u32)>,
     /// The system has no CJK font at all.
     no_cjk_fonts: bool,
     /// The lookup running in the background.
-    pending: Option<(Need, Receiver<Outcome>)>,
+    pending: Option<Pending>,
     /// `fonts` changed: handed to egui by the next `input_hook`.
     dirty: bool,
     /// A frame has run, so egui has fonts (`Context::fonts` panics before).
@@ -359,7 +488,23 @@ pub(crate) struct CjkFonts {
 impl CjkFonts {
     /// `system_tag`: the environment's message locale (`LC_ALL` / `LC_MESSAGES` / `LANG`).
     pub(crate) fn new(loader: Loader, system_tag: Option<String>) -> Self {
-        Self { loader, fonts: Vec::new(), ui_locale: None, ui_font_wanted: false, system_tag, wanted: Default::default(), exhausted: [false; 3], tried: Vec::new(), no_cjk_fonts: false, pending: None, dirty: false, ready: false, seen: FxHashMap::default() }
+        Self {
+            loader,
+            fonts: Vec::new(),
+            ui_locale: None,
+            ui_font_wanted: false,
+            system_tag,
+            wanted: Default::default(),
+            own_chars: FxHashMap::default(),
+            unfixable: FxHashSet::default(),
+            known: Vec::new(),
+            exhausted: [false; 3],
+            no_cjk_fonts: false,
+            pending: None,
+            dirty: false,
+            ready: false,
+            seen: FxHashMap::default(),
+        }
     }
 
     /// Sets the UI language: `Some` for Chinese, Japanese or Korean, whose font becomes the
@@ -385,7 +530,7 @@ impl CjkFonts {
         if blocking && self.pending.is_none() {
             let request = self.ui_request(locale);
             let outcome = (self.loader)(&request);
-            self.on_outcome(request.need, outcome);
+            self.on_outcome(request.need, &request.chars, outcome);
         } else {
             self.ui_font_wanted = true;
             self.request_next(ctx);
@@ -405,12 +550,12 @@ impl CjkFonts {
         self.ui_locale.as_deref().or(self.system_tag.as_deref().filter(|tag| super::is_cjk(tag)))
     }
 
-    fn installed(&self) -> Vec<(PathBuf, u32)> {
+    fn installed(&self) -> Vec<FaceKey> {
         self.fonts.iter().map(|f| f.key()).collect()
     }
 
     fn ui_request(&self, locale: &str) -> Request {
-        Request { need: Need::UiLanguage(locale.to_owned()), locales: vec![locale.to_owned()], installed: self.installed(), tried: Vec::new(), chars: Vec::new() }
+        Request { need: Need::UiLanguage(locale.to_owned()), locales: vec![locale.to_owned()], installed: self.installed(), skip: Vec::new(), chars: Vec::new() }
     }
 
     /// Whether an installed fallback font has `c`.
@@ -419,7 +564,7 @@ impl CjkFonts {
     }
 
     /// Starts the next lookup unless one is running: the UI language's font first, then a
-    /// font for the first script with characters no installed font has.
+    /// font for the first script with characters no font draws.
     fn request_next(&mut self, ctx: &Context) {
         if self.pending.is_some() || self.no_cjk_fonts {
             return;
@@ -428,13 +573,16 @@ impl CjkFonts {
             (Some(locale), true) => self.ui_request(locale),
             _ => {
                 let Some(script) = Script::ALL.into_iter().find(|s| !self.exhausted[s.index()] && !self.wanted[s.index()].is_empty()) else { return };
-                Request { need: Need::Script(script), locales: script_locales(script, self.ui_locale.as_deref(), self.system_tag.as_deref()), installed: self.installed(), tried: self.tried.clone(), chars: self.wanted[script.index()].clone() }
+                let chars = self.wanted[script.index()].clone();
+                // Faces known to have none of the characters are not read again.
+                let skip = self.known.iter().filter(|(_, has)| !chars.iter().any(|&c| has.contains(c))).map(|(key, _)| key.clone()).collect();
+                Request { need: Need::Script(script), locales: script_locales(script, self.ui_locale.as_deref(), self.system_tag.as_deref()), installed: self.installed(), skip, chars }
             }
         };
         self.ui_font_wanted = false;
         let (tx, rx) = crossbeam_channel::bounded(1);
         let loader = Arc::clone(&self.loader);
-        let need = request.need.clone();
+        let (need, chars) = (request.need.clone(), request.chars.clone());
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new().name("cjk-font".into()).spawn(move || {
             let outcome = loader(&request);
@@ -443,22 +591,25 @@ impl CjkFonts {
             }
         });
         match spawned {
-            Ok(_) => self.pending = Some((need, rx)),
+            Ok(_) => self.pending = Some(Pending { need, chars, result: rx }),
             Err(e) => {
                 log::warn!("cannot start the CJK font lookup: {e}");
-                if let Need::Script(script) = need {
-                    self.exhausted[script.index()] = true;
-                }
+                self.on_failure(&need);
             }
         }
     }
 
-    /// Takes in the result of a lookup.
-    fn on_outcome(&mut self, need: Need, outcome: Outcome) {
-        self.tried.extend(outcome.tried);
+    /// Takes in the result of a lookup for `chars`.
+    fn on_outcome(&mut self, need: Need, chars: &[char], outcome: Outcome) {
+        for (key, has) in outcome.inspected {
+            self.known.retain(|(k, _)| *k != key);
+            self.known.push((key, has));
+        }
         let for_ui = matches!(&need, Need::UiLanguage(locale) if self.ui_locale.as_deref() == Some(locale.as_str()));
         match outcome.found {
             Found::New(font) => {
+                let key = font.key();
+                self.known.retain(|(k, _)| *k != key);
                 let font = Arc::new(font);
                 if self.preferred() == Some(font.locale.as_str()) {
                     self.fonts.insert(0, font);
@@ -477,8 +628,9 @@ impl CjkFonts {
                 }
             }
             Found::Nothing => {
-                if let Need::Script(script) = need {
-                    self.exhausted[script.index()] = true;
+                // No font for the script has them: they stay boxes, and only they are given up.
+                if matches!(need, Need::Script(_)) {
+                    self.unfixable.extend(chars.iter().copied());
                 }
             }
             Found::NoCjkFonts => {
@@ -486,13 +638,31 @@ impl CjkFonts {
                 self.exhausted = [true; 3];
             }
         }
+        self.refresh_wanted();
+        // Look at all painted text again: a galley painted unchanged may have more missing
+        // characters than the sample took.
+        self.seen.clear();
+    }
+
+    /// A lookup that could not run or panicked: its script is not looked up again.
+    fn on_failure(&mut self, need: &Need) {
+        log::warn!("the CJK font lookup for {need} failed");
+        if let Need::Script(script) = need {
+            self.exhausted[script.index()] = true;
+        }
+        self.refresh_wanted();
+    }
+
+    /// Drops the wanted characters an installed font has, that no font has, or whose script
+    /// is no longer looked up.
+    fn refresh_wanted(&mut self) {
         for script in Script::ALL {
             let i = script.index();
             let mut wanted = std::mem::take(&mut self.wanted[i]);
-            if !self.exhausted[i] {
-                wanted.retain(|&c| !self.covers(c));
-            } else {
+            if self.exhausted[i] {
                 wanted.clear();
+            } else {
+                wanted.retain(|c| !self.covers(*c) && !self.unfixable.contains(c));
             }
             self.wanted[i] = wanted;
         }
@@ -506,52 +676,106 @@ impl CjkFonts {
         self.dirty = false;
     }
 
-    /// Notes the characters of newly painted text that no installed font has.
-    fn scan(&mut self, shapes: &[ClippedShape]) {
+    /// Notes the CJK characters of newly painted text that no font of their family draws.
+    fn scan(&mut self, ctx: &Context, shapes: &[ClippedShape]) {
         if self.exhausted.iter().all(|&e| e) {
             self.seen.clear();
             return;
         }
         let mut seen = FxHashMap::with_capacity_and_hasher(self.seen.len(), Default::default());
+        let mut new = Vec::new();
         for clipped in shapes {
-            self.scan_shape(&clipped.shape, &mut seen);
+            self.collect_new(&clipped.shape, &mut seen, &mut new);
         }
         self.seen = seen;
+        if new.is_empty() {
+            return;
+        }
+        let mut families: Vec<FontFamily> = Vec::new();
+        for section in new.iter().flat_map(|galley| &galley.job.sections) {
+            if !families.contains(&section.format.font_id.family) {
+                families.push(section.format.font_id.family.clone());
+            }
+        }
+        let own = self.own_fonts(ctx, families);
+        for galley in &new {
+            self.note_missing(galley, &own);
+        }
     }
 
-    fn scan_shape(&mut self, shape: &Shape, seen: &mut FxHashMap<usize, Arc<Galley>>) {
+    /// The CJK characters of each family's own fonts (those that are not fallbacks of the
+    /// plugin), which egui draws without a fallback. They are read from the fonts' charmaps:
+    /// `Fonts::has_glyph` cannot tell, as it says no for every character of the face that also
+    /// has the replacement glyph ◻ (NotoEmoji in egui's families).
+    fn own_fonts(&mut self, ctx: &Context, families: Vec<FontFamily>) -> Vec<(FontFamily, Vec<Arc<CharSet>>)> {
+        let cache = &mut self.own_chars;
+        ctx.fonts(|f| {
+            let defs = f.definitions();
+            families
+                .into_iter()
+                .map(|family| {
+                    let names = defs.families.get(&family).map(Vec::as_slice).unwrap_or_default();
+                    let chars = names
+                        .iter()
+                        .filter(|name| !name.starts_with(NAME_PREFIX))
+                        .filter_map(|name| {
+                            let data = defs.font_data.get(name)?;
+                            let identity = font_identity(data);
+                            let chars = match cache.get(name) {
+                                Some((read_from, chars)) if *read_from == identity => Arc::clone(chars),
+                                _ => {
+                                    let chars = Arc::new(drawn_cjk_chars(name, data));
+                                    cache.insert(name.clone(), (identity, Arc::clone(&chars)));
+                                    chars
+                                }
+                            };
+                            Some(chars)
+                        })
+                        .collect();
+                    (family, chars)
+                })
+                .collect()
+        })
+    }
+
+    /// Adds the galleys of `shape` with CJK text that were not painted in the previous frame
+    /// to `new`.
+    fn collect_new(&self, shape: &Shape, seen: &mut FxHashMap<usize, Arc<Galley>>, new: &mut Vec<Arc<Galley>>) {
         match shape {
             Shape::Text(text) => {
                 let key = Arc::as_ptr(&text.galley) as usize;
                 if seen.contains_key(&key) {
                     return;
                 }
-                if !self.seen.contains_key(&key) {
-                    self.note_missing(text.galley.text());
+                if !self.seen.contains_key(&key) && may_contain_cjk(text.galley.text()) {
+                    new.push(Arc::clone(&text.galley));
                 }
                 seen.insert(key, Arc::clone(&text.galley));
             }
             Shape::Vec(shapes) => {
                 for shape in shapes {
-                    self.scan_shape(shape, seen);
+                    self.collect_new(shape, seen, new);
                 }
             }
             _ => {}
         }
     }
 
-    /// Adds the CJK characters of `text` that no installed font has to `wanted`.
-    fn note_missing(&mut self, text: &str) {
-        if !may_contain_cjk(text) {
-            return;
-        }
-        for c in text.chars() {
-            let Some(script) = script_of(c) else { continue };
-            let i = script.index();
-            if self.exhausted[i] || self.wanted[i].len() >= SAMPLE || self.wanted[i].contains(&c) || self.covers(c) {
-                continue;
+    /// Adds the CJK characters of `galley` that no font of their family draws (`own`: the
+    /// characters of the families' own fonts) to `wanted`, up to the sample size.
+    fn note_missing(&mut self, galley: &Galley, own: &[(FontFamily, Vec<Arc<CharSet>>)]) {
+        let text = galley.text();
+        for section in &galley.job.sections {
+            let Some(part) = text.get(section.byte_range.start.0..section.byte_range.end.0) else { continue };
+            let family = own.iter().find(|(family, _)| *family == section.format.font_id.family).map_or(&[][..], |(_, chars)| chars.as_slice());
+            for c in part.chars() {
+                let Some(script) = script_of(c) else { continue };
+                let i = script.index();
+                if self.exhausted[i] || self.wanted[i].len() >= SAMPLE || self.wanted[i].contains(&c) || self.unfixable.contains(&c) || self.covers(c) || family.iter().any(|chars| chars.contains(c)) {
+                    continue;
+                }
+                self.wanted[i].push(c);
             }
-            self.wanted[i].push(c);
         }
     }
 }
@@ -564,21 +788,13 @@ impl egui::plugin::Plugin for CjkFonts {
     /// Before each pass: takes in a finished lookup and installs changed fonts, which then
     /// apply to this pass already.
     fn input_hook(&mut self, ctx: &Context, _input: &mut RawInput) {
-        let finished = match &self.pending {
-            Some((need, rx)) => match rx.try_recv() {
-                Ok(outcome) => Some((need.clone(), outcome)),
-                Err(TryRecvError::Disconnected) => {
-                    // The lookup panicked: counts as nothing found, so it is not run again.
-                    log::warn!("the CJK font lookup for {need} failed");
-                    Some((need.clone(), Outcome { found: Found::Nothing, tried: Vec::new() }))
-                }
-                Err(TryRecvError::Empty) => None,
-            },
-            None => None,
-        };
-        if let Some((need, outcome)) = finished {
-            self.pending = None;
-            self.on_outcome(need, outcome);
+        if let Some(pending) = self.pending.take() {
+            match pending.result.try_recv() {
+                Ok(outcome) => self.on_outcome(pending.need, &pending.chars, outcome),
+                // The lookup panicked.
+                Err(TryRecvError::Disconnected) => self.on_failure(&pending.need),
+                Err(TryRecvError::Empty) => self.pending = Some(pending),
+            }
         }
         if !self.dirty && self.ready && !self.fonts.is_empty() {
             // Something else replaced the font definitions: add the fallbacks again.
@@ -595,7 +811,7 @@ impl egui::plugin::Plugin for CjkFonts {
     /// After each pass: looks at the painted text for characters no font has.
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
         self.ready = true;
-        self.scan(&output.shapes);
+        self.scan(ctx, &output.shapes);
         self.request_next(ctx);
     }
 }
@@ -603,7 +819,7 @@ impl egui::plugin::Plugin for CjkFonts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     /// A font egui can parse (it has no CJK glyphs, `fake_font` claims some).
@@ -623,11 +839,63 @@ mod tests {
     }
 
     fn new_font(file: &str, locale: &str, chars: &str) -> Outcome {
-        Outcome { found: Found::New(fake_font(file, locale, chars)), tried: Vec::new() }
+        Outcome { found: Found::New(fake_font(file, locale, chars)), inspected: Vec::new() }
     }
 
     fn nothing() -> Outcome {
-        Outcome { found: Found::Nothing, tried: Vec::new() }
+        Outcome { found: Found::Nothing, inspected: Vec::new() }
+    }
+
+    /// A system whose `find_fallback_font` gives, for each `(locale, file, characters)`, the
+    /// face `(file, 0)` claiming these CJK characters: answers lookups as [`load_font`] does.
+    fn system(faces: &'static [(&'static str, &'static str, &'static str)]) -> impl Fn(&Request) -> Outcome + Send + Sync + 'static {
+        move |r| {
+            let mut inspected: Vec<(FaceKey, CharSet)> = Vec::new();
+            for locale in &r.locales {
+                let Some(&(_, file, chars)) = faces.iter().find(|(l, _, _)| *l == locale.as_str()) else { continue };
+                let key = (PathBuf::from(file), 0);
+                if r.installed.contains(&key) {
+                    if matches!(r.need, Need::UiLanguage(_)) {
+                        return Outcome { found: Found::Installed(key.0, key.1), inspected };
+                    }
+                    continue;
+                }
+                if r.skip.contains(&key) || inspected.iter().any(|(k, _)| *k == key) {
+                    continue;
+                }
+                let has = CharSet::from_chars(chars.chars());
+                if r.chars.is_empty() || r.chars.iter().any(|&c| has.contains(c)) {
+                    return Outcome { found: Found::New(fake_font(file, locale, chars)), inspected };
+                }
+                inspected.push((key, has));
+            }
+            Outcome { found: if faces.is_empty() { Found::NoCjkFonts } else { Found::Nothing }, inspected }
+        }
+    }
+
+    fn needs(calls: &[Request]) -> Vec<Need> {
+        calls.iter().map(|c| c.need.clone()).collect()
+    }
+
+    /// A font collection (`.ttc`) with `faces` copies of the font `ttf`.
+    fn collection(ttf: &[u8], faces: u32) -> Vec<u8> {
+        let header = 12 + 4 * faces;
+        let mut out = b"ttcf".to_vec();
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        out.extend_from_slice(&faces.to_be_bytes());
+        for _ in 0..faces {
+            out.extend_from_slice(&header.to_be_bytes());
+        }
+        // The table records hold offsets from the start of the file: past the header now.
+        let mut font = ttf.to_vec();
+        let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+        for record in 0..tables {
+            let at = 12 + 16 * record + 8;
+            let offset = u32::from_be_bytes([font[at], font[at + 1], font[at + 2], font[at + 3]]) + header;
+            font[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        out.extend_from_slice(&font);
+        out
     }
 
     #[test]
@@ -729,7 +997,7 @@ mod tests {
         assert!((center - 0.36).abs() < 1e-3);
         assert!(LoadedFont::inspect(b"not a font", 0).is_err(), "egui would panic on it");
         assert!(LoadedFont::inspect(MONO, 3).is_err(), "no such face");
-        let font = LoadedFont::new(PathBuf::from("/fonts/mono.ttf"), 0, "ja", MONO.to_vec(), chars, center);
+        let font = LoadedFont::new(PathBuf::from("/fonts/mono.ttf"), 0, "ja", MONO, chars, center);
         assert_eq!((font.key(), font.data.len()), ((PathBuf::from("/fonts/mono.ttf"), 0), MONO.len()));
     }
 
@@ -759,18 +1027,28 @@ mod tests {
 
         /// Runs a frame showing `text`.
         fn frame(&self, text: &str) {
+            self.frame_in(text, &egui::FontId::proportional(13.0));
+        }
+
+        /// Runs a frame showing `text` in the font `font_id`.
+        fn frame_in(&self, text: &str, font_id: &egui::FontId) {
             let mut out = self.ctx.run_ui(RawInput::default(), |ui| {
-                ui.label(text);
+                ui.label(egui::RichText::new(text).font(font_id.clone()));
             });
             out.textures_delta.clear();
         }
 
         /// Runs frames showing `text` until no lookup is running (at most 5 s).
         fn settle(&self, text: &str) {
+            self.settle_in(text, &egui::FontId::proportional(13.0));
+        }
+
+        /// [`Harness::settle`] in the font `font_id`.
+        fn settle_in(&self, text: &str, font_id: &egui::FontId) {
             for _ in 0..500 {
-                self.frame(text);
+                self.frame_in(text, font_id);
                 if self.with(|p| p.pending.is_none()) {
-                    self.frame(text);
+                    self.frame_in(text, font_id);
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -816,24 +1094,235 @@ mod tests {
     }
 
     #[test]
-    fn scripts_are_looked_up_in_order_and_fonts_that_do_not_help_are_skipped() {
-        let h = Harness::new(|r| match &r.need {
-            // A Japanese font with kana and some Han characters.
-            Need::Script(Script::Kana) => new_font("/fonts/jp.ttc", "ja", "日本語のテキスト"),
-            Need::Script(Script::Han) => Outcome { found: Found::Nothing, tried: vec![(PathBuf::from("/fonts/other.ttc"), 2)] },
-            _ => nothing(),
-        });
+    fn scripts_are_looked_up_in_order_and_faces_are_read_again_only_for_characters_they_have() {
+        // A Japanese face with kana and some Han characters, a Chinese one with other Han characters.
+        static FACES: [(&str, &str, &str); 2] = [("ja", "/fonts/jp.ttc", "日本語のテキスト"), ("zh-CN", "/fonts/sc.ttc", "们国")];
+        let h = Harness::new(system(&FACES));
         h.settle("日本語のテキスト：这个");
         let calls = h.calls();
-        assert_eq!(calls.iter().map(|c| c.need.clone()).collect::<Vec<_>>(), [Need::Script(Script::Kana), Need::Script(Script::Han)]);
+        assert_eq!(needs(&calls), [Need::Script(Script::Kana), Need::Script(Script::Han)]);
         assert_eq!(calls[1].chars, ['：', '这', '个'], "only what the Japanese font lacks");
         assert_eq!(calls[1].installed, [(PathBuf::from("/fonts/jp.ttc"), 0)]);
-        // Han has nothing left to try: not looked up again.
-        h.frame("这个 们");
-        h.frame("国");
+        assert!(calls[1].skip.is_empty());
+        assert_eq!(h.active_fallbacks(), ["/fonts/jp.ttc"], "the Chinese face has none of them");
+        // No face has these: not looked up again, and Han text is still looked up.
+        h.frame("这个：");
+        h.frame("这个");
         assert_eq!(h.calls().len(), 2);
-        assert_eq!(h.with(|p| p.tried.clone()), [(PathBuf::from("/fonts/other.ttc"), 2)]);
-        assert_eq!(h.active_fallbacks(), ["/fonts/jp.ttc"]);
+        assert!(!h.with(|p| p.exhausted[Script::Han.index()]));
+        // The Chinese face is known to lack 书: not read for it.
+        h.settle("书");
+        let calls = h.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!((calls[2].chars.clone(), calls[2].skip.clone()), (vec!['书'], vec![(PathBuf::from("/fonts/sc.ttc"), 0)]));
+        // It has 们: read again for it.
+        h.settle("们");
+        let calls = h.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!((calls[3].chars.clone(), calls[3].skip.clone()), (vec!['们'], vec![]));
+        assert_eq!(h.active_fallbacks(), ["/fonts/jp.ttc", "/fonts/sc.ttc"]);
+        assert!(h.with(|p| p.known.is_empty()), "the installed face is no longer listed as known");
+        h.frame("们国 这个 书");
+        assert_eq!(h.calls().len(), 4);
+    }
+
+    #[test]
+    fn a_character_no_font_has_does_not_stop_the_lookups_for_its_script() {
+        // U+2A6D6 is in none of the faces. Before, the lookup for it gave up Han text and the
+        // faces read for good, so Chinese text pasted afterwards stayed boxes until a restart.
+        static FACES: [(&str, &str, &str); 3] = [("zh-CN", "/fonts/msyh.ttc", "中文你好这是我们设置"), ("ja", "/fonts/YuGothR.ttc", "日本語中文"), ("ko", "/fonts/malgun.ttf", "한글")];
+        let h = Harness::new(system(&FACES));
+        h.settle("s = \"\u{2A6D6}\"");
+        let calls = h.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].chars, ['\u{2A6D6}']);
+        assert!(h.active_fallbacks().is_empty(), "no face has it");
+        assert!(!h.with(|p| p.exhausted.iter().any(|&e| e)));
+        h.frame("s = \"\u{2A6D6}\" # again");
+        assert_eq!(h.calls().len(), 1, "a character no face has is not looked up again");
+        let pasted = "s = \"中文 你好 这是 我们 设置\"  # \u{2A6D6}";
+        h.settle(pasted);
+        let calls = h.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[1].chars, ['中', '文', '你', '好', '这', '是', '我', '们']);
+        assert_eq!(calls[1].skip, [(PathBuf::from("/fonts/malgun.ttf"), 0)], "only the Korean face is known to have none of them");
+        assert_eq!(h.active_fallbacks(), ["/fonts/msyh.ttc"]);
+        // 设 and 置 were beyond the sample: the Chinese face has them, so nothing is left to look up.
+        h.frame(pasted);
+        h.frame(pasted);
+        assert_eq!(h.calls().len(), 2);
+        assert!(h.with(|p| p.wanted.iter().all(Vec::is_empty)));
+    }
+
+    #[test]
+    fn characters_beyond_the_sample_of_text_painted_unchanged_are_looked_up() {
+        // Nine characters no face has, then one the Chinese face has, in one label painted unchanged.
+        static FACES: [(&str, &str, &str); 1] = [("zh-CN", "/fonts/sc.ttc", "中")];
+        let h = Harness::new(system(&FACES));
+        let text = "\u{2A6D6}\u{2A6D7}\u{2A6D8}\u{2A6D9}\u{2A6DA}\u{2A6DB}\u{2A6DC}\u{2A6DD}\u{2A6DE}中";
+        h.settle(text);
+        h.settle(text);
+        h.settle(text);
+        let calls = h.calls();
+        // The ninth is looked up with 中, and once more after the face found for 中 lacks it.
+        let chars: Vec<String> = calls.iter().map(|c| c.chars.iter().collect()).collect();
+        assert_eq!(chars, [&text[..32], "\u{2A6DE}中", "\u{2A6DE}"], "{calls:?}");
+        assert_eq!(h.active_fallbacks(), ["/fonts/sc.ttc"]);
+        assert!(h.with(|p| p.unfixable.contains(&'\u{2A6DE}') && p.unfixable.len() == 9));
+    }
+
+    #[test]
+    fn characters_the_ides_own_fonts_draw_need_no_cjk_font() {
+        static FACES: [(&str, &str, &str); 2] = [("zh-CN", "/fonts/msyh.ttc", "中文这们设"), ("ja", "/fonts/YuGothR.ttc", "日本語中文㊙〽")];
+        let h = Harness::new(system(&FACES));
+        crate::theme::install_fonts(&h.ctx);
+        h.frame("x");
+        let defs = crate::theme::font_definitions();
+        let has = |font: &str, c: char| cjk_chars(&defs.font_data[font].font, 0).unwrap().contains(c);
+        assert!(has("NotoEmoji-Regular", '㊙') && has("NotoEmoji-Regular", '〽') && has(crate::theme::MONO_REGULAR, '｛'));
+        assert!(defs.families.values().all(|names| names.iter().any(|n| n == "NotoEmoji-Regular")), "egui's emoji font is in every family");
+        let editor = egui::FontId::new(13.0, crate::theme::mono_family(false, false));
+        // As in the review: a Python file with an emoji that is a CJK symbol.
+        let source = "SECRET = \"㊙\u{FE0F}\"  # 〽";
+        h.settle(source);
+        h.settle_in(source, &editor);
+        h.settle_in("braces = \"｛｝\"", &editor);
+        assert!(h.calls().is_empty(), "no lookup: {:?}", h.calls());
+        // So Chinese text gets the Chinese face rather than a Japanese one loaded for ㊙.
+        h.settle_in("这们设", &editor);
+        assert_eq!(needs(&h.calls()), [Need::Script(Script::Han)]);
+        assert_eq!(h.active_fallbacks(), ["/fonts/msyh.ttc"]);
+    }
+
+    #[test]
+    fn egui_leaves_some_characters_its_own_fonts_map_undrawn() {
+        // What the plugin mirrors: egui draws ㊙ with NotoEmoji, but draws 卍 and 卐 as its
+        // replacement glyph ◻ although emoji-icon-font, in every family, maps them.
+        let defs = crate::theme::font_definitions();
+        let icons = &defs.font_data["emoji-icon-font"];
+        assert!(cjk_chars(&icons.font, icons.index).unwrap().contains('卍'));
+        assert!(!drawn_cjk_chars("emoji-icon-font", icons).contains('卍') && !drawn_cjk_chars("emoji-icon-font", icons).contains('卐'));
+        assert!(drawn_cjk_chars("emoji-icon-font", icons).contains('！'));
+        assert!(drawn_cjk_chars("my-font", icons).contains('卍'), "only egui's own fonts are affected");
+        let ctx = Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut out = ctx.run_ui(RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for family in [FontFamily::Proportional, crate::theme::mono_family(false, false)] {
+            let galley = ctx.fonts_mut(|f| f.layout_no_wrap("卍卐㊙◻".into(), egui::FontId::new(13.0, family.clone()), egui::Color32::WHITE));
+            let uv: Vec<_> = galley.rows[0].glyphs.iter().map(|g| g.uv_rect).collect();
+            assert_eq!(uv.len(), 4);
+            assert!(uv[0] == uv[3] && uv[1] == uv[3], "{family:?}: 卍 and 卐 are drawn as ◻");
+            assert!(uv[2] != uv[3], "{family:?}: ㊙ has a glyph");
+        }
+    }
+
+    #[test]
+    fn characters_egui_does_not_draw_with_its_own_fonts_are_looked_up() {
+        static FACES: [(&str, &str, &str); 1] = [("zh-CN", "/fonts/msyh.ttc", "中文卍")];
+        let h = Harness::new(system(&FACES));
+        crate::theme::install_fonts(&h.ctx);
+        h.frame("x");
+        // A file with only 卍: emoji-icon-font maps it, but egui draws a box for it.
+        h.settle_in("MAP = \"卍\"", &egui::FontId::new(13.0, crate::theme::mono_family(false, false)));
+        let calls = h.calls();
+        assert_eq!(needs(&calls), [Need::Script(Script::Han)]);
+        assert_eq!(calls[0].chars, ['卍']);
+        assert_eq!(h.active_fallbacks(), ["/fonts/msyh.ttc"]);
+    }
+
+    #[test]
+    fn own_fonts_are_read_again_when_their_name_gets_other_data() {
+        let h = Harness::new(|_| nothing());
+        let family = FontFamily::Name("custom".into());
+        let mut defs = FontDefinitions::default();
+        let hack = Arc::clone(&defs.font_data["Hack"]);
+        let mut set = |data: Arc<FontData>| {
+            defs.font_data.insert("custom".into(), data);
+            defs.families.insert(family.clone(), vec!["custom".into()]);
+            h.ctx.set_fonts(defs.clone());
+            h.frame("x");
+        };
+        set(Arc::new(FontData::from_static(MONO)));
+        let own = h.with(|p| p.own_fonts(&h.ctx, vec![family.clone()]));
+        assert!(own[0].1[0].contains('｛'), "rustphp Mono has ｛");
+        set(hack);
+        let own = h.with(|p| p.own_fonts(&h.ctx, vec![family.clone()]));
+        assert!(own[0].1[0].is_empty(), "Hack has no CJK characters");
+    }
+
+    #[test]
+    fn faces_of_a_collection_share_one_copy_of_the_file() {
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+            READS.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(path, Path::new("/fonts/NotoSansCJK-Regular.ttc"));
+            Ok(collection(MONO, 3))
+        }
+        let files = FontFiles::new(read);
+        // Noto Sans CJK on Linux: one file with a face per language.
+        let find = |locale: &str| Some((PathBuf::from("/fonts/NotoSansCJK-Regular.ttc"), match locale {
+            "ja" => 0,
+            "ko" => 1,
+            _ => 2,
+        }));
+        let mut installed: Vec<Arc<LoadedFont>> = Vec::new();
+        for locale in ["ja", "ko", "zh-CN"] {
+            let request = Request { need: Need::UiLanguage(locale.into()), locales: vec![locale.into()], installed: installed.iter().map(|f| f.key()).collect(), skip: Vec::new(), chars: Vec::new() };
+            let Found::New(font) = load_font(&request, &find, &files).found else { panic!("no face for {locale}") };
+            installed.push(Arc::new(font));
+        }
+        assert_eq!(installed.iter().map(|f| f.index).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(READS.load(Ordering::SeqCst), 1, "the file is read once");
+        assert!(installed.windows(2).all(|w| std::ptr::eq(w[0].data, w[1].data)), "and kept once");
+        // egui reads every face from the shared data.
+        let ctx = Context::default();
+        ctx.set_fonts(with_fallbacks(crate::theme::font_definitions(), &installed));
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            ui.label("｛ok｝");
+        });
+        out.textures_delta.clear();
+        ctx.fonts(|f| {
+            for names in f.definitions().families.values() {
+                assert_eq!(fallback_files(names), ["/fonts/NotoSansCJK-Regular.ttc"; 3]);
+            }
+        });
+    }
+
+    #[test]
+    fn lookups_report_the_faces_they_read_and_skip_the_known_ones() {
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+            READS.fetch_add(1, Ordering::SeqCst);
+            match path.to_str() {
+                Some("/fonts/mono.ttf") => Ok(MONO.to_vec()),
+                Some("/fonts/broken.ttf") => Ok(b"not a font".to_vec()),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            }
+        }
+        let files = FontFiles::new(read);
+        let find = |locale: &str| match locale {
+            "zh-CN" => Some((PathBuf::from("/fonts/mono.ttf"), 0)),
+            "ja" => Some((PathBuf::from("/fonts/broken.ttf"), 0)),
+            _ => None,
+        };
+        let han = |chars: &str, skip: Vec<FaceKey>| Request { need: Need::Script(Script::Han), locales: vec!["zh-CN".into(), "ja".into(), "ko".into()], installed: Vec::new(), skip, chars: chars.chars().collect() };
+        // rustphp Mono's only CJK characters are ｛ and ｝; the other face is no font.
+        let outcome = load_font(&han("中", Vec::new()), &find, &files);
+        assert!(matches!(outcome.found, Found::Nothing));
+        let read_faces: Vec<(&str, usize)> = outcome.inspected.iter().map(|(key, has)| (key.0.to_str().unwrap(), has.len())).collect();
+        assert_eq!(read_faces, [("/fonts/mono.ttf", 2), ("/fonts/broken.ttf", 0)]);
+        assert_eq!(READS.load(Ordering::SeqCst), 2);
+        // Skipped faces are not read.
+        let skip: Vec<FaceKey> = outcome.inspected.into_iter().map(|(key, _)| key).collect();
+        let outcome = load_font(&han("中", skip), &find, &files);
+        assert!(matches!(outcome.found, Found::Nothing) && outcome.inspected.is_empty());
+        assert_eq!(READS.load(Ordering::SeqCst), 2);
+        // A face with one of the characters is taken.
+        let Found::New(font) = load_font(&han("中｝", Vec::new()), &find, &files).found else { panic!("rustphp Mono has ｝") };
+        assert_eq!(font.key(), (PathBuf::from("/fonts/mono.ttf"), 0));
+        let none = |_: &str| None;
+        assert!(matches!(load_font(&han("中", Vec::new()), &none, &files).found, Found::NoCjkFonts));
     }
 
     #[test]
@@ -897,7 +1386,7 @@ mod tests {
 
     #[test]
     fn without_cjk_fonts_nothing_more_is_looked_up() {
-        let h = Harness::new(|_| Outcome { found: Found::NoCjkFonts, tried: Vec::new() });
+        let h = Harness::new(|_| Outcome { found: Found::NoCjkFonts, inspected: Vec::new() });
         let ctx = h.ctx.clone();
         h.with(|p| p.set_ui_locale(&ctx, Some("zh-CN"), true));
         assert!(h.with(|p| p.ui_font_missing()), "the Settings page warns");

@@ -54,8 +54,10 @@ Useful command-line options: `--open-file <file>` opens a file, `--verbose` enab
 logging, and `--welcome` starts on the welcome screen. Settings, logs and per-project files are
 described in [docs/configuration-directories.md](docs/configuration-directories.md); set
 `RUSTPY_CONFIG_DIR` to use a separate configuration directory. The UI language follows the
-system locale (`LANG`); Settings › Appearance › Language picks another one. Chinese, Japanese
-and Korean need a system CJK font such as Noto Sans CJK (`fonts-noto-cjk`).
+locale environment variables (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`); Windows and macOS
+apps usually get none of them, so there it starts in English. Settings › Appearance › Language
+picks another one. Chinese, Japanese and Korean need a system CJK font such as Noto Sans CJK
+(`fonts-noto-cjk`).
 
 Installers and portable builds: see [packaging/README.md](packaging/README.md) (AppImage, `.deb`,
 Inno Setup, macOS app bundle) and [WINDOWS.md](WINDOWS.md) for cross-building Windows binaries

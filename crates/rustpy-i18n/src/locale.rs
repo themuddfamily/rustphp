@@ -321,12 +321,15 @@ mod tests {
     }
 
     #[test]
-    fn language_priority_list_comes_first_unless_the_locale_is_c() {
+    fn language_priority_list_comes_first_unless_the_locale_is_c_or_unset() {
         let vars = [("LANG", "en_US.UTF-8"), ("LANGUAGE", "it:pt_BR:de")];
         assert_eq!(system_locale_from(env(&vars)).as_deref(), Some("pt-BR"));
         let unsupported = [("LANG", "ru_RU.UTF-8"), ("LANGUAGE", "it:nl")];
         assert_eq!(system_locale_from(env(&unsupported)).as_deref(), Some("ru"));
         let c = [("LANG", "C.UTF-8"), ("LANGUAGE", "de")];
         assert_eq!(system_locale_from(env(&c)), None);
+        // As in gettext; and a GUI app on Windows or macOS usually has no locale variable at
+        // all, so the system default is English there.
+        assert_eq!(system_locale_from(env(&[("LANGUAGE", "de")])), None);
     }
 }

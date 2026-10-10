@@ -73,8 +73,12 @@ Top-level keys:
 - `appearance`: theme, UI font size, tool window bars, status bar, toolbar, the editor
   schemes last used with the dark and the light theme (`dark_scheme`, `light_scheme`, used
   by Quick Switch Scheme), the UI `language` (a locale code such as `zh-CN`, `ja` or `de`;
-  empty for the system language from `LC_ALL` / `LC_MESSAGES` / `LANG`), and the not yet
-  supported navigation bar, compact mode and memory indicator switches;
+  empty for the system language: the first translated language of the GNU `LANGUAGE` list,
+  else the language of the message locale (the first of `LC_ALL`, `LC_MESSAGES` and `LANG`
+  that is set), else English; as in gettext, `LANGUAGE` counts only when that locale is set
+  and is not `C`. Only these environment variables are read, not the Windows or macOS
+  language settings, so there the default is usually English), and the not yet supported
+  navigation bar, compact mode and memory indicator switches;
 - `editor`: font, color scheme name, tab and indent sizes, line numbers, whitespace, indent
   guides, right margin and visual guides, soft wrap, inlay hints, caret, folding and
   save-time cleanup;
