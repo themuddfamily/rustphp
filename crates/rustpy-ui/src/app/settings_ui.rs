@@ -185,9 +185,13 @@ pub(super) struct QuickSwitchState {
 
 #[derive(Clone, Debug, PartialEq)]
 enum QuickItem {
-    Theme(bool),
+    /// A UI theme by name ("Dark", "Light", "High Contrast").
+    Theme(&'static str),
     Scheme(String),
 }
+
+/// UI themes: `(appearance.theme, label)`.
+const THEMES: &[(&str, &str)] = &[("Dark", "Dark (Darcula)"), ("Light", "IntelliJ Light"), ("High Contrast", "High Contrast")];
 
 /// The editor color scheme to use after switching to a dark (`dark`) or light theme:
 /// the current one when it already fits, else the one last used with that theme,
@@ -324,7 +328,8 @@ impl IdeApp {
     /// custom one too), else Darcula / IntelliJ Light. Does not save.
     pub(super) fn switch_theme(&mut self, dark: bool, ctx: &egui::Context) {
         let current = self.scheme.name.clone();
-        if self.scheme.dark == self.theme.dark {
+        let leaving_high_contrast = self.theme.high_contrast;
+        if self.scheme.dark == self.theme.dark && !leaving_high_contrast {
             if self.theme.dark {
                 self.settings.appearance.dark_scheme = current.clone();
             } else {
@@ -334,7 +339,9 @@ impl IdeApp {
         self.theme = if dark { UiTheme::dark() } else { UiTheme::light() };
         self.settings.appearance.theme = if dark { "Dark" } else { "Light" }.into();
         let remembered = if dark { self.settings.appearance.dark_scheme.clone() } else { self.settings.appearance.light_scheme.clone() };
-        let name = scheme_for_theme(dark, &current, self.scheme.dark, &remembered, |n| scheme_by_name(n).map(|s| s.dark));
+        // The High Contrast scheme leaves with the High Contrast theme.
+        let current_fits = if leaving_high_contrast && current == "High Contrast" { !dark } else { self.scheme.dark };
+        let name = scheme_for_theme(dark, &current, current_fits, &remembered, |n| scheme_by_name(n).map(|s| s.dark));
         if name != current {
             if let Some(s) = scheme_by_name(&name) {
                 self.scheme = s;
@@ -363,7 +370,8 @@ impl IdeApp {
     /// Quick Switch Scheme: theme and editor color scheme in one popup (filter,
     /// arrows, Enter; Esc closes). The choice applies and is saved at once.
     pub(super) fn quick_switch_dialog(&mut self, ctx: &egui::Context, mut st: Box<QuickSwitchState>) {
-        let mut items: Vec<(&str, String, QuickItem, bool)> = vec![("Theme", "Dark (Darcula)".into(), QuickItem::Theme(true), self.theme.dark), ("Theme", "IntelliJ Light".into(), QuickItem::Theme(false), !self.theme.dark)];
+        let current_theme = self.theme.name();
+        let mut items: Vec<(&str, String, QuickItem, bool)> = THEMES.iter().map(|(name, label)| ("Theme", label.to_string(), QuickItem::Theme(name), current_theme == *name)).collect();
         let mut names: Vec<String> = ColorScheme::builtin_names().iter().map(|s| s.to_string()).collect();
         names.extend(user_scheme_names());
         for n in names {
@@ -410,11 +418,7 @@ impl IdeApp {
         match chosen {
             Some(i) if i < items.len() => {
                 match items[i].2.clone() {
-                    QuickItem::Theme(dark) => {
-                        if dark != self.theme.dark {
-                            self.switch_theme(dark, ctx);
-                        }
-                    }
+                    QuickItem::Theme(name) => self.set_ui_theme(name, ctx),
                     QuickItem::Scheme(name) => self.set_editor_scheme(&name, ctx),
                 }
                 let _ = self.settings.save();
@@ -824,12 +828,12 @@ impl IdeApp {
     fn page_appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("Theme");
         ui.horizontal(|ui| {
-            let dark = self.theme.dark;
-            if ui.selectable_label(dark, "Dark (Darcula)").clicked() && !dark {
-                self.switch_theme(true, ctx);
-            }
-            if ui.selectable_label(!dark, "IntelliJ Light").clicked() && dark {
-                self.switch_theme(false, ctx);
+            let current = self.theme.name();
+            for (name, label) in THEMES {
+                let hint = if *name == "High Contrast" { "White on black with strong borders and focus rings; uses the High Contrast editor scheme" } else { label };
+                if ui.selectable_label(current == *name, *label).on_hover_text(hint).clicked() && current != *name {
+                    self.set_ui_theme(name, ctx);
+                }
             }
         });
         ui.add_space(8.0);

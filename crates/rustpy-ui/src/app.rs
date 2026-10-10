@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod a11y_ui;
 mod editor_actions;
 mod file_templates_ui;
 mod local_history;
@@ -56,6 +57,7 @@ use rustpy_text::Document;
 use crate::actions::{Action, KeyChord, Keymap};
 use crate::editor::view::{self, EditorView, ViewConfig, ViewEvent};
 use crate::editor::{EditOptions, EditorState, Language};
+use crate::a11y::Accessible as _;
 use crate::project_tree::{ProjectTree, TreeAction};
 use crate::theme::{rgb, UiTheme};
 
@@ -4712,15 +4714,7 @@ impl IdeApp {
                 self.settings.appearance.show_tool_window_bars = true;
                 self.left_tool = if self.left_tool == LeftTool::Structure { LeftTool::Project } else { LeftTool::Structure };
             }
-            ToggleProjectView => {
-                if self.left_tool != LeftTool::Project {
-                    self.left_tool = LeftTool::Project;
-                    self.settings.appearance.show_tool_window_bars = true;
-                } else {
-                    let v = &mut self.settings.appearance;
-                    v.show_tool_window_bars = !v.show_tool_window_bars;
-                }
-            }
+            ToggleProjectView => self.toggle_project_view(ctx),
             ToggleTerminal => {
                 if self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused {
                     self.bottom = None;
@@ -4773,6 +4767,7 @@ impl IdeApp {
                 if let Some(path) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
                     if let Some(p) = &mut self.project {
                         p.tree.reveal(&path);
+                        p.tree.request_focus();
                     }
                 }
             }
@@ -4982,8 +4977,18 @@ impl IdeApp {
         });
         let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
         let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
+        let tree_focused = matches!(self.dialog, Dialog::None) && self.project.as_ref().is_some_and(|p| p.tree.has_focus(ui.ctx()));
         for (key, physical_key, mods) in pressed {
             let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else { continue };
+            if tree_focused && ProjectTree::takes_action(action) {
+                // The Project view has the keyboard: Rename / Safe Delete / Copy Path act on its selection.
+                if ui.input_mut(|i| i.consume_key(mods, key)) {
+                    if let Some(p) = &mut self.project {
+                        p.tree.queue_action(action);
+                    }
+                }
+                continue;
+            }
             if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
                 continue; // the Run console has its own find bar
             }
@@ -5292,14 +5297,14 @@ impl IdeApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let running = self.run_panel.has_running() || self.debug.as_ref().is_some_and(|d| d.is_active()) || self.test_panel.is_running();
-                if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■").color(if running { theme.error } else { theme.text_disabled }))).on_hover_text("Stop (Ctrl+F2)").clicked() {
+                if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■").color(if running { theme.error } else { theme.text_disabled }))).icon_hint("Stop (Ctrl+F2)").clicked() {
                     let ctx2 = ui.ctx().clone();
                     self.handle_action(Action::Stop, &ctx2);
                 }
-                if ui.button(egui::RichText::new("🐞").color(theme.success)).on_hover_text("Debug (Shift+F9)").clicked() {
+                if ui.button(egui::RichText::new("🐞").color(theme.success)).icon_hint("Debug (Shift+F9)").clicked() {
                     self.debug_action(false);
                 }
-                if ui.button(egui::RichText::new("▶").color(theme.success)).on_hover_text("Run (Shift+F10)").clicked() {
+                if ui.button(egui::RichText::new("▶").color(theme.success)).icon_hint("Run (Shift+F10)").clicked() {
                     self.run_action(false);
                 }
                 let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().map(|c| c.name.clone()));
@@ -5540,6 +5545,8 @@ impl IdeApp {
             if active || resp.hovered() || close_resp.hovered() {
                 ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, "×", egui::FontId::proportional(15.0), theme.text_dim);
             }
+            crate::a11y::tab(&resp, &tab.state.title(), active, modified);
+            crate::a11y::button(&close_resp, &format!("Close {}", tab.state.title()));
             if close_resp.clicked() || resp.middle_clicked() {
                 to_close = Some(i);
             } else if resp.clicked() {
@@ -5588,15 +5595,15 @@ impl IdeApp {
                 if ui.checkbox(&mut self.find.case_sensitive, "Match Case").changed() {
                     do_find = Some(false);
                 }
-                if ui.button("↑").on_hover_text("Previous Occurrence (Shift+F3)").clicked() {
+                if ui.button("↑").icon_hint("Previous Occurrence (Shift+F3)").clicked() {
                     do_find = Some(true);
                 }
-                if ui.button("↓").on_hover_text("Next Occurrence (F3)").clicked() {
+                if ui.button("↓").icon_hint("Next Occurrence (F3)").clicked() {
                     do_find = Some(false);
                 }
                 ui.label(egui::RichText::new(&self.find.message).color(if self.find.message == "No matches" { theme.error } else { theme.text_dim }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("×").clicked() {
+                    if ui.button("×").icon_hint("Close (Escape)").clicked() {
                         close = true;
                     }
                     if ui.selectable_label(self.find.replace_mode, "Replace").clicked() {
@@ -6275,7 +6282,7 @@ impl IdeApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("—").on_hover_text("Hide (Shift+Escape)").clicked() {
+                if ui.button("—").icon_hint("Hide (Shift+Escape)").clicked() {
                     self.bottom = None;
                 }
                 if ui.selectable_label(self.floating_bottom, "⧉").on_hover_text(if self.floating_bottom { "Dock the tool window" } else { "Float the tool window in its own window" }).clicked() {
@@ -8767,16 +8774,16 @@ impl eframe::App for IdeApp {
                 if self.left_tool == LeftTool::Project {
                     ui.horizontal(|ui| {
                         ui.add_space(4.0);
-                        if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
+                        if ui.small_button("⟳").icon_hint("Refresh").clicked() {
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
                         }
-                        if ui.small_button("⊙").on_hover_text("Select Opened File").clicked() {
+                        if ui.small_button("⊙").icon_hint("Select Opened File (Alt+F1)").clicked() {
                             let ctx2 = ui.ctx().clone();
                             self.handle_action(Action::SelectInProjectView, &ctx2);
                         }
-                        if ui.small_button("⊟").on_hover_text("Collapse All").clicked() {
+                        if ui.small_button("⊟").icon_hint("Collapse All").clicked() {
                             if let Some(p) = &mut self.project {
                                 let root = p.root.clone();
                                 p.tree.expanded.clear();
@@ -8796,6 +8803,7 @@ impl eframe::App for IdeApp {
                 }
                 let mut action = None;
                 if let Some(p) = &mut self.project {
+                    p.tree.set_dialog_open(!matches!(self.dialog, Dialog::None));
                     action = p.tree.ui(ui, &theme);
                 }
                 match action {
@@ -8875,6 +8883,7 @@ impl eframe::App for IdeApp {
                             Err(e) => self.set_status(format!("Cannot open file manager: {e}")),
                         }
                     }
+                    Some(TreeAction::FocusEditor) => self.focus_editor = true,
                     Some(TreeAction::SelectDir(_)) | None => {}
                 }
             });
