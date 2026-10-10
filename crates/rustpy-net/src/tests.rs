@@ -17,15 +17,23 @@ use crate::*;
 
 /// HTTPS server answering every request with `body`.
 fn tls_server(cert_pem: &str, key_pem: &str, body: &'static str) -> SocketAddr {
+    tls_server_recording(cert_pem, key_pem, body).0
+}
+
+/// [`tls_server`] that also records the request heads it receives.
+fn tls_server_recording(cert_pem: &str, key_pem: &str, body: &'static str) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let certs = vec![CertificateDer::from(pem_to_der(cert_pem))];
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).unwrap();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(certs, key).unwrap();
     let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let recorded = heads.clone();
     std::thread::spawn(move || {
         for tcp in listener.incoming().flatten() {
             let config = config.clone();
+            let recorded = recorded.clone();
             std::thread::spawn(move || {
                 let _ = tcp.set_read_timeout(Some(Duration::from_secs(150)));
                 let conn = rustls::ServerConnection::new(config).unwrap();
@@ -38,6 +46,7 @@ fn tls_server(cert_pem: &str, key_pem: &str, body: &'static str) -> SocketAddr {
                         _ => return,
                     }
                 }
+                recorded.lock().unwrap().push(String::from_utf8_lossy(&head).into_owned());
                 let _ = write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = tls.flush();
                 tls.conn.send_close_notify();
@@ -45,7 +54,7 @@ fn tls_server(cert_pem: &str, key_pem: &str, body: &'static str) -> SocketAddr {
             });
         }
     });
-    addr
+    (addr, heads)
 }
 
 /// Answers prompts on a helper thread: `accept` for each, and records them.
@@ -188,13 +197,20 @@ fn accepted_ca_trusts_its_certificates_but_names_are_checked() {
 /// HTTP proxy: CONNECT tunnels and absolute-form requests, optional Basic auth.
 /// Every target host is mapped to `target`. Records the request lines.
 fn http_proxy(target: SocketAddr, auth: Option<&'static str>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    http_proxy_routed(move |_| target, auth)
+}
+
+/// [`http_proxy`] that picks the server for each request line with `route`.
+fn http_proxy_routed(route: impl Fn(&str) -> SocketAddr + Send + Sync + 'static, auth: Option<&'static str>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen2 = seen.clone();
+    let route = Arc::new(route);
     std::thread::spawn(move || {
         for mut c in listener.incoming().flatten() {
             let seen = seen2.clone();
+            let route = route.clone();
             std::thread::spawn(move || {
                 let mut head = Vec::new();
                 let mut b = [0u8; 1];
@@ -214,7 +230,7 @@ fn http_proxy(target: SocketAddr, auth: Option<&'static str>) -> (SocketAddr, Ar
                         return;
                     }
                 }
-                let Ok(mut upstream) = TcpStream::connect(target) else { return };
+                let Ok(mut upstream) = TcpStream::connect(route(&line)) else { return };
                 if line.starts_with("CONNECT ") {
                     let _ = c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
                 } else {
@@ -268,6 +284,60 @@ fn https_through_an_authenticating_http_proxy() {
     let ureq::Error::Transport(t) = agent.get(&url).call().unwrap_err() else { panic!("expected a transport error") };
     assert!(describe_transport_error(&t).contains("407"), "{t}");
     assert!(check_connection(&cfg, &url).unwrap_err().contains("407"));
+}
+
+#[test]
+fn plain_http_through_an_authenticating_proxy() {
+    let (_g, _dir, _) = setup();
+    let web = crate::socks::tests::http_server("plain with auth");
+    let (proxy_addr, seen) = http_proxy(web, Some("me:p@ss:word"));
+    let mut cfg = NetConfig { proxy: manual_proxy(proxy_addr, Some(("me", "p@ss:word"))), ..Default::default() };
+    // ureq alone would send no credentials here: the bridge adds them for the proxy.
+    let url = format!("http://far.test:{}/x?q=1", web.port());
+    let agent = agent_builder_with(&cfg, &url).timeout(Duration::from_secs(20)).build();
+    assert_eq!(agent.get(&url).call().unwrap().into_string().unwrap(), "plain with auth");
+    assert_eq!(seen.lock().unwrap().as_slice(), &[format!("GET http://far.test:{}/x?q=1 HTTP/1.1", web.port())]);
+    assert!(check_connection(&cfg, &url).unwrap().contains("HTTP 200"));
+    // A POST body reaches the server behind the proxy.
+    let resp = agent_builder_with(&cfg, &url).build().post(&url).send_string("payload").unwrap();
+    assert_eq!(resp.into_string().unwrap(), "plain with auth");
+    // Wrong password: the proxy's 407 is reported.
+    cfg.proxy.password = "wrong".into();
+    let e = check_connection(&cfg, &url).unwrap_err();
+    assert!(e.contains("407"), "{e}");
+}
+
+#[test]
+fn proxy_credentials_never_reach_the_origin_after_a_redirect_to_https() {
+    let (_g, _dir, cfg) = setup();
+    cfg.cert_store().add(&pem_to_der(SELF_SIGNED_PEM), "self.test").unwrap();
+    let (tls, heads) = tls_server_recording(SELF_SIGNED_PEM, SELF_SIGNED_KEY, "secure after redirect");
+    // http://far.test redirects to https://self.test.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let redirector = listener.local_addr().unwrap();
+    let location = format!("https://self.test:{}/landing", tls.port());
+    std::thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut b).unwrap_or(0) == 1 {
+                head.push(b[0]);
+            }
+            let _ = write!(c, "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let (proxy_addr, seen) = http_proxy_routed(move |line| if line.contains("self.test") { tls } else { redirector }, Some("me:pw"));
+    let mut cfg = cfg;
+    cfg.proxy = manual_proxy(proxy_addr, Some(("me", "pw")));
+    let url = format!("http://far.test:{}/start", redirector.port());
+    let agent = agent_builder_with(&cfg, &url).timeout(Duration::from_secs(20)).redirects(5).build();
+    assert_eq!(agent.get(&url).call().unwrap().into_string().unwrap(), "secure after redirect");
+    let lines = seen.lock().unwrap().clone();
+    assert_eq!(lines, vec![format!("GET http://far.test:{}/start HTTP/1.1", redirector.port()), format!("CONNECT self.test:{} HTTP/1.1", tls.port())], "both legs went through the authenticating proxy");
+    let heads = heads.lock().unwrap().clone();
+    assert_eq!(heads.len(), 1);
+    assert!(heads[0].starts_with("GET /landing HTTP/1.1"), "{}", heads[0]);
+    assert!(!heads[0].to_ascii_lowercase().contains("proxy-authorization"), "{}", heads[0]);
 }
 
 #[test]

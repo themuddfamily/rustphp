@@ -24,8 +24,9 @@ fn err(kind: io::ErrorKind, msg: impl Into<String>) -> io::Error {
     io::Error::new(kind, msg.into())
 }
 
-fn connect_proxy(proxy: &ProxyServer, timeout: Duration) -> io::Result<TcpStream> {
-    let addrs: Vec<SocketAddr> = (proxy.host.as_str(), proxy.port).to_socket_addrs().map_err(|e| err(io::ErrorKind::NotFound, format!("cannot resolve SOCKS proxy {}: {e}", proxy.address())))?.collect();
+/// Opens a TCP connection to the proxy server.
+pub(crate) fn connect_proxy(proxy: &ProxyServer, timeout: Duration) -> io::Result<TcpStream> {
+    let addrs: Vec<SocketAddr> = (proxy.host.as_str(), proxy.port).to_socket_addrs().map_err(|e| err(io::ErrorKind::NotFound, format!("cannot resolve the proxy {}: {e}", proxy.address())))?.collect();
     let mut last = None;
     for addr in addrs {
         match TcpStream::connect_timeout(&addr, timeout) {
@@ -34,8 +35,8 @@ fn connect_proxy(proxy: &ProxyServer, timeout: Duration) -> io::Result<TcpStream
         }
     }
     Err(match last {
-        Some(e) => err(e.kind(), format!("cannot connect to SOCKS proxy {}: {e}", proxy.address())),
-        None => err(io::ErrorKind::NotFound, format!("no address for SOCKS proxy {}", proxy.address())),
+        Some(e) => err(e.kind(), format!("cannot connect to the proxy {}: {e}", proxy.address())),
+        None => err(io::ErrorKind::NotFound, format!("no address for the proxy {}", proxy.address())),
     })
 }
 
@@ -175,7 +176,7 @@ pub fn connect(proxy: &ProxyServer, version: SocksVersion, host: &str, port: u16
 }
 
 /// Splits ureq's `host:port` (`[v6]:port`) netloc.
-fn split_netloc(netloc: &str) -> io::Result<(String, u16)> {
+pub(crate) fn split_netloc(netloc: &str) -> io::Result<(String, u16)> {
     let bad = || err(io::ErrorKind::InvalidInput, format!("invalid address {netloc}"));
     let (host, port) = netloc.rsplit_once(':').ok_or_else(bad)?;
     let port: u16 = port.parse().map_err(|_| bad())?;
@@ -187,7 +188,7 @@ fn split_netloc(netloc: &str) -> io::Result<(String, u16)> {
 }
 
 /// Copies both directions until either side closes, then closes both.
-fn relay(client: TcpStream, upstream: TcpStream) {
+pub(crate) fn relay(client: TcpStream, upstream: TcpStream) {
     let (Ok(mut client_read), Ok(mut upstream_read)) = (client.try_clone(), upstream.try_clone()) else { return };
     let mut client_write = client;
     let mut upstream_write = upstream;
@@ -204,11 +205,10 @@ fn relay(client: TcpStream, upstream: TcpStream) {
     }
 }
 
-/// Accepts the one connection ureq makes to `listener` and relays it to `upstream`.
-fn serve_once(listener: TcpListener, upstream: TcpStream) {
-    if listener.set_nonblocking(true).is_err() {
-        return;
-    }
+/// Waits for the one connection ureq makes to a bridge's `listener` (then
+/// closes the listener). None when nobody connected in time.
+pub(crate) fn accept_one(listener: TcpListener) -> Option<TcpStream> {
+    listener.set_nonblocking(true).ok()?;
     let deadline = Instant::now() + ACCEPT_TIMEOUT;
     let client = loop {
         match listener.accept() {
@@ -216,19 +216,23 @@ fn serve_once(listener: TcpListener, upstream: TcpStream) {
             Ok(_) => continue,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline {
-                    log::debug!("SOCKS bridge: nobody connected");
-                    return;
+                    log::debug!("proxy bridge: nobody connected");
+                    return None;
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
-            Err(_) => return,
+            Err(_) => return None,
         }
     };
     drop(listener);
-    if client.set_nonblocking(false).is_err() {
-        return;
-    }
+    client.set_nonblocking(false).ok()?;
     let _ = client.set_nodelay(true);
+    Some(client)
+}
+
+/// Accepts the one connection ureq makes to `listener` and relays it to `upstream`.
+fn serve_once(listener: TcpListener, upstream: TcpStream) {
+    let Some(client) = accept_one(listener) else { return };
     let _ = upstream.set_nodelay(true);
     relay(client, upstream);
 }

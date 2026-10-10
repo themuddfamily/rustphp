@@ -17,6 +17,7 @@
 //! [`check_connection`] backs the settings page's "Check connection" button.
 
 pub mod certs;
+pub mod http_bridge;
 pub mod proxy;
 pub mod socks;
 pub mod verifier;
@@ -152,13 +153,22 @@ pub fn agent_builder_with(cfg: &NetConfig, url: &str) -> ureq::AgentBuilder {
     let builder = ureq::AgentBuilder::new().tls_config(tls_config(cfg));
     match proxy::choose(&cfg.proxy, url, &proxy::process_env) {
         ProxyChoice::Direct => builder,
-        ProxyChoice::Http(server) => match server.to_ureq() {
-            Ok(p) => builder.proxy(p),
-            Err(e) => {
-                log::warn!("ignoring the HTTP proxy {}: {e}", server.address());
-                builder
+        ProxyChoice::Http(server) => {
+            // ureq sends proxy credentials only with CONNECT: plain-HTTP requests
+            // through an authenticating proxy go through the bridge.
+            let plain_http = proxy::url_target(url).is_some_and(|(scheme, _, _)| scheme == "http" || scheme == "ws");
+            if plain_http && server.user.as_deref().is_some_and(|u| !u.is_empty()) {
+                return builder.resolver(http_bridge::HttpProxyResolver::new(server));
             }
-        },
+            match server.to_ureq() {
+                Ok(p) => builder.proxy(p),
+                // A proxy ureq cannot express (IPv6 address): the bridge drives it.
+                Err(e) => {
+                    log::debug!("HTTP proxy {} through the bridge: {e}", server.address());
+                    builder.resolver(http_bridge::HttpProxyResolver::new(server))
+                }
+            }
+        }
         ProxyChoice::Socks(server, version) => builder.resolver(socks::SocksResolver::new(server, version)),
     }
 }

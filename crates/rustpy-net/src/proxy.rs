@@ -63,7 +63,8 @@ impl ProxyServer {
 
     /// The `ureq` proxy for an HTTP proxy server. ureq splits the user from the
     /// password at the first `:` and takes credentials verbatim (no percent
-    /// decoding), so they are passed unencoded.
+    /// decoding), so they are passed unencoded. Errors for what ureq cannot
+    /// express (IPv6 addresses); [`crate::http_bridge`] handles those.
     pub fn to_ureq(&self) -> Result<ureq::Proxy, String> {
         if self.host.contains(':') {
             return Err(format!("IPv6 proxy addresses are not supported: {}", self.host));
@@ -340,8 +341,6 @@ pub fn validate(settings: &ProxySettings) -> Vec<String> {
         problems.push("Enter the host name without a scheme (e.g. proxy.corp)".to_string());
     } else if host.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '@' | '?' | '#')) {
         problems.push(format!("Invalid proxy host name: {host}"));
-    } else if settings.kind == ProxyKind::Http && host.contains(':') {
-        problems.push("IPv6 addresses are not supported for HTTP proxies; use a host name".to_string());
     }
     if settings.authenticate {
         if settings.login.trim().is_empty() {
@@ -513,6 +512,10 @@ mod tests {
         assert!(validate(&s)[0].contains("10.0.0.0/33"));
         s.no_proxy = "10.0.0.0/8 fd00::/8".into();
         assert!(validate(&s).is_empty(), "{:?}", validate(&s));
+        s.host = "fd00::3128".into();
+        assert!(validate(&s).is_empty(), "IPv6 proxies go through the bridge: {:?}", validate(&s));
+        s.host = "proxy corp".into();
+        assert!(validate(&s)[0].contains("Invalid proxy host name"));
         assert!(validate(&ProxySettings::default()).is_empty(), "auto-detect has nothing to validate");
     }
 
