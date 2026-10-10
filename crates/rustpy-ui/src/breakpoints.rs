@@ -152,6 +152,15 @@ impl BreakpointStore {
         removed
     }
 
+    /// Moves the breakpoint at `from` to `to` (where the debugger put it); it
+    /// merges into a breakpoint already at `to`. Returns whether it moved.
+    pub fn move_line(&mut self, path: &Path, from: usize, to: usize) -> bool {
+        let Some(map) = self.files.get_mut(path) else { return false };
+        let Some(bp) = map.remove(&from) else { return false };
+        map.entry(to).or_insert(bp);
+        true
+    }
+
     /// Ctrl+F8: adds a plain breakpoint or removes the existing one; true when added.
     pub fn toggle(&mut self, path: &Path, line: usize) -> bool {
         if self.remove(path, line) {
@@ -391,6 +400,23 @@ mod tests {
         assert_eq!(s.lines(&p), vec![2, 7]);
         assert!(!s.shift_lines(&p, 20, 1), "edits below the last breakpoint move nothing");
         assert!(!s.shift_lines(Path::new("/other.py"), 1, 3));
+    }
+
+    #[test]
+    fn debugger_moves_keep_properties_and_merge() {
+        let p = PathBuf::from("/p/a.py");
+        let mut s = BreakpointStore::default();
+        s.set(&p, 3, LineBp { condition: "x".into(), ..LineBp::default() });
+        s.set(&p, 8, LineBp { temporary: true, ..LineBp::default() });
+        s.toggle(&p, 6);
+        assert!(s.move_line(&p, 3, 2));
+        assert_eq!(s.lines(&p), vec![2, 6, 8]);
+        assert_eq!(s.get(&p, 2).unwrap().condition, "x", "properties move with it");
+        // Onto an existing breakpoint: that one stays.
+        assert!(s.move_line(&p, 8, 6));
+        assert_eq!(s.lines(&p), vec![2, 6]);
+        assert!(!s.get(&p, 6).unwrap().temporary);
+        assert!(!s.move_line(&p, 30, 31) && !s.move_line(Path::new("/b.py"), 1, 2));
     }
 
     #[test]

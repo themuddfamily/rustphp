@@ -338,7 +338,14 @@ impl DebugPanel {
         egui::ScrollArea::vertical().id_salt("debug_vars").auto_shrink([false, false]).show(ui, |ui| {
             ui.label(egui::RichText::new("Variables").strong());
             if session.scopes.is_empty() {
-                ui.label(egui::RichText::new(if session.is_stopped() { "Loading…" } else { "No variables (program is running)" }).color(theme.text_dim));
+                let text = if session.is_stopped() {
+                    "Loading…"
+                } else if session.is_active() {
+                    "No variables while the program is running"
+                } else {
+                    "The program has finished"
+                };
+                ui.label(egui::RichText::new(text).color(theme.text_dim));
             }
             let scopes = session.scopes.clone();
             for (si, scope) in scopes.iter().enumerate() {
@@ -535,7 +542,8 @@ impl DebugPanel {
         ui.painter().galley(Pos2::new(x + 14.0, y - name_galley.size().y / 2.0), name_galley.clone(), name_color);
         // Group nodes ("special variables") have neither value nor type.
         let group = v.value.is_empty() && v.type_name.is_empty();
-        let value = if group { String::new() } else { format!(" = {}", truncate(&v.value.replace('\n', "⏎"), 160)) };
+        // "↩" marks line breaks: the proportional font has no "⏎".
+        let value = if group { String::new() } else { format!(" = {}", truncate(&v.value.replace('\n', "↩"), 160)) };
         let value_color = if changed { theme.accent } else { theme.text };
         let g = ui.fonts_mut(|f| f.layout_no_wrap(value, egui::FontId::proportional(13.0), value_color));
         let vx = x + 14.0 + name_galley.size().x;
@@ -856,7 +864,7 @@ impl DebugPanel {
                         pick = Some(t.id);
                     }
                 }
-                ui.label(egui::RichText::new("↑↓ select · Enter steps into · Esc cancels").color(theme.text_dim).small());
+                ui.label(egui::RichText::new("Up/Down select · Enter steps into · Esc cancels").color(theme.text_dim).small());
             });
         });
         if pick.is_some() || cancel {

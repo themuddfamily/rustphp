@@ -179,8 +179,11 @@ pub struct DebugSession {
     /// Breakpoints that suspended the program, handled once the frames are known.
     pending_hits: Option<Vec<(PathBuf, usize)>>,
     removed_breakpoints: Vec<(PathBuf, usize)>,
+    moved_breakpoints: Vec<(PathBuf, usize, usize)>,
     errors: Vec<String>,
     completion_seq: u64,
+    /// "Process finished with exit code N" was printed.
+    exit_reported: bool,
 }
 
 fn free_port() -> anyhow::Result<u16> {
@@ -241,8 +244,10 @@ impl DebugSession {
             bp_ids: HashMap::new(),
             pending_hits: None,
             removed_breakpoints: Vec::new(),
+            moved_breakpoints: Vec::new(),
             errors: Vec::new(),
             completion_seq: 0,
+            exit_reported: false,
         };
         match DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(20)) {
             Ok(mut client) => {
@@ -317,17 +322,31 @@ impl DebugSession {
             changed = true;
             self.handle(m);
         }
-        if let Some(child) = &mut self.child {
-            if let Ok(Some(status)) = child.try_wait() {
-                if self.is_active() {
-                    let code = status.code();
-                    self.state = DebugState::Terminated(code);
-                    self.output.push(OutputChunk { kind: OutputKind::System, text: format!("\nProcess finished with exit code {}\n", code.unwrap_or(-1)) });
-                    changed = true;
-                }
+        let exit = if self.exit_reported { None } else { self.child.as_mut().and_then(|c| c.try_wait().ok().flatten()) };
+        if let Some(status) = exit {
+            // debugpy's `terminated` event has no exit code: the process has it.
+            self.exit_reported = true;
+            let code = status.code();
+            if self.is_active() || self.state == DebugState::Terminated(None) {
+                self.state = DebugState::Terminated(code);
             }
+            self.end_suspension();
+            self.output.push(OutputChunk { kind: OutputKind::System, text: format!("\nProcess finished with exit code {}\n", code.unwrap_or(-1)) });
+            changed = true;
         }
         changed
+    }
+
+    /// Forgets the frames and variables of the last suspension (resumed or ended).
+    fn end_suspension(&mut self) {
+        self.frames.clear();
+        self.scopes.clear();
+        self.variables.clear();
+        self.vars_in_flight.clear();
+        self.exception_info = None;
+        self.hover_result = None;
+        self.completions = None;
+        self.step_in_targets = None;
     }
 
     fn handle(&mut self, m: Message) {
@@ -452,6 +471,9 @@ impl DebugSession {
             }
             "continued" => {
                 if self.is_active() {
+                    if self.is_stopped() {
+                        self.end_suspension();
+                    }
                     self.state = DebugState::Running;
                 }
             }
@@ -489,22 +511,29 @@ impl DebugSession {
                 if self.is_active() {
                     self.state = DebugState::Terminated(None);
                 }
+                self.end_suspension();
             }
             "exited" => {
-                let code = body["exitCode"].as_i64().map(|c| c as i32);
-                self.state = DebugState::Terminated(code);
-                self.output.push(OutputChunk { kind: OutputKind::System, text: format!("\nProcess finished with exit code {}\n", code.unwrap_or(-1)) });
+                // "Process finished" is reported when the process is gone (see `poll`).
+                self.state = DebugState::Terminated(body["exitCode"].as_i64().map(|c| c as i32));
+                self.end_suspension();
             }
             "breakpoint" => {
                 let bp = &body["breakpoint"];
-                let at = match (bp["source"]["path"].as_str(), bp["line"].as_u64()) {
-                    (Some(path), Some(line)) => Some((PathBuf::from(path), line as usize)),
-                    _ => bp["id"].as_i64().and_then(|id| self.bp_ids.get(&id).cloned()),
-                };
-                if let Some((path, line)) = at {
-                    if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == line)) {
-                        b.verified = breakpoint_rejection(bp).is_none();
+                let id = bp["id"].as_i64();
+                let reported = bp["source"]["path"].as_str().map(PathBuf::from).zip(bp["line"].as_u64().map(|l| l as usize));
+                let Some((path, line)) = id.and_then(|id| self.bp_ids.get(&id).cloned()).or_else(|| reported.clone()) else { return };
+                let rejection = breakpoint_rejection(bp);
+                // Verified once its module loaded, possibly on another line.
+                let actual = reported.filter(|(p, l)| *p == path && *l > 0 && rejection.is_none()).map_or(line, |(_, l)| l);
+                if actual != line {
+                    self.move_breakpoint(&path, line, actual);
+                    if let Some(id) = id {
+                        self.bp_ids.insert(id, (path.clone(), actual));
                     }
+                }
+                if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == actual)) {
+                    b.verified = rejection.is_none();
                 }
             }
             _ => {}
@@ -528,11 +557,16 @@ impl DebugSession {
                 self.bp_ids.retain(|_, (p, _)| *p != path);
                 if let Some(result) = body["breakpoints"].as_array() {
                     for (line, r) in lines.iter().zip(result) {
-                        if let Some(id) = r["id"].as_i64() {
-                            self.bp_ids.insert(id, (path.clone(), *line));
-                        }
                         let rejection = breakpoint_rejection(r);
-                        if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == *line)) {
+                        // debugpy moves a breakpoint on a line without code to one with code.
+                        let actual = r["line"].as_u64().map(|l| l as usize).filter(|l| *l > 0 && rejection.is_none()).unwrap_or(*line);
+                        if actual != *line {
+                            self.move_breakpoint(&path, *line, actual);
+                        }
+                        if let Some(id) = r["id"].as_i64() {
+                            self.bp_ids.insert(id, (path.clone(), actual));
+                        }
+                        if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == actual)) {
                             b.verified = rejection.is_none();
                         }
                         if rejection.is_some_and(|m| m.contains("excluded by filters")) {
@@ -811,6 +845,24 @@ impl DebugSession {
         std::mem::take(&mut self.removed_breakpoints)
     }
 
+    /// Breakpoints the debugger moved to another line, `(path, from, to)` (drained by the IDE).
+    pub fn take_moved_breakpoints(&mut self) -> Vec<(PathBuf, usize, usize)> {
+        std::mem::take(&mut self.moved_breakpoints)
+    }
+
+    /// Moves the breakpoint at `from` to `to`, where the debugger put it; it merges
+    /// into a breakpoint already there.
+    fn move_breakpoint(&mut self, path: &Path, from: usize, to: usize) {
+        let Some(list) = self.breakpoints.get_mut(path) else { return };
+        let Some(i) = list.iter().position(|b| b.line == from) else { return };
+        if list.iter().any(|b| b.line == to) {
+            list.remove(i);
+        } else {
+            list[i].line = to;
+        }
+        self.moved_breakpoints.push((path.to_path_buf(), from, to));
+    }
+
     /// Problems to report to the user (drained by the IDE).
     pub fn take_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.errors)
@@ -985,7 +1037,7 @@ impl DebugSession {
         let Some(t) = self.control_thread() else { return };
         self.request("stepIn", json!({ "threadId": t, "targetId": target_id }), Pending::Control);
         self.state = DebugState::Running;
-        self.frames.clear();
+        self.end_suspension();
     }
 
     /// Jump to Cursor / Set Next Statement: continues the top frame at `line`
@@ -1016,7 +1068,7 @@ impl DebugSession {
         let Some(t) = self.control_thread() else { return };
         self.request(command, json!({ "threadId": t }), Pending::Control);
         self.state = DebugState::Running;
-        self.frames.clear();
+        self.end_suspension();
     }
 
     pub fn continue_(&mut self) {
@@ -1230,8 +1282,12 @@ mod tests {
         s.step_over();
         assert!(wait_until(&mut s, |s| s.is_stopped() && s.frames.first().map(|f| f.line == 4).unwrap_or(false), 15), "step over failed: {:?}", s.state);
         s.continue_();
-        assert!(wait_until(&mut s, |s| matches!(s.state, DebugState::Terminated(_)), 20), "did not terminate: {:?}", s.state);
+        assert!(s.frames.is_empty() && s.scopes.is_empty() && s.variables.is_empty(), "the suspension's frames and variables are gone once running");
+        // debugpy's `terminated` event has no exit code; the process's is used.
+        assert!(wait_until(&mut s, |s| s.state == DebugState::Terminated(Some(3)), 20), "did not terminate with the exit code: {:?}", s.state);
         assert!(output_text(&s).contains("done 42"), "{}", output_text(&s));
+        s.poll();
+        assert_eq!(output_text(&s).matches("Process finished with exit code 3").count(), 1, "{}", output_text(&s));
     }
 
     #[test]
@@ -1408,6 +1464,26 @@ mod tests {
         s.continue_();
         assert!(wait_until(&mut s, |s| !s.is_active(), 20), "{:?}", s.state);
         assert!(output_text(&s).contains("total 4 a"), "{}", output_text(&s));
+    }
+
+    /// A breakpoint on a line without code moves to the line debugpy put it on.
+    #[test]
+    fn breakpoints_on_lines_without_code_move() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let code = "def f():\n    a = 1\n    # comment\n    return a + 1\n\n\nprint('f', f())\n";
+        let (mut s, script) = launch_script(10, &py, dir.path(), "moved.py", code, "", |p| setup(p, vec![Breakpoint::new(3)]));
+        assert!(wait_until(&mut s, |s| s.is_stopped() && !s.frames.is_empty(), 30), "state={:?} output={}", s.state, output_text(&s));
+        let moved = s.take_moved_breakpoints();
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        let (path, from, to) = moved[0].clone();
+        assert_eq!((path, from), (script.clone(), 3));
+        assert!(to == 2 || to == 4, "{to}");
+        assert_eq!(top_line(&s), Some(to), "it stops where the breakpoint went");
+        assert_eq!(s.breakpoints[&script].iter().map(|b| (b.line, b.verified)).collect::<Vec<_>>(), vec![(to, true)]);
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20), "{:?}", s.state);
+        assert!(output_text(&s).contains("f 2"), "{}", output_text(&s));
     }
 
     #[test]

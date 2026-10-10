@@ -23,17 +23,22 @@ impl IdeApp {
         LaunchSetup { breakpoints: self.breakpoints.debug_map(), exceptions: self.breakpoints.debug_exceptions(), muted: self.breakpoints.muted, options: DebugOptions { just_my_code: s.just_my_code, show_return_value: s.show_return_values, gevent: s.gevent_compatible } }
     }
 
-    /// Per frame: temporary breakpoints the session removed, its error messages,
-    /// and the locals behind the inline values.
+    /// Per frame: temporary breakpoints the session removed, breakpoints the
+    /// debugger moved to a line with code, its error messages, and the locals
+    /// behind the inline values.
     pub(super) fn debug_tick(&mut self) {
         let Some(d) = self.debug.as_mut() else { return };
         let removed = d.take_removed_breakpoints();
+        let moved = d.take_moved_breakpoints();
         let errors = d.take_errors();
         self.debug_panel.inline.update(d);
         for (path, line) in &removed {
             self.breakpoints.remove(path, *line);
         }
-        if !removed.is_empty() {
+        for (path, from, to) in &moved {
+            self.breakpoints.move_line(path, *from, *to);
+        }
+        if !removed.is_empty() || !moved.is_empty() {
             self.save_workspace();
         }
         if let Some(e) = errors.last() {

@@ -366,12 +366,6 @@ pub struct HoverTracker {
     pub since: f64,
 }
 
-/// What the variable tooltip shows for a result.
-pub fn describe(v: &Variable) -> String {
-    let ty = if v.type_name.is_empty() { String::new() } else { format!(" {{{}}}", v.type_name) };
-    format!("{} = {}{ty}", v.name, truncate(&v.value.replace('\n', "⏎"), 300))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
