@@ -173,7 +173,9 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+            // Two hex digits exactly (`from_str_radix` alone would accept "+5").
+            let digits = &bytes[i + 1..i + 3];
+            let hex = digits.iter().all(u8::is_ascii_hexdigit).then(|| std::str::from_utf8(digits).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
             if let Some(b) = hex {
                 out.push(b);
                 i += 3;
@@ -561,5 +563,6 @@ mod tests {
         assert_eq!(percent_decode("%zz"), "%zz");
         assert_eq!(percent_decode("%4"), "%4");
         assert_eq!(percent_decode("%C3%A9"), "é");
+        assert_eq!(percent_decode("%+5x"), "%+5x", "a sign is no hex digit");
     }
 }
