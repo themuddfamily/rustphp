@@ -2980,7 +2980,7 @@ impl IdeApp {
                 }
                 None => {
                     let text = std::fs::read_to_string(p).unwrap_or_default();
-                    let o = text.floor_char_boundary(usize::from(*off).min(text.len()));
+                    let o = rustpy_core::floor_char_boundary(&text, usize::from(*off));
                     let l = text[..o].matches('\n').count();
                     (l + 1, text.lines().nth(l).unwrap_or("").trim().to_string())
                 }

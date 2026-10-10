@@ -254,7 +254,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let he = all_hints.partition_point(|h| h.offset <= lr.end());
             // Hints come from the last analysis: after an edit their offsets may be
             // stale until it reruns, so keep them on character boundaries.
-            let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (text.floor_char_boundary(usize::from(h.offset - lr.start()).min(text.len())), h.label.as_str())).collect();
+            let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (rustpy_core::floor_char_boundary(&text, usize::from(h.offset - lr.start())), h.label.as_str())).collect();
             let (map, hint_layout) = if line_hints.is_empty() { (map, Vec::new()) } else { display_map_with_hints(&text, tab_size, &line_hints) };
             let mut job = LayoutJob::default();
             job.wrap.max_width = wrap_px;
@@ -266,8 +266,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let mut local_spans = Vec::new();
             while span_idx < spans.len() && (u32::from(spans[span_idx].range.start()) as usize) < line_start + line_len {
                 let s = spans[span_idx];
-                let s_start = text.floor_char_boundary((u32::from(s.range.start()) as usize).max(line_start) - line_start);
-                let s_end = text.floor_char_boundary((u32::from(s.range.end()) as usize).min(line_start + line_len) - line_start);
+                let s_start = rustpy_core::floor_char_boundary(&text, (u32::from(s.range.start()) as usize).max(line_start) - line_start);
+                let s_end = rustpy_core::floor_char_boundary(&text, (u32::from(s.range.end()) as usize).min(line_start + line_len) - line_start);
                 if s_start < s_end {
                     local_spans.push((s_start, s_end, s.tag));
                 }

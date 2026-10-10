@@ -129,6 +129,16 @@ impl Diagnostic {
 }
 
 /// Returns true for characters that may start a Python identifier.
+/// The largest character boundary of `s` at or before `i` (clamped to the
+/// length): `str::floor_char_boundary` for the workspace's minimum Rust version.
+pub fn floor_char_boundary(s: &str, i: usize) -> usize {
+    let mut i = i.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 pub fn is_ident_start(c: char) -> bool {
     c == '_' || c.is_alphabetic()
 }
