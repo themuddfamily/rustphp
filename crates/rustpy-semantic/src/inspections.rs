@@ -10,7 +10,10 @@ mod create_from_usage;
 mod naming;
 mod security;
 mod smells;
+mod suppress;
 mod type_check;
+
+pub use suppress::Suppressions;
 
 use std::sync::Arc;
 
@@ -30,10 +33,24 @@ pub struct QuickFix {
     pub edits: Vec<Edit>,
 }
 
+impl QuickFix {
+    /// "Suppress … for statement/function/class" and `# noqa` fixes.
+    pub fn is_suppression(&self) -> bool {
+        self.title.starts_with("Suppress ")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     pub diagnostic: Diagnostic,
     pub fixes: Vec<QuickFix>,
+}
+
+impl Problem {
+    /// The fix that resolves the problem (never a suppression comment).
+    pub fn primary_fix(&self) -> Option<&QuickFix> {
+        self.fixes.first().filter(|f| !f.is_suppression())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -56,22 +73,20 @@ pub struct InspectionOptions {
     pub naming: bool,
     /// Missing docstrings (`PyMissingOrEmptyDocstring`); off by default.
     pub missing_docstrings: bool,
+    /// Docstrings that disagree with the signature (`PyIncorrectDocstring`).
+    pub incorrect_docstrings: bool,
     /// Target interpreter version for compatibility checks.
     pub python_version: (u32, u32),
 }
 
 impl Default for InspectionOptions {
     fn default() -> Self {
-        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, python_version: (3, 12) }
+        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, incorrect_docstrings: true, python_version: (3, 12) }
     }
 }
 
 pub(crate) fn ts(n: usize) -> TextSize {
     TextSize::new(n as u32)
-}
-
-pub(crate) fn line_of(text: &str, off: TextSize) -> usize {
-    text[..usize::from(off).min(text.len())].matches('\n').count()
 }
 
 /// Byte offset of the start of the line containing `off`.
@@ -147,32 +162,18 @@ pub(crate) fn body_insert_point(text: &str, block: &ast::Block) -> Option<(usize
     Some((ls, indent))
 }
 
-/// Collects problems, honoring `# noqa` / `# noinspection` comments.
-pub(crate) struct Sink<'a> {
-    text: &'a str,
+/// Collects problems (suppression comments are applied by [`inspect`]).
+pub(crate) struct Sink {
     pub out: Vec<Problem>,
 }
 
-impl<'a> Sink<'a> {
-    pub(crate) fn new(text: &'a str) -> Self {
-        Self { text, out: Vec::new() }
+impl Sink {
+    pub(crate) fn new() -> Self {
+        Self { out: Vec::new() }
     }
     pub(crate) fn push(&mut self, range: TextRange, severity: Severity, code: &str, message: impl Into<String>, fixes: Vec<QuickFix>) {
-        let line = line_of(self.text, range.start());
-        if has_noqa(self.text, line, code) {
-            return;
-        }
         self.out.push(Problem { diagnostic: Diagnostic::new(range, severity, code, message), fixes });
     }
-}
-
-fn has_noqa(text: &str, line: usize, code: &str) -> bool {
-    let Some(l) = text.lines().nth(line) else { return false };
-    if let Some(i) = l.find("# noqa") {
-        let rest = &l[i + 6..];
-        return !rest.trim_start().starts_with(':') || rest.contains(code);
-    }
-    l.contains("# noinspection")
 }
 
 /// Runs all inspections on `file`.
@@ -197,7 +198,7 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
     if file.is_stub {
         return out;
     }
-    let mut sink = Sink::new(text);
+    let mut sink = Sink::new();
     if opts.type_checker {
         type_check::run(db, file, &mut sink);
     }
@@ -226,7 +227,18 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
     if opts.pep8 {
         out.extend(pep8(file, opts.max_line_length));
     }
+    if opts.incorrect_docstrings {
+        for (range, message) in crate::docstrings::docstring_problems(db, file) {
+            out.push(Problem { diagnostic: Diagnostic::new(range, Severity::WeakWarning, "PyIncorrectDocstring", message), fixes: Vec::new() });
+        }
+    }
     let _ = text;
+    // `# noinspection`, `# noqa` and `# type: ignore` comments.
+    let suppressions = Suppressions::new(file);
+    out.retain(|p| !suppressions.is_suppressed(&p.diagnostic));
+    for p in &mut out {
+        p.fixes.extend(suppress::fixes(file, &p.diagnostic));
+    }
     out.sort_by_key(|p| p.diagnostic.range.start());
     out
 }
@@ -252,7 +264,7 @@ fn dunder_all(file: &FileInfo) -> Vec<String> {
 
 /// Unused import bindings: `(name range, statement/alias node range, message)`.
 fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, String, String)> {
-    let text: &str = &file.text;
+    let suppressions = Suppressions::new(file);
     let exported = dunder_all(file);
     let module_scope = file.scopes.module_scope();
     let mut out = Vec::new();
@@ -272,8 +284,9 @@ fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, St
         if file.scopes.references.iter().any(|r| r.resolved == Some(id)) {
             continue;
         }
-        let line = line_of(text, b.range.start());
-        if has_noqa(text, line, "F401") {
+        // `import x  # noqa: F401` keeps an import for its side effects
+        // (and keeps Optimize Imports from removing it).
+        if suppressions.is_suppressed(&Diagnostic::new(b.range, Severity::Warning, "PyUnusedImports", "")) {
             continue;
         }
         let what = if info.name.is_some() { format!("Unused import '{}'", b.name) } else { format!("Unused import statement 'import {}'", info.module) };
@@ -326,7 +339,6 @@ fn remove_import_fix(file: &FileInfo, alias_range: &TextRange) -> Vec<Edit> {
 }
 
 fn unused_variables(file: &Arc<FileInfo>) -> Vec<Problem> {
-    let text: &str = &file.text;
     let mut out = Vec::new();
     for (i, b) in file.scopes.bindings.iter().enumerate() {
         if !matches!(b.kind, BindingKind::Assignment | BindingKind::Walrus | BindingKind::AugAssignment) {
@@ -352,11 +364,6 @@ fn unused_variables(file: &Arc<FileInfo>) -> Vec<Problem> {
         if used_anywhere && ids.first() == Some(&id) {
             continue;
         }
-        // Tuple unpacking targets are commonly intentional (e.g. `_, x = ...`).
-        let line = line_of(text, b.range.start());
-        if has_noqa(text, line, "F841") {
-            continue;
-        }
         out.push(Problem { diagnostic: Diagnostic::new(b.range, Severity::WeakWarning, "PyUnusedLocal", format!("Local variable '{}' value is not used", b.name)), fixes: Vec::new() });
     }
     out
@@ -366,10 +373,7 @@ fn pep8(file: &Arc<FileInfo>, max_len: usize) -> Vec<Problem> {
     let text: &str = &file.text;
     let mut out = Vec::new();
     let mut push = |range: TextRange, code: &str, msg: String, fixes: Vec<QuickFix>| {
-        let line = line_of(text, range.start());
-        if !has_noqa(text, line, code) {
-            out.push(Problem { diagnostic: Diagnostic::new(range, Severity::WeakWarning, format!("PEP8:{code}"), msg), fixes });
-        }
+        out.push(Problem { diagnostic: Diagnostic::new(range, Severity::WeakWarning, format!("PEP8:{code}"), msg), fixes });
     };
     let mut offset = 0usize;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();

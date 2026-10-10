@@ -1099,7 +1099,7 @@ impl IdeApp {
         let v = tab.state.doc.version();
         if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
             if let Some(file) = analysis.file_for_path(&path) {
-                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect() };
+                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect(), ..Default::default() };
                 let problems = inspections::inspect(&analysis, &file, &opts);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
@@ -1113,10 +1113,6 @@ impl IdeApp {
                     let (diags, fixes) = spelling_diagnostics(&typos);
                     tab.state.extra_diagnostics.extend(diags);
                     tab.state.quick_fixes.extend(fixes);
-                }
-                // Docstring / signature mismatches (weak warnings).
-                for (range, message) in rustpy_semantic::docstrings::docstring_problems(&analysis, &file) {
-                    tab.state.extra_diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
                 }
                 // Regex injection errors.
                 let text = tab.state.doc.text();
@@ -2503,7 +2499,7 @@ impl IdeApp {
                 if !SAFE.iter().any(|c| code.starts_with(c)) {
                     continue;
                 }
-                let Some(fix) = p.fixes.first() else { continue };
+                let Some(fix) = p.primary_fix() else { continue };
                 if fix.edits.iter().any(|(r, _)| edits.iter().any(|(e, _)| e.intersect(*r).is_some_and(|x| !x.is_empty()) || e.start() == r.start())) {
                     continue;
                 }
