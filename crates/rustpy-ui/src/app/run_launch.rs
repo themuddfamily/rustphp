@@ -16,6 +16,11 @@ fn py_literal<T: serde::Serialize + ?Sized>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "''".into())
 }
 
+/// `runfile(path, args)` for "Run with Python Console": runs the script as
+/// `__main__` in the console's namespace, so its variables stay available.
+/// It lives in `builtins` (as in PyCharm), out of the Variables view.
+const RUNFILE_HELPER: &str = "def runfile(filename, args=None):\n    import sys\n    sys.argv = [filename] + list(args or [])\n    namespace = globals()\n    namespace['__file__'] = filename\n    with open(filename, encoding='utf-8') as f:\n        source = f.read()\n    exec(compile(source, filename, 'exec'), namespace)\n__import__('builtins').runfile = runfile\ndel runfile\n";
+
 fn is_test_kind(cfg: &RunConfig) -> bool {
     matches!(cfg.kind, RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. })
 }
@@ -295,9 +300,12 @@ impl IdeApp {
         let script = if script.is_absolute() { script.clone() } else { cwd.join(script) };
         let env: Vec<(String, String)> = env.into_iter().collect();
         self.py_console.start(&python, &cwd, &env, &root);
-        let argv: Vec<String> = std::iter::once(script.to_string_lossy().into_owned()).chain(RunConfig::split_args(&launch.parameters)).collect();
-        let code = format!("import sys as __rp_sys; __rp_sys.argv = {}; __file__ = {}; exec(compile(open(__file__, encoding='utf-8').read(), __file__, 'exec'))", py_literal(&argv), py_literal(&script.to_string_lossy()));
-        self.py_console.execute(&code);
+        // Like PyCharm: a `runfile(...)` line in the console, the helper defined quietly.
+        self.py_console.execute_quietly(&format!("exec({})", py_literal(RUNFILE_HELPER)));
+        let args = RunConfig::split_args(&launch.parameters);
+        let script = py_literal(&script.to_string_lossy());
+        let call = if args.is_empty() { format!("runfile({script})") } else { format!("runfile({script}, args={})", py_literal(&args)) };
+        self.py_console.execute(&call);
         self.py_console.request_focus();
         self.bottom = Some(BottomTool::PythonConsole);
     }
@@ -720,6 +728,24 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+
+    use super::{py_literal, RUNFILE_HELPER};
+
+    /// "Run with Python Console": the script runs as `__main__` with its
+    /// arguments, its variables stay in the console namespace, and the helper
+    /// itself does not.
+    #[test]
+    fn runfile_helper_runs_scripts_in_the_console_namespace() {
+        let dir = crate::run_context::tests::ScratchDir::new("runfile");
+        let script = dir.0.join("s.py");
+        std::fs::write(&script, "import sys\nvalue = 7\nif __name__ == '__main__':\n    print('main', sys.argv[1:], __file__ == sys.argv[0])\n").unwrap();
+        let call = format!("runfile({}, args=['a b'])", py_literal(&script.to_string_lossy()));
+        let program = format!("ns = {{'__name__': '__main__'}}\nexec({}, ns)\nexec({}, ns)\nprint('value', ns['value'], 'runfile' in ns)\n", py_literal(RUNFILE_HELPER), py_literal(&call));
+        let Ok(out) = std::process::Command::new("python3").arg("-c").arg(&program).output() else { return };
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("main ['a b'] True"), "{text} {}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("value 7 False"), "{text}");
+    }
 
     /// Every action of the Run menu has its own `handle_action` arm ("Debug…"
     /// used to end in the "is not implemented yet" catch-all).

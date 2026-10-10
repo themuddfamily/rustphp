@@ -103,6 +103,13 @@ impl PythonConsole {
         self.buffer.push('\n');
     }
 
+    /// Executes `code` without echoing it (helpers the IDE defines in the session).
+    pub fn execute_quietly(&mut self, code: &str) {
+        if let Some(s) = &mut self.session {
+            s.exec(code);
+        }
+    }
+
     /// Asks the interpreter for a JSON table of `expr` (DataFrame, ndarray, list of rows/dicts, dict).
     pub fn request_table(&mut self, expr: &str) {
         let Some(s) = &mut self.session else { return };
