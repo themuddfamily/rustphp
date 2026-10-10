@@ -1006,6 +1006,37 @@ fn black_backslashes_and_semicolons() {
     );
 }
 
+/// A line holding only a backslash continuation (one that follows a newline
+/// rather than code) is just a line break to Black's tokenizer: it counts as a
+/// blank line, makes a following comment standalone, and disappears from
+/// `# fmt: off` regions.
+#[test]
+fn black_backslash_only_lines() {
+    check(
+        "def bobtwo(): \\\n    \\\n  # some comment here\n    pass\n",
+        "def bobtwo():\n\n    # some comment here\n    pass\n",
+    );
+    check(
+        "#\n\n    \x0c    \n#\n\n\x0c\\\n#\npass\n",
+        "#\n\n\x0c\n#\n\n\n#\npass\n",
+    );
+    check("x = [1,  # c\n     \\\n     2]\n", "x = [1, 2]  # c\n");
+    check("x = 1\n\\\n# c\ny = 2\n", "x = 1\n\n# c\ny = 2\n");
+    check("x = 1 + \\\n    \\\n  2\n", "x = 1 + 2\n");
+    check(
+        "def f(a,):\n    return a\n    \\\n# c\nx = 1\n",
+        "def f(\n    a,\n):\n    return a\n\n\n# c\nx = 1\n",
+    );
+    check(
+        "# fmt: off\nx = [1,\n     \\\n     2]\n# fmt: on\ny = 1\n",
+        "# fmt: off\nx = [1,\n\n     2]\n# fmt: on\ny = 1\n",
+    );
+    check(
+        "if x:\n    pass\n\\\n\n# c\nelse:\n    pass\n",
+        "if x:\n    pass\n\n\n# c\nelse:\n    pass\n",
+    );
+}
+
 /// Conditional expressions get invisible parentheses so long ones split inside them.
 #[test]
 fn black_conditional_expression_parentheses() {
@@ -1080,5 +1111,83 @@ fn black_empty_and_whitespace_only_files() {
     check(
         "x = 1",
         "x = 1\n",
+    );
+}
+/// `# fmt: off` / `# fmt: on` regions are kept verbatim (statements, decorators, comment-only blocks, `yapf: disable`).
+#[test]
+fn black_fmt_off_regions() {
+    check(
+        "x=1\n# fmt: off\ncustom = [\n  1,2,\n     3 ]\n# fmt: on\ny=2\n",
+        "x = 1\n# fmt: off\ncustom = [\n  1,2,\n     3 ]\n# fmt: on\ny = 2\n",
+    );
+    check(
+        "def main():\n    # fmt: off\n    m = [\n      1,2,\n    ]\n    # fmt: on\n    return m\nx = 1\n",
+        "def main():\n    # fmt: off\n    m = [\n      1,2,\n    ]\n    # fmt: on\n    return m\n\n\nx = 1\n",
+    );
+    check(
+        "# fmt: off\n@test([\n    1, 2,\n    3, 4,\n])\n# fmt: on\ndef test_fader(test):\n    pass\n",
+        "# fmt: off\n@test([\n    1, 2,\n    3, 4,\n])\n# fmt: on\ndef test_fader(test):\n    pass\n",
+    );
+    check(
+        "# fmt: off\n# just comments\n#   in a block\n# fmt: on\nx  = 1\n",
+        "# fmt: off\n# just comments\n#   in a block\n# fmt: on\nx = 1\n",
+    );
+    check(
+        "# yapf: disable\nx =  [1,2]\n# yapf: enable\ny =  [1,2]\n",
+        "# yapf: disable\nx =  [1,2]\n# yapf: enable\ny = [1, 2]\n",
+    );
+    check(
+        "def f():\n    # fmt: off\n    a  = 1\n    # fmt: on\n    b  = 2\n    # fmt: off\n    c  = 3\n",
+        "def f():\n    # fmt: off\n    a  = 1\n    # fmt: on\n    b = 2\n    # fmt: off\n    c  = 3\n",
+    );
+}
+
+/// `# fmt: off` inside brackets keeps the elements it covers verbatim.
+#[test]
+fn black_fmt_off_inside_brackets() {
+    check(
+        "def f(a,):\n    x = [\n        1, 2,\n        # fmt: off\n        3,   4,\n        # fmt: on\n        5, 6,\n    ]\n",
+        "def f(\n    a,\n):\n    x = [\n        1,\n        2,\n        # fmt: off\n        3,   4,\n        # fmt: on\n        5,\n        6,\n    ]\n",
+    );
+    check(
+        "foo(a,\n    # fmt: off\n    b,   c,\n    # fmt: on\n    d)\n",
+        "foo(\n    a,\n    # fmt: off\n    b,   c,\n    # fmt: on\n    d,\n)\n",
+    );
+}
+
+/// `# fmt: skip` keeps its line verbatim (statements, headers, decorators, one-line compound statements).
+#[test]
+fn black_fmt_skip() {
+    check(
+        "z  =  3  # fmt: skip\nw=4\n",
+        "z  =  3  # fmt: skip\nw = 4\n",
+    );
+    check(
+        "if x:  # fmt: skip\n    pass\nclass A :  # fmt: skip\n    x=1\n",
+        "if x:  # fmt: skip\n    pass\nclass A :  # fmt: skip\n    x = 1\n",
+    );
+    check(
+        "a,  b = 1 ,2 # fmt: skip\nc = [1,2]\n",
+        "a,  b = 1 ,2 # fmt: skip\nc = [1, 2]\n",
+    );
+    check(
+        "x = [  # fmt: skip\n    1,2,\n]\n",
+        "x = [  # fmt: skip\n    1,2,\n]\n",
+    );
+    check(
+        "if True: print(\"a\"); print(\"b\")  # fmt: skip\n",
+        "if True: print(\"a\"); print(\"b\")  # fmt: skip\n",
+    );
+    check(
+        "print( \"hello\" )  # some comment # fmt: skip\n",
+        "print( \"hello\" )  # some comment # fmt: skip\n",
+    );
+    check(
+        "@decorator(  1 )  # fmt: skip\ndef f(): pass\n",
+        "@decorator(  1 )  # fmt: skip\ndef f():\n    pass\n",
+    );
+    check(
+        "async def f():\n    async with a  as b:  # fmt: skip\n        pass\n",
+        "async def f():\n    async with a  as b:  # fmt: skip\n        pass\n",
     );
 }

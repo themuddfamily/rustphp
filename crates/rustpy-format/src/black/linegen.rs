@@ -9,6 +9,7 @@ use super::fxhash::HashSet;
 
 use super::brackets::*;
 use super::comments::*;
+use super::fmtoff::{FMT_OFF, FMT_ON};
 use super::lines::*;
 use super::nodes::*;
 use super::strings::*;
@@ -159,6 +160,7 @@ impl Fmt {
                 self.line(0);
             }
             STRING => self.visit_string(node),
+            STANDALONE_COMMENT => self.visit_standalone_comment(node),
             NUMBER => {
                 let v = normalize_numeric_literal(self.tree.value(node));
                 self.tree.set_value(node, v);
@@ -281,6 +283,48 @@ impl Fmt {
             let mut cl = std::mem::take(&mut self.current_line);
             self.append(&mut cl, node, false, false);
             self.current_line = cl;
+        }
+    }
+
+    fn visit_standalone_comment(&mut self, leaf: Id) {
+        let any_open = self.current_line.bt.any_open_brackets();
+        if !any_open {
+            self.line(0);
+        }
+        let value = self.tree.value(leaf).to_string();
+        let lines = py_splitlines(&value);
+        let is_fmt_off_block = lines.len() >= 2
+            && contains_directive(&lines[0], FMT_OFF)
+            && contains_directive(&lines[lines.len() - 1], FMT_ON);
+        if !is_fmt_off_block {
+            self.visit_default(leaf);
+            return;
+        }
+        let is_after_invisible_lpar = self.tree.n(leaf).fmt_first_leaf.is_none()
+            && self.current_line.leaves.len() == 1
+            && self.tree.ty(self.current_line.leaves[0]) == LPAR
+            && self.tree.value(self.current_line.leaves[0]).is_empty();
+        let prefix = self.tree.n(leaf).prefix.clone();
+        if !prefix.is_empty()
+            && prefix.split('\n').any(|l| {
+                let l = py_strip(l);
+                l.starts_with('#') && !contains_fmt_directive(l)
+            })
+        {
+            for comment in generate_comments(&mut self.tree, leaf) {
+                self.line(0);
+                let mut cl = std::mem::take(&mut self.current_line);
+                self.append(&mut cl, comment, false, false);
+                self.current_line = cl;
+                self.line(0);
+            }
+            self.tree.nm(leaf).prefix.clear();
+        }
+        let mut cl = std::mem::take(&mut self.current_line);
+        self.append(&mut cl, leaf, false, false);
+        self.current_line = cl;
+        if !any_open || is_after_invisible_lpar {
+            self.line(0);
         }
     }
 
@@ -518,6 +562,13 @@ impl Fmt {
     // Parentheses normalization
 
     fn normalize_invisible_parens(&mut self, node: Id, parens_after: &[&str]) {
+        if list_comments(self.tree.prefix(node), false)
+            .iter()
+            .any(|pc| contains_directive(&pc.value, FMT_OFF))
+        {
+            // This `node` has a prefix with `# fmt: off`, don't mess with parens.
+            return;
+        }
         if self.tree.ty(node) == WITH_STMT {
             self.maybe_wrap_cms_in_parens(node);
         }

@@ -179,6 +179,9 @@ pub struct NodeData {
     pub opening_bracket: Option<Id>,
     /// f-string whose replacement fields contain a backslash: never normalized.
     pub keep_string: bool,
+    /// For a STANDALONE_COMMENT holding code switched off by `# fmt: off` /
+    /// `# fmt: skip`: the first leaf of that code.
+    pub fmt_first_leaf: Option<Id>,
 }
 
 #[derive(Default)]

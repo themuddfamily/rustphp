@@ -12,6 +12,8 @@ pub struct ProtoComment {
     /// Bytes of the prefix consumed up to and including this comment's line.
     pub consumed: usize,
     pub form_feed: bool,
+    /// Whitespace before the comment on its line.
+    pub leading_whitespace: String,
 }
 
 pub fn make_simple_prefix(nl_count: usize, form_feed: bool) -> String {
@@ -59,6 +61,7 @@ pub fn list_comments(prefix: &str, is_endmarker: bool) -> Vec<ProtoComment> {
             newlines: nlines,
             consumed,
             form_feed,
+            leading_whitespace: full_line[..full_line.len() - line.len()].to_string(),
         });
         form_feed = false;
         nlines = 0;
@@ -104,7 +107,6 @@ const ALL_DIRECTIVES: &[&str] = &[
     "# fmt:on",
     "# yapf: enable",
 ];
-pub const OFF_OR_SKIP: &[&str] = &["# fmt: off", "# fmt:off", "# yapf: disable", "# fmt: skip", "# fmt:skip"];
 
 /// Whether a comment line contains any `fmt:` / `yapf:` directive.
 pub fn contains_fmt_directive(comment_line: &str) -> bool {

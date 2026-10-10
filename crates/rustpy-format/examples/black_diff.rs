@@ -3,7 +3,7 @@
 //! ```text
 //! cargo run -p rustpy-format --example black_diff -- \
 //!     --black /path/to/venv/bin/black [--root /usr/lib/python3.12] [--sample 300] \
-//!     [--examples 2] [--list] [--diff] [files...]
+//!     [--examples 2] [--list] [--diff] [-l 120] [-S] [-C] [--files-from list.txt] [files...]
 //! ```
 //!
 //! Collects every `*.py` file under `--root` (sorted by path), takes a fixed
@@ -17,13 +17,21 @@
 //! * `ast-equal` — `python3` parses the input and our output to the same AST
 //!   (compared like Black's own safety check: docstring indentation and
 //!   trailing whitespace are normalized, `del (a, b)` equals `del a, b`);
+//!   inputs `python3` itself cannot parse count as equal and are reported
+//!   separately;
 //! * the most frequent categories of the *first* differing hunk per file.
 //!
 //! Black's outputs are cached in `target/black-diff-cache` (keyed by a hash of
 //! the source), so only the first run pays for spawning Black.
-//! `--files` mode (positional paths) diffs just those files; `--diff` prints
+//! Positional paths (or `--files-from <file>`, one path per line) diff just
+//! those files instead of a sample; `--diff` prints
 //! every first hunk, `--examples N` prints N sample hunks per category and
 //! `--list` prints each non-identical file with its category.
+//!
+//! `-l/--line-length N`, `-S/--skip-string-normalization` and
+//! `-C/--skip-magic-trailing-comma` are passed to Black and mapped onto
+//! `FormatOptions` (`max_line_length`, `QuoteStyle::Preserve`,
+//! `magic_trailing_comma: false`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -33,7 +41,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use rustpy_format::{format_source, FormatOptions};
+use rustpy_format::{format_source, FormatOptions, QuoteStyle};
 
 struct Args {
     black: String,
@@ -46,6 +54,39 @@ struct Args {
     jobs: usize,
     files: Vec<PathBuf>,
     cache: PathBuf,
+    line_length: usize,
+    skip_string_normalization: bool,
+    skip_magic_trailing_comma: bool,
+}
+
+impl Args {
+    /// Extra Black arguments for the non-default options.
+    fn black_options(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if self.line_length != 88 {
+            v.push(format!("--line-length={}", self.line_length));
+        }
+        if self.skip_string_normalization {
+            v.push("--skip-string-normalization".into());
+        }
+        if self.skip_magic_trailing_comma {
+            v.push("--skip-magic-trailing-comma".into());
+        }
+        v
+    }
+
+    fn format_options(&self) -> FormatOptions {
+        FormatOptions {
+            max_line_length: self.line_length,
+            quote: if self.skip_string_normalization {
+                QuoteStyle::Preserve
+            } else {
+                QuoteStyle::Double
+            },
+            magic_trailing_comma: !self.skip_magic_trailing_comma,
+            ..FormatOptions::black()
+        }
+    }
 }
 
 fn parse_args() -> Args {
@@ -62,6 +103,9 @@ fn parse_args() -> Args {
             .unwrap_or(4),
         files: Vec::new(),
         cache: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/black-diff-cache"),
+        line_length: 88,
+        skip_string_normalization: false,
+        skip_magic_trailing_comma: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -74,6 +118,16 @@ fn parse_args() -> Args {
             "--jobs" => args.jobs = it.next().expect("--jobs <n>").parse().unwrap(),
             "--cache" => args.cache = it.next().expect("--cache <dir>").into(),
             "--list" => args.list = true,
+            "--files-from" => {
+                let list = it.next().expect("--files-from <file>");
+                let text = std::fs::read_to_string(&list).expect("read --files-from list");
+                args.files.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from));
+            }
+            "--line-length" | "-l" => {
+                args.line_length = it.next().expect("--line-length <n>").parse().unwrap()
+            }
+            "--skip-string-normalization" | "-S" => args.skip_string_normalization = true,
+            "--skip-magic-trailing-comma" | "-C" => args.skip_magic_trailing_comma = true,
             "--diff" => args.diff = true,
             _ if a.starts_with("--") => panic!("unknown option {a}"),
             _ => args.files.push(a.into()),
@@ -106,7 +160,8 @@ fn hash_str(s: &str) -> u64 {
 
 /// Black's output, or `Err(message)` when Black refuses the file.
 fn run_black(args: &Args, src: &str) -> Result<String, String> {
-    let key = format!("{:016x}", hash_str(src));
+    let options = args.black_options();
+    let key = format!("{:016x}", hash_str(&format!("{}\0{src}", options.join(" "))));
     let ok_path = args.cache.join(format!("{key}.py"));
     let err_path = args.cache.join(format!("{key}.err"));
     if let Ok(s) = std::fs::read_to_string(&ok_path) {
@@ -116,6 +171,7 @@ fn run_black(args: &Args, src: &str) -> Result<String, String> {
         return Err(s);
     }
     let mut child = Command::new(&args.black)
+        .args(&options)
         .args(["-q", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -311,10 +367,11 @@ fn main() {
         );
         picked
     };
-    let opts = FormatOptions::black();
+    let opts = args.format_options();
     let outcomes: Mutex<Vec<Outcome>> = Mutex::new(Vec::new());
     let next = AtomicUsize::new(0);
-    let ours_dir = args.cache.join("ours");
+    // Per-process scratch directory, so concurrent runs cannot mix up outputs.
+    let ours_dir = args.cache.join(format!("ours-{}", std::process::id()));
     std::fs::create_dir_all(&ours_dir).unwrap();
     std::thread::scope(|s| {
         for _ in 0..args.jobs.max(1) {
@@ -384,7 +441,7 @@ fn main() {
 
     // AST equivalence through python3.
     let mut ast_ok: HashMap<PathBuf, bool> = HashMap::new();
-    let script = args.cache.join("ast_check.py");
+    let script = ours_dir.join("ast_check.py");
     std::fs::write(&script, AST_CHECK).unwrap();
     let mut pairs = String::new();
     let mut order = Vec::new();
@@ -410,14 +467,21 @@ fn main() {
     let out = child.wait_with_output().expect("python3 output");
     let _ = writer.join();
     let text = String::from_utf8_lossy(&out.stdout);
+    let _ = std::fs::remove_dir_all(&ours_dir);
     let mut ast_problems = Vec::new();
+    let mut python_cannot_parse = 0;
     for (path, res) in order.iter().zip(text.lines()) {
-        // A source Python itself cannot parse has no AST to preserve.
+        // A source Python itself cannot parse has no AST to preserve (only
+        // the formatter's own semantic fingerprint check covers it).
         let ok = res == "OK" || res == "SRCERR";
+        python_cannot_parse += usize::from(res == "SRCERR");
         if !ok {
             ast_problems.push(format!("{}: {res}", path.display()));
         }
         ast_ok.insert(path.clone(), ok);
+    }
+    if order.len() > text.lines().count() {
+        ast_problems.push(format!("python3 checked only {} of {} files", text.lines().count(), order.len()));
     }
 
     let formatted: Vec<&Outcome> = outcomes.iter().filter(|o| !o.black_err).collect();
@@ -443,6 +507,9 @@ fn main() {
     println!("identical:   {identical}  ({:.1}%)", pct(identical));
     println!("idempotent:  {idempotent}  ({:.1}%)", pct(idempotent));
     println!("ast-equal:   {ast_equal}  ({:.1}%)", pct(ast_equal));
+    if python_cannot_parse > 0 {
+        println!("             ({python_cannot_parse} of them are sources {} cannot parse)", args.python);
+    }
     println!("first-difference categories:");
     for (c, v) in &cats {
         println!("  {:5}  {c}", v.len());

@@ -4,6 +4,8 @@
 use super::fxhash::{HashMap, HashSet};
 
 use super::brackets::*;
+use super::comments::contains_directive;
+use super::fmtoff::FMT_ON;
 use super::nodes::*;
 use super::strings::str_width;
 use super::tree::*;
@@ -77,6 +79,15 @@ pub fn leaves_is_stub_def(tree: &Tree, leaves: &[Id]) -> bool {
 
 pub fn leaves_is_docstring(tree: &Tree, leaves: &[Id]) -> bool {
     !leaves.is_empty() && is_docstring(tree, leaves[0])
+}
+
+/// `is_fmt_pass_converted`: the first leaf of the code a one-leaf line of
+/// `# fmt: off` / `# fmt: skip` output stands for.
+pub fn leaves_fmt_converted_first_leaf(tree: &Tree, leaves: &[Id]) -> Option<Id> {
+    if leaves.len() != 1 || tree.ty(leaves[0]) != STANDALONE_COMMENT {
+        return None;
+    }
+    tree.n(leaves[0]).fmt_first_leaf
 }
 
 pub fn leaves_opens_block(tree: &Tree, leaves: &[Id]) -> bool {
@@ -924,8 +935,16 @@ impl EmptyLineTracker {
 
     fn inner(&mut self, tree: &mut Tree, blocks: &mut [LinesBlock], line: &Line) -> (isize, isize) {
         let max_allowed: usize = if line.depth == 0 { 2 } else { 1 };
+        let converted = leaves_fmt_converted_first_leaf(tree, &line.leaves).is_some();
         let mut before: isize = if let Some(&first) = line.leaves.first() {
-            let b = tree.n(first).prefix.matches('\n').count().min(max_allowed);
+            let mut b = tree.n(first).prefix.matches('\n').count();
+            // Blank lines ending a `# fmt: off` region are part of what was opted out.
+            let fmt_on_after_off = tree.ty(first) == STANDALONE_COMMENT
+                && contains_directive(tree.value(first), FMT_ON)
+                && self.previous_line.as_ref().map(|p| leaves_fmt_converted_first_leaf(tree, &p.leaves).is_some()).unwrap_or(false);
+            if !converted && !fmt_on_after_off {
+                b = b.min(max_allowed);
+            }
             tree.nm(first).prefix.clear();
             b as isize
         } else {
@@ -962,10 +981,13 @@ impl EmptyLineTracker {
         if line.is_decorator(tree) || line.is_def(tree) || line.is_class(tree) {
             return self.class_or_def(tree, blocks, line, &prev, before, user_had_newline);
         }
-        if prev.is_import(tree) && prev.depth == 0 && line.depth == 0 && !line.is_import(tree) {
+        let converted_import = leaves_fmt_converted_first_leaf(tree, &line.leaves)
+            .map(|l| is_import(tree, l))
+            .unwrap_or(false);
+        if prev.is_import(tree) && prev.depth == 0 && line.depth == 0 && !line.is_import(tree) && !converted_import {
             return (1, 0);
         }
-        if prev.is_import(tree) && !line.is_import(tree) && depth == prev.depth {
+        if prev.is_import(tree) && !line.is_import(tree) && !converted_import && depth == prev.depth {
             return (if before > 0 { before } else { 1 }, 0);
         }
         (before, 0)

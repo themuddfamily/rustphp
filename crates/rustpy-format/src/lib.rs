@@ -1,11 +1,29 @@
 //! RustPy IDE — Python code formatter (roadmap §2.9 "Reformat Code").
 //!
-//! Pipeline: tokenize + parse (lossless CST) → scan the token stream into
-//! logical items (statement lines, standalone comments, blank-line runs and
-//! verbatim regions), classifying operators with the CST parent kinds →
-//! emit with normalized whitespace, indentation, quotes and blank lines,
-//! splitting over-long lines at brackets (Black's right-hand split with
-//! "magic" trailing commas).
+//! Two engines:
+//!
+//! * the `black` module: a port of Black 26's stable style. With
+//!   [`FormatOptions::black()`] the output is byte-identical to `black -q -`
+//!   (line length, `QuoteStyle::Preserve` and `magic_trailing_comma` map to
+//!   Black's `-l`, `-S` and `-C`; other indent widths are supported too).
+//!   Used whenever the options are Black-compatible (not single quotes,
+//!   default blank-line counts).
+//! * The token-based formatter below (tokenize + parse → logical items →
+//!   emit with normalized whitespace, quotes and blank lines, right-hand
+//!   splits), used for the remaining option combinations.
+//!
+//! Either way the result must parse and have the same semantic fingerprint
+//! as the input ([`semantic_fingerprint`]); otherwise formatting fails with
+//! [`FormatError::Unsafe`] and the code is left alone.
+//!
+//! Compatibility is measured with the differential harness
+//! `examples/black_diff.rs` (see its docs): it formats a fixed sample of
+//! files with both Black and this crate and reports identical, idempotent
+//! and AST-equal counts plus the most frequent kinds of first differences:
+//!
+//! ```text
+//! cargo run -p rustpy-format --example black_diff -- --black <venv>/bin/black
+//! ```
 
 use rustpy_core::{TextRange, TextSize};
 use rustpy_syntax::ast::decode_string_literal;
@@ -80,11 +98,11 @@ pub enum FormatError {
 
 /// Formats a whole module. Files with syntax errors are left untouched (`Err`).
 ///
-/// Black-compatible options (4-space indents or any other width, double or
-/// preserved quotes, Black's blank-line counts) use the port of Black's
-/// algorithm in [`black`]; other combinations (single quotes, custom blank
-/// lines) and files with `# fmt: off` / `# fmt: skip` directives use the
-/// simpler token-based formatter below. Like Black, the output uses the line
+/// Black-compatible options (any indent width, double or preserved quotes,
+/// Black's blank-line counts) use the port of Black's algorithm in the
+/// `black` module (including `# fmt: off` / `# fmt: on` / `# fmt: skip`);
+/// other combinations (single quotes, custom blank lines) use the simpler
+/// token-based formatter below. Like Black, the output uses the line
 /// separator that ends the first line of `src`.
 pub fn format_source(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
     let newline = newline_style(src);
@@ -130,7 +148,7 @@ fn format_lf(src: &str, opts: &FormatOptions) -> Result<String, FormatError> {
         )));
     }
     let (tokens, _) = rustpy_syntax::tokenize(src);
-    let out = if uses_black_engine(opts, src, &tokens) {
+    let out = if uses_black_engine(opts) {
         let mode = black::Mode {
             line_length: opts.max_line_length,
             string_normalization: opts.quote == QuoteStyle::Double,
@@ -206,7 +224,7 @@ fn check_equivalent(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
     Ok(())
 }
 
-/// Semantic fingerprint (see [`equiv`]): equal fingerprints mean the two
+/// Semantic fingerprint (see the `equiv` module): equal fingerprints mean the two
 /// sources are the same program up to formatting.
 pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
     let parse = rustpy_syntax::parse(&normalize_newlines(src));
@@ -216,13 +234,8 @@ pub fn semantic_fingerprint(src: &str) -> Option<Vec<String>> {
     Some(equiv::fingerprint(&parse.syntax_node()))
 }
 
-fn uses_black_engine(opts: &FormatOptions, src: &str, tokens: &[Token]) -> bool {
-    opts.quote != QuoteStyle::Single
-        && opts.blank_lines_top_level == 2
-        && opts.blank_lines_in_class == 1
-        && !tokens
-            .iter()
-            .any(|t| t.kind == COMMENT && black::is_fmt_off_or_skip(&src[t.range]))
+fn uses_black_engine(opts: &FormatOptions) -> bool {
+    opts.quote != QuoteStyle::Single && opts.blank_lines_top_level == 2 && opts.blank_lines_in_class == 1
 }
 
 fn floor_char_boundary(s: &str, mut i: usize) -> usize {

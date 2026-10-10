@@ -6,6 +6,7 @@
 
 mod brackets;
 mod comments;
+mod fmtoff;
 mod fxhash;
 mod linegen;
 mod lines;
@@ -18,12 +19,6 @@ mod width_table;
 pub use lines::Mode;
 pub use parser::ParseError;
 pub(crate) use strings::{normalize_numeric_literal, normalize_unicode_escape_sequences, py_splitlines, py_strip};
-
-/// Whether a comment is a `# fmt: off` / `# fmt: skip` / `# yapf: disable`
-/// directive as Black recognizes it (also within `;`- or `#`-separated lists).
-pub(crate) fn is_fmt_off_or_skip(comment: &str) -> bool {
-    comments::contains_directive(&comments::make_comment(comment), comments::OFF_OR_SKIP)
-}
 
 use linegen::{Feat, Fmt, LgFeat};
 use nodes::is_simple_decorator_expression;
@@ -249,7 +244,7 @@ fn format_once(src: &str, mode: &Mode) -> Result<String, ParseError> {
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    let (tree, root, tf) = parser::parse(&text)?;
+    let (mut tree, root, tf) = parser::parse(&text)?;
     let features = get_features_used(&tree, root, tf);
     let lg = LgFeat {
         parenthesized_context_managers: supports(features, Feature::ParenthesizedContextManagers),
@@ -260,6 +255,8 @@ fn format_once(src: &str, mode: &Mode) -> Result<String, ParseError> {
         trailing_comma_in_def: supports(features, Feature::TrailingCommaInDef),
         force_optional_parentheses: false,
     };
+    // After target-version detection, like Black.
+    fmtoff::normalize_fmt_off(&mut tree, root);
     let mut fmt = Fmt::new(tree, *mode, lg, split);
     fmt.visit(root);
     if fmt.blocks.is_empty() {

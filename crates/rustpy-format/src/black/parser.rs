@@ -125,6 +125,47 @@ fn partially_consume_prefix(prefix: &str, column: usize) -> (String, String) {
     (lines, current_line)
 }
 
+/// The prefix Black's driver builds from the text between two tokens. The
+/// driver keeps whitespace, comments and newlines as written, but Black's
+/// tokenizer only turns a backslash continuation into an NL token (kept in the
+/// prefix) when it follows code on its line; one that follows a newline, such
+/// as a line holding nothing but `\`, is dropped together with its line's
+/// whitespace, leaving just the line break. `after_newline`: the gap starts
+/// after a NEWLINE token or at the start of the file.
+fn driver_prefix(gap: &str, mut after_newline: bool) -> String {
+    if !gap.contains('\\') {
+        return gap.to_string();
+    }
+    let mut out = String::with_capacity(gap.len());
+    let mut line_start = 0;
+    let mut rest = gap;
+    while let Some(c) = rest.chars().next() {
+        if c == '#' {
+            let end = rest.find('\n').unwrap_or(rest.len());
+            out.push_str(&rest[..end]);
+            after_newline = false;
+            rest = &rest[end..];
+        } else if c == '\n' || rest.starts_with("\\\n") {
+            if c == '\\' {
+                if after_newline {
+                    out.truncate(line_start);
+                } else {
+                    out.push('\\');
+                }
+                rest = &rest[1..];
+            }
+            out.push('\n');
+            rest = &rest[1..];
+            line_start = out.len();
+            after_newline = true;
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
 fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
     let (toks, diags) = rustpy_syntax::tokenize(src);
     let mut line_starts = vec![0usize];
@@ -148,6 +189,10 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
     let mut feats = TokFeatures::default();
     let mut out: Vec<BTok> = Vec::with_capacity(toks.len());
     let mut prev_end = 0usize;
+    // Whether the token before `prev_end` is a NEWLINE (or there is none).
+    let mut after_newline = true;
+    // Prefix text a DEDENT left over for the next token.
+    let mut carried = String::new();
     let mut indent_cols: Vec<usize> = Vec::new();
     let next_sig = |mut j: usize| -> usize {
         while j < toks.len() {
@@ -187,7 +232,7 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
                     i += 1;
                 }
                 let next_start = next_sig(i);
-                let mut gap = src[prev_end..next_start].to_string();
+                let mut gap = std::mem::take(&mut carried) + &driver_prefix(&src[prev_end..next_start], after_newline);
                 for _ in 0..n {
                     let col = indent_cols.pop().unwrap_or(0);
                     let (consumed, rest) = partially_consume_prefix(&gap, col);
@@ -200,7 +245,8 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
                     });
                     gap = rest;
                 }
-                prev_end = next_start - gap.len();
+                carried = gap;
+                prev_end = next_start;
                 continue;
             }
             K::ERROR_TOKEN | K::BANG => {
@@ -211,7 +257,7 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
             }
             _ => {}
         }
-        let prefix = src[prev_end..start].to_string();
+        let prefix = std::mem::take(&mut carried) + &driver_prefix(&src[prev_end..start], after_newline);
         let lineno = line_of(start);
         if matches!(t.kind, K::FSTRING_START | K::TSTRING_START) {
             let (start_kind, end_kind) = if t.kind == K::FSTRING_START {
@@ -269,6 +315,7 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
                 keep_string: keep,
             });
             prev_end = lit_end;
+            after_newline = false;
             i = j + 1;
             continue;
         }
@@ -292,6 +339,7 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
                     });
                 }
                 prev_end = end;
+                after_newline = false;
                 i += 1;
                 continue;
             }
@@ -305,6 +353,7 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
                 }
             },
         };
+        after_newline = ty == NEWLINE;
         out.push(BTok {
             ty,
             value,
@@ -318,7 +367,7 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
     out.push(BTok {
         ty: ENDMARKER,
         value: String::new(),
-        prefix: src[prev_end..].to_string(),
+        prefix: carried + &driver_prefix(&src[prev_end..], after_newline),
         lineno: line_starts.len() as u32,
         keep_string: false,
     });
