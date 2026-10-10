@@ -79,6 +79,72 @@ extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+#[cfg(unix)]
+const SIGTERM: i32 = 15;
+
+/// How long a stopped git gets to clean up before it is killed: on SIGTERM
+/// it removes a partial clone and its `.lock` files, which SIGKILL leaves.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// How long output may still arrive after git ended: a helper it started
+/// (a credential cache daemon, an ssh master) can keep the pipes open.
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+/// Asks the process and its helpers to end (`stop`): SIGTERM to its process
+/// group on Unix. Windows has no such request for console programs, so the
+/// whole process tree is killed at once. Returns whether that was a kill.
+fn terminate(child: &mut Child) -> bool {
+    #[cfg(unix)]
+    {
+        signal_group(child, SIGTERM);
+        false
+    }
+    #[cfg(windows)]
+    {
+        kill_tree(child);
+        true
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = child.kill();
+        true
+    }
+}
+
+/// Kills the process and its helpers.
+fn kill_hard(child: &mut Child) {
+    #[cfg(unix)]
+    signal_group(child, SIGKILL);
+    #[cfg(windows)]
+    kill_tree(child);
+    let _ = child.kill();
+}
+
+/// Sends `sig` to the process group the child leads (see `detach`; only
+/// while the child has not been waited for, so the group id is still its
+/// own), or to the child alone if it has no group of its own.
+#[cfg(unix)]
+fn signal_group(child: &Child, sig: i32) {
+    let Ok(pid) = i32::try_from(child.id()) else { return };
+    // SAFETY: plain libc calls with a valid pid and signal number.
+    unsafe {
+        if kill(-pid, sig) != 0 {
+            kill(pid, sig);
+        }
+    }
+}
+
+/// `taskkill /T` ends git with the ssh and ask-pass processes it started,
+/// which would otherwise keep its output pipes open.
+#[cfg(windows)]
+fn kill_tree(child: &Child) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = Command::new("taskkill").args(["/PID", &child.id().to_string(), "/T", "/F"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).status();
+}
+
 enum Chunk {
     Line(String),
     Progress(String),
@@ -139,11 +205,19 @@ pub struct GitJob {
     pub lines: Vec<String>,
     /// Latest progress update (`Receiving objects:  45% …`), if any.
     pub progress: Option<String>,
+    /// The process, until it has been waited for.
     child: Option<Child>,
     rx: Receiver<Chunk>,
     readers_done: bool,
+    /// Exit code and time once the process was waited for (its output may
+    /// still be arriving).
+    ended: Option<(i32, Instant)>,
     exit: Option<i32>,
-    killed: bool,
+    /// When `stop` asked the process to end.
+    stopped_at: Option<Instant>,
+    /// The process group was killed (after `stop_grace`, or at once on Windows).
+    killed_hard: bool,
+    stop_grace: Duration,
 }
 
 impl GitJob {
@@ -163,10 +237,12 @@ impl GitJob {
             std::thread::spawn(move || pump(err, tx));
         }
         drop(tx);
-        Ok(GitJob { command_line, started: Instant::now(), lines: Vec::new(), progress: None, child: Some(child), rx, readers_done: false, exit: None, killed: false })
+        Ok(GitJob { command_line, started: Instant::now(), lines: Vec::new(), progress: None, child: Some(child), rx, readers_done: false, ended: None, exit: None, stopped_at: None, killed_hard: false, stop_grace: STOP_GRACE })
     }
 
-    /// Collects output and the exit status (non-blocking); returns the new lines.
+    /// Collects output and the exit status (non-blocking); returns the new
+    /// lines. After `stop`, it kills the process group once `stop_grace`
+    /// has passed.
     pub fn poll(&mut self) -> Vec<String> {
         let mut new = Vec::new();
         loop {
@@ -184,13 +260,35 @@ impl GitJob {
             }
         }
         self.lines.extend(new.iter().cloned());
-        if self.exit.is_none() && self.readers_done {
-            if let Some(child) = &mut self.child {
-                if let Ok(Some(status)) = child.try_wait() {
-                    self.exit = Some(status.code().unwrap_or(if self.killed { 130 } else { -1 }));
+        if self.exit.is_some() {
+            return new;
+        }
+        if let Some(child) = &mut self.child {
+            // Stopping: once git is gone (it held the pipes until it exited,
+            // so it has cleaned up) or the grace period is over, what is left
+            // of its process group is killed: helpers that ignore SIGTERM, such
+            // as an ssh stuck in a prompt. Git is waited for only afterwards,
+            // so until then the group id is still its own.
+            if self.stopped_at.is_some_and(|t| self.readers_done || t.elapsed() >= self.stop_grace) && !self.killed_hard {
+                kill_hard(child);
+                self.killed_hard = true;
+            }
+            if self.stopped_at.is_none() || self.killed_hard {
+                let code = match child.try_wait() {
+                    Ok(Some(status)) => Some(status.code().unwrap_or(if self.stopped_at.is_some() { 130 } else { -1 })),
+                    Ok(None) => None,
+                    Err(_) => Some(-1),
+                };
+                if let Some(code) = code {
+                    self.ended = Some((code, Instant::now()));
                     self.child = None;
-                    self.progress = None;
                 }
+            }
+        }
+        if let Some((code, at)) = self.ended {
+            if self.readers_done || at.elapsed() >= DRAIN_GRACE {
+                self.exit = Some(code);
+                self.progress = None;
             }
         }
         new
@@ -206,12 +304,12 @@ impl GitJob {
     }
 
     pub fn succeeded(&self) -> bool {
-        self.exit == Some(0) && !self.killed
+        self.exit == Some(0) && self.stopped_at.is_none()
     }
 
     /// True when `stop` ended the process.
     pub fn was_stopped(&self) -> bool {
-        self.killed
+        self.stopped_at.is_some()
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -232,18 +330,22 @@ impl GitJob {
             .unwrap_or_default()
     }
 
-    /// Terminates the process (with its ssh/helper children on Unix).
+    /// Ends the process with the ssh and helper processes it started. On
+    /// Unix they get SIGTERM first, so git can remove a partial clone and
+    /// its `.lock` files; `poll` kills them if they are still running after
+    /// a grace period (at once when `stop` is called again). On Windows the
+    /// process tree is killed.
     pub fn stop(&mut self) {
-        if let Some(child) = &mut self.child {
-            self.killed = true;
-            #[cfg(unix)]
-            {
-                // The child leads its own session and process group (see `detach`).
-                // SAFETY: plain libc call with a valid pid and signal number.
-                unsafe { kill(-(child.id() as i32), 15) };
+        let Some(child) = &mut self.child else { return };
+        if self.stopped_at.is_some() {
+            if !self.killed_hard {
+                kill_hard(child);
+                self.killed_hard = true;
             }
-            let _ = child.kill();
+            return;
         }
+        self.stopped_at = Some(Instant::now());
+        self.killed_hard = terminate(child);
     }
 
     /// Blocks until the process ended (tests, short local commands).
@@ -261,13 +363,37 @@ impl GitJob {
 }
 
 impl Drop for GitJob {
+    /// A job dropped while running (its dialog was closed) is stopped, and
+    /// finishes in the background: git may need a moment to clean up.
     fn drop(&mut self) {
-        if self.child.is_some() {
-            self.stop();
-            if let Some(mut c) = self.child.take() {
-                let _ = c.wait();
-            }
+        if self.child.is_none() {
+            return;
         }
+        if self.stopped_at.is_none() {
+            self.stop();
+        }
+        let (_, closed) = channel();
+        let mut rest = GitJob {
+            command_line: std::mem::take(&mut self.command_line),
+            started: self.started,
+            lines: Vec::new(),
+            progress: None,
+            child: self.child.take(),
+            rx: std::mem::replace(&mut self.rx, closed),
+            readers_done: self.readers_done,
+            ended: self.ended,
+            exit: None,
+            stopped_at: self.stopped_at,
+            killed_hard: self.killed_hard,
+            stop_grace: self.stop_grace,
+        };
+        std::thread::spawn(move || {
+            while rest.is_running() {
+                rest.poll();
+                rest.lines.clear();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
     }
 }
 
@@ -349,6 +475,142 @@ mod tests {
         assert!(job.wait(Duration::from_secs(10)), "the process group was killed");
         assert!(start.elapsed() < Duration::from_secs(10));
         assert!(job.was_stopped() && !job.succeeded());
+    }
+
+    /// An executable script in `dir` (a stand-in for ssh).
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    }
+
+    /// Whether a process with this pid exists (zombies included).
+    #[cfg(unix)]
+    fn exists(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { kill(pid as i32, 0) == 0 }
+    }
+
+    /// Review: `stop` killed git at once, so it could not remove a partial
+    /// clone (or `.lock` files). SIGTERM comes first; git cleans up.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_clone_removes_its_partial_directory() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let env = GitEnv { vars: vec![("GIT_SSH".into(), script(dir.path(), "slow-ssh", "#!/bin/sh\nsleep 30\n"))] };
+        let target = dir.path().join("clone");
+        let mut job = GitJob::spawn(dir.path(), &["clone".into(), "ssh://example.invalid/repo.git".into(), target.display().to_string()], &env).unwrap();
+        let start = Instant::now();
+        while !target.join(".git").exists() && start.elapsed() < Duration::from_secs(20) {
+            job.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(target.join(".git").exists(), "git created the clone directory before connecting");
+        let start = Instant::now();
+        job.stop();
+        assert!(job.wait(Duration::from_secs(20)));
+        assert!(start.elapsed() < STOP_GRACE, "git ended on SIGTERM, before the grace period");
+        assert!(job.was_stopped() && !job.succeeded());
+        assert!(!target.exists(), "git removed its partial clone");
+    }
+
+    /// The pids an ssh stand-in made by [`stubborn_ssh`] ran as.
+    #[cfg(unix)]
+    fn pids(dir: &Path) -> Vec<u32> {
+        std::fs::read_to_string(dir.join("pids")).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect()
+    }
+
+    /// An ssh stand-in that ignores SIGTERM and never answers.
+    #[cfg(unix)]
+    fn stubborn_ssh(dir: &Path) -> String {
+        script(dir, "stubborn-ssh", &format!("#!/bin/sh\necho $$ >> '{}'\ntrap '' TERM\nexec sleep 30\n", dir.join("pids").display()))
+    }
+
+    #[cfg(unix)]
+    fn gone(pid: u32) -> bool {
+        let start = Instant::now();
+        while exists(pid) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !exists(pid)
+    }
+
+    /// Helpers that ignore SIGTERM do not outlive a stopped job: here git's
+    /// `ssh -G` probe, which does not write to the job's pipes.
+    #[cfg(unix)]
+    #[test]
+    fn helpers_ignoring_sigterm_do_not_outlive_a_stopped_job() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let env = GitEnv { vars: vec![("GIT_SSH".into(), stubborn_ssh(dir.path()))] };
+        let mut job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        let start = Instant::now();
+        while pids(dir.path()).is_empty() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(pids(dir.path()).len(), 1, "git started the ssh stand-in");
+        job.stop();
+        assert!(job.wait(Duration::from_secs(10)));
+        assert!(job.was_stopped() && !job.succeeded());
+        assert!(pids(dir.path()).into_iter().all(gone), "the stubborn helper was killed");
+    }
+
+    /// A helper that ignores SIGTERM and keeps the job's output pipe open is
+    /// killed after the grace period, and the job ends.
+    #[cfg(unix)]
+    #[test]
+    fn helpers_holding_the_output_are_killed_after_the_grace_period() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // GIT_SSH_VARIANT skips the `ssh -G` probe: the stand-in gets git's stderr.
+        let env = GitEnv { vars: vec![("GIT_SSH".into(), stubborn_ssh(dir.path())), ("GIT_SSH_VARIANT".into(), "ssh".into())] };
+        let mut job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        job.stop_grace = Duration::from_millis(500);
+        let start = Instant::now();
+        while pids(dir.path()).is_empty() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let start = Instant::now();
+        job.stop();
+        std::thread::sleep(Duration::from_millis(200));
+        job.poll();
+        assert!(job.is_running(), "the helper still holds the pipe within the grace period");
+        assert!(job.wait(Duration::from_secs(10)), "the stubborn helper was killed");
+        assert!(start.elapsed() >= Duration::from_millis(500) && start.elapsed() < Duration::from_secs(10));
+        assert!(job.killed_hard && job.was_stopped() && !job.succeeded());
+        assert!(pids(dir.path()).into_iter().all(gone));
+    }
+
+    /// A job dropped while running (its dialog closed) is stopped and
+    /// waited for in the background, without blocking the caller.
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_job_ends_in_the_background() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let env = GitEnv { vars: vec![("GIT_SSH".into(), script(dir.path(), "slow-ssh", "#!/bin/sh\nsleep 30\n"))] };
+        let job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        let pid = job.child.as_ref().unwrap().id();
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        drop(job);
+        assert!(start.elapsed() < Duration::from_secs(1), "drop does not wait");
+        while exists(pid) && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!exists(pid), "git ended and was waited for");
     }
 
     #[test]

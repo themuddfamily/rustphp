@@ -164,13 +164,75 @@ pub(super) struct CloneState {
     pub dir: String,
     /// The running `git clone`: job id (for ask-pass), process, target directory.
     pub job: Option<(u64, rustpy_vcs::GitJob, PathBuf)>,
+    /// What the target directory held before the running clone started.
+    prior: ClonePrior,
     pub log: String,
 }
 
 impl CloneState {
     pub fn new(dir: PathBuf) -> CloneState {
-        CloneState { url: String::new(), dir: dir.display().to_string(), job: None, log: String::new() }
+        CloneState { url: String::new(), dir: dir.display().to_string(), job: None, prior: ClonePrior::NotEmpty, log: String::new() }
     }
+}
+
+/// What a clone's target directory held before the clone started.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ClonePrior {
+    Missing,
+    Empty,
+    /// Files, or not a readable directory: git refuses to clone into it, and
+    /// nothing in it is removed.
+    NotEmpty,
+}
+
+fn clone_prior(target: &Path) -> ClonePrior {
+    match std::fs::read_dir(target) {
+        Ok(mut entries) => match entries.next() {
+            None => ClonePrior::Empty,
+            Some(_) => ClonePrior::NotEmpty,
+        },
+        Err(_) if target.symlink_metadata().is_ok() => ClonePrior::NotEmpty,
+        Err(_) => ClonePrior::Missing,
+    }
+}
+
+/// Removes what a clone that did not complete (cancelled, failed) left in
+/// `target`, so cloning again does not fail with "destination path already
+/// exists". Git cleans up itself when it can; a clone that had to be killed
+/// (on Windows, or after the grace period) leaves its files behind. Only
+/// what the clone created goes: the directory when it did not exist, its
+/// contents when it was empty.
+fn remove_partial_clone(target: &Path, prior: ClonePrior) {
+    match prior {
+        ClonePrior::Missing => {
+            if target.is_dir() {
+                let _ = std::fs::remove_dir_all(target);
+            }
+        }
+        ClonePrior::Empty => {
+            for entry in std::fs::read_dir(target).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            }
+        }
+        ClonePrior::NotEmpty => {}
+    }
+}
+
+/// The clone dialog was closed while cloning: the clone is stopped and,
+/// once it ended, what it left is removed (in the background). A clone
+/// already cancelled keeps its grace period to clean up (stopping it again
+/// would kill it at once).
+fn finish_abandoned_clone(mut job: rustpy_vcs::GitJob, target: PathBuf, prior: ClonePrior) {
+    if !job.was_stopped() {
+        job.stop();
+    }
+    std::thread::spawn(move || {
+        job.wait(std::time::Duration::from_secs(120));
+        if !job.is_running() && !job.succeeded() {
+            remove_partial_clone(&target, prior);
+        }
+    });
 }
 
 /// The directory `git clone <url>` creates (`repo` for `…/repo.git`, `git@host:user/repo`).
@@ -529,9 +591,11 @@ impl IdeApp {
                     done = Some(target);
                 } else if job.was_stopped() {
                     self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Failure, "Cancelled".into());
+                    remove_partial_clone(&target, st.prior);
                     st.log = "Clone cancelled".into();
                 } else {
                     self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Failure, "Failed".into());
+                    remove_partial_clone(&target, st.prior);
                     st.log = format!("Clone failed: {}", rustpy_vcs::describe_failure(&job.summary_line()));
                 }
             }
@@ -584,10 +648,12 @@ impl IdeApp {
             let cwd = if parent.is_dir() { parent.clone() } else { dirs_home() };
             let (id, env) = self.git_panel.jobs.new_job();
             let args = vec!["clone".to_string(), "--progress".into(), url, target.display().to_string()];
+            let prior = clone_prior(&target);
             match rustpy_vcs::GitJob::spawn(&cwd, &args, &env) {
                 Ok(job) => {
                     self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Command, format!("$ {}", job.command_line));
                     st.job = Some((id, job, target));
+                    st.prior = prior;
                     st.log.clear();
                 }
                 Err(e) => st.log = format!("{e:#}"),
@@ -603,6 +669,10 @@ impl IdeApp {
         if open && !cancel {
             self.dialog = Dialog::CloneRepo(st);
         } else {
+            if let Some((_, job, target)) = st.job.take() {
+                self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Failure, "Cancelled".into());
+                finish_abandoned_clone(job, target, st.prior);
+            }
             self.focus_editor = true;
         }
     }
@@ -610,7 +680,86 @@ impl IdeApp {
 
 #[cfg(test)]
 mod clone_tests {
-    use super::clone_dir_name;
+    use super::{clone_dir_name, clone_prior, finish_abandoned_clone, remove_partial_clone, ClonePrior};
+    use std::time::{Duration, Instant};
+
+    /// A `GIT_SSH` that never answers: the clone waits on it.
+    fn slow_ssh(dir: &std::path::Path) -> rustpy_vcs::GitEnv {
+        let script = dir.join("slow-ssh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        rustpy_vcs::GitEnv { vars: vec![("GIT_SSH".into(), script.display().to_string())] }
+    }
+
+    fn start_clone(dir: &std::path::Path, target: &std::path::Path) -> rustpy_vcs::GitJob {
+        let args = vec!["clone".to_string(), "--progress".into(), "ssh://example.invalid/repo.git".into(), target.display().to_string()];
+        let mut job = rustpy_vcs::GitJob::spawn(dir, &args, &slow_ssh(dir)).unwrap();
+        // git creates the directory before it connects.
+        let start = Instant::now();
+        while !target.join(".git").exists() && start.elapsed() < Duration::from_secs(20) {
+            job.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(target.join(".git").exists(), "git clone created {}", target.display());
+        job
+    }
+
+    /// Review: Cancel during Get from VCS left the partial clone behind, and
+    /// cloning again failed with "destination path already exists".
+    #[test]
+    fn a_cancelled_clone_leaves_no_directory_behind() {
+        if std::process::Command::new("git").arg("--version").output().is_err() || cfg!(windows) {
+            return;
+        }
+        let dir = crate::git_jobs::TestDir::new("clone-cancel");
+        let target = dir.path().join("repo");
+        assert_eq!(clone_prior(&target), ClonePrior::Missing);
+        // Cancel: git removes the directory itself on SIGTERM.
+        let mut job = start_clone(dir.path(), &target);
+        job.stop();
+        assert!(job.wait(Duration::from_secs(20)));
+        assert!(job.was_stopped() && !job.succeeded());
+        assert!(!target.exists(), "git removed its partial clone");
+        // Closing the dialog while cloning: the same, in the background.
+        let job = start_clone(dir.path(), &target);
+        finish_abandoned_clone(job, target.clone(), ClonePrior::Missing);
+        let start = Instant::now();
+        while target.exists() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!target.exists(), "the abandoned clone was cleaned up");
+    }
+
+    #[test]
+    fn leftovers_of_a_killed_clone_are_removed_but_nothing_else() {
+        let dir = crate::git_jobs::TestDir::new("clone-leftovers");
+        // The clone created the directory: it goes.
+        let made = dir.path().join("made");
+        assert_eq!(clone_prior(&made), ClonePrior::Missing);
+        std::fs::create_dir_all(made.join(".git/objects")).unwrap();
+        std::fs::write(made.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        remove_partial_clone(&made, ClonePrior::Missing);
+        assert!(!made.exists());
+        // An empty directory chosen as the target: emptied again, kept.
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(clone_prior(&empty), ClonePrior::Empty);
+        std::fs::create_dir_all(empty.join(".git")).unwrap();
+        std::fs::write(empty.join("README"), "x").unwrap();
+        remove_partial_clone(&empty, ClonePrior::Empty);
+        assert!(empty.is_dir() && std::fs::read_dir(&empty).unwrap().next().is_none());
+        // A directory with files (git refuses to clone into it): untouched.
+        let full = dir.path().join("full");
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join("mine.txt"), "keep").unwrap();
+        assert_eq!(clone_prior(&full), ClonePrior::NotEmpty);
+        remove_partial_clone(&full, ClonePrior::NotEmpty);
+        assert!(full.join("mine.txt").exists());
+    }
 
     #[test]
     fn clone_directory_names_follow_git() {

@@ -29,6 +29,9 @@ pub(super) struct PushState {
     tags: PushTags,
     define_name: String,
     define_url: String,
+    /// Why the default target needs a look (the upstream branch has another
+    /// name, `push.default = nothing`, …): the reason Push opened the dialog.
+    note: Option<String>,
     error: Option<String>,
 }
 
@@ -36,8 +39,7 @@ impl PushState {
     fn new(repo: &GitRepo) -> Result<PushState, String> {
         let t = repo.push_target().ok_or("Nothing to push: check out a branch that has commits")?;
         let remotes = repo.remotes_with_urls().unwrap_or_default();
-        let upstream = t.has_upstream.then(|| (t.remote.clone().unwrap_or_default(), t.remote_branch.clone()));
-        let mut st = PushState { local_branch: t.local_branch, upstream, remotes, remote: t.remote.unwrap_or_default(), remote_branch: t.remote_branch, commits: Vec::new(), more: false, exists: false, computed: None, force: false, tags: PushTags::None, define_name: "origin".into(), define_url: String::new(), error: None };
+        let mut st = PushState { local_branch: t.local_branch, upstream: t.upstream, remotes, remote: t.remote.unwrap_or_default(), remote_branch: t.remote_branch, commits: Vec::new(), more: false, exists: false, computed: None, force: false, tags: PushTags::None, define_name: "origin".into(), define_url: String::new(), note: t.confirm, error: None };
         st.refresh(repo);
         Ok(st)
     }
@@ -92,6 +94,15 @@ impl PushState {
     }
 }
 
+/// The push that Push in the Git tool window and Commit and Push run at
+/// once, or `None` when the Push dialog opens instead (see `quick_push`).
+fn direct_push(repo: &GitRepo, confirm_before_push: bool) -> Option<PushRequest> {
+    if confirm_before_push {
+        return None;
+    }
+    repo.push_target().filter(|t| t.is_direct()).and_then(|t| PushRequest::from_target(&t))
+}
+
 impl IdeApp {
     fn git_repo(&self) -> Option<&GitRepo> {
         self.project.as_ref().and_then(|p| p.git.as_ref())
@@ -110,15 +121,17 @@ impl IdeApp {
     }
 
     /// Push from the Git tool window and Commit and Push: straight to the
-    /// default target, or through the Push dialog when Settings › Version
-    /// Control › "Confirm before push" is on or no remote is defined.
+    /// default target (where `git push` would push), or through the Push
+    /// dialog when Settings › Version Control › "Confirm before push" is
+    /// on, no remote is defined, or the target needs a look: `git push`
+    /// would refuse it, or the remote branch has another name than the
+    /// local one (a branch created from `origin/main` tracks main).
     pub(super) fn quick_push(&mut self) {
         let Some(g) = self.git_repo() else {
             self.set_status("Not a Git repository");
             return;
         };
-        let direct = g.push_target().and_then(|t| PushRequest::from_target(&t)).filter(|_| !self.settings.vcs.confirm_before_push);
-        match direct {
+        match direct_push(g, self.settings.vcs.confirm_before_push) {
             Some(req) => {
                 let commits = g.outgoing_commits(&req.local_branch, &req.remote, &req.remote_branch, COMMIT_LIMIT).ok().filter(|(_, more)| !more).map(|(c, _)| c.len());
                 self.start_push(req, commits);
@@ -146,6 +159,10 @@ impl IdeApp {
         let title = format!("Push Commits to {}", repo.root().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let (mut open, mut push, mut cancel, mut define) = (true, false, false, false);
         egui::Window::new(title).id(egui::Id::new("git_push_dialog")).collapsible(false).resizable(true).default_width(680.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+            if let Some(note) = &st.note {
+                ui.label(egui::RichText::new(note).color(theme.warning));
+                ui.add_space(4.0);
+            }
             // Target: local → remote : branch.
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&st.local_branch).strong());
@@ -333,5 +350,47 @@ mod tests {
         assert!(st.exists && st.commits.is_empty() && st.target_is_upstream());
         assert_eq!(st.blocker(), Some("Nothing to push"));
         assert!(!st.request().set_upstream);
+    }
+
+    /// Review: with `git checkout -b feature origin/main`, Push in the Git
+    /// tool window pushed `refs/heads/feature:refs/heads/main` at once.
+    #[test]
+    fn quick_push_of_a_branch_tracking_another_name_opens_the_dialog() {
+        if std::process::Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = crate::git_jobs::TestDir::new("push-quick");
+        let (bare, work) = (dir.path().join("o.git"), dir.path().join("w"));
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+        git(&work, &["init", "-q", "-b", "main"]);
+        git(&work, &["config", "push.default", "simple"]);
+        std::fs::write(work.join("a"), "1").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "one"]);
+        git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&work, &["push", "-q", "-u", "origin", "main"]);
+        // On main, tracking origin/main: pushed at once (unless confirmation is asked for).
+        let repo = GitRepo::discover(&work).unwrap();
+        let req = direct_push(&repo, false).expect("a direct push");
+        assert_eq!(req.args().last().map(String::as_str), Some("refs/heads/main:refs/heads/main"));
+        assert!(direct_push(&repo, true).is_none());
+        // A feature branch created from origin/main: the dialog, proposing origin/feature.
+        git(&work, &["checkout", "-q", "-b", "feature", "--track", "origin/main"]);
+        std::fs::write(work.join("f"), "feature").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "feature work"]);
+        let repo = GitRepo::discover(&work).unwrap();
+        assert!(direct_push(&repo, false).is_none(), "never straight to origin/main");
+        let st = PushState::new(&repo).unwrap();
+        assert_eq!((st.remote.as_str(), st.remote_branch.as_str(), st.exists), ("origin", "feature", false));
+        assert!(st.note.as_deref().is_some_and(|n| n.contains("feature tracks origin/main")), "{:?}", st.note);
+        assert_eq!(st.upstream, Some(("origin".to_string(), "main".to_string())));
+        assert!(!st.target_is_upstream());
+        assert_eq!(st.commits.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), vec!["feature work"]);
+        let req = st.request();
+        assert_eq!(req.args().last().map(String::as_str), Some("refs/heads/feature:refs/heads/feature"));
+        assert!(!req.set_upstream, "the upstream stays origin/main");
     }
 }

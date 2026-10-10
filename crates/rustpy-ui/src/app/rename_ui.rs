@@ -99,8 +99,8 @@ fn rename_preview(plan: &RenamePlan) -> (RefactorPreview, Vec<(String, bool)>) {
     p.add_group(GroupKind::Code, "Code usages to rename", "Definitions and references resolved to the symbol", plan.code.iter().map(|u| usage_item(u, true)).collect());
     p.add_group(
         GroupKind::Dynamic,
-        "Dynamic usages (type unknown)",
-        "Attributes of objects whose type is unknown and keyword arguments of calls that do not resolve, matched by name only: they may belong to another symbol. Check the ones that are this symbol.",
+        "Dynamic usages (type unknown or ambiguous)",
+        "Attributes of objects whose type is unknown, or may be another class with a member of that name (x: A | B), and keyword arguments of calls that do not resolve, matched by name only: they may belong to another symbol. Check the ones that are this symbol.",
         plan.dynamic.iter().map(|u| usage_item(u, false)).collect(),
     );
     p.add_group(GroupKind::NonCode, "Occurrences in comments and strings", "Whole-word matches in comments and string literals", plan.text.iter().map(|u| usage_item(u, true)).collect());
@@ -109,7 +109,7 @@ fn rename_preview(plan: &RenamePlan) -> (RefactorPreview, Vec<(String, bool)>) {
         reasons.push((format!("{}: the rename changes what the code means.", plural(plan.conflicts.len(), "conflict")), true));
     }
     if !plan.dynamic.is_empty() {
-        reasons.push((format!("{} on objects of unknown type matched by name only; renamed only if checked.", plural(plan.dynamic.len(), "dynamic usage")), false));
+        reasons.push((format!("{} on objects of unknown or ambiguous type matched by name only; renamed only if checked.", plural(plan.dynamic.len(), "dynamic usage")), false));
     }
     if !plan.text.is_empty() {
         reasons.push((format!("{} in comments and strings.", plural(plan.text.len(), "occurrence")), false));
@@ -137,6 +137,38 @@ fn edits_by_file(places: Vec<(PathBuf, TextRange)>, new_name: &str) -> Vec<(Path
 /// Whether every edited range of an open editor still holds `old_name`.
 fn holds_old_name(doc: &rustpy_text::Document, edits: &[(TextRange, String)], old_name: &str) -> bool {
     edits.iter().all(|(r, _)| r.end() <= doc.len() && doc.slice(*r) == old_name)
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// Checked for every closed file before a rename changes anything: the
+/// file still holds `old_name` at each edited range, and it can be written
+/// (not read-only, not locked by another program).
+fn check_closed_file(path: &Path, edits: &[(TextRange, String)], old_name: &str) -> Result<(), String> {
+    let name = file_label(path);
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{name} cannot be read ({e}): nothing was renamed"))?;
+    usages::apply_rename_edits(&text, edits, old_name).map_err(|_| format!("{name} changed since the usages were found: nothing was renamed. Run Rename again"))?;
+    std::fs::OpenOptions::new().append(true).open(path).map_err(|e| format!("{name} cannot be written ({e}): nothing was renamed"))?;
+    Ok(())
+}
+
+/// The status after a rename was applied to `files` files: an error when
+/// some closed files could not be written after all (`failed`), since the
+/// code is then only partly renamed.
+fn rename_outcome(old_name: &str, new_name: &str, count: usize, files: usize, failed: &[String]) -> Result<String, String> {
+    if failed.is_empty() {
+        return Ok(format!("Renamed '{old_name}' to '{new_name}': {} in {}", plural(count, "occurrence"), plural(files, "file")));
+    }
+    let what = if failed.len() == 1 { "1 file was".to_string() } else { format!("{} files were", failed.len()) };
+    Err(format!("Rename of '{old_name}' to '{new_name}' is incomplete: {what} not changed ({}). The other files were renamed; Local History keeps their 'Before Rename' versions", failed.join("; ")))
+}
+
+/// The status bar while an in-place rename is typed.
+fn inplace_status(old_name: &str, occurrences: usize, strings_left_out: usize) -> String {
+    let left = if strings_left_out == 0 { String::new() } else { format!(", not the {} with the same text", plural(strings_left_out, "string literal")) };
+    format!("Rename in place: type the new name for `{old_name}` ({}{left}); Enter or Esc to finish, Shift+F6 for the dialog", plural(occurrences, "occurrence"))
 }
 
 /// The name typed so far in an in-place rename and the occurrences that
@@ -224,8 +256,8 @@ impl IdeApp {
         let search_in_comments = self.settings.refactoring.search_in_comments;
         if self.settings.refactoring.rename_in_place && !force_dialog {
             let files = self.project_files();
-            if let Some(ranges) = usages::inplace_rename_ranges(&analysis, &file, caret, &files, search_in_comments) {
-                self.begin_inplace_rename(i, old_name, ranges);
+            if let Some(r) = usages::inplace_rename(&analysis, &file, caret, &files, search_in_comments) {
+                self.begin_inplace_rename(i, old_name, r.ranges, r.strings_left_out);
                 return;
             }
         }
@@ -234,8 +266,10 @@ impl IdeApp {
         self.dialog = Dialog::Rename(Box::new(RenameDialogState { origin: RenameOrigin { path, offset: caret, version }, what: format!("{} '{old_name}'", sym.kind()), name: seed.unwrap_or(old_name), search_in_comments, error: None, select_name: true }));
     }
 
-    /// Multi-caret editing of every occurrence, the primary caret on the one under the caret.
-    fn begin_inplace_rename(&mut self, i: usize, old_name: String, mut ranges: Vec<TextRange>) {
+    /// Multi-caret editing of every occurrence, the primary caret on the
+    /// one under the caret. The status bar mentions the string literals
+    /// with the same text that are left as they are.
+    fn begin_inplace_rename(&mut self, i: usize, old_name: String, mut ranges: Vec<TextRange>, strings_left_out: usize) {
         ranges.sort_by_key(|r| r.start());
         ranges.dedup();
         let tab = &mut self.tabs[i];
@@ -248,7 +282,7 @@ impl IdeApp {
         tab.state.last_op = crate::editor::state::LastOp::Other;
         let n = ranges.len();
         self.inplace_rename = Some(InplaceRename { tab_id: tab.view.id, old_name: old_name.clone(), original: ranges, original_len: tab.state.doc.len(), primary });
-        self.set_status(format!("Rename in place: type the new name for `{old_name}` ({}); Enter or Esc to finish, Shift+F6 for the dialog", plural(n, "occurrence")));
+        self.set_status(inplace_status(&old_name, n, strings_left_out));
     }
 
     /// Puts the old name back at every occurrence of an in-place rename in
@@ -335,31 +369,38 @@ impl IdeApp {
 
     /// Renames `old_name` to `new_name` at `places`, all or nothing: if any
     /// place no longer holds `old_name` (its editor or file changed since the
-    /// usages were found), nothing is changed. Returns `(occurrences, files)`.
+    /// usages were found) or a closed file cannot be written, nothing is
+    /// changed. A closed file that still fails to be written makes the
+    /// result an error (the rename is incomplete), not a success. Returns
+    /// `(occurrences, files)`.
     fn apply_rename_changes(&mut self, old_name: &str, new_name: &str, places: Vec<(PathBuf, TextRange)>) -> Result<(usize, usize), String> {
         let by_file = edits_by_file(places, new_name);
-        let stale = |path: &Path| format!("{} changed since the usages were found: nothing was renamed. Run Rename again", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         for (path, edits) in &by_file {
             match self.tab_index_of(path) {
                 Some(t) => {
                     if !holds_old_name(&self.tabs[t].state.doc, edits, old_name) {
-                        return Err(stale(path));
+                        return Err(format!("{} changed since the usages were found: nothing was renamed. Run Rename again", file_label(path)));
                     }
                 }
-                None => {
-                    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                    usages::apply_rename_edits(&text, edits, old_name).map_err(|_| stale(path))?;
-                }
+                None => check_closed_file(path, edits, old_name)?,
             }
         }
         let count: usize = by_file.iter().map(|(_, e)| e.len()).sum();
         let files = by_file.len();
-        self.apply_file_ops(by_file.into_iter().map(|(p, e)| FileOp::Edit(p, e)).collect(), "Rename");
+        let failed = self.apply_file_ops_failures(by_file.into_iter().map(|(p, e)| FileOp::Edit(p, e)).collect(), "Rename");
         if let Some(p) = &mut self.project {
             p.git_refreshed = -100.0;
         }
-        self.set_status(format!("Renamed '{old_name}' to '{new_name}': {} in {}", plural(count, "occurrence"), plural(files, "file")));
-        Ok((count, files))
+        match rename_outcome(old_name, new_name, count, files, &failed) {
+            Ok(status) => {
+                self.set_status(status);
+                Ok((count, files))
+            }
+            Err(e) => {
+                self.set_status(e.clone());
+                Err(e)
+            }
+        }
     }
 
     pub(super) fn rename_dialog(&mut self, ctx: &egui::Context, mut st: Box<RenameDialogState>) {
@@ -575,6 +616,15 @@ mod tests {
         assert_eq!(inplace_typed(&doc, &s).unwrap().0, "x");
     }
 
+    /// Review: string literals with the name (dict keys) are left out of an
+    /// in-place rename; the status bar says so.
+    #[test]
+    fn the_inplace_status_mentions_string_literals_left_out() {
+        assert_eq!(inplace_status("name", 2, 0), "Rename in place: type the new name for `name` (2 occurrences); Enter or Esc to finish, Shift+F6 for the dialog");
+        assert_eq!(inplace_status("name", 2, 2), "Rename in place: type the new name for `name` (2 occurrences, not the 2 string literals with the same text); Enter or Esc to finish, Shift+F6 for the dialog");
+        assert!(inplace_status("x", 1, 1).contains("(1 occurrence, not the 1 string literal with the same text)"));
+    }
+
     #[test]
     fn the_session_lasts_while_every_caret_is_on_an_occurrence() {
         use crate::editor::Caret;
@@ -613,6 +663,66 @@ mod tests {
         assert!(!holds_old_name(&rustpy_text::Document::new("run"), &edits, "run"), "a range past the end");
     }
 
+    /// Keeps a file unwritable while alive.
+    struct Unwritable(PathBuf);
+
+    impl Drop for Unwritable {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("chattr").arg("-i").arg(&self.0).output();
+            if let Ok(meta) = std::fs::metadata(&self.0) {
+                let mut perms = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&self.0, perms);
+            }
+        }
+    }
+
+    fn writable(path: &Path) -> bool {
+        std::fs::OpenOptions::new().append(true).open(path).is_ok()
+    }
+
+    /// Makes `path` unwritable: read-only, or immutable (`chattr +i`) for
+    /// root, whom permissions do not stop. `None` when this system cannot.
+    fn unwritable(path: &Path) -> Option<Unwritable> {
+        let guard = Unwritable(path.to_path_buf());
+        let mut perms = std::fs::metadata(path).ok()?.permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(path, perms).ok()?;
+        if !writable(path) {
+            return Some(guard);
+        }
+        let _ = std::process::Command::new("chattr").arg("+i").arg(path).output();
+        (!writable(path)).then_some(guard)
+    }
+
+    /// Review: a closed file that could not be written was reported as
+    /// "Renamed …" (apply_file_ops' "not changed" status was overwritten).
+    #[test]
+    fn closed_files_are_checked_first_and_a_failed_write_is_no_success() {
+        let dir = crate::git_jobs::TestDir::new("rename-closed");
+        let path = dir.path().join("other.py");
+        std::fs::write(&path, "from main import run\nrun()\n").unwrap();
+        let r = |s: u32| TextRange::at(TextSize::new(s), TextSize::new(3));
+        let edits = vec![(r(17), "go".to_string()), (r(21), "go".to_string())];
+        assert_eq!(check_closed_file(&path, &edits, "run"), Ok(()));
+        // Changed since the usages were found, or gone: nothing is renamed.
+        assert!(check_closed_file(&path, &edits, "jog").unwrap_err().contains("changed since the usages were found: nothing was renamed"));
+        assert!(check_closed_file(&dir.path().join("gone.py"), &edits, "run").unwrap_err().contains("cannot be read"));
+        // Read-only or locked: refused before anything changes.
+        match unwritable(&path) {
+            Some(_guard) => {
+                let e = check_closed_file(&path, &edits, "run").unwrap_err();
+                assert!(e.starts_with("other.py cannot be written (") && e.ends_with("): nothing was renamed"), "{e}");
+            }
+            None => eprintln!("cannot make a file unwritable here: the write check is not exercised"),
+        }
+        // Applied: a file that still could not be written makes it an error.
+        assert_eq!(rename_outcome("run", "go", 3, 2, &[]), Ok("Renamed 'run' to 'go': 3 occurrences in 2 files".to_string()));
+        let e = rename_outcome("run", "go", 3, 2, &["/p/other.py: Permission denied (os error 13)".to_string()]).unwrap_err();
+        assert!(e.starts_with("Rename of 'run' to 'go' is incomplete: 1 file was not changed (/p/other.py: Permission denied (os error 13))"), "{e}");
+    }
+
     fn usage(path: &str, line: usize, dynamic: bool) -> Usage {
         Usage { path: PathBuf::from(path), range: TextRange::at(TextSize::new(4), TextSize::new(3)), line, column: 4, line_text: "    run()".into(), is_write: false, is_definition: line == 0, dynamic, non_code: false }
     }
@@ -625,6 +735,6 @@ mod tests {
         assert_eq!((p.checked_count(), p.checked_files()), (2, 2), "dynamic usages start unchecked");
         assert_eq!(p.groups[0].items[0].note, "def");
         assert_eq!(reasons.len(), 1);
-        assert!(reasons[0].0.starts_with("1 dynamic usage on objects of unknown type"), "{reasons:?}");
+        assert!(reasons[0].0.starts_with("1 dynamic usage on objects of unknown or ambiguous type"), "{reasons:?}");
     }
 }

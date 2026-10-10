@@ -12,6 +12,8 @@ struct RemoteEdit {
 
 pub(super) struct RemotesState {
     remotes: Vec<(String, String)>,
+    /// `(name, push URL)` of the remotes that push to a separate URL.
+    push_urls: Vec<(String, String)>,
     editing: Option<RemoteEdit>,
     new_name: String,
     new_url: String,
@@ -22,9 +24,21 @@ pub(super) struct RemotesState {
 
 impl RemotesState {
     fn new(repo: &GitRepo) -> RemotesState {
-        let remotes = repo.remotes_with_urls().unwrap_or_default();
-        let new_name = if remotes.is_empty() { "origin".to_string() } else { String::new() };
-        RemotesState { remotes, editing: None, new_name, new_url: String::new(), confirm_remove: None, error: None }
+        let mut st = RemotesState { remotes: Vec::new(), push_urls: Vec::new(), editing: None, new_name: String::new(), new_url: String::new(), confirm_remove: None, error: None };
+        st.reload(repo);
+        if st.remotes.is_empty() {
+            st.new_name = "origin".into();
+        }
+        st
+    }
+
+    fn reload(&mut self, repo: &GitRepo) {
+        self.remotes = repo.remotes_with_urls().unwrap_or_default();
+        self.push_urls = self.remotes.iter().filter_map(|(name, url)| repo.remote_push_url(name).filter(|p| p != url).map(|p| (name.clone(), p))).collect();
+    }
+
+    fn push_url(&self, name: &str) -> Option<&str> {
+        self.push_urls.iter().find(|(n, _)| n == name).map(|(_, u)| u.as_str())
     }
 }
 
@@ -56,7 +70,17 @@ impl IdeApp {
                     let editing_this = st.editing.as_ref().is_some_and(|e| e.original == name);
                     let color = if editing_this { theme.accent } else { theme.text };
                     ui.label(egui::RichText::new(&name).strong().color(color));
-                    ui.label(egui::RichText::new(&url).monospace().color(color));
+                    match st.push_url(&name) {
+                        Some(push) => {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(&url).monospace().color(color));
+                                ui.label(egui::RichText::new(format!("push: {push}")).monospace().small().color(theme.text_dim)).on_hover_text("A separate push URL (remote.<name>.pushurl): pushes go there");
+                            });
+                        }
+                        None => {
+                            ui.label(egui::RichText::new(&url).monospace().color(color));
+                        }
+                    }
                     ui.horizontal(|ui| {
                         if ui.add_enabled(!editing_this, egui::Button::new("Edit")).clicked() {
                             st.editing = Some(RemoteEdit { original: name.clone(), name: name.clone(), url: url.clone() });
@@ -71,9 +95,13 @@ impl IdeApp {
                 }
             });
             // The remote being edited, below the list (full-width fields).
+            let editing_push_url = st.editing.as_ref().and_then(|e| st.push_url(&e.original)).map(str::to_owned);
             if let Some(e) = &mut st.editing {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(format!("Edit remote '{}'", e.original)).strong());
+                if let Some(push) = &editing_push_url {
+                    ui.label(egui::RichText::new(format!("Pushes keep going to {push}: only the fetch URL is edited here.")).color(theme.text_dim).small());
+                }
                 ui.horizontal(|ui| {
                     ui.label("Name:");
                     ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(110.0));
@@ -149,8 +177,9 @@ impl IdeApp {
                 }),
                 RemoteOp::Save => match st.editing.take() {
                     Some(e) => {
-                        let (name, url) = (e.name.trim().to_string(), e.url.trim().to_string());
-                        let r = if url.is_empty() { Err(anyhow::anyhow!("the URL is empty")) } else { repo.rename_remote(&e.original, &name).and_then(|_| repo.set_remote_url(&name, &url)).map(|_| format!("Remote '{name}' saved")) };
+                        // Only what was edited is written (a separate push URL is kept).
+                        let name = e.name.trim().to_string();
+                        let r = repo.update_remote(&e.original, &name, &e.url).map(|changed| if changed { format!("Remote '{name}' saved") } else { String::new() });
                         if r.is_err() {
                             st.editing = Some(e);
                         }
@@ -166,7 +195,7 @@ impl IdeApp {
             match result {
                 Ok(msg) => {
                     st.error = None;
-                    st.remotes = repo.remotes_with_urls().unwrap_or_default();
+                    st.reload(repo);
                     status = Some(msg).filter(|m| !m.is_empty());
                 }
                 Err(e) => st.error = Some(e.to_string()),
@@ -200,5 +229,27 @@ mod tests {
         let st = RemotesState::new(&repo);
         assert_eq!(st.remotes, vec![("origin".to_string(), "git@github.com:me/r.git".to_string())]);
         assert_eq!(st.new_name, "");
+        assert_eq!(st.push_url("origin"), None);
+    }
+
+    /// Review: Edit › Save rewrote a separate push URL to the fetch URL.
+    #[test]
+    fn a_separate_push_url_is_listed_and_survives_save() {
+        if std::process::Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = crate::git_jobs::TestDir::new("remotes-pushurl");
+        let repo = GitRepo::init(dir.path()).unwrap();
+        repo.add_remote_checked("origin", "https://github.com/me/repo.git").unwrap();
+        let out = std::process::Command::new("git").args(["config", "remote.origin.pushurl", "git@github.com:me/repo.git"]).current_dir(dir.path()).output().unwrap();
+        assert!(out.status.success());
+        let st = RemotesState::new(&repo);
+        assert_eq!(st.push_url("origin"), Some("git@github.com:me/repo.git"));
+        // Save with the name changed only, then with nothing changed.
+        assert!(repo.update_remote("origin", "upstream", "https://github.com/me/repo.git").unwrap());
+        assert!(!repo.update_remote("upstream", "upstream", "https://github.com/me/repo.git").unwrap());
+        let st = RemotesState::new(&repo);
+        assert_eq!(st.remotes, vec![("upstream".to_string(), "https://github.com/me/repo.git".to_string())]);
+        assert_eq!(st.push_url("upstream"), Some("git@github.com:me/repo.git"));
     }
 }

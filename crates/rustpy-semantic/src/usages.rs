@@ -25,9 +25,11 @@ pub struct Usage {
     pub is_write: bool,
     pub is_definition: bool,
     /// Matched by name only: an attribute of a receiver whose type is
-    /// unknown (`worker.run()` with an unannotated `worker`), or a keyword
-    /// argument of a call that does not resolve. It may belong to another
-    /// symbol of the same name, so Rename leaves it out unless chosen.
+    /// unknown (`worker.run()` with an unannotated `worker`) or may be
+    /// another class with a member of that name (`x.run()` with `x: Job |
+    /// Robot`), or a keyword argument of a call that does not resolve. It
+    /// may belong to another symbol of the same name, so Rename leaves it
+    /// out unless chosen.
     pub dynamic: bool,
     /// An occurrence in a comment or string literal, not code.
     pub non_code: bool,
@@ -200,13 +202,16 @@ enum MemberMatch {
     No,
     /// The receiver's type is the member's class, a base or a subclass.
     Static,
-    /// The receiver's type is unknown: same name, possibly another symbol.
+    /// The receiver's type is unknown, or may be another class with a
+    /// member of that name: same name, possibly another symbol.
     Dynamic,
 }
 
-/// Does `receiver.<name>` refer to the member of `owner` (whose class is
-/// `owner_class`)? Unions match through any of their members.
-fn member_match(inf: &Inferer<'_>, receiver: &Type, owner: &Type, owner_class: Option<&crate::types::ClassRef>) -> MemberMatch {
+/// Does `receiver.<name>` refer to the member `name` of `owner` (whose
+/// class is `owner_class`)? A union matches for certain through one of its
+/// parts only when no other part has a `name` of its own (`Job | None`):
+/// with `x: Job | Robot` and a `Robot.run`, `x.run()` may be either.
+fn member_match(inf: &Inferer<'_>, receiver: &Type, owner: &Type, owner_class: Option<&crate::types::ClassRef>, name: &str) -> MemberMatch {
     match (receiver, owner) {
         (Type::Module(a), Type::Module(b)) => {
             if a == b {
@@ -216,15 +221,19 @@ fn member_match(inf: &Inferer<'_>, receiver: &Type, owner: &Type, owner_class: O
             }
         }
         (Type::Union(parts), _) => {
-            let mut best = MemberMatch::No;
-            for p in parts {
-                match member_match(inf, p, owner, owner_class) {
-                    MemberMatch::Static => return MemberMatch::Static,
-                    MemberMatch::Dynamic => best = MemberMatch::Dynamic,
-                    MemberMatch::No => {}
+            let matches: Vec<MemberMatch> = parts.iter().map(|p| member_match(inf, p, owner, owner_class, name)).collect();
+            if matches.contains(&MemberMatch::Static) {
+                let other_member = parts.iter().zip(&matches).any(|(p, m)| *m == MemberMatch::No && inf.lookup_member(p, name).is_some());
+                if other_member {
+                    MemberMatch::Dynamic
+                } else {
+                    MemberMatch::Static
                 }
+            } else if matches.contains(&MemberMatch::Dynamic) {
+                MemberMatch::Dynamic
+            } else {
+                MemberMatch::No
             }
-            best
         }
         _ => match (receiver.class_ref(), owner_class) {
             (Some(a), Some(b)) => {
@@ -319,7 +328,7 @@ fn untyped_receiver_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNod
     }
     let Some(receiver) = a.object().map(|o| inf.type_of_expr(file, &o)) else { return MemberMatch::No };
     match owner {
-        Some(o) => member_match(inf, &receiver, &Type::Instance(o.clone(), Vec::new()), Some(o)),
+        Some(o) => member_match(inf, &receiver, &Type::Instance(o.clone(), Vec::new()), Some(o), method),
         None if matches!(receiver, Type::Unknown | Type::Any) => MemberMatch::Dynamic,
         None => MemberMatch::No,
     }
@@ -588,7 +597,7 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                 }
                 let Some(obj) = attr.object() else { continue };
                 let base = inf.type_of_expr(file, &obj);
-                let matched = member_match(&inf, &base, owner, owner_class.as_ref());
+                let matched = member_match(&inf, &base, owner, owner_class.as_ref(), name);
                 if matched != MemberMatch::No {
                     let is_write = node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT) && p.children().next().as_ref() == Some(&node));
                     out.push(Usage { dynamic: matched == MemberMatch::Dynamic, ..usage_at(file, tok.text_range(), is_write, false) });
@@ -792,8 +801,9 @@ pub struct RenamePlan {
     pub new_name: String,
     /// Definitions and references resolved to the symbol.
     pub code: Vec<Usage>,
-    /// Same-named attributes of receivers of unknown type and keyword
-    /// arguments of unresolved calls: possibly other symbols.
+    /// Same-named attributes of receivers of unknown type (or of a union
+    /// with another class that has the member) and keyword arguments of
+    /// unresolved calls: possibly other symbols.
     pub dynamic: Vec<Usage>,
     /// Whole-word occurrences in comments and strings.
     pub text: Vec<Usage>,
@@ -861,12 +871,31 @@ pub fn rename_plan(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_na
     Ok(RenamePlan { old_name, new_name: new_name.to_string(), code, dynamic, text, conflicts })
 }
 
-/// Ranges for an in-place rename of the symbol at `offset` (multi-caret
-/// editing in this file): its usages and, with `search_in_comments`, its
-/// occurrences in comments and strings, as PyCharm's in-place rename does.
-/// `None` when the rename needs the dialog: a usage or an occurrence in
-/// another file, or a dynamic usage (it may belong to another symbol).
+/// An in-place rename (multi-caret editing in one file).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InplaceRanges {
+    /// The occurrences typed over together.
+    pub ranges: Vec<TextRange>,
+    /// String literals with the name that are left as they are (data such
+    /// as `request.args["name"]`); the dialog's preview offers them.
+    pub strings_left_out: usize,
+}
+
+/// [`inplace_rename`]'s ranges.
 pub fn inplace_rename_ranges(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], search_in_comments: bool) -> Option<Vec<TextRange>> {
+    inplace_rename(db, file, offset, project_files, search_in_comments).map(|r| r.ranges)
+}
+
+/// The in-place rename of the symbol at `offset` (multi-caret editing in
+/// this file): its usages and, with `search_in_comments`, its occurrences
+/// in comments and docstrings. Other string literals are data (a dict key,
+/// `request.args["name"]`): a local's are left alone, as PyCharm's in-place
+/// rename leaves strings alone; a module-level name or a member may be
+/// named by one (`__all__`, `getattr(obj, "run")`), so it needs the dialog.
+/// `None` when the rename needs the dialog: also for a usage or an
+/// occurrence in another file, or a dynamic usage (it may belong to
+/// another symbol).
+pub fn inplace_rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], search_in_comments: bool) -> Option<InplaceRanges> {
     let offset = crate::clamp_offset(file, offset);
     let sym = symbol_at(db, file, offset)?;
     check_rename_target(db, &sym).ok()?;
@@ -875,16 +904,54 @@ pub fn inplace_rename_ranges(db: &Analysis, file: &Arc<FileInfo>, offset: TextSi
         return None;
     }
     let mut ranges: Vec<TextRange> = usages.iter().map(|u| u.range).collect();
+    let mut strings_left_out = 0;
     if search_in_comments {
         let text = text_occurrences_of(db, &sym, &usages, &[], project_files);
         if text.iter().any(|u| u.path != file.path) {
             return None;
         }
-        ranges.extend(text.iter().map(|u| u.range));
+        let docstrings = docstring_ranges(file);
+        let (data, prose): (Vec<&Usage>, Vec<&Usage>) = text.iter().partition(|u| in_data_string(file, &docstrings, u.range));
+        if !data.is_empty() && local_scope_of(&sym).is_none() {
+            return None;
+        }
+        strings_left_out = data.len();
+        ranges.extend(prose.iter().map(|u| u.range));
         ranges.sort_by_key(|r| r.start());
         ranges.dedup();
     }
-    Some(ranges)
+    Some(InplaceRanges { ranges, strings_left_out })
+}
+
+/// The docstrings of `file`: the module's and those of its classes and functions.
+fn docstring_ranges(file: &FileInfo) -> Vec<TextRange> {
+    let root = file.parse.syntax_node();
+    let module = ast::Module::cast(root.clone()).and_then(|m| m.docstring());
+    let defs = root.descendants().filter_map(|n| match n.kind() {
+        SyntaxKind::FUNC_DEF => ast::FuncDef::cast(n).and_then(|f| f.docstring()),
+        SyntaxKind::CLASS_DEF => ast::ClassDef::cast(n).and_then(|c| c.docstring()),
+        _ => None,
+    });
+    module.into_iter().chain(defs).map(|d| d.syntax().text_range()).collect()
+}
+
+/// Whether a [`text_occurrences`] match at `range` is in a string literal
+/// that is data, not in a comment or a docstring (`docstrings`).
+fn in_data_string(file: &FileInfo, docstrings: &[TextRange], range: TextRange) -> bool {
+    let comment = file.parse.syntax_node().covering_element(range).as_token().is_some_and(|t| t.kind() == SyntaxKind::COMMENT);
+    !comment && !docstrings.iter().any(|d| d.contains_range(range))
+}
+
+/// The function (lambda, comprehension) of a local variable or parameter;
+/// `None` for module- and class-level names and for members.
+fn local_scope_of(sym: &Symbol) -> Option<(Arc<FileInfo>, TextRange)> {
+    match sym {
+        Symbol::Name { def, .. } => {
+            let s = def.file.scopes.scope(def.binding().scope);
+            (!matches!(s.kind, ScopeKind::Module | ScopeKind::Class)).then(|| (def.file.clone(), s.range))
+        }
+        _ => None,
+    }
 }
 
 /// Problems of an in-place rename the user has finished typing: `ranges`
@@ -971,15 +1038,8 @@ fn text_occurrences_of(db: &Analysis, sym: &Symbol, code: &[Usage], dynamic: &[U
     let name = sym.name();
     let known = |u: &Usage| code.iter().chain(dynamic).any(|c| c.path == u.path && c.range.start() < u.range.end() && u.range.start() < c.range.end());
     // A local variable or parameter: only its function (docstring, comments).
-    let local_scope = match sym {
-        Symbol::Name { def, .. } => {
-            let s = def.file.scopes.scope(def.binding().scope);
-            (!matches!(s.kind, ScopeKind::Module | ScopeKind::Class)).then(|| (def.file.clone(), s.range))
-        }
-        _ => None,
-    };
     let mut out: Vec<Usage> = Vec::new();
-    match local_scope {
+    match local_scope_of(sym) {
         Some((f, range)) => out.extend(text_occurrences(&f, name, Some(range)).into_iter().filter(|u| !known(u))),
         None => {
             let mut seen = std::collections::HashSet::new();
@@ -1547,5 +1607,84 @@ mod tests {
         let p = inplace_problems("def f(a, «a»):\n    return «a»\n", "c", "a");
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].contains("now one variable"), "{p:?}");
+    }
+
+    /// The text at each range.
+    fn words<'a>(src: &'a str, ranges: &[TextRange]) -> Vec<&'a str> {
+        ranges.iter().map(|r| &src[usize::from(r.start())..usize::from(r.end())]).collect()
+    }
+
+    /// The line (1-based) of each range.
+    fn lines(src: &str, ranges: &[TextRange]) -> Vec<usize> {
+        ranges.iter().map(|r| src[..usize::from(r.start())].matches('\n').count() + 1).collect()
+    }
+
+    /// Review: with "Search in comments and strings" on (the default), the
+    /// in-place rename of a local put carets on same-named string literals:
+    /// typing the new name also changed the request key and the dict key.
+    #[test]
+    fn inplace_rename_of_a_local_leaves_string_literals_alone() {
+        let src = "def handler(request):\n    name = request.args[\"name\"]\n    return {\"name\": name}\n";
+        let (db, paths) = setup(&[("h.py", src)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let at = TextSize::new(src.find("name =").unwrap() as u32);
+        let r = inplace_rename(&db, &f, at, &paths, true).unwrap();
+        assert_eq!(lines(src, &r.ranges), vec![2, 3], "only the variable, not the keys: {r:?}");
+        assert_eq!(words(src, &r.ranges), vec!["name", "name"]);
+        assert_eq!(r.strings_left_out, 2);
+        // The dialog's preview still offers them.
+        let p = rename_plan(&db, &f, at, "label", &paths, RenameOptions { search_in_comments: true }).unwrap();
+        assert_eq!(lines(src, &p.text.iter().map(|u| u.range).collect::<Vec<_>>()), vec![2, 3]);
+        // Its docstring and comments are renamed with a local; string
+        // literals, f-string text included, are not.
+        let src = "def greet(name):\n    \"\"\"Greet name.\"\"\"\n    # name may be empty\n    print(f\"name: {name}\", \"name\")\n";
+        let (db, paths) = setup(&[("g.py", src)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let at = TextSize::new(src.find("name)").unwrap() as u32);
+        let r = inplace_rename(&db, &f, at, &paths, true).unwrap();
+        assert_eq!(lines(src, &r.ranges), vec![1, 2, 3, 4], "{r:?}");
+        assert_eq!(usize::from(r.ranges[3].start()), src.find("{name}").unwrap() + 1, "the f-string's code, not its text");
+        assert_eq!(r.strings_left_out, 2);
+        let r = inplace_rename(&db, &f, at, &paths, false).unwrap();
+        assert_eq!((lines(src, &r.ranges), r.strings_left_out), (vec![1, 4], 0));
+        // A module-level name a string may name (`__all__`): the dialog
+        // previews the string.
+        let src = "__all__ = [\"helper\"]\n\n\ndef helper():\n    \"\"\"The helper.\"\"\"\n\n\nhelper()  # helper\n";
+        let (db, paths) = setup(&[("m.py", src)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let at = TextSize::new(src.find("helper():").unwrap() as u32);
+        assert_eq!(inplace_rename(&db, &f, at, &paths, true), None);
+        assert_eq!(inplace_rename_ranges(&db, &f, at, &paths, false).map(|r| lines(src, &r)), Some(vec![4, 8]));
+        // Without such a string: in place, docstring and comment included.
+        let src = "def helper():\n    \"\"\"The helper.\"\"\"\n\n\nhelper()  # helper\n";
+        let (db, paths) = setup(&[("m.py", src)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let r = inplace_rename(&db, &f, TextSize::new(4), &paths, true).unwrap();
+        assert_eq!((lines(src, &r.ranges), r.strings_left_out), (vec![1, 2, 5, 5], 0));
+    }
+
+    /// Review: a receiver typed `A | B`, where `B` has its own `run`, was a
+    /// certain usage of `A.run`: Rename rewrote `x.run()` without a preview,
+    /// and a `B` then failed with AttributeError.
+    #[test]
+    fn a_union_with_another_class_that_has_the_member_is_a_dynamic_usage() {
+        let src = "class A:\n    def run(self):\n        return 1\n\n\nclass B:\n    def run(self):\n        return 2\n\n\nclass C:\n    pass\n\n\ndef go(x: A | B, y: A | None, z: A | C):\n    x.run()\n    y.run()\n    z.run()\n";
+        let (db, paths) = setup(&[("u.py", src)]);
+        let p = plan(&db, &paths, 0, src, "run(self):\n        return 1", "execute", false).unwrap();
+        // `A | None` and `A | C` (C has no `run`) can only mean A.run.
+        assert_eq!(lines(src, &p.code.iter().map(|u| u.range).collect::<Vec<_>>()), vec![2, 17, 18], "{:?}", p.code);
+        // `A | B`: maybe B.run.
+        assert_eq!(lines(src, &p.dynamic.iter().map(|u| u.range).collect::<Vec<_>>()), vec![16], "{:?}", p.dynamic);
+        assert!(p.needs_preview());
+        // The plain rename leaves it alone, and in place is not offered.
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let at = TextSize::new(src.find("run(self):\n        return 1").unwrap() as u32);
+        let out = apply(src, edits_for(&rename(&db, &f, at, "execute", &paths).unwrap(), "u.py"));
+        assert!(out.contains("    x.run()\n    y.execute()\n    z.execute()\n"), "{out}");
+        assert_eq!(inplace_rename_ranges(&db, &f, at, &paths, false), None);
+        // B.run, the other way round.
+        let p = plan(&db, &paths, 0, src, "run(self):\n        return 2", "execute", false).unwrap();
+        assert_eq!(lines(src, &p.code.iter().map(|u| u.range).collect::<Vec<_>>()), vec![7]);
+        assert_eq!(lines(src, &p.dynamic.iter().map(|u| u.range).collect::<Vec<_>>()), vec![16]);
     }
 }

@@ -1988,6 +1988,11 @@ impl IdeApp {
 
     /// Applies file operations from multi-file refactorings (edits to open tabs or disk, create/move/delete).
     fn apply_file_ops(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) {
+        self.apply_file_ops_failures(ops, title);
+    }
+
+    /// [`Self::apply_file_ops`], returning the edits of closed files that could not be written.
+    fn apply_file_ops_failures(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) -> Vec<String> {
         use rustpy_semantic::refactor2::FileOp;
         let mut touched = 0;
         let touched_paths = refactor_ui::file_op_paths(&ops);
@@ -2054,6 +2059,7 @@ impl IdeApp {
         } else {
             self.set_status(format!("{title}: {touched} file operation(s) applied; not changed: {}", failed.join("; ")));
         }
+        failed
     }
 
     fn apply_multi(&mut self, r: Result<rustpy_semantic::refactor2::MultiFileRefactoring, String>) {
