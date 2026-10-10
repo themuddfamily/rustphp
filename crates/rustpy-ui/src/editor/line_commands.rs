@@ -240,7 +240,10 @@ impl EditorState {
                 if ws.is_empty() {
                     continue;
                 }
-                let indent = make_indent(indent_width(&text, opts.tab_size), to_tabs, opts.tab_size);
+                // Spaces to tabs: one tab per indent level (a file indented by 2
+                // spaces gets one tab per 2 spaces, not a mix of tabs and spaces).
+                let unit = if to_tabs && !ws.contains('\t') { opts.indent_size.max(1) } else { opts.tab_size };
+                let indent = make_indent(indent_width(&text, opts.tab_size), to_tabs, unit);
                 if indent != ws {
                     let start = self.doc.line_range(l).start();
                     edits.push(Edit::replace(TextRange::new(start, start + ts(ws.len())), indent));

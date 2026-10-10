@@ -123,10 +123,18 @@ impl IdeApp {
     /// configuration, so "Run with Python Console", parameters and environment
     /// apply, else a new temporary one that does not replace another.
     pub(super) fn script_run_config(&self, script: &Path) -> RunConfig {
-        match &self.project {
+        let mut cfg = match &self.project {
             Some(p) => p.run_configs.context_config_for_script(script, &p.root),
             None => RunConfig::for_script(script),
+        };
+        // Scratch files run from the project root (with the project
+        // interpreter) so they can import its modules.
+        if cfg.temporary && crate::scratches::is_scratch(script) {
+            if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+                cfg.working_dir = Some(root);
+            }
         }
+        cfg
     }
 
     /// A Python-script configuration with "Run with Python Console" runs with

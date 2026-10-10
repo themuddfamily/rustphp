@@ -159,9 +159,14 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         }
     }
     let get_usize = |k: &str| merged.get(k).and_then(|v| v.parse::<usize>().ok());
-    let get_bool = |k: &str| merged.get(k).map(|v| v.eq_ignore_ascii_case("true"));
+    // `unset` (or an unknown value) removes a property instead of turning it off.
+    let get_bool = |k: &str| match merged.get(k).map(|v| v.to_ascii_lowercase()).as_deref() {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    };
     let mut props = EditorConfigProps {
-        indent_style: merged.get("indent_style").cloned(),
+        indent_style: merged.get("indent_style").filter(|v| v.eq_ignore_ascii_case("tab") || v.eq_ignore_ascii_case("space")).cloned(),
         indent_size: get_usize("indent_size"),
         tab_width: get_usize("tab_width"),
         max_line_length: get_usize("max_line_length"),
@@ -177,6 +182,41 @@ pub fn resolve(file: &Path) -> EditorConfigProps {
         props.tab_width = props.indent_size;
     }
     props
+}
+
+/// How long [`resolve_cached`] reuses a result before reading the files again.
+const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+type Cache = std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, EditorConfigProps)>>;
+
+fn cache() -> &'static Cache {
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// [`resolve`] with a short-lived per-path cache: the editor asks every frame,
+/// and edits of `.editorconfig` files still apply within a couple of seconds
+/// (saving one in the IDE calls [`invalidate_cache`]).
+pub fn resolve_cached(file: &Path) -> EditorConfigProps {
+    let now = std::time::Instant::now();
+    if let Some((_, props)) = cache().lock().ok().and_then(|map| map.get(file).filter(|(at, _)| now.duration_since(*at) < CACHE_TTL).cloned()) {
+        return props;
+    }
+    let props = resolve(file);
+    if let Ok(mut map) = cache().lock() {
+        if map.len() > 1024 {
+            map.clear();
+        }
+        map.insert(file.to_path_buf(), (now, props.clone()));
+    }
+    props
+}
+
+/// Forgets cached [`resolve_cached`] results (an `.editorconfig` changed).
+pub fn invalidate_cache() {
+    if let Ok(mut map) = cache().lock() {
+        map.clear();
+    }
 }
 
 #[cfg(test)]
@@ -208,5 +248,29 @@ mod tests {
         let txt = resolve(&sub.join("notes.txt"));
         assert_eq!(txt.indent_size, Some(2));
         assert_eq!(txt.max_line_length, Some(100));
+    }
+
+    #[test]
+    fn unset_removes_a_property() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*]\nindent_style = tab\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n[*.py]\nindent_style = unset\ntrim_trailing_whitespace = unset\ninsert_final_newline = FALSE\n").unwrap();
+        let py = resolve(&dir.path().join("a.py"));
+        assert_eq!(py.indent_style, None, "unset is not 'spaces'");
+        assert_eq!(py.trim_trailing_whitespace, None, "unset is not 'false': the IDE setting applies");
+        assert_eq!(py.insert_final_newline, Some(false));
+        let txt = resolve(&dir.path().join("a.txt"));
+        assert_eq!((txt.indent_style.as_deref(), txt.trim_trailing_whitespace), (Some("tab"), Some(true)));
+    }
+
+    #[test]
+    fn cached_resolution_until_invalidated() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.py");
+        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*.py]\nindent_size = 2\n").unwrap();
+        assert_eq!(resolve_cached(&file).indent_size, Some(2));
+        std::fs::write(dir.path().join(".editorconfig"), "root = true\n[*.py]\nindent_size = 3\n").unwrap();
+        assert_eq!(resolve_cached(&file).indent_size, Some(2), "served from the cache");
+        invalidate_cache();
+        assert_eq!(resolve_cached(&file).indent_size, Some(3));
     }
 }

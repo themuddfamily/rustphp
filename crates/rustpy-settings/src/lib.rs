@@ -69,6 +69,8 @@ pub struct EditorSettings {
     pub tab_size: usize,
     pub indent_size: usize,
     pub use_tab_character: bool,
+    /// Code Style › "Detect and use existing file indents for editing".
+    pub detect_indents: bool,
     pub show_line_numbers: bool,
     pub relative_line_numbers: bool,
     pub show_whitespaces: bool,
@@ -150,6 +152,7 @@ impl Default for EditorSettings {
             tab_size: 4,
             indent_size: 4,
             use_tab_character: false,
+            detect_indents: true,
             show_line_numbers: true,
             relative_line_numbers: false,
             show_whitespaces: false,
