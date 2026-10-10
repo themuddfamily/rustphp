@@ -5,6 +5,7 @@ use rustpy_core::{Position, TextRange, TextSize};
 use rustpy_text::util::{char_class, indent_width, is_camel_hump, leading_whitespace, make_indent, CharClass};
 use rustpy_text::{Edit, EditGroup};
 
+use super::soft_wrap::{SoftWrap, WrappedLine};
 use super::state::{map_offset, Caret, EditOptions, EditorState, LastOp};
 
 fn ts(n: usize) -> TextSize {
@@ -751,7 +752,9 @@ impl EditorState {
         });
     }
 
-    /// Moves carets `delta` visible lines up/down (folded lines are skipped).
+    /// Moves carets `delta` visible lines up/down (folded lines are skipped);
+    /// with soft wraps on, `delta` visual rows (the rows of a wrapped line count
+    /// one by one, as in PyCharm).
     pub fn move_vertical(&mut self, delta: i64, select: bool) {
         let hidden = if self.folded.is_empty() { Vec::new() } else { self.hidden_line_ranges() };
         let line_count = self.doc.line_count();
@@ -761,25 +764,91 @@ impl EditorState {
             .iter()
             .map(|k| {
                 let pos = self.doc.offset_to_position(k.head());
-                let goal = k.goal_column.unwrap_or(pos.column);
-                let line = step_visible_lines(pos.line as usize, delta, line_count, &hidden) as u32;
-                let head = if line == pos.line && delta != 0 {
+                let (target, goal) = match self.soft_wrap {
+                    Some(wrap) => self.visual_row_target(k.head(), k.goal_column, delta, wrap, &hidden),
+                    None => {
+                        let goal = k.goal_column.unwrap_or(pos.column);
+                        let line = step_visible_lines(pos.line as usize, delta, line_count, &hidden) as u32;
+                        ((line != pos.line || delta == 0).then(|| self.doc.position_to_offset(rustpy_core::Position::new(line, goal))), goal)
+                    }
+                };
+                // No line (row) further up/down: the start or end of the text.
+                let head = target.unwrap_or_else(|| {
                     if delta < 0 {
                         ts(0)
                     } else if last_hidden {
                         // The end of the file is folded away: stop at the end of this line.
-                        self.doc.line_range(line as usize).end()
+                        self.doc.line_range(pos.line as usize).end()
                     } else {
                         self.doc.len()
                     }
-                } else {
-                    self.doc.position_to_offset(rustpy_core::Position::new(line, goal))
-                };
+                });
                 Caret { sel: if select { rustpy_text::Selection::new(k.sel.anchor, head) } else { rustpy_text::Selection::caret(head) }, goal_column: Some(goal) }
             })
             .collect();
         self.set_carets(moved);
         self.last_op = LastOp::Other;
+    }
+
+    /// The soft-wrap layout of `line` as the view draws it (tabs, inlay hints).
+    fn wrapped_line(&self, line: usize, wrap: SoftWrap) -> WrappedLine {
+        let lr = self.doc.line_range(line);
+        let text = self.doc.line_text(line);
+        let first = self.inlay_hints.partition_point(|h| h.offset < lr.start());
+        let end = self.inlay_hints.partition_point(|h| h.offset <= lr.end());
+        let hints: Vec<(usize, usize)> = self.inlay_hints[first..end.max(first)].iter().map(|h| (rustpy_core::floor_char_boundary(&text, usize::from(h.offset - lr.start())), h.label.chars().count())).collect();
+        WrappedLine::new(&text, &hints, wrap)
+    }
+
+    /// With soft wraps: the caret's visual row within its line and its display
+    /// column within that row (`None` while soft wraps are off).
+    pub fn visual_row_col(&self, head: TextSize) -> Option<(usize, usize)> {
+        let wrap = self.soft_wrap?;
+        let pos = self.doc.offset_to_position(head);
+        Some(self.wrapped_line(pos.line as usize, wrap).row_col(pos.column as usize))
+    }
+
+    /// With soft wraps: the offset at display column `x` of visual row `row` of `line`.
+    pub fn offset_at_visual_row(&self, line: usize, row: usize, x: usize) -> Option<TextSize> {
+        let wrap = self.soft_wrap?;
+        let col = self.wrapped_line(line, wrap).col_at(row, x);
+        Some(self.doc.position_to_offset(rustpy_core::Position::new(line as u32, col as u32)))
+    }
+
+    /// Where a caret at `head` lands `delta` visual rows away with soft wraps
+    /// on (folded lines skipped), keeping display column `goal` within the row
+    /// (default: the caret's own). Returns the target (`None` when there is no
+    /// row in that direction) and the goal column.
+    fn visual_row_target(&self, head: TextSize, goal: Option<u32>, delta: i64, wrap: SoftWrap, hidden: &[(usize, usize)]) -> (Option<TextSize>, u32) {
+        let line_count = self.doc.line_count();
+        let pos = self.doc.offset_to_position(head);
+        let mut line = pos.line as usize;
+        let mut layout = self.wrapped_line(line, wrap);
+        let (mut row, x) = layout.row_col(pos.column as usize);
+        let goal = goal.map_or(x, |g| g as usize);
+        let mut moved = delta == 0;
+        for _ in 0..delta.unsigned_abs() {
+            if delta > 0 && row + 1 < layout.rows() {
+                row += 1;
+            } else if delta < 0 && row > 0 {
+                row -= 1;
+            } else {
+                let next = step_visible_lines(line, delta.signum(), line_count, hidden);
+                if next == line {
+                    break;
+                }
+                line = next;
+                layout = self.wrapped_line(line, wrap);
+                row = if delta > 0 { 0 } else { layout.rows() - 1 };
+            }
+            moved = true;
+        }
+        let goal32 = u32::try_from(goal).unwrap_or(u32::MAX);
+        if !moved {
+            return (None, goal32);
+        }
+        let col = layout.col_at(row, goal);
+        (Some(self.doc.position_to_offset(rustpy_core::Position::new(line as u32, col as u32))), goal32)
     }
 
     pub fn move_word_left(&mut self, select: bool, opts: &EditOptions) {
@@ -1105,12 +1174,24 @@ impl EditorState {
     pub fn clone_caret(&mut self, below: bool) {
         let reference = *self.carets.iter().max_by_key(|k| if below { u32::from(k.head()) as i64 } else { -(u32::from(k.head()) as i64) }).unwrap();
         let pos = self.doc.offset_to_position(reference.head());
-        let line = pos.line as i64 + if below { 1 } else { -1 };
-        if line < 0 || line >= self.doc.line_count() as i64 {
-            return;
-        }
-        let goal = reference.goal_column.unwrap_or(pos.column);
-        let off = self.doc.position_to_offset(rustpy_core::Position::new(line as u32, goal));
+        let (off, goal) = match self.soft_wrap {
+            // Soft wraps: the next visual row, as PyCharm clones carets.
+            Some(wrap) => {
+                let hidden = if self.folded.is_empty() { Vec::new() } else { self.hidden_line_ranges() };
+                match self.visual_row_target(reference.head(), reference.goal_column, if below { 1 } else { -1 }, wrap, &hidden) {
+                    (Some(off), goal) => (off, goal),
+                    (None, _) => return,
+                }
+            }
+            None => {
+                let line = pos.line as i64 + if below { 1 } else { -1 };
+                if line < 0 || line >= self.doc.line_count() as i64 {
+                    return;
+                }
+                let goal = reference.goal_column.unwrap_or(pos.column);
+                (self.doc.position_to_offset(rustpy_core::Position::new(line as u32, goal)), goal)
+            }
+        };
         let mut carets = self.carets.clone();
         carets.push(Caret { sel: rustpy_text::Selection::caret(off), goal_column: Some(goal) });
         self.set_carets(carets);

@@ -12,6 +12,7 @@ pub mod state;
 pub mod rich_copy;
 pub mod save_actions;
 pub mod smart_keys;
+pub mod soft_wrap;
 pub mod structure_moves;
 pub mod syntax_support;
 pub mod textmate;

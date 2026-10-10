@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod bottom_dock;
 mod console_exec;
 mod editor_actions;
 mod find_bar;
@@ -343,7 +344,7 @@ pub struct IdeApp {
     project: Option<Project>,
     tabs: Vec<Tab>,
     active: Option<usize>,
-    closed_tabs: Vec<PathBuf>,
+    closed_tabs: Vec<tab_strip::ClosedTab>,
     zoom: f32,
     find: FindBar,
     dialog: Dialog,
@@ -542,8 +543,7 @@ impl IdeApp {
             return;
         }
         self.save_workspace();
-        self.tabs.clear();
-        self.active = None;
+        self.forget_all_tabs();
         let analysis = Arc::new(Analysis::for_project(&root));
         let run_configs = RunConfigStore::load(&root);
         // Trust lives in the IDE settings only and is decided before anything runs:
@@ -3648,9 +3648,11 @@ impl IdeApp {
         let id = egui::Id::new(("editor", self.next_tab_id));
         self.next_tab_id += 1;
         let limit = self.settings.editor.tab_limit.max(1);
+        let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
         while self.tabs.iter().filter(|t| !t.pinned).count() >= limit {
             if let Some(i) = self.tabs.iter().position(|t| !t.pinned && !t.state.doc.is_modified()) {
-                self.tabs.remove(i);
+                // Closed like any other tab: Reopen Closed Tab brings it back.
+                self.close_tab(i);
             } else {
                 break;
             }
@@ -3658,7 +3660,6 @@ impl IdeApp {
         if let Some(p) = &state.path {
             self.everywhere.note_recent(p);
         }
-        let group = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.group).unwrap_or(0);
         self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false, group, preview: false, image: None, notebook: None });
         self.active = Some(self.tabs.len() - 1);
         self.focus_editor = true;
@@ -3800,31 +3801,6 @@ impl IdeApp {
         }
     }
 
-    fn close_tab(&mut self, i: usize) {
-        if i >= self.tabs.len() {
-            return;
-        }
-        let tab = self.tabs.remove(i);
-        let group = tab.group;
-        if let Some(p) = tab.state.path {
-            self.closed_tabs.push(p);
-        }
-        if self.active == Some(i) {
-            // Prefer the neighbouring tab of the same group.
-            let same: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.group == group).map(|(j, _)| j).collect();
-            if let Some(j) = same.iter().copied().filter(|j| *j < i).max().or_else(|| same.first().copied()) {
-                self.active = Some(j);
-                self.focus_editor = true;
-                return;
-            }
-        }
-        self.active = if self.tabs.is_empty() { None } else { Some(i.min(self.tabs.len() - 1).min(self.active.unwrap_or(0).saturating_sub(if self.active.unwrap_or(0) > i { 1 } else { 0 }))) };
-        if self.active.is_none() && !self.tabs.is_empty() {
-            self.active = Some(0);
-        }
-        self.focus_editor = true;
-    }
-
     /// Whether the editors may take keyboard input: not while a dialog or a
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
@@ -3938,11 +3914,7 @@ impl IdeApp {
                     self.toggle_pin(a);
                 }
             }
-            ReopenClosedTab => {
-                if let Some(p) = self.closed_tabs.pop() {
-                    self.open_file(&p);
-                }
-            }
+            ReopenClosedTab => self.reopen_closed_tab(),
             NewFile => self.dialog = Dialog::NewFile(String::new()),
             NewScratchFile => self.dialog = Dialog::NewScratch(String::new(), 0),
             Exit => self.request_exit(),
@@ -6187,6 +6159,7 @@ impl IdeApp {
                 }
                 if ui.selectable_label(self.floating_bottom, "⧉").on_hover_text(if self.floating_bottom { "Dock the tool window" } else { "Float the tool window in its own window" }).clicked() {
                     self.floating_bottom = !self.floating_bottom;
+                    self.bottom_maximized = false;
                 }
                 if ui.selectable_label(self.bottom_maximized, "▭").on_hover_text("Maximize / restore the tool window").clicked() {
                     self.bottom_maximized = !self.bottom_maximized;
@@ -8829,12 +8802,15 @@ impl eframe::App for IdeApp {
                 }
             });
         }
+        self.sync_tool_window_maximized();
+        // A maximized docked tool window takes the editor's place.
+        let editor_hidden = self.editor_behind_tool_window();
         if self.bottom.is_some() {
             if self.floating_bottom {
                 let title = self.bottom.map(|t| t.title().to_string()).unwrap_or_default();
                 let mut dock = false;
                 let vp_id = egui::ViewportId::from_hash_of("floating_tool_window");
-                ui.ctx().show_viewport_immediate(vp_id, egui::ViewportBuilder::default().with_title(format!("{title} – RustPy")).with_inner_size([1000.0, 420.0]), |ctx, _class| {
+                ui.ctx().show_viewport_immediate(vp_id, egui::ViewportBuilder::default().with_title(format!("{title} – RustPy")).with_inner_size([1000.0, 420.0]).with_maximized(self.bottom_maximized), |ctx, _class| {
                     if ctx.input(|i| i.viewport().close_requested()) {
                         dock = true;
                     }
@@ -8843,15 +8819,18 @@ impl eframe::App for IdeApp {
                 });
                 if dock {
                     self.floating_bottom = false;
+                    self.bottom_maximized = false;
                 }
-            } else if self.bottom_maximized {
-                let h = ui.available_height() - 120.0;
-                egui::Panel::bottom("bottom_tools").resizable(true).default_size(h.max(120.0)).min_size(80.0).show(ui, |ui| self.bottom_panel(ui));
             } else {
-                egui::Panel::bottom("bottom_tools").resizable(true).default_size(300.0).min_size(80.0).show(ui, |ui| self.bottom_panel(ui));
+                let maximized = self.bottom_maximized;
+                bottom_dock::show_bottom_dock(ui, maximized, |ui| self.bottom_panel(ui));
             }
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| self.editor_area(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| {
+            if !editor_hidden {
+                self.editor_area(ui);
+            }
+        });
         self.dialogs(&ctx);
         {
             let theme = self.theme.clone();
