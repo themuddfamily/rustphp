@@ -27,6 +27,7 @@ pub mod git_panel;
 pub mod history_store;
 pub mod project_tree;
 pub mod run_panel;
+pub mod scratches;
 pub mod search_ui;
 pub mod nav_history;
 pub mod switcher;
