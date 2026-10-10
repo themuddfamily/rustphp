@@ -11,7 +11,7 @@
     Steps:
       1. cargo build --locked --release -p rustpy (skipped with -NoBuild)
       2. rustpy.ico rendered from packaging\linux\rustpy.svg when ImageMagick ("magick")
-         is installed; otherwise the installer and its shortcuts use the default icons
+         is installed; otherwise the installer uses the committed packaging\windows\rustpy.ico
       3. the portable zip: rustpy.exe, rustpy-portable.cmd (keeps the settings in a
          "config" folder next to the executable) and README.txt
       4. the installer, when ISCC.exe is found: $env:ISCC, "Inno Setup 6" under
@@ -125,7 +125,8 @@ if ($Magick) {
         $IconFile = ""
     }
 } else {
-    Write-Host "ImageMagick (magick) not found: the installer and its shortcuts use the default icons"
+    # rustpy.iss then picks up packaging\windows\rustpy.ico (committed, rendered from the SVG).
+    Write-Host "ImageMagick (magick) not found: the installer uses packaging\windows\rustpy.ico"
 }
 
 # --- 3. portable zip ---------------------------------------------------------

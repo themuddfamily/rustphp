@@ -35,6 +35,7 @@ pub(super) enum SettingsPage {
     VersionControl,
     TrustedLocations,
     Plugins,
+    Updates,
 }
 
 impl SettingsPage {
@@ -64,12 +65,14 @@ impl SettingsPage {
             SettingsPage::VersionControl => "Version Control › Git",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::Plugins => "Plugins",
+            SettingsPage::Updates => "Appearance & Behavior › System Settings › Updates",
         }
     }
 }
 
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
-    ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
+    // "Parent/Page" nests a page under a non-selectable "Parent" node.
+    ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance), ("System Settings/Updates", SettingsPage::Updates)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
     ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
@@ -164,6 +167,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::VersionControl => old.vcs != new.vcs,
         SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
+        SettingsPage::Updates => super::updates_ui::page_modified(old, new),
         SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
     }
 }
@@ -494,10 +498,23 @@ impl IdeApp {
                             continue;
                         }
                         ui.label(egui::RichText::new(*group).strong().color(theme.text));
+                        let mut parent: Option<&str> = None;
                         for (name, page) in visible {
+                            let (node, leaf) = match name.split_once('/') {
+                                Some((n, l)) => (Some(n), l),
+                                None => (None, *name),
+                            };
+                            if let Some(n) = node.filter(|n| Some(*n) != parent) {
+                                ui.horizontal(|ui| {
+                                    // Lines up with the selectable page labels.
+                                    ui.add_space(14.0 + ui.spacing().button_padding.x);
+                                    ui.label(egui::RichText::new(n).color(theme.text));
+                                });
+                            }
+                            parent = node;
                             ui.horizontal(|ui| {
-                                ui.add_space(14.0);
-                                if ui.selectable_label(self.settings_ui.page == *page, label(name, *page, false)).clicked() {
+                                ui.add_space(if node.is_some() { 28.0 } else { 14.0 });
+                                if ui.selectable_label(self.settings_ui.page == *page, label(leaf, *page, false)).clicked() {
                                     self.settings_ui.page = *page;
                                 }
                             });
@@ -715,6 +732,7 @@ impl IdeApp {
                     SettingsPage::VersionControl => self.page_vcs(ui),
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
                     SettingsPage::Plugins => self.page_plugins(ui),
+                    SettingsPage::Updates => self.page_updates(ui),
                 }
             });
         });

@@ -361,6 +361,34 @@ pub struct VcsSettings {
     pub confirm_before_push: bool,
 }
 
+/// Appearance & Behavior › System Settings › Updates, plus the update bookkeeping.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// "Check IDE updates for": look for a new release on startup, at most once a day.
+    pub check_automatically: bool,
+    /// Release channel: "release" (Stable Releases) or "eap" (Early Access Program).
+    pub channel: String,
+    /// Where releases come from: a GitHub `owner/name`, a repository URL or a Releases API
+    /// URL (GitHub Enterprise too); empty = the default repository.
+    pub repository: String,
+    /// Unix time (seconds) of the last check the release server answered; 0 = never.
+    pub last_check: i64,
+    /// Versions the user chose to skip ("Ignore This Update").
+    pub ignored_versions: Vec<String>,
+    /// The IDE version that last started; What's New opens when a newer one starts.
+    /// Empty until the first start.
+    pub last_seen_version: String,
+    /// "Show What's New after an IDE update".
+    pub show_whats_new: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { check_automatically: true, channel: "release".into(), repository: String::new(), last_check: 0, ignored_versions: Vec::new(), last_seen_version: String::new(), show_whats_new: true }
+    }
+}
+
 /// Top-level IDE settings (stored once per user).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -373,6 +401,8 @@ pub struct Settings {
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub vcs: VcsSettings,
+    /// Appearance & Behavior › System Settings › Updates.
+    pub updates: UpdateSettings,
     /// Recorded editor macros: `(name, steps)` where a step is `action:<id>` or `text:<text>`.
     pub macros: Vec<(String, Vec<String>)>,
     pub code_style: CodeStyleSettings,
@@ -733,6 +763,21 @@ mod tests {
         assert_eq!(s.textmate_bundles, vec![TextMateBundle { path: PathBuf::from("/b/go"), enabled: true }]);
         // Older settings files have no list.
         assert!(serde_json::from_str::<Settings>("{}").unwrap().textmate_bundles.is_empty());
+    }
+
+    #[test]
+    fn update_settings_default_to_daily_stable_checks() {
+        // Settings files from before the Updates page get the defaults.
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.updates.check_automatically && s.updates.show_whats_new);
+        assert_eq!(s.updates.channel, "release");
+        assert_eq!((s.updates.last_check, s.updates.last_seen_version.as_str(), s.updates.repository.as_str()), (0, "", ""));
+        let s: Settings = serde_json::from_str(r#"{"updates": {"channel": "eap", "ignored_versions": ["0.2.0"]}}"#).unwrap();
+        assert_eq!(s.updates.channel, "eap");
+        assert_eq!(s.updates.ignored_versions, vec!["0.2.0".to_string()]);
+        assert!(s.updates.check_automatically);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.updates, s.updates);
     }
 
     #[test]

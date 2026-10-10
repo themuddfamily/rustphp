@@ -6,6 +6,7 @@ pub mod console_panel;
 pub mod console_view;
 pub mod input_script;
 pub mod learn_panel;
+pub mod macos_open;
 pub mod endpoints_panel;
 pub mod ai_panel;
 pub mod notebook_view;
@@ -84,6 +85,8 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         persistence_path: Some(rustpy_settings::Settings::config_dir().join("ui_state")),
         ..Default::default()
     };
+    // Finder's "open documents" events (Open With RustPy); does nothing outside macOS.
+    macos_open::install();
     eframe::run_native(
         "RustPy",
         options,

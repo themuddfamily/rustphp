@@ -11,11 +11,13 @@
 #
 # Output: DIR/RustPy.app and DIR/RustPy-<version>-<arch>.dmg (arch: arm64, x86_64, universal).
 #
-# The bundle holds Contents/MacOS/rustpy, Contents/PkgInfo, Contents/Info.plist (bundle id,
-# version from Cargo.toml, CFBundleIconFile=rustpy) and Contents/Resources/rustpy.icns,
-# rendered from the SVG with rsvg-convert, magick or qlmanage plus sips and iconutil. Where
-# that is impossible (e.g. trying the script on Linux) the SVG is stored as a placeholder
-# and Finder shows the generic icon until a Resources/rustpy.icns is added.
+# The bundle holds Contents/MacOS/rustpy, Contents/bin/rustpy (a command-line launcher
+# script to link onto PATH), Contents/PkgInfo, Contents/Info.plist (bundle id, version from
+# Cargo.toml, CFBundleIconFile=rustpy, document types for .py, .pyi and .ipynb so that
+# Finder's "Open With" lists RustPy) and Contents/Resources/rustpy.icns, rendered from the
+# SVG with rsvg-convert, magick or qlmanage plus sips and iconutil. Where that is impossible
+# (e.g. trying the script on Linux) the SVG is stored as a placeholder and Finder shows the
+# generic icon until a Resources/rustpy.icns is added.
 #
 # The .dmg comes from create-dmg (`brew install create-dmg`: Finder layout with an
 # Applications drop link; it scripts Finder unless CI is set) or else from hdiutil.
@@ -91,6 +93,8 @@ if ((UNIVERSAL)); then
   lipo -create -output "$BIN" \
     "$TARGET_DIR/aarch64-apple-darwin/release/rustpy" \
     "$TARGET_DIR/x86_64-apple-darwin/release/rustpy"
+  lipo -verify_arch arm64 x86_64 "$BIN" || die "lipo did not produce an arm64 + x86_64 binary"
+  echo "Universal binary: $(lipo -archs "$BIN")"
   ARCH=universal
 else
   if ((BUILD)); then
@@ -107,6 +111,27 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/rustpy"
 chmod 755 "$APP/Contents/MacOS/rustpy"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+# Command-line launcher, like the scripts in PyCharm.app/Contents/bin: link it onto PATH
+# (ln -s /Applications/RustPy.app/Contents/bin/rustpy /usr/local/bin/rustpy). It runs the
+# app's binary with the terminal's environment, so `rustpy .` opens the current folder and
+# finds the interpreters on the shell's PATH.
+mkdir -p "$APP/Contents/bin"
+cat > "$APP/Contents/bin/rustpy" <<'LAUNCHER'
+#!/bin/sh
+# rustpy: command-line launcher of RustPy.app. Usage: rustpy [options] [folder | file]
+# Runs Contents/MacOS/rustpy of the bundle this script is in (symlinks are followed).
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+contents="$(cd "$(dirname "$self")/.." && pwd -P)"
+exec "$contents/MacOS/rustpy" "$@"
+LAUNCHER
+chmod 755 "$APP/Contents/bin/rustpy"
 
 # --- 3. icon ----------------------------------------------------------------
 make_icns() { # $1: output .icns
@@ -173,6 +198,86 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright 2026 RustPy contributors. Apache License 2.0.</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Python Source</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.python-script</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Python Stub</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>dev.rustpy.python-stub</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Jupyter Notebook</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.jupyter.ipynb</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.rustpy.python-stub</string>
+			<key>UTTypeDescription</key>
+			<string>Python Stub</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.python-script</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>pyi</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.jupyter.ipynb</string>
+			<key>UTTypeDescription</key>
+			<string>Jupyter Notebook</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ipynb</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-ipynb+json</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>
 PLIST

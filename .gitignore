@@ -5,3 +5,4 @@
 *.swp
 .DS_Store
 .claude/
+/packaging/linux/flatpak/cargo-sources.json
