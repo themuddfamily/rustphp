@@ -129,8 +129,13 @@ State: reworked onto main; its review did not complete.
 - Code insight 3 (probable-bug inspections, external documentation, library detection): its third review did not complete.
 - Black-compatible formatter: its review did not complete.
 
-## Not merged (pushed as branches)
+## File and Code Templates, fonts, External Tools (merged 2026-10-10)
 
-This re-implements areas that merged work also changed; it needs real integration (the git-remotes and platform branches were merged on 2026-10-10):
+State: merged after a failed second review; these findings are still open.
 
-- `unmerged/file-templates-fonts-external-tools`: File and Code Templates settings, Save File as Template, editor/UI font families, External Tools without shell scripts, keymap presets per keymap.
+- Data loss: a Project-scheme draft is kept after Settings closes and after the project is closed or switched; it is then shown in, and saved to, the wrong store (`app/file_templates_ui.rs`, scope handling and `page.draft`).
+- Crash: nesting of `#if` blocks has no limit (`rustpy-templates/src/file.rs`, `build()` / `Ctx::eval` recursion); a project's `.rustpy/fileTemplates.json` can overflow the stack.
+- UI freeze: the template budget counts output bytes, not scanning work (`paren_arg` scans up to 1 KB per unclosed `#if(`/`#set(` for every `#`, again for each `#parse`).
+- Data loss: Save silently replaces another template with the same name (`save_template` in `app/file_templates_ui.rs`).
+- `.gitignore` template: `.rustpy/*` with `!.rustpy/...` is anchored to the root; use `**/.rustpy/*` and `!**/.rustpy/<file>`.
+- `FileTemplate::accepts` refuses `.yml` for YAML and `.htm` for HTML.

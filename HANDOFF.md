@@ -12,8 +12,7 @@ that list. This file tells the next agent where the work stands and how to conti
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
-- One feature branch is **not merged** (see "Next steps" 2). It is on `origin` as
-  `unmerged/file-templates-fonts-external-tools`.
+- Every feature branch is merged; nothing is waiting under `unmerged/` any more.
 - Several merged branches never finished their adversarial review. Their open findings are
   in `docs/review-backlog.md`.
 
@@ -90,49 +89,20 @@ through `app/inplace_rename.rs` and opens the dialog (`rename_ui::open_rename`) 
 not possible. `GitPanel::git_jobs` holds the Git console jobs; `GitPanel::jobs` holds main's
 worker status lines.
 
-### 2. Merge `unmerged/file-templates-fonts-external-tools`
+### 2. Done: the file-templates / fonts / external-tools branch is merged (`a000ea2`)
 
-Local branch: `worktree-wf_026e48ee-cd1-2`. It adds:
-- File and Code Templates (settings page, Save File as Template, New from Template, the
-  `rustpy-templates` engine);
-- editor and UI font families;
-- External Tools that run their program directly, with no shell script;
-- grouped tool menus;
-- shortcut changes stored per keymap preset.
-
-About 50 conflict hunks. It reimplements things main changed since, so pick one model for
-each area:
-
-- **Keymap**: keep main's model, because plugins depend on it:
-  - presets and plugin keymaps come from `Keymap::from_bindings`, with `km.base` as the
-    preset default and `plugin_host::keymap(name)`;
-  - the recorder is `capture_shortcut_keys`.
-  The branch's `overrides_from`, `apply_overrides`, `switch_keymap` and
-  `ShortcutOverrides` are an alternative design. Port per-preset storage onto main's model,
-  or drop it.
-- **Project view**: keep main's keyboard handling (`TreeKey`, `take_tree_input`,
-  `ProjectTree::has_focus`, `request_focus`) and the Project Structure marks. Drop the
-  branch's `takes_action`, `queue_action` and `set_dialog_open`.
-- **External Tools**: adopt the branch's direct execution, which avoids shell injection.
-  Keep plugin-contributed tools (`plugin_host::external_tools_menu`) and main's macro values
-  (`plugin_host::tool_macro_values`).
-- **File templates**: adopt the branch's engine and settings page. Feed plugin-contributed
-  templates (`plugin_host::render_file_template`, `file_name_for`, `default_file_name`)
-  into it, so New File and the Project view's New menu use one path.
-- **Fonts**: keep main's `theme::install_fonts` plus `i18n::init` (CJK fallback fonts found
-  on demand) and add the branch's font-family choice on top. `fonts::start` must not drop
-  the i18n fallbacks.
-- Rerun/Stop come from main's `app/run_launch.rs`; Reopen Closed Tab is main's
-  `reopen_closed_tab()`.
-
-Its last review found these problems, and they are still open:
-- a Project-scheme draft survives closing Settings or the project and is saved to the wrong
-  store;
-- nested `#if` blocks have no depth limit (stack overflow from a project's template);
-- the template budget counts bytes, not scanning work (UI freeze);
-- Save silently replaces another template with the same name;
-- `.gitignore` template patterns are anchored to the root (`**/.rustpy/*` is needed);
-- `.yml`/`.htm` are refused by the YAML/HTML templates.
+File and Code Templates (settings page, Save File as Template, New File from a template),
+editor/UI font families with installed-font fallbacks, External Tools that run their program
+directly, and accessible hints are on `main`. Main's keymap model and Project view keyboard
+handling were kept; the branch's alternatives were dropped. Its last review findings are
+still open (they are listed in `docs/review-backlog.md`):
+- a Project-scheme draft that survives closing Settings or the project and is saved to the
+  wrong store;
+- unbounded `#if` nesting in templates;
+- a template budget that counts bytes rather than work;
+- Save replacing a template of the same name;
+- root-anchored `.gitignore` template patterns;
+- `.yml`/`.htm` refused by the YAML/HTML templates.
 
 ### 3. Work through `docs/review-backlog.md`
 
@@ -200,8 +170,7 @@ Recurring conflict spots:
 ## Housekeeping
 
 - Agent worktrees from earlier work are still under `.claude/worktrees/`, with local
-  branches named `worktree-wf_*`. Everything in them is merged, except the file-templates
-  branch above. Build output in them was deleted to free disk space (cargo `target` folders reach
+  branches named `worktree-wf_*`. Everything in them is merged. Build output in them was deleted to free disk space (cargo `target` folders reach
   5–20 GB each). Remove worktrees you no longer need with
   `git worktree remove --force <path>`, then `git worktree prune`.
 - `docs/review-backlog.md` and the status log in `roadmap.md` are the running record. Keep
