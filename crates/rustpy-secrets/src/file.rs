@@ -262,16 +262,17 @@ fn io_err(what: &str, path: &Path, e: std::io::Error) -> SafeError {
     SafeError::Failed(format!("cannot {what} {}: {e}", path.display()))
 }
 
-/// Writes `data` to `path` atomically, readable by the owner only (Unix).
-pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), SafeError> {
+/// A temporary file name next to `path`, unique per call, also between threads
+/// and instances of one process.
+fn temp_path(path: &Path) -> PathBuf {
     static WRITES: AtomicU64 = AtomicU64::new(0);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
-    }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // Unique per write, also between threads and instances of one process.
-    let tmp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_file(&tmp);
+    path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Options that create a new file (failing when it exists), readable by the
+/// owner only (Unix).
+fn new_private_file() -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -279,9 +280,26 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), SafeError> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let mut f = options.open(&tmp).map_err(|e| io_err("write", &tmp, e))?;
-    f.write_all(data).and_then(|_| f.sync_all()).map_err(|e| io_err("write", &tmp, e))?;
-    drop(f);
+    options
+}
+
+/// Creates `path` (it must not exist) with `data`, flushed to disk.
+fn create_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut f = new_private_file().open(path)?;
+    f.write_all(data).and_then(|_| f.sync_all())
+}
+
+/// Writes `data` to `path` atomically, readable by the owner only (Unix).
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), SafeError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
+    }
+    let tmp = temp_path(path);
+    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = create_private(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_err("write", &tmp, e));
+    }
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         io_err("write", path, e)
@@ -336,9 +354,30 @@ impl EncryptedFile {
         self.envelope()?.map(|e| Self::protection_of(&e)).transpose()
     }
 
-    /// The database is protected by a master password that was not entered yet.
+    /// The database is protected by a master password that was not entered yet
+    /// (or that another window has changed since).
     pub fn is_locked(&self) -> bool {
-        matches!(self.protection(), Ok(Some(Protection::MasterPassword))) && self.master.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        match self.envelope() {
+            Ok(Some(env)) if Self::protection_of(&env) == Ok(Protection::MasterPassword) => self.master_for(&env).is_err(),
+            _ => false,
+        }
+    }
+
+    /// The unlocked master key, when it is the key of the master password `env`
+    /// is encrypted with. A key for another salt was unlocked before another
+    /// window (a process of its own) changed the master password: it is
+    /// forgotten, so the database is locked again and the new password is asked
+    /// for, instead of every read failing as a wrong password.
+    fn master_for(&self, env: &Envelope) -> Result<MasterKey, SafeError> {
+        let mut master = self.master.lock().unwrap_or_else(|e| e.into_inner());
+        let current = master.as_ref().is_some_and(|m| m.iterations == env.iterations && B64.decode(&env.salt).is_ok_and(|salt| salt == m.salt));
+        if current {
+            return master.clone().ok_or(SafeError::Locked);
+        }
+        if master.take().is_some() {
+            log::info!("the master password of {} was changed elsewhere; it is asked for again", self.path.display());
+        }
+        Err(SafeError::Locked)
     }
 
     fn key_file_key(&self, create: bool) -> Result<[u8; 32], SafeError> {
@@ -356,21 +395,36 @@ impl EncryptedFile {
     }
 
     /// Creates the key file, unless another process (one with another database
-    /// in the same folder) just did: then its key is used, so a database is
-    /// never encrypted with a key that a second creator then replaces.
+    /// sharing the key file) just did: then its key is used, so a database is
+    /// never encrypted with a key that a second creator then replaces. The key
+    /// is written in full under a temporary name and then linked into place, so
+    /// nobody reads a half-written key file, and a crash leaves none behind.
     fn create_key_file(&self) -> Result<[u8; 32], SafeError> {
         let k: [u8; 32] = random()?;
         if let Some(dir) = self.key_file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
         }
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
+        let tmp = temp_path(&self.key_file);
+        let _ = std::fs::remove_file(&tmp);
+        if let Err(e) = create_private(&tmp, &k) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io_err("write", &tmp, e));
         }
-        match options.open(&self.key_file) {
+        let linked = std::fs::hard_link(&tmp, &self.key_file);
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => Ok(k),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.key_file_key(false),
+            Err(e) => {
+                log::debug!("cannot link {} into place ({e}); writing it directly", self.key_file.display());
+                self.create_key_file_in_place(k)
+            }
+        }
+    }
+
+    /// [`EncryptedFile::create_key_file`] on a file system without hard links.
+    fn create_key_file_in_place(&self, k: [u8; 32]) -> Result<[u8; 32], SafeError> {
+        match new_private_file().open(&self.key_file) {
             Ok(mut f) => match f.write_all(&k).and_then(|_| f.sync_all()) {
                 Ok(()) => Ok(k),
                 Err(e) => {
@@ -442,10 +496,7 @@ impl EncryptedFile {
         let Some(env) = self.envelope()? else { return Ok(Contents::default()) };
         match Self::protection_of(&env)? {
             Protection::KeyFile => Self::decrypt(&env, &self.key_file_key(false)?, Protection::KeyFile),
-            Protection::MasterPassword => {
-                let master = self.master.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or(SafeError::Locked)?;
-                Self::decrypt(&env, &master.key, Protection::MasterPassword)
-            }
+            Protection::MasterPassword => Self::decrypt(&env, &self.master_for(&env)?.key, Protection::MasterPassword),
         }
     }
 
@@ -716,6 +767,63 @@ mod tests {
         // Temporary files of writes do not collide or stay behind.
         let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    /// Two windows share the database: when one changes the master password, the
+    /// other's unlocked key is stale. It is locked again (the UI asks for the new
+    /// password) instead of failing every read with "wrong master password".
+    #[test]
+    fn a_master_password_changed_in_another_window_locks_this_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = db(dir.path());
+        first.set("k", "v").unwrap();
+        first.set_master_password(Some("old")).unwrap();
+        let second = db(dir.path());
+        second.unlock("old").unwrap();
+        assert_eq!(second.get("k").unwrap().as_deref(), Some("v"));
+        first.set_master_password(Some("new")).unwrap();
+        assert!(second.is_locked());
+        assert_eq!(second.get("k"), Err(SafeError::Locked));
+        assert_eq!(second.set("k2", "v2"), Err(SafeError::Locked));
+        assert_eq!(second.unlock("old"), Err(SafeError::WrongPassword));
+        second.unlock("new").unwrap();
+        assert_eq!(second.get("k").unwrap().as_deref(), Some("v"));
+        second.set("k2", "v2").unwrap();
+        // Removed and set again elsewhere: the key from before is stale too.
+        first.unlock("new").unwrap();
+        first.set_master_password(None).unwrap();
+        assert!(!second.is_locked(), "a key-file database needs no master password");
+        assert_eq!(second.get("k2").unwrap().as_deref(), Some("v2"));
+        first.set_master_password(Some("third")).unwrap();
+        assert_eq!(second.get("k"), Err(SafeError::Locked));
+    }
+
+    /// Databases in other folders share the key file (`<config dir>/passwords.key`).
+    /// When they are created at the same moment, each process either creates the
+    /// key file or reads the one another created, never a half-written one.
+    #[test]
+    fn concurrent_databases_share_one_complete_key_file() {
+        for trial in 0..40 {
+            let dir = tempfile::tempdir().unwrap();
+            let start = std::sync::Arc::new(std::sync::Barrier::new(6));
+            let threads: Vec<_> = (0..6)
+                .map(|i| {
+                    let (dir, start) = (dir.path().to_path_buf(), start.clone());
+                    std::thread::spawn(move || {
+                        let mine = EncryptedFile::with_iterations(dir.join(format!("db{i}/passwords.db")), dir.join("passwords.key"), 1000);
+                        start.wait();
+                        mine.set("k", &format!("v{i}"))
+                    })
+                })
+                .collect();
+            for (i, t) in threads.into_iter().enumerate() {
+                t.join().unwrap().unwrap_or_else(|e| panic!("trial {trial}, database {i}: {e}"));
+            }
+            for i in 0..6 {
+                let reopened = EncryptedFile::with_iterations(dir.path().join(format!("db{i}/passwords.db")), dir.path().join("passwords.key"), 1000);
+                assert_eq!(reopened.get("k").unwrap_or_else(|e| panic!("trial {trial}, database {i}: {e}")), Some(format!("v{i}")));
+            }
+        }
     }
 
     #[test]

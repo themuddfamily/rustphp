@@ -171,7 +171,8 @@ for it once per session) or, without a master password, the 32 random bytes of
 makes a database without master password unreadable. Neither file is included in File ›
 Manage IDE Settings exports, and an import never replaces them. RustPy windows are separate
 processes: each change to the database runs under a lock on `passwords.db.lock` (next to the
-database; the file stays), so changes from several windows at once all land.
+database; the file stays), so changes from several windows at once all land. When one window
+changes the master password, the other windows ask for the new one.
 
 While the database is locked by a master password that was not entered yet, work that
 needs a saved password (a deployment upload, the Deployment dialog) asks for it and waits;

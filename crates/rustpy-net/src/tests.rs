@@ -501,6 +501,80 @@ fn bridged_posts_never_meet_a_connection_the_proxy_closed() {
     assert_eq!(seen.lock().unwrap().len(), 20);
 }
 
+/// A keep-alive HTTP proxy that answers every request with an interim
+/// `interim` response before the final `200 OK` (`ok`): in the same write when
+/// `together`, else in two. Counts the requests.
+fn interim_proxy(interim: &'static str, together: bool) -> (SocketAddr, Arc<Mutex<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let count = Arc::new(Mutex::new(0usize));
+    let count2 = count.clone();
+    std::thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let count = count2.clone();
+            std::thread::spawn(move || loop {
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if c.read(&mut b).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(b[0]);
+                }
+                *count.lock().unwrap() += 1;
+                let final_response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                let written = if together {
+                    c.write_all(format!("{interim}{final_response}").as_bytes())
+                } else {
+                    c.write_all(interim.as_bytes()).and_then(|_| {
+                        c.flush()?;
+                        std::thread::sleep(Duration::from_millis(50));
+                        c.write_all(final_response.as_bytes())
+                    })
+                };
+                if written.is_err() {
+                    return;
+                }
+            });
+        }
+    });
+    (addr, count)
+}
+
+#[test]
+fn interim_responses_through_the_bridge() {
+    let (_g, _dir, _) = setup();
+    // ureq knows no 1xx responses: it would take one for the final response, and
+    // read the real one as its body until the (keep-alive) proxy closes.
+    for (interim, together) in [("HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\n", true), ("HTTP/1.1 100 Continue\r\n\r\n", false), ("HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n", true)] {
+        let (proxy_addr, count) = interim_proxy(interim, together);
+        let cfg = NetConfig { proxy: manual_proxy(proxy_addr, Some(("me", "pw"))), ..Default::default() };
+        let agent = agent_builder_with(&cfg, "http://far.test/").timeout(Duration::from_secs(10)).build();
+        for path in ["a", "b"] {
+            let resp = agent.get(&format!("http://far.test/{path}")).call().unwrap_or_else(|e| panic!("{interim:?} /{path}: {e}"));
+            assert_eq!(resp.status(), 200, "{interim:?}");
+            assert_eq!(resp.header("connection"), Some("close"), "{interim:?}");
+            assert_eq!(resp.into_string().unwrap(), "ok", "{interim:?}");
+        }
+        assert_eq!(*count.lock().unwrap(), 2, "{interim:?}");
+    }
+}
+
+#[test]
+fn socks_proxy_without_a_known_password() {
+    let (_g, _dir, _) = setup();
+    let (socks_addr, seen) = crate::socks::tests::socks5_server(Some(("u", "pw")));
+    // Authentication with a login, but the password is not known in this session.
+    let cfg = NetConfig { proxy: ProxySettings { kind: ProxyKind::Socks, ..manual_proxy(socks_addr, Some(("u", ""))) }, ..Default::default() };
+    let e = check_connection(&cfg, "http://far.test/").unwrap_err();
+    assert!(e.contains("no proxy password is known"), "{e}");
+    assert!(seen.lock().unwrap().is_empty());
+    // A wrong password is reported as such.
+    let cfg = NetConfig { proxy: ProxySettings { kind: ProxyKind::Socks, ..manual_proxy(socks_addr, Some(("u", "wrong"))) }, ..Default::default() };
+    let e = check_connection(&cfg, "http://far.test/").unwrap_err();
+    assert!(e.contains("authentication failed"), "{e}");
+}
+
 #[test]
 fn the_bridge_forwards_no_request_for_another_host() {
     let (_g, _dir, _) = setup();

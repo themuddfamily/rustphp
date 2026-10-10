@@ -18,6 +18,7 @@
 
 pub mod certs;
 pub mod http_bridge;
+mod own_sockets;
 pub mod proxy;
 pub mod socks;
 mod system_store;
@@ -188,15 +189,25 @@ fn describe_transport_error_with(cfg: &NetConfig, t: &ureq::Transport) -> String
         ureq::ErrorKind::ProxyConnect => "The proxy refused to open a tunnel (CONNECT failed)".into(),
         ureq::ErrorKind::InvalidProxyUrl => "Invalid proxy settings".into(),
         _ if text.contains("invalid peer certificate") => format!("The server's certificate is not trusted ({text}). Accept it when asked, or add it under Settings › Tools › Server Certificates."),
+        // No credentials were offered because the password is unknown (see `ProxySettings::credentials`).
+        _ if manual_password_missing(cfg) && cfg.proxy.kind == ProxyKind::Socks && (text.contains(socks::AUTH_REQUIRED) || text.contains(socks::NO_ACCEPTABLE_METHOD)) => format!("The SOCKS proxy requires authentication, but {NO_PASSWORD}"),
         _ => text,
     }
 }
 
+/// Why no credentials went to a proxy that asks for them.
+const NO_PASSWORD: &str = "no proxy password is known in this session: enter it under Settings › Appearance & Behavior › System Settings › HTTP Proxy, or unlock the password database";
+
+/// The manual proxy authenticates, but its password is not known in this session.
+fn manual_password_missing(cfg: &NetConfig) -> bool {
+    cfg.proxy.mode == ProxyMode::Manual && cfg.proxy.password_missing()
+}
+
 /// Why the proxy answered 407 for a request to `url`.
 fn proxy_auth_problem(cfg: &NetConfig, url: Option<&str>) -> String {
-    if cfg.proxy.mode == ProxyMode::Manual && cfg.proxy.password_missing() {
+    if manual_password_missing(cfg) {
         // No credentials were sent (see `ProxySettings::credentials`).
-        return "The proxy requires authentication (HTTP 407), but no proxy password is known in this session: enter it under Settings › Appearance & Behavior › System Settings › HTTP Proxy, or unlock the password database".into();
+        return format!("The proxy requires authentication (HTTP 407), but {NO_PASSWORD}");
     }
     let sent = url.is_some_and(|u| matches!(proxy::choose(&cfg.proxy, u, &proxy::process_env), ProxyChoice::Http(ProxyServer { user: Some(_), .. })));
     if sent {

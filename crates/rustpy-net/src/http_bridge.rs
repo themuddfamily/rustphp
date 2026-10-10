@@ -20,13 +20,15 @@
 //! proxy's response reaches ureq with `Connection: close` as well, so ureq never
 //! puts the connection into its pool to send a later request over it (which
 //! would reach the proxy unrewritten, without credentials, or meet a connection
-//! the proxy already closed).
+//! the proxy already closed). Interim `1xx` responses before it are dropped:
+//! ureq would take one for the response.
 //!
 //! The listener is on loopback, so another local program could connect to it
 //! before ureq does. Only origin-form requests (`GET /path`, what ureq sends)
 //! are forwarded, and always to the host ureq resolved, so such a connection
-//! cannot spend the credentials on a host of its choosing; on Linux,
-//! connections from other processes are refused ([`crate::socks::accept_one`]).
+//! cannot spend the credentials on a host of its choosing; on Linux, macOS and
+//! Windows, connections from other processes are refused
+//! ([`crate::socks::accept_one`]).
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -60,7 +62,11 @@ fn authority(host: &str, port: u16, default_port: Option<u16>) -> String {
 
 /// Reads up to the end of a head (`\r\n\r\n`); returns the head and any bytes after it.
 fn read_head(stream: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let mut buf = Vec::new();
+    read_head_after(Vec::new(), stream)
+}
+
+/// [`read_head`] for a head that starts with the bytes in `buf`, read before.
+fn read_head_after(mut buf: Vec<u8>, stream: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let mut chunk = [0u8; 4096];
     loop {
         if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -145,9 +151,26 @@ pub(crate) fn close_response_head(head: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The response head to pass on to ureq from what the proxy sends: interim
+/// `1xx` heads are skipped (ureq knows none, it would take the first one for the
+/// response and the real response for its body), and the final head gets
+/// [`close_response_head`]. Returns it with the bytes that followed it.
+/// A `101 Switching Protocols` (ureq never asks for one) passes unchanged: the
+/// connection speaks another protocol after it.
+fn final_response_head(upstream: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let mut pending = Vec::new();
+    loop {
+        let (head, rest) = read_head_after(pending, upstream)?;
+        match status_code(&head) {
+            101 => return Ok((head, rest)),
+            100..=199 => pending = rest,
+            _ => return Ok((close_response_head(&head), rest)),
+        }
+    }
+}
+
 /// Relays the rest of a rewritten plain-HTTP request to the proxy and the
-/// response back, with [`close_response_head`] applied to the final response
-/// head (interim `1xx` heads and a `101` upgrade pass unchanged).
+/// response back, its head from [`final_response_head`].
 fn relay_one_request(client: TcpStream, upstream: TcpStream) -> io::Result<()> {
     let (Ok(mut client_read), Ok(mut upstream_write)) = (client.try_clone(), upstream.try_clone()) else { return Ok(()) };
     let up = std::thread::Builder::new().name("rustpy-http-proxy-up".into()).spawn(move || {
@@ -157,18 +180,9 @@ fn relay_one_request(client: TcpStream, upstream: TcpStream) -> io::Result<()> {
     })?;
     let (mut upstream_read, mut client_write) = (upstream, client);
     let mut down = || -> io::Result<()> {
-        loop {
-            let (head, rest) = read_head(&mut upstream_read)?;
-            let code = status_code(&head);
-            let interim = (100..200).contains(&code);
-            client_write.write_all(&if interim { head } else { close_response_head(&head) })?;
-            client_write.write_all(&rest)?;
-            // After `101 Switching Protocols` the connection is no HTTP any more;
-            // bytes that arrived with an interim head are passed on as they are.
-            if !interim || code == 101 || !rest.is_empty() {
-                break;
-            }
-        }
+        let (head, rest) = final_response_head(&mut upstream_read)?;
+        client_write.write_all(&head)?;
+        client_write.write_all(&rest)?;
         io::copy(&mut upstream_read, &mut client_write)?;
         Ok(())
     };
@@ -310,6 +324,28 @@ mod tests {
         assert_eq!(String::from_utf8(close_response_head(b"HTTP/1.0 407 Auth\r\n\r\n")).unwrap(), "HTTP/1.0 407 Auth\r\nConnection: close\r\n\r\n");
         assert_eq!(status_code(b"HTTP/1.1 100 Continue\r\n\r\n"), 100);
         assert_eq!(status_code(b"garbage"), 0);
+    }
+
+    #[test]
+    fn interim_responses_are_dropped() {
+        // Interim heads arriving with the final one, or on their own.
+        let mut together: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok";
+        let (head, rest) = final_response_head(&mut together).unwrap();
+        assert_eq!(String::from_utf8(head).unwrap(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n");
+        assert_eq!(rest, b"ok");
+        assert!(together.is_empty());
+        let mut slow = io::Read::chain(&b"HTTP/1.1 102 Processing\r\n\r\n"[..], &b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"[..]);
+        let (head, rest) = final_response_head(&mut slow).unwrap();
+        assert_eq!(String::from_utf8(head).unwrap(), "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        assert!(rest.is_empty());
+        // A protocol switch passes as it is.
+        let mut upgrade: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n\x81\x00";
+        let (head, rest) = final_response_head(&mut upgrade).unwrap();
+        assert_eq!(String::from_utf8(head).unwrap(), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+        assert_eq!(rest, b"\x81\x00");
+        // Only interim heads: the connection closed before the response.
+        let mut cut: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+        assert_eq!(final_response_head(&mut cut).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]
