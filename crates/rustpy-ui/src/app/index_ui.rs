@@ -1,0 +1,405 @@
+//! Symbol indexes in the IDE window (roadmap §7 "Shared indexes"): following
+//! the project and its interpreter, handing new indexes to their consumers
+//! (Search Everywhere / Go to Class / Go to Symbol, second-press completion,
+//! the "Import" quick fix), the status bar indicator and Settings › Tools ›
+//! Shared Indexes.
+
+use super::*;
+use crate::symbol_index::{default_bundle_path, format_age, format_size, IndexSnapshot, IndexView};
+use rustpy_semantic::inspections::Problem;
+
+/// Import fixes offered for one unresolved reference, all sources together.
+const MAX_IMPORT_FIXES: usize = 8;
+/// Width of the indexing progress bar in the status bar.
+const STATUS_BAR_WIDTH: f32 = 70.0;
+
+/// Which parts of the status bar indexing widget fit in `room` points:
+/// `(text, bar)`.
+fn status_widget_parts(room: f32, text_width: f32, spacing: f32) -> (bool, bool) {
+    let bar = STATUS_BAR_WIDTH <= room;
+    (bar && text_width + spacing + STATUS_BAR_WIDTH <= room, bar)
+}
+
+/// Which names to import an explicit Ctrl+Space adds to the lookup: `None`
+/// none, `Some(false)` those of the library index and the standard library,
+/// `Some(true)` also those of the other project modules. A deliberate second
+/// press adds all of them. A first press that found nothing adds the indexed
+/// names at once (as PyCharm does), but not the project modules: their files
+/// would be parsed on the UI thread, which takes seconds in a large project.
+pub(super) fn import_completion_scope(explicit: bool, second_press: bool, found_nothing: bool, prefix: &str) -> Option<bool> {
+    if !explicit || prefix.is_empty() {
+        return None;
+    }
+    if second_press {
+        Some(true)
+    } else if found_nothing {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// A button pressed on the Shared Indexes page (applied after drawing).
+enum IndexAction {
+    RefreshLibrary,
+    RebuildLibrary,
+    RefreshProject,
+    RebuildProject,
+    Delete(PathBuf),
+    Export,
+    Import,
+}
+
+impl IdeApp {
+    /// Every frame: follows the project and its interpreter, starts due
+    /// refreshes, collects finished jobs and hands new indexes to consumers.
+    pub(super) fn index_tick(&mut self, ctx: &egui::Context) {
+        if let Some(p) = &self.project {
+            self.symbol_indexes.set_project_excluded(p.tree.excluded.iter());
+        }
+        self.symbol_indexes.sync(self.project.as_ref().map(|p| p.root.as_path()), self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
+        self.symbol_indexes.maintain();
+        self.symbol_indexes.poll();
+        // Cheap: the snapshot only shares what the index jobs computed.
+        let snapshot = self.symbol_indexes.snapshot();
+        let current = &self.everywhere.index;
+        if snapshot.generation != current.generation || snapshot.library_pending != current.library_pending {
+            self.everywhere.index = snapshot;
+        }
+        for m in std::mem::take(&mut self.symbol_indexes.messages) {
+            self.set_status(m);
+        }
+        if self.symbol_indexes.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Status bar (right-to-left layout, added last): progress of a running
+    /// index job; a click opens Settings › Tools › Shared Indexes. It only
+    /// takes the room left between the status text on the left and the items
+    /// on the right, dropping its text, then its bar, rather than drawing over
+    /// the status text.
+    pub(super) fn index_status_widget(&mut self, ui: &mut egui::Ui) {
+        let Some(status) = self.symbol_indexes.status() else { return };
+        let room = ui.available_width() - ui.spacing().item_spacing.x;
+        let text_width = ui.painter().layout_no_wrap(status.text.clone(), egui::TextStyle::Body.resolve(ui.style()), Color32::WHITE).size().x;
+        let (show_text, show_bar) = status_widget_parts(room, text_width, ui.spacing().item_spacing.x);
+        let hover = format!("{} — symbol indexes; click for Settings › Tools › Shared Indexes", status.text);
+        let mut clicked = false;
+        if show_text {
+            clicked |= ui.add(egui::Label::new(egui::RichText::new(&status.text).color(self.theme.text_dim)).sense(Sense::click())).on_hover_text(&hover).clicked();
+        }
+        if show_bar {
+            let bar = egui::ProgressBar::new(status.fraction.unwrap_or(0.0)).desired_width(STATUS_BAR_WIDTH).desired_height(6.0).animate(status.fraction.is_none());
+            clicked |= ui.add(bar).interact(Sense::click()).on_hover_text(&hover).clicked();
+        }
+        if clicked {
+            self.settings_ui.page = settings_ui::SettingsPage::SharedIndexes;
+            self.dialog = Dialog::Settings;
+        }
+    }
+
+    /// Settings › Tools › Shared Indexes.
+    pub(super) fn page_shared_indexes(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        let now = rustpy_index::build::now_unix();
+        let dim = |t: &str| egui::RichText::new(t).color(theme.text_dim);
+        ui.label(dim("Go to Class and Go to Symbol with \"Include non-project items\", Search Everywhere and auto-import find the names of the interpreter's libraries in these indexes. They are kept on disk, so a restart only re-reads files that changed, and refreshed in the background when files change or packages are installed."));
+        ui.add_space(8.0);
+        let mut action: Option<IndexAction> = None;
+        let library = self.symbol_indexes.library_view();
+        index_section(ui, &theme, "Interpreter libraries", library.as_ref(), "No Python interpreter is selected for this project.", now, (IndexAction::RefreshLibrary, IndexAction::RebuildLibrary), &mut action);
+        ui.add_space(6.0);
+        let project = self.symbol_indexes.project_view();
+        index_section(ui, &theme, "Project", project.as_ref(), "No project is open.", now, (IndexAction::RefreshProject, IndexAction::RebuildProject), &mut action);
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Shared index bundles").strong());
+        ui.label(dim("A bundle records the symbols of library files by their content. Imported here (or placed in a shared-indexes folder next to the RustPy executable), it lets RustPy skip parsing every file whose content it contains: export the standard library where it is indexed, and a fresh install indexes it without parsing."));
+        let version = library.as_ref().and_then(|v| v.index.as_ref()).map(|i| i.meta().python_version.clone()).or_else(|| self.symbol_indexes.library_target().map(|t| t.version.clone())).unwrap_or_default();
+        let page = &mut self.symbol_indexes.page;
+        let suggested = default_bundle_path(&version, page.include_packages).display().to_string();
+        if page.export_path.is_empty() || page.export_path == page.export_default {
+            page.export_path = suggested.clone();
+        }
+        page.export_default = suggested;
+        let can_export = library.as_ref().is_some_and(|v| v.index.is_some());
+        ui.horizontal(|ui| {
+            ui.label("Export to:");
+            ui.add(egui::TextEdit::singleline(&mut page.export_path).desired_width(360.0));
+            ui.checkbox(&mut page.include_packages, "Include site-packages").on_hover_text("Also export the packages installed in site-packages, private ones included (only the standard library otherwise). Other sys.path entries, such as the sources of editable installs, are never exported.");
+            if ui.add_enabled(can_export, egui::Button::new("Export")).on_disabled_hover_text("The interpreter libraries are not indexed yet").clicked() {
+                action = Some(IndexAction::Export);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Import:");
+            ui.add(egui::TextEdit::singleline(&mut page.import_path).desired_width(360.0).hint_text("path to a .rpidx bundle"));
+            if ui.add_enabled(!page.import_path.trim().is_empty(), egui::Button::new("Import")).clicked() {
+                action = Some(IndexAction::Import);
+            }
+        });
+        match &self.symbol_indexes.last_message {
+            Some(Ok(m)) => {
+                ui.colored_label(theme.success, m);
+            }
+            Some(Err(m)) => {
+                ui.colored_label(theme.error, m);
+            }
+            None => {}
+        }
+        let builtin = crate::symbol_index::builtin_bundle_dirs();
+        if !builtin.is_empty() {
+            ui.label(dim(&format!("Built-in bundles: {}", builtin.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "))));
+        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(egui::RichText::new("Stored indexes").strong());
+        let dir = self.symbol_indexes.store().dir().to_path_buf();
+        let listing = self.symbol_indexes.listing().to_vec();
+        let total: u64 = listing.iter().filter(|s| !s.builtin).map(|s| s.size).sum();
+        ui.label(dim(&format!("{} · {} in {} file(s)", dir.display(), format_size(total), listing.iter().filter(|s| !s.builtin).count())));
+        if listing.is_empty() {
+            ui.label(dim("No indexes are stored yet."));
+        } else {
+            egui::Grid::new("stored_indexes").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
+                for h in ["Kind", "Name", "Python", "Files", "Symbols", "Size", "Updated", ""] {
+                    ui.label(egui::RichText::new(h).strong());
+                }
+                ui.end_row();
+                for s in &listing {
+                    let kind = if s.builtin { "Built-in bundle" } else { s.meta.kind.label() };
+                    ui.label(kind);
+                    match &s.error {
+                        Some(e) => {
+                            ui.label(egui::RichText::new(s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).color(theme.warning)).on_hover_text(format!("{e}\n{}", s.path.display()));
+                        }
+                        None => {
+                            ui.label(&s.meta.label).on_hover_text(format!("{}\n{}", s.meta.owner, s.path.display()));
+                        }
+                    }
+                    ui.label(&s.meta.python_version);
+                    ui.label(group_digits(s.meta.files));
+                    ui.label(group_digits(s.meta.symbols));
+                    ui.label(format_size(s.size));
+                    ui.label(if s.error.is_some() { String::new() } else { format_age(s.meta.updated, now) });
+                    if s.builtin {
+                        ui.label(dim("read-only"));
+                    } else if ui.small_button("Delete").on_hover_text("Delete this index file (it is rebuilt when needed)").clicked() {
+                        action = Some(IndexAction::Delete(s.path.clone()));
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        let Some(action) = action else { return };
+        let indexes = &mut self.symbol_indexes;
+        match action {
+            IndexAction::RefreshLibrary => indexes.refresh_library(std::time::Duration::ZERO),
+            IndexAction::RebuildLibrary => indexes.rebuild_library(),
+            IndexAction::RefreshProject => indexes.refresh_project(std::time::Duration::ZERO),
+            IndexAction::RebuildProject => indexes.rebuild_project(),
+            IndexAction::Delete(path) => match indexes.delete(&path) {
+                Ok(()) => self.settings_ui.message = Some(format!("Deleted {}", path.display())),
+                Err(e) => self.settings_ui.message = Some(format!("Cannot delete {}: {e}", path.display())),
+            },
+            IndexAction::Export => {
+                let dest = PathBuf::from(indexes.page.export_path.trim());
+                let packages = indexes.page.include_packages;
+                indexes.export_bundle(dest, packages);
+            }
+            IndexAction::Import => {
+                let src = PathBuf::from(indexes.page.import_path.trim());
+                indexes.import_bundle(src);
+            }
+        }
+    }
+}
+
+/// One of the two indexes in use: what it holds, the last refresh, a running
+/// job, and Refresh / Rebuild / Delete.
+#[allow(clippy::too_many_arguments)]
+fn index_section(ui: &mut egui::Ui, theme: &UiTheme, title: &str, view: Option<&IndexView>, missing: &str, now: u64, actions: (IndexAction, IndexAction), action: &mut Option<IndexAction>) {
+    let dim = |t: String| egui::RichText::new(t).color(theme.text_dim);
+    let Some(v) = view else {
+        ui.label(egui::RichText::new(title).strong());
+        ui.label(dim(missing.to_string()));
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).strong());
+        ui.label(dim(v.label.clone()));
+    });
+    ui.indent(title, |ui| {
+        match &v.index {
+            Some(i) => {
+                let m = i.meta();
+                ui.label(format!("{} files · {} symbols · {} modules · updated {}", group_digits(m.files), group_digits(m.symbols), group_digits(i.module_count() as u64), format_age(m.updated, now)));
+            }
+            None if v.suppressed => {
+                ui.label(egui::RichText::new("Deleted: not rebuilt until you choose Rebuild").color(theme.warning));
+            }
+            None if v.running.is_some() => {
+                ui.label(dim("Not indexed yet".into()));
+            }
+            None => {
+                ui.label(dim("No index".into()));
+            }
+        }
+        if let Some((done, total)) = v.running {
+            let what = if v.rebuilding { "Rebuilding" } else { "Refreshing" };
+            let (text, fraction) = if total == 0 { (format!("{what}: listing files…"), 0.0) } else { (format!("{what}: {done}/{total} files"), done as f32 / total as f32) };
+            ui.add(egui::ProgressBar::new(fraction).desired_width(320.0).text(text).animate(total == 0));
+        } else if let Some(s) = &v.stats {
+            ui.label(dim(format!("Last refresh: {}", s.summary())));
+        }
+        if let Some(e) = &v.error {
+            if e != "cancelled" {
+                ui.label(egui::RichText::new(format!("Error: {e}")).color(theme.error));
+            }
+        }
+        ui.horizontal(|ui| {
+            let (refresh, rebuild) = actions;
+            let idle = v.running.is_none();
+            if ui.add_enabled(idle && !v.suppressed, egui::Button::new("Refresh")).on_hover_text("Re-read files that changed since the last refresh").clicked() {
+                *action = Some(refresh);
+            }
+            if ui.button("Rebuild").on_hover_text("Parse every file again (shared bundles are still used)").clicked() {
+                *action = Some(rebuild);
+            }
+            if let Some(file) = v.file.as_ref().filter(|f| f.is_file()) {
+                if ui.button("Delete").on_hover_text(file.display().to_string()).clicked() {
+                    *action = Some(IndexAction::Delete(file.clone()));
+                }
+            }
+        });
+    });
+}
+
+/// `12,826`.
+fn group_digits(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Adds "Import 'from m import X'" quick fixes from the interpreter's
+/// libraries to unresolved references, after the import fixes the
+/// inspections found (project modules, common stdlib names).
+pub(super) fn add_library_import_fixes(problems: &mut [Problem], file: &rustpy_semantic::db::FileInfo, index: &IndexSnapshot) {
+    if index.library.is_none() {
+        return;
+    }
+    for p in problems.iter_mut() {
+        if p.diagnostic.code != "PyUnresolvedReferences" {
+            continue;
+        }
+        let Some(name) = p.diagnostic.message.strip_prefix("Unresolved reference '").and_then(|r| r.strip_suffix('\'')) else { continue };
+        let mut at = p.fixes.iter().rposition(|f| f.title.starts_with("Import ")).map_or(0, |i| i + 1);
+        let mut count = p.fixes.iter().filter(|f| f.title.starts_with("Import ")).count();
+        for module in index.import_modules(name, MAX_IMPORT_FIXES) {
+            if count >= MAX_IMPORT_FIXES {
+                break;
+            }
+            if file.module_name.as_deref() == Some(module.as_str()) {
+                continue;
+            }
+            let title = format!("Import 'from {module} import {name}'");
+            if p.fixes.iter().any(|f| f.title == title) {
+                continue;
+            }
+            let (range, text) = rustpy_semantic::completion2::import_edit_for(file, &module, name);
+            if text.is_empty() {
+                continue;
+            }
+            p.fixes.insert(at, QuickFix { title, edits: vec![(range, text)] });
+            at += 1;
+            count += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustpy_index::IndexStore;
+
+    #[test]
+    fn the_status_widget_shrinks_to_the_room_left() {
+        // Text and bar, the bar alone, nothing: never wider than the room.
+        assert_eq!(status_widget_parts(400.0, 300.0, 14.0), (true, true));
+        assert_eq!(status_widget_parts(300.0, 300.0, 14.0), (false, true));
+        assert_eq!(status_widget_parts(60.0, 300.0, 14.0), (false, false));
+        assert_eq!(status_widget_parts(-20.0, 10.0, 14.0), (false, false));
+    }
+
+    #[test]
+    fn only_a_second_ctrl_space_parses_project_modules() {
+        // A first press that found nothing: library and stdlib names at once.
+        assert_eq!(import_completion_scope(true, false, true, "Fanc"), Some(false));
+        // A deliberate second press (the lookup open, or nothing found at the same caret): everything.
+        assert_eq!(import_completion_scope(true, true, false, "Fanc"), Some(true));
+        assert_eq!(import_completion_scope(true, true, true, "Fanc"), Some(true));
+        // A first press with results, completion while typing, no prefix: nothing to import.
+        assert_eq!(import_completion_scope(true, false, false, "Fanc"), None);
+        assert_eq!(import_completion_scope(false, false, true, "Fanc"), None);
+        assert_eq!(import_completion_scope(true, true, true, ""), None);
+    }
+
+    #[test]
+    fn digits_are_grouped() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(12_826), "12,826");
+        assert_eq!(group_digits(1_442_984), "1,442,984");
+    }
+
+    #[test]
+    fn unresolved_names_get_library_import_fixes() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = dir.path().join("site-packages");
+        std::fs::create_dir_all(site.join("frames")).unwrap();
+        std::fs::write(site.join("frames/__init__.py"), "from .core import DataFrame\n").unwrap();
+        std::fs::write(site.join("frames/core.py"), "class DataFrame:\n    pass\n").unwrap();
+        std::fs::create_dir_all(site.join("tables")).unwrap();
+        std::fs::write(site.join("tables/__init__.py"), "class DataFrame:\n    pass\n").unwrap();
+        let mut indexes = crate::symbol_index::SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        let interpreter = Interpreter { path: PathBuf::from("/fake/python3"), version: "3.12.3".into(), prefix: PathBuf::from("/fake"), sys_path: vec![site], is_venv: false, platform: "linux".into(), kind: "system".into() };
+        indexes.set_library_interpreter(Some(&interpreter));
+        let start = std::time::Instant::now();
+        while indexes.busy() && start.elapsed() < std::time::Duration::from_secs(30) {
+            indexes.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        indexes.poll();
+        let snapshot = indexes.snapshot();
+        let db = Analysis::for_project(Path::new("/proj"));
+        let path = PathBuf::from("/proj/main.py");
+        let src = "import os\n\ndf = DataFrame()\nx = os.getcwd()\n";
+        let id = db.set_file_text(&path, src);
+        let file = db.file(id).unwrap();
+        let mut problems = inspections::inspect(&db, &file, &InspectionOptions::default());
+        let unresolved = problems.iter().position(|p| p.diagnostic.message == "Unresolved reference 'DataFrame'").expect("an unresolved reference");
+        add_library_import_fixes(&mut problems, &file, &snapshot);
+        let titles: Vec<&str> = problems[unresolved].fixes.iter().map(|f| f.title.as_str()).collect();
+        let first_import = titles.iter().position(|t| t.starts_with("Import ")).unwrap();
+        assert_eq!(&titles[first_import..first_import + 2], &["Import 'from frames import DataFrame'", "Import 'from tables import DataFrame'"], "{titles:?}");
+        // Import fixes stay together before the others (Create class …), and the edit adds the import.
+        let imports = titles.iter().filter(|t| t.starts_with("Import ")).count();
+        assert!(titles[..imports].iter().all(|t| t.starts_with("Import ")), "{titles:?}");
+        assert!(imports < titles.len(), "the other fixes are kept: {titles:?}");
+        let fix = &problems[unresolved].fixes[first_import];
+        assert_eq!(fix.edits, vec![(TextRange::empty(TextSize::new(10)), "from frames import DataFrame\n".to_string())]);
+        // Without a library index nothing is added.
+        let mut again = inspections::inspect(&db, &file, &InspectionOptions::default());
+        let before = again[unresolved].fixes.len();
+        add_library_import_fixes(&mut again, &file, &IndexSnapshot::default());
+        assert_eq!(again[unresolved].fixes.len(), before);
+    }
+}

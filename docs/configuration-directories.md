@@ -7,6 +7,7 @@ folder and log directory (roadmap §8, "Configuration directories"):
 |---|---|---|
 | Settings, templates, schemes, log, local history, generated scripts | the configuration directory: `$RUSTPY_CONFIG_DIR`, otherwise `~/.config/rustpy` on Linux | per user |
 | Window size and position | `app.ron` in the platform data directory; `RUSTPY_CONFIG_DIR` does not move it | per user |
+| Symbol indexes (interpreter libraries, projects, shared bundles) | `<config>/index` when `RUSTPY_CONFIG_DIR` is set, otherwise the platform cache directory (`~/.cache/rustpy/index` on Linux) | per user, rebuilt when missing |
 | Open files, run configurations, data sources, histories | `<project>/.rustpy/` | per project |
 | Headless smoke tests | `/tmp/rustpy-smoke-config`, set by `scripts/smoke.sh` | per test run |
 
@@ -178,6 +179,48 @@ Delete the file to reset the window geometry. The Python Console helper, the tes
 coverage data and the profiler runner also create short-lived files in the system temporary
 directory.
 
+## The symbol index directory
+
+Go to Class / Go to Symbol / Go to File with *Include non-project items*, Search
+Everywhere, second-press completion and the *Import* quick fix find library names in symbol
+indexes (crate `rustpy-index`, IDE side in `crates/rustpy-ui/src/symbol_index.rs`). They
+live in `<config>/index` when `RUSTPY_CONFIG_DIR` is set (smoke tests, portable installs),
+otherwise in `dirs::cache_dir()/rustpy/index`: `~/.cache/rustpy/index` on Linux,
+`~/Library/Caches/rustpy/index` on macOS, `%LOCALAPPDATA%\rustpy\index` on Windows.
+
+```
+index/
+├── libraries/<hash>.rpidx   one per interpreter (hash of the interpreter path): its sys.path directories
+├── projects/<hash>.rpidx    one per project (hash of the project root): its Python files
+└── shared/<name>.rpidx      shared index bundles imported in Settings › Tools › Shared Indexes
+```
+
+An index records, for every file, its path, size, modification time and content hash, and
+the file's classes, functions, methods, variables, imports (with a one-line signature) and
+`__all__`. A file starts with an uncompressed header (format and schema version, JSON
+metadata shown in Settings), followed by a zlib-compressed body. A file written by another
+format or schema version, or damaged, is not used: the index is rebuilt. Indexes are
+written to a temporary file and renamed, so several RustPy windows can share them.
+
+When a project opens, its index and its interpreter's index are loaded and refreshed on
+background threads (the status bar shows the progress). A refresh only reads files whose
+size or modification time changed, and only parses those whose content hash is in no index
+yet. The project index is refreshed after the file watcher reports changes; the library
+index when a `sys.path` directory changes (a package was installed or removed), every 15
+minutes, and from Settings (*Refresh*, *Rebuild*, *Delete*). *File › Invalidate Caches*
+rebuilds both.
+
+A shared bundle (*Export* on the Settings page) carries the symbols of the standard library
+(optionally of site-packages too) by content hash, without local paths. With *Include
+site-packages* every package installed there is exported, private ones included; other
+`sys.path` entries (the sources of editable installs, `PYTHONPATH`) and pip's editable-install
+hooks (`__editable__*` modules) never are. Imported, or placed in a `shared-indexes` folder next
+to the RustPy executable, it lets another installation build its library index without parsing
+the files it contains. Bundles come from anywhere, so loading one is bounded: a file larger than
+any index (about 256 MB), a body that expands more than 8× its compressed size beyond its first
+4 MB, or data after the body is refused before it can take much memory. The whole directory is
+safe to delete.
+
 ## The per-project `.rustpy/` directory
 
 | File | Written by | Contents |
@@ -253,7 +296,7 @@ Values of `--tool`:
   `problems`, `debug`, `tests`, `packages`, `hierarchy`, `services`, `coverage`, `http`,
   `database`, `diagram`, `profiler`, `todo` and `console` (the Python Console);
 - `settings:<page>`: the Settings dialog on `keymap`, `font`, `scheme`, `templates`,
-  `interpreter` or `inspections` (any other value opens Appearance);
+  `interpreter`, `inspections` or `shared-indexes` (any other value opens Appearance);
 - `ssr:<pattern>`: Structural Search with the pattern filled in and searched;
 - `pyconsole:<code>`: start the Python Console with the project interpreter (or `python3`)
   and run the statements in `<code>`, separated by `;;`. A statement `table:<expr>` opens

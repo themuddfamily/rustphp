@@ -354,6 +354,11 @@ pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
     if query.is_empty() {
         return Some(0);
     }
+    // Symbol searches score hundreds of thousands of names per keystroke:
+    // ASCII text (nearly all of it) is scored on bytes, without allocating.
+    if candidate.is_ascii() && query.is_ascii() {
+        return fuzzy_score_ascii(candidate.as_bytes(), query.as_bytes());
+    }
     let cand: Vec<char> = candidate.chars().collect();
     let q: Vec<char> = query.chars().collect();
     let lower_c = candidate.to_lowercase();
@@ -394,6 +399,37 @@ pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
     } else {
         None
     }
+}
+
+/// [`fuzzy_score`] for ASCII text (same scores).
+fn fuzzy_score_ascii(cand: &[u8], q: &[u8]) -> Option<i32> {
+    let len = cand.len() as i32;
+    if cand.len() >= q.len() {
+        if cand[..q.len()].eq_ignore_ascii_case(q) {
+            return Some(if cand.len() == q.len() { 1000 } else { 800 - len });
+        }
+        if let Some(pos) = (1..=cand.len() - q.len()).find(|&p| cand[p].eq_ignore_ascii_case(&q[0]) && cand[p..p + q.len()].eq_ignore_ascii_case(q)) {
+            let boundary = !cand[pos - 1].is_ascii_alphanumeric() || (cand[pos].is_ascii_uppercase() && cand[pos - 1].is_ascii_lowercase());
+            return Some(if boundary { 600 } else { 400 } - pos as i32 - len / 4);
+        }
+    }
+    let mut qi = 0;
+    let mut score = 0i32;
+    let mut prev_matched = false;
+    for (i, &c) in cand.iter().enumerate() {
+        if qi < q.len() && c.eq_ignore_ascii_case(&q[qi]) {
+            let is_start = i == 0 || !cand[i - 1].is_ascii_alphanumeric() || (c.is_ascii_uppercase() && !cand[i - 1].is_ascii_uppercase());
+            score += if is_start { 30 } else if prev_matched { 15 } else { 3 };
+            if c.is_ascii_uppercase() == q[qi].is_ascii_uppercase() {
+                score += 2;
+            }
+            qi += 1;
+            prev_matched = true;
+        } else {
+            prev_matched = false;
+        }
+    }
+    (qi == q.len()).then(|| score - len / 8)
 }
 
 /// Finds files matching `query`; `query` may contain `/` (path match) and a
@@ -525,6 +561,58 @@ mod tests {
         assert!(edits.iter().all(|(_, t)| t == "$1"));
         let re = build_regex(r"(\w+)=(\w+)", &opts).unwrap();
         assert_eq!(replacement_text(&re, "a=b c=d", 4, "$2=$1", true), "d=c");
+    }
+
+    /// The general (char-based) scorer, without the ASCII fast path.
+    fn fuzzy_score_chars(candidate: &str, query: &str) -> Option<i32> {
+        // A non-ASCII suffix that no query matches keeps `fuzzy_score` off the fast path;
+        // the scores are then corrected for the extra bytes and characters.
+        let padded = format!("{candidate}\u{e9}");
+        let extra = padded.len() as i32 - candidate.len() as i32;
+        let s = fuzzy_score(&padded, query)?;
+        let lower_c = candidate.to_lowercase();
+        let lower_q = query.to_lowercase();
+        let len = candidate.len() as i32;
+        let plen = padded.len() as i32;
+        Some(if lower_c == lower_q {
+            1000
+        } else if lower_c.starts_with(&lower_q) {
+            s + extra
+        } else if lower_c.contains(&lower_q) {
+            s + plen / 4 - len / 4
+        } else {
+            s + plen / 8 - len / 8
+        })
+    }
+
+    #[test]
+    fn ascii_fast_path_scores_like_the_general_scorer() {
+        // Deterministic pseudo-random names and queries over a small alphabet,
+        // so that prefixes, substrings, humps and subsequences all occur.
+        let alphabet = b"aAbBcCdD_.x9/";
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut checked = 0;
+        for _ in 0..20_000 {
+            let clen = 1 + next(12);
+            let qlen = 1 + next(4);
+            let cand: String = (0..clen).map(|_| alphabet[next(alphabet.len())] as char).collect();
+            let query: String = (0..qlen).map(|_| alphabet[next(alphabet.len())] as char).collect();
+            if query.contains('\u{e9}') {
+                continue;
+            }
+            assert_eq!(fuzzy_score(&cand, &query), fuzzy_score_chars(&cand, &query), "{cand:?} / {query:?}");
+            checked += 1;
+        }
+        assert!(checked > 10_000);
+        for (c, q) in [("getattr", "gtattr"), ("JSONDecoder", "jsondecoder"), ("JSONDecoder", "Decoder"), ("decode_hook", "dec"), ("FooBar", "fb"), ("main.py", "mp"), ("a", "a"), ("ab", "abc"), ("x_y", "_y")] {
+            assert_eq!(fuzzy_score(c, q), fuzzy_score_chars(c, q), "{c:?} / {q:?}");
+        }
     }
 
     #[test]

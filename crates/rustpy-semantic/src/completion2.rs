@@ -534,6 +534,15 @@ pub struct ImportCompletion {
     pub is_module: bool,
 }
 
+/// A name that another source (the interpreter's symbol index) says can be
+/// imported: `from <module> import <name>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportableName {
+    pub module: String,
+    pub name: String,
+    pub kind: CompletionKind,
+}
+
 /// Stdlib modules whose public top-level names are offered by second-press completion.
 const STDLIB_MODULES: &[&str] = &[
     "typing", "collections", "collections.abc", "dataclasses", "functools", "itertools", "os", "os.path", "sys", "re", "json", "pathlib", "datetime", "enum", "abc", "contextlib", "math", "random", "time", "logging", "subprocess", "io", "shutil", "tempfile", "uuid", "copy", "asyncio", "unittest", "threading", "queue", "operator", "string", "textwrap", "decimal", "fractions", "statistics", "pprint", "heapq", "bisect", "hashlib", "base64", "struct", "argparse", "glob", "fnmatch", "pickle", "platform", "traceback", "warnings", "weakref", "inspect", "types", "numbers", "secrets", "csv", "sqlite3", "socket", "urllib.parse", "urllib.request", "http", "zipfile", "tarfile", "configparser", "signal", "gzip", "zlib",
@@ -591,6 +600,13 @@ fn is_visible(db: &Analysis, file: &FileInfo, scope: ScopeId, name: &str) -> boo
 /// match the typed prefix and are not yet imported, each with the module to
 /// import them from (see [`import_edit_for`]).
 pub fn second_press_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<ImportCompletion> {
+    second_press_complete_with(db, file, offset, project_files, &[])
+}
+
+/// [`second_press_complete`] that also offers `library` names (installed
+/// packages and the rest of the standard library, from the interpreter's
+/// symbol index), ranked after project and curated standard library names.
+pub fn second_press_complete_with(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], library: &[ImportableName]) -> Vec<ImportCompletion> {
     let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (_, prefix) = typed_prefix(text, offset);
@@ -640,6 +656,16 @@ pub fn second_press_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSi
         };
         let caret = (*kind == CompletionKind::Function).then_some(name.len() + 1);
         out.push(ImportCompletion { item: CompletionItem { label: SmolStr::new(name), kind: *kind, detail: format!("from {module}"), insert, caret_offset: caret, priority: 30 }, module: module.clone(), name: name.clone(), is_module: false });
+    }
+    // Library symbols (packages and the stdlib beyond the curated modules).
+    for c in library {
+        if c.name.starts_with('_') || file.module_name.as_deref() == Some(c.module.as_str()) || !features::matches_prefix(&c.name, &lower) || is_visible(db, file, scope, &c.name) || !seen.insert((c.module.clone(), c.name.clone())) {
+            continue;
+        }
+        let callable = c.kind == CompletionKind::Function;
+        let insert = if callable { format!("{}()", c.name) } else { c.name.clone() };
+        let caret = callable.then_some(c.name.len() + 1);
+        out.push(ImportCompletion { item: CompletionItem { label: SmolStr::new(&c.name), kind: c.kind, detail: format!("from {}", c.module), insert, caret_offset: caret, priority: 35 }, module: c.module.clone(), name: c.name.clone(), is_module: false });
     }
     // Modules themselves (`import m`).
     for m in db.resolver.top_level_modules() {
@@ -976,6 +1002,35 @@ mod tests {
         assert!(!found.iter().any(|c| c.module == "pathlib" && c.name == "Path"));
         let found = second_press_complete(&db, &f, at(main3, "js\n", 2), &files);
         assert!(found.iter().any(|c| c.is_module && c.module == "json"));
+    }
+
+    #[test]
+    fn second_press_offers_library_names() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let main = "from mylib import Session\n\ndef local_sess():\n    pass\n\nvalue = sess\n";
+        let mp = PathBuf::from("/proj/main.py");
+        let id = db.set_file_text(&mp, main);
+        let f = db.file(id).unwrap();
+        let lib = |module: &str, name: &str, kind: CompletionKind| ImportableName { module: module.into(), name: name.into(), kind };
+        let library = vec![
+            lib("requests", "session", CompletionKind::Function),
+            lib("requests", "Session", CompletionKind::Class),
+            lib("aiohttp", "ClientSession", CompletionKind::Class),
+            lib("requests", "_session_private", CompletionKind::Function),
+            lib("other", "unrelated", CompletionKind::Variable),
+            lib("dataclasses", "dataclass", CompletionKind::Function),
+        ];
+        let found = second_press_complete_with(&db, &f, at(main, "sess\n", 4), std::slice::from_ref(&mp), &library);
+        let got: Vec<(String, String, Option<usize>, String)> = found.iter().filter(|c| c.item.priority == 35).map(|c| (c.module.clone(), c.name.clone(), c.item.caret_offset, c.item.insert.clone())).collect();
+        // `Session` is already imported (visible), private and unmatched names are left out.
+        assert_eq!(got, vec![("requests".to_string(), "session".to_string(), Some(8), "session()".to_string()), ("aiohttp".to_string(), "ClientSession".to_string(), None, "ClientSession".to_string())]);
+        assert!(found.iter().all(|c| c.item.detail == format!("from {}", c.module) || c.is_module));
+        // A name the curated stdlib list already offers is not offered twice.
+        let main2 = "value = datacl\n";
+        let id = db.set_file_text(&mp, main2);
+        let f = db.file(id).unwrap();
+        let found = second_press_complete_with(&db, &f, at(main2, "datacl\n", 6), &[mp], &library);
+        assert_eq!(found.iter().filter(|c| c.module == "dataclasses" && c.name == "dataclass").count(), 1);
     }
 
     #[test]

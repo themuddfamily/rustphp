@@ -161,13 +161,15 @@ impl InputPlayer {
 
     /// Applies the next step to `raw`; returns true while more steps remain.
     pub fn feed(&mut self, raw: &mut RawInput) -> bool {
-        if self.steps.is_empty() {
+        let now = raw.time.unwrap_or(0.0);
+        // A trailing `wait` keeps the script running, so a screenshot taken
+        // then still sees the focused window (and its focus-bound popups).
+        if self.steps.is_empty() && now >= self.wait_until {
             return false;
         }
         // A headless X server has no window manager, so the window never gets
         // focus; scripted input stands in for a user at a focused window.
         raw.focused = true;
-        let now = raw.time.unwrap_or(0.0);
         if now < self.wait_until {
             return true;
         }
@@ -214,7 +216,7 @@ impl InputPlayer {
             Step::Paste(t) => raw.events.push(Event::Paste(t)),
             Step::Mods(m) => self.set_mods(raw, m),
         }
-        !self.steps.is_empty()
+        !self.steps.is_empty() || now < self.wait_until
     }
 
     fn set_mods(&mut self, raw: &mut RawInput, m: Modifiers) {
@@ -254,6 +256,21 @@ mod tests {
         let mut raw = RawInput { time: Some(0.1), ..Default::default() };
         p.feed(&mut raw);
         assert_eq!(raw.events, vec![Event::ModifiersChanged(Modifiers::NONE)], "release lets go of Ctrl");
+    }
+
+    #[test]
+    fn a_trailing_wait_keeps_the_window_focused() {
+        let mut p = InputPlayer::new(parse("key A\nwait 1").unwrap());
+        // The window of a headless X server never has focus.
+        let mut feed = |t: f64| {
+            let mut raw = RawInput { time: Some(t), focused: false, ..Default::default() };
+            let more = p.feed(&mut raw);
+            (more, raw.focused)
+        };
+        assert_eq!(feed(0.0), (true, true), "the key");
+        assert_eq!(feed(0.1), (true, true), "the wait starts");
+        assert_eq!(feed(0.6), (true, true), "still waiting: focus-bound popups stay open");
+        assert_eq!(feed(1.2), (false, false), "done");
     }
 
     #[test]

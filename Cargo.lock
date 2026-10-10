@@ -3540,6 +3540,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-index"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "log",
+ "rustc-hash 2.1.3",
+ "rustpy-search",
+ "rustpy-syntax",
+ "serde",
+ "serde_json",
+ "siphasher",
+ "tempfile",
+]
+
+[[package]]
 name = "rustpy-notebook"
 version = "0.1.0"
 dependencies = [
@@ -3763,6 +3778,7 @@ dependencies = [
  "rustpy-highlight",
  "rustpy-http",
  "rustpy-i18n",
+ "rustpy-index",
  "rustpy-notebook",
  "rustpy-packages",
  "rustpy-regex",
@@ -3782,6 +3798,7 @@ dependencies = [
  "serde_json",
  "similar 3.2.0",
  "skrifa",
+ "tempfile",
  "ureq",
 ]
 
