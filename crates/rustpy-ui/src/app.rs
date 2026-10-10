@@ -4825,9 +4825,7 @@ impl IdeApp {
             QuickSwitchScheme => self.dialog = Dialog::QuickSwitch(Box::default()),
             Escape => {
                 if self.find.visible {
-                    self.find.visible = false;
-                    self.find.scope = None;
-                    self.focus_editor = true;
+                    self.close_find_bar();
                 }
             }
             SelectInProjectView => {
@@ -5010,7 +5008,8 @@ impl IdeApp {
         }
         if self.everywhere.visible || self.find_in_files.visible || self.nav.popup_visible() {
             // Let the popup's text field keep focus; the editor must not see these keys.
-            let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            // Escape closes the popup (unless it only closes a menu inside it).
+            let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
             if pressed_esc {
                 self.focus_editor = true;
             }
@@ -5640,7 +5639,9 @@ impl IdeApp {
         let opts = self.edit_options();
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
-        let request_focus = std::mem::take(&mut self.focus_editor) && !self.find.visible;
+        // Also with the find bar open: opening a file or jumping to a declaration
+        // focuses the editor (the bar's query field cancels this when it takes focus).
+        let request_focus = std::mem::take(&mut self.focus_editor);
         let run_lines = self.run_lines(i);
         let tab_path = self.tabs[i].state.path.clone();
         let bp_lines = self.breakpoint_lines(tab_path.as_deref());

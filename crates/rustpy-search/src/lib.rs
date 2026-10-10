@@ -331,17 +331,18 @@ pub fn apply_edits(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> St
     out
 }
 
-/// Replaces all matches of `query` in `path`'s content with `replacement` (regex groups allowed).
+/// Replaces all matches of `query` in `path`'s content with `replacement`
+/// (regex groups allowed). Matches are found line by line, exactly as Find in
+/// Files reports them: `^` and `$` are line boundaries and no match spans a
+/// line break.
 pub fn replace_in_file(path: &Path, query: &str, replacement: &str, opts: &SearchOptions) -> Result<usize, String> {
-    let re = build_regex(query, opts)?;
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let n = re.find_iter(&text).count();
-    if n == 0 {
+    let edits = replace_edits(&text, query, replacement, opts, &|_, _| true)?;
+    if edits.is_empty() {
         return Ok(0);
     }
-    let out = if opts.regex { re.replace_all(&text, replacement).into_owned() } else { re.replace_all(&text, regex::NoExpand(replacement)).into_owned() };
-    std::fs::write(path, out).map_err(|e| e.to_string())?;
-    Ok(n)
+    std::fs::write(path, apply_edits(&text, &edits)).map_err(|e| e.to_string())?;
+    Ok(edits.len())
 }
 
 // ---------------------------------------------------------------------------
@@ -524,6 +525,27 @@ mod tests {
         assert!(edits.iter().all(|(_, t)| t == "$1"));
         let re = build_regex(r"(\w+)=(\w+)", &opts).unwrap();
         assert_eq!(replacement_text(&re, "a=b c=d", 4, "$2=$1", true), "d=c");
+    }
+
+    #[test]
+    fn replace_in_file_replaces_what_find_in_files_finds() {
+        // `^` matches at every line start and `\s+` never joins lines, like the
+        // preview (the whole-file replacement used to touch only line 1 and
+        // could swallow line breaks).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.py");
+        let text = "import os\nimport sys\r\nx = 1  \n  import json\nimport re";
+        std::fs::write(&path, text).unwrap();
+        let opts = SearchOptions { regex: true, case_sensitive: true, ..Default::default() };
+        let found = find_in_files(dir.path(), "^import", &opts, None).unwrap().matches.len();
+        assert_eq!(found, 3);
+        assert_eq!(replace_in_file(&path, "^import", "IMPORT", &opts).unwrap(), found);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "IMPORT os\nIMPORT sys\r\nx = 1  \n  import json\nIMPORT re");
+        assert_eq!(replace_in_file(&path, r"\s+$", "", &opts).unwrap(), 1, "trailing blanks of one line only");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "IMPORT os\nIMPORT sys\r\nx = 1\n  import json\nIMPORT re");
+        assert_eq!(replace_in_file(&path, r"(\w+)$", "<$1>", &opts).unwrap(), 5, "groups expand at each line end");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "IMPORT <os>\nIMPORT <sys>\r\nx = <1>\n  import <json>\nIMPORT <re>");
+        assert_eq!(replace_in_file(&path, "nothing", "x", &opts).unwrap(), 0);
     }
 
     #[test]

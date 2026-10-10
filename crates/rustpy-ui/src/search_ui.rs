@@ -99,10 +99,40 @@ pub struct FindInFiles {
     previews: Vec<String>,
     preview_key: Option<(String, String, SearchOptions, usize)>,
     context: Option<MatchContext>,
+    /// The text field (query, file mask or replacement) that last had the
+    /// keyboard: the toggles and scope buttons give it back after a click.
+    keyboard_field: Option<egui::Id>,
+    /// The query field was the last widget with the keyboard, or a result was
+    /// clicked since: Up/Down/Enter go to the result list while nothing has it.
+    list_keys: bool,
 }
 
 /// Code around the selected result: `(path, line, [(line, text)])`.
 type MatchContext = (PathBuf, usize, Vec<(usize, String)>);
+
+/// The keys pressed in one frame of the Find in Files popup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PopupKeys {
+    up: bool,
+    down: bool,
+    enter: bool,
+    escape: bool,
+}
+
+/// What a frame's keys ask the Find in Files popup to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopupKeyAction {
+    Close,
+    /// Open the result with this index (and close the popup).
+    Open(usize),
+}
+
+/// A one-line field of the Find in Files popup. Enter does not end the input
+/// (egui's single-line default drops the keyboard, so whatever is typed next
+/// would go nowhere).
+fn popup_field<'t>(text: &'t mut String, width: f32, hint: &str) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(text).desired_width(width).hint_text(hint).return_key(None)
+}
 
 impl FindInFiles {
     pub fn open(&mut self, replace: bool, seed: Option<String>) {
@@ -129,6 +159,26 @@ impl FindInFiles {
     /// True while a search is waiting for the debounce or still running.
     pub fn is_searching(&self) -> bool {
         self.pending_since.is_some() || self.job.is_some()
+    }
+
+    /// Escape closes the popup wherever its keyboard is. Up/Down move through
+    /// the results and Enter opens the selected one while `list_keys` (the
+    /// keyboard is in the query field, or nowhere after a click on a result).
+    fn on_keys(&mut self, keys: PopupKeys, list_keys: bool) -> Option<PopupKeyAction> {
+        if keys.escape {
+            return Some(PopupKeyAction::Close);
+        }
+        if !list_keys {
+            return None;
+        }
+        let n = self.results.matches.len();
+        if keys.down && self.selected + 1 < n {
+            self.selected += 1;
+        }
+        if keys.up && self.selected > 0 {
+            self.selected -= 1;
+        }
+        (keys.enter && self.selected < n).then_some(PopupKeyAction::Open(self.selected))
     }
 
     fn search_root(&self, root: &Path) -> PathBuf {
@@ -303,29 +353,36 @@ impl FindInFiles {
             self.refresh_previews();
         }
         self.refresh_context(buffer_text);
+        // Escape closes an open "Recent" menu first, not the popup.
+        let menu_open = egui::Popup::is_any_open(ctx);
+        // A click on a toggle or a scope gives the keyboard back to the text field.
+        let mut refocus = false;
+        let mut query_id = None;
         egui::Window::new(title).collapsible(false).resizable(true).default_size([860.0, 560.0]).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 60.0)).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(420.0).hint_text("Search for…"));
+                let resp = ui.add(popup_field(&mut self.query, 420.0, "Search for…"));
+                query_id = Some(resp.id);
                 if self.focus_query {
                     resp.request_focus();
                     crate::theme::select_all_text(ui, &resp, &self.query);
                     self.focus_query = false;
                 }
-                let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    close = true;
-                }
                 if resp.has_focus() {
-                    let (down, up) = ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp)));
-                    if down && self.selected + 1 < self.results.matches.len() {
-                        self.selected += 1;
-                    }
-                    if up && self.selected > 0 {
-                        self.selected -= 1;
-                    }
-                    if enter && self.selected < self.results.matches.len() {
-                        open_match = Some(self.selected);
-                    }
+                    self.keyboard_field = Some(resp.id);
+                }
+                // The result list takes Up/Down/Enter from the query field, and
+                // while nothing has the keyboard after the query or a click on a
+                // result (not after another field or window took it).
+                let focus = ui.memory(|m| m.focused());
+                if let Some(id) = focus {
+                    self.list_keys = id == resp.id;
+                }
+                let list_keys = resp.has_focus() || (focus.is_none() && self.list_keys);
+                let keys = ui.input(|i| PopupKeys { up: i.key_pressed(egui::Key::ArrowUp), down: i.key_pressed(egui::Key::ArrowDown), enter: i.key_pressed(egui::Key::Enter), escape: i.key_pressed(egui::Key::Escape) && !menu_open });
+                match self.on_keys(keys, list_keys) {
+                    Some(PopupKeyAction::Close) => close = true,
+                    Some(PopupKeyAction::Open(i)) => open_match = Some(i),
+                    None => {}
                 }
                 ui.menu_button("Recent", |ui| {
                     ui.label(egui::RichText::new("Recent searches").color(theme.text_dim).small());
@@ -336,21 +393,26 @@ impl FindInFiles {
                     for h in hist {
                         if ui.button(&h).clicked() {
                             self.query = h;
+                            refocus = true;
                             ui.close();
                         }
                     }
                 }).response.on_hover_text("Search history");
-                ui.toggle_value(&mut self.options.case_sensitive, "Cc").on_hover_text("Match case");
-                ui.toggle_value(&mut self.options.whole_words, "W").on_hover_text("Words");
-                ui.toggle_value(&mut self.options.regex, ".*").on_hover_text("Regex");
+                refocus |= ui.toggle_value(&mut self.options.case_sensitive, "Cc").on_hover_text("Match case").clicked();
+                refocus |= ui.toggle_value(&mut self.options.whole_words, "W").on_hover_text("Words").clicked();
+                refocus |= ui.toggle_value(&mut self.options.regex, ".*").on_hover_text("Regex").clicked();
                 ui.label(egui::RichText::new("File mask:").color(theme.text_dim));
-                ui.add(egui::TextEdit::singleline(&mut self.options.file_mask).desired_width(120.0).hint_text("*.py"));
+                let mask = ui.add(popup_field(&mut self.options.file_mask, 120.0, "*.py"));
+                if mask.has_focus() {
+                    self.keyboard_field = Some(mask.id);
+                }
             });
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Scope:").color(theme.text_dim));
                 for s in [SearchScope::Project, SearchScope::OpenFiles, SearchScope::CurrentDirectory, SearchScope::Tests] {
                     if ui.selectable_label(self.scope == s, s.label()).clicked() {
                         self.scope = s;
+                        refocus = true;
                     }
                 }
                 if self.scope == SearchScope::CurrentDirectory {
@@ -361,11 +423,15 @@ impl FindInFiles {
             });
             if self.replace_mode {
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.replacement).desired_width(420.0).hint_text("Replace with…"));
+                    let resp = ui.add(popup_field(&mut self.replacement, 420.0, "Replace with…"));
+                    if resp.has_focus() {
+                        self.keyboard_field = Some(resp.id);
+                    }
                     let n = self.included_count();
                     let ready = n > 0 && self.job.is_none() && self.pending_since.is_none();
                     if ui.add_enabled(ready, egui::Button::new(format!("Replace All ({n})"))).on_hover_text("Replaces the ticked occurrences; open editors can undo it").clicked() {
                         replace_all = true;
+                        refocus = true;
                     }
                 });
             }
@@ -476,6 +542,8 @@ impl FindInFiles {
                             }
                             if resp.clicked() {
                                 self.selected = idx;
+                                // Up/Down/Enter go on from the clicked result.
+                                self.list_keys = true;
                             }
                             if resp.double_clicked() {
                                 open_match = Some(idx);
@@ -487,6 +555,10 @@ impl FindInFiles {
         });
         for (path, line, start, skip) in toggles {
             self.set_skipped(&path, line, start, skip);
+        }
+        if let Some(id) = self.keyboard_field.or(query_id).filter(|_| refocus && !close) {
+            // Like PyCharm's, the popup's toggles do not keep the keyboard.
+            ctx.memory_mut(|m| m.request_focus(id));
         }
         if let Some(idx) = open_match {
             if let Some(m) = self.results.matches.get(idx) {
@@ -927,6 +999,108 @@ mod tests {
         // Ticking it again brings it back.
         f.set_skipped(&open, 1, 9, false);
         assert_eq!(f.replace_edits(&buffers).iter().map(|(_, e)| e.len()).sum::<usize>(), 5);
+    }
+
+    fn result(path: &str, line: usize) -> SearchMatch {
+        SearchMatch { path: PathBuf::from(path), line, start: 0, end: 6, line_text: "needle".into() }
+    }
+
+    #[test]
+    fn popup_keys_move_open_and_close() {
+        let mut f = FindInFiles { results: SearchResults { matches: vec![result("a.py", 0), result("b.py", 3)], ..Default::default() }, ..Default::default() };
+        let down = PopupKeys { down: true, ..Default::default() };
+        assert_eq!(f.on_keys(down, true), None);
+        assert_eq!(f.on_keys(down, true), None);
+        assert_eq!(f.selected, 1, "stops at the last result");
+        assert_eq!(f.on_keys(PopupKeys { up: true, ..Default::default() }, true), None);
+        assert_eq!(f.selected, 0);
+        let enter = PopupKeys { enter: true, ..Default::default() };
+        assert_eq!(f.on_keys(enter, true), Some(PopupKeyAction::Open(0)));
+        // Typing in the file mask or the replacement: the keys are the field's ...
+        assert_eq!(f.on_keys(enter, false), None);
+        assert_eq!(f.on_keys(down, false), None);
+        assert_eq!(f.selected, 0);
+        // ... but Escape closes the popup from anywhere in it.
+        assert_eq!(f.on_keys(PopupKeys { escape: true, ..Default::default() }, false), Some(PopupKeyAction::Close));
+        // Nothing to open yet (still searching).
+        f.results.matches.clear();
+        assert_eq!(f.on_keys(enter, true), None);
+    }
+
+    /// One headless frame of the popup with `events`; returns what it asks the app to do.
+    fn popup_frame(ctx: &egui::Context, f: &mut FindInFiles, events: Vec<egui::Event>) -> Vec<NavEvent> {
+        let theme = UiTheme::for_name("Darcula");
+        let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1400.0, 900.0))), ..Default::default() };
+        let mut out = Vec::new();
+        ctx.run_ui(input, |ui| out = f.ui(ui.ctx(), &theme, Path::new("/nonexistent-root"), &|_| None)).drop_without_applying_deltas();
+        out
+    }
+
+    fn press(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    #[test]
+    fn enter_in_the_query_field_opens_the_selected_result_and_keeps_the_keyboard() {
+        let ctx = egui::Context::default();
+        // `last_query` = `query`: no search starts, the results below stay.
+        let mut f = FindInFiles { visible: true, focus_query: true, query: "needle".into(), last_query: "needle".into(), ..Default::default() };
+        assert!(popup_frame(&ctx, &mut f, vec![]).is_empty());
+        // The pre-filled query is selected (typing replaces it): go to its end.
+        popup_frame(&ctx, &mut f, vec![press(egui::Key::End)]);
+        // Nothing found yet: Enter must not take the keyboard away from the query.
+        assert!(popup_frame(&ctx, &mut f, vec![press(egui::Key::Enter)]).is_empty());
+        popup_frame(&ctx, &mut f, vec![egui::Event::Text("s".into())]);
+        assert_eq!(f.query, "needles", "typing after Enter still reaches the field");
+        assert!(f.visible);
+        f.query = "needle".into();
+        f.last_query = "needle".into();
+        f.results.matches = vec![result("a.py", 0), result("b.py", 3)];
+        popup_frame(&ctx, &mut f, vec![press(egui::Key::ArrowDown)]);
+        assert_eq!(f.selected, 1);
+        let events = popup_frame(&ctx, &mut f, vec![press(egui::Key::Enter)]);
+        assert!(matches!(events.as_slice(), [NavEvent::OpenFile { path, line: Some(3), .. }] if path == Path::new("b.py")), "Enter opens the selected result");
+        assert!(!f.visible, "and closes the popup");
+    }
+
+    #[test]
+    fn result_keys_after_a_click_on_a_result_but_not_after_another_field_took_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut f = FindInFiles { visible: true, focus_query: true, query: "needle".into(), last_query: "needle".into(), ..Default::default() };
+        f.results.matches = vec![result("a.py", 0), result("b.py", 3)];
+        popup_frame(&ctx, &mut f, vec![]);
+        let query = ctx.memory(|m| m.focused()).expect("the query field has the keyboard");
+        // A click on a result row: the query field gives the keyboard up, nothing has it.
+        ctx.memory_mut(|m| m.surrender_focus(query));
+        popup_frame(&ctx, &mut f, vec![press(egui::Key::ArrowDown)]);
+        assert_eq!(f.selected, 1, "the arrows still move through the results");
+        // Another window's field takes the keyboard, then drops it on its own Enter:
+        // that Enter is not the popup's.
+        let other = egui::Id::new("go to line field");
+        ctx.memory_mut(|m| m.request_focus(other));
+        popup_frame(&ctx, &mut f, vec![]);
+        ctx.memory_mut(|m| m.surrender_focus(other));
+        assert!(popup_frame(&ctx, &mut f, vec![press(egui::Key::Enter)]).is_empty());
+        assert!(f.visible);
+        // Back in the query field, Enter opens the selected result.
+        f.focus_query = true;
+        popup_frame(&ctx, &mut f, vec![]);
+        let events = popup_frame(&ctx, &mut f, vec![press(egui::Key::Enter)]);
+        assert!(matches!(events.as_slice(), [NavEvent::OpenFile { path, line: Some(3), .. }] if path == Path::new("b.py")));
+    }
+
+    #[test]
+    fn escape_closes_the_popup_after_enter_and_without_it() {
+        let ctx = egui::Context::default();
+        for keys in [vec![press(egui::Key::Escape)], vec![press(egui::Key::Enter), press(egui::Key::Escape)]] {
+            let mut f = FindInFiles { visible: true, focus_query: true, query: "x".into(), last_query: "x".into(), ..Default::default() };
+            popup_frame(&ctx, &mut f, vec![]);
+            for key in keys {
+                assert!(f.visible);
+                popup_frame(&ctx, &mut f, vec![key]);
+            }
+            assert!(!f.visible, "Escape closes the popup");
+        }
     }
 
     #[test]
