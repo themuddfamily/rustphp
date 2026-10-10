@@ -39,6 +39,7 @@ rustpy-textmate.workspace = true
 rustpy-index.workspace = true
 rustpy-net.workspace = true
 rustpy-secrets.workspace = true
+rustpy-cli.workspace = true
 base64 = "0.22"
 arboard = { version = "3", default-features = false }
 rustpy-console.workspace = true

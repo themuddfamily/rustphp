@@ -8,10 +8,12 @@ use git2::{BranchType, Repository, RepositoryState, StatusOptions};
 use serde::{Deserialize, Serialize};
 
 mod graph;
+mod merge_text;
 mod ops;
 mod workflow;
 
 pub use graph::GraphCommit;
+pub use merge_text::merge_texts;
 pub use ops::{add_to_gitignore, BlameLine, FileDiff, MergeOutcome, ResetMode, StashEntry};
 pub use workflow::{failure_reason, CheckoutBlockers, CheckoutOutcome, SyncOutcome, UpdateMethod};
 

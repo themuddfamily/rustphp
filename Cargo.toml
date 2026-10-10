@@ -44,6 +44,7 @@ rustpy-textmate = { path = "crates/rustpy-textmate" }
 rustpy-index = { path = "crates/rustpy-index" }
 rustpy-net = { path = "crates/rustpy-net" }
 rustpy-secrets = { path = "crates/rustpy-secrets" }
+rustpy-cli = { path = "crates/rustpy-cli" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 rustpy-lsp = { path = "crates/rustpy-lsp" }
 
@@ -91,6 +92,10 @@ tempfile = "3"
 lsp-server = "0.10"
 lsp-types = "0.97"
 url = "2"
+# rustpy-cli: pyproject.toml ([tool.black]) and the single-instance token and lock.
+toml = "1"
+getrandom = "0.3"
+libc = "0.2"
 
 [profile.dev]
 opt-level = 1

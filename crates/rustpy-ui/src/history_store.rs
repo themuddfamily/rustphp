@@ -54,9 +54,10 @@ struct Meta {
     deleted: bool,
 }
 
-/// `<config>/local_history`.
+/// `<system>/local_history` (the system directory is the configuration
+/// directory unless `--system-dir` / `RUSTPY_SYSTEM_DIR` moves it).
 pub fn base_dir() -> PathBuf {
-    Settings::config_dir().join("local_history")
+    Settings::system_dir().join("local_history")
 }
 
 fn hash_path(p: &Path) -> String {
