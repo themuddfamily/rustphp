@@ -276,6 +276,8 @@ pub struct ExternalTool {
     pub arguments: String,
     pub working_dir: String,
     pub show_console: bool,
+    /// Keyboard shortcut that runs the tool ("Ctrl+Alt+B"); empty: none.
+    pub shortcut: String,
 }
 
 /// Settings › Tools › File Watchers entry: runs a program when a matching file is saved.

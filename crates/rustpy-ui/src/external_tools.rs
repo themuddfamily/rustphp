@@ -288,13 +288,72 @@ fn request_id() -> egui::Id {
     egui::Id::new("rustpy.external_tools.request")
 }
 
-/// Makes the configured tools available to the context menus (cheap when unchanged).
+fn entries_id() -> egui::Id {
+    egui::Id::new("rustpy.external_tools.entries")
+}
+
+/// A tool as Find Action lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolEntry {
+    pub name: String,
+    pub group: String,
+    /// The tool's shortcut as typed in the settings (may be empty).
+    pub shortcut: String,
+}
+
+/// Makes the configured tools available to the context menus and Find Action
+/// (cheap when unchanged).
 pub fn publish(ctx: &egui::Context, tools: &[ExternalTool]) {
     let groups = grouped(tools);
     let same = ctx.data(|d| d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id()).is_some_and(|g| *g == groups));
     if !same {
         ctx.data_mut(|d| d.insert_temp(menu_id(), Arc::new(groups)));
     }
+    let entries: Vec<ToolEntry> = tools.iter().filter(|t| !t.name.trim().is_empty()).map(|t| ToolEntry { name: t.name.clone(), group: t.group.trim().to_string(), shortcut: t.shortcut.trim().to_string() }).collect();
+    let same = ctx.data(|d| d.get_temp::<Arc<Vec<ToolEntry>>>(entries_id()).is_some_and(|e| *e == entries));
+    if !same {
+        ctx.data_mut(|d| d.insert_temp(entries_id(), Arc::new(entries)));
+    }
+}
+
+/// The tools for Find Action (see [`publish`]).
+pub fn published_tools(ctx: &egui::Context) -> Arc<Vec<ToolEntry>> {
+    ctx.data(|d| d.get_temp::<Arc<Vec<ToolEntry>>>(entries_id())).unwrap_or_default()
+}
+
+/// The tools' shortcuts: `(shortcut, tool name)` for every tool with a valid one.
+pub fn tool_shortcuts(tools: &[ExternalTool]) -> Vec<(crate::actions::KeyChord, String)> {
+    tools.iter().filter(|t| !t.name.trim().is_empty()).filter_map(|t| Some((crate::actions::KeyChord::parse(t.shortcut.trim()).filter(|_| !t.shortcut.trim().is_empty())?, t.name.clone()))).collect()
+}
+
+/// What is wrong with a tool's `shortcut`, for the settings page: not a
+/// shortcut, or a key the keymap gives to an action (the action wins).
+pub fn shortcut_problem(shortcut: &str, keymap: &crate::actions::Keymap) -> Option<String> {
+    let s = shortcut.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let Some(chord) = crate::actions::KeyChord::parse(s) else { return Some("not a shortcut (e.g. Ctrl+Alt+B)".into()) };
+    keymap.lookup(chord).map(|a| format!("{chord} is {} in the keymap, which wins", a.text().trim_end_matches('…')))
+}
+
+/// The tool whose shortcut was pressed this frame (the key press is consumed).
+pub fn take_shortcut(ctx: &egui::Context, tools: &[ExternalTool]) -> Option<String> {
+    let shortcuts = tool_shortcuts(tools);
+    if shortcuts.is_empty() {
+        return None;
+    }
+    ctx.input_mut(|i| {
+        let (pos, name) = i.events.iter().enumerate().find_map(|(pos, e)| match e {
+            egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                let chord = crate::actions::KeyChord::new(*key, *modifiers);
+                shortcuts.iter().find(|(c, _)| *c == chord).map(|(_, name)| (pos, name.clone()))
+            }
+            _ => None,
+        })?;
+        i.events.remove(pos);
+        Some(name)
+    })
 }
 
 /// An "External Tools" submenu for a context menu (nothing when no tool is
@@ -428,6 +487,37 @@ mod tests {
         // A file outside the project has no relative path.
         dotted.file = Some(PathBuf::from("/elsewhere/x.py"));
         assert_eq!(expand_macros("[$FileRelativePath$]", &dotted), "[]");
+    }
+
+    #[test]
+    fn tool_shortcuts_are_parsed_and_checked_against_the_keymap() {
+        let tool = |name: &str, shortcut: &str| ExternalTool { name: name.into(), shortcut: shortcut.into(), ..Default::default() };
+        let tools = vec![tool("Black", "Ctrl+Alt+B"), tool("Ruff", ""), tool("Bad", "Ctrl+Nope"), tool("", "Ctrl+Alt+X")];
+        let parsed = tool_shortcuts(&tools);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!((parsed[0].0.to_string(), parsed[0].1.as_str()), ("Ctrl+Alt+B".to_string(), "Black"));
+        let km = crate::actions::Keymap::default_keymap();
+        assert_eq!(shortcut_problem("", &km), None);
+        assert_eq!(shortcut_problem("Ctrl+Alt+Shift+F11", &km), None);
+        assert!(shortcut_problem("Ctrl+Nope", &km).unwrap().starts_with("not a shortcut"));
+        assert_eq!(shortcut_problem("Ctrl+S", &km).as_deref(), Some("Ctrl+S is Save in the keymap, which wins"));
+    }
+
+    #[test]
+    fn a_tool_shortcut_press_is_taken_once() {
+        let ctx = egui::Context::default();
+        let tools = vec![ExternalTool { name: "Black".into(), shortcut: "Ctrl+Alt+B".into(), ..Default::default() }];
+        let press = |mods: egui::Modifiers| egui::Event::Key { key: egui::Key::B, physical_key: None, pressed: true, repeat: false, modifiers: mods };
+        let ctrl_alt = egui::Modifiers { alt: true, ..egui::Modifiers::COMMAND };
+        let mut taken = Vec::new();
+        for events in [vec![press(ctrl_alt)], vec![press(egui::Modifiers { shift: true, ..ctrl_alt })], vec![press(egui::Modifiers::COMMAND)]] {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                taken.push(take_shortcut(ui.ctx(), &tools));
+                assert!(take_shortcut(ui.ctx(), &tools).is_none(), "the key press was consumed");
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(taken, vec![Some("Black".to_string()), None, None], "only the exact chord");
     }
 
     #[test]

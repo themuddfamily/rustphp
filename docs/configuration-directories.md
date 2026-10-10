@@ -89,7 +89,8 @@ Top-level keys:
 - `macros` (recorded editor macros) and `quick_list` (actions in the Quick List popup);
 - `code_style`, `copyright`, `completion`, `refactoring`, `docstring_format` and
   `semantic_highlighting`;
-- `external_tools`, `file_watchers` and `browser`;
+- `external_tools` (`name`, `group`, `program`, `arguments`, `working_dir`, `show_console`
+  and an optional `shortcut` such as `Ctrl+Alt+B`), `file_watchers` and `browser`;
 - `recent_projects` (newest first, at most 25), `reopen_last_project`, `confirm_exit`,
   `show_tips_on_startup`, and `open_project_in` (`ask`, `current` or `new`: where File ›
   Open, Recent Projects, Get from VCS and a dropped folder open a project while another one

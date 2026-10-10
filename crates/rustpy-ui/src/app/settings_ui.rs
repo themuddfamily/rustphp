@@ -585,7 +585,7 @@ impl IdeApp {
                     }
                     SettingsPage::ExternalTools => {
                         ui.heading("External Tools");
-                        ui.label(egui::RichText::new("Arguments are split at spaces (\"…\" or '…' keep spaces) before macros expand, so paths with spaces need no quotes. The program runs directly, not through a shell. Tools appear in Tools › External Tools and in the editor and Project view context menus, by group.").color(self.theme.text_dim).small());
+                        ui.label(egui::RichText::new("Arguments are split at spaces (\"…\" or '…' keep spaces) before macros expand, so paths with spaces need no quotes. The program runs directly, not through a shell. Tools appear in Tools › External Tools, in the editor and Project view context menus (by group) and in Find Action; a shortcut runs a tool from anywhere.").color(self.theme.text_dim).small());
                         ui.collapsing("Macros", |ui| {
                             egui::Grid::new("ext_tool_macros").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
                                 for (name, what) in crate::external_tools::MACROS {
@@ -596,7 +596,7 @@ impl IdeApp {
                             });
                         });
                         if ui.button("+ Add tool").clicked() {
-                            self.settings.external_tools.push(rustpy_settings::ExternalTool { name: format!("Tool {}", self.settings.external_tools.len() + 1), group: "External Tools".into(), program: "echo".into(), arguments: "$FilePath$".into(), working_dir: "$ProjectFileDir$".into(), show_console: true });
+                            self.settings.external_tools.push(rustpy_settings::ExternalTool { name: format!("Tool {}", self.settings.external_tools.len() + 1), group: "External Tools".into(), program: "echo".into(), arguments: "$FilePath$".into(), working_dir: "$ProjectFileDir$".into(), show_console: true, shortcut: String::new() });
                         }
                         let mut remove: Option<usize> = None;
                         for (i, t) in self.settings.external_tools.iter_mut().enumerate() {
@@ -616,6 +616,14 @@ impl IdeApp {
                                     ui.end_row();
                                     ui.label("Working directory");
                                     ui.text_edit_singleline(&mut t.working_dir);
+                                    ui.end_row();
+                                    ui.label("Shortcut");
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::TextEdit::singleline(&mut t.shortcut).desired_width(140.0).hint_text("e.g. Ctrl+Alt+B"));
+                                        if let Some(problem) = crate::external_tools::shortcut_problem(&t.shortcut, &self.keymap) {
+                                            ui.label(egui::RichText::new(problem).color(self.theme.warning).small());
+                                        }
+                                    });
                                     ui.end_row();
                                 });
                                 ui.horizontal(|ui| {

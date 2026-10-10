@@ -137,6 +137,12 @@ impl IdeApp {
         if let Some(req) = external_tools::take_request(ctx) {
             self.run_tool_named(&req.name, req.file);
         }
+        // A tool's own shortcut; a key the keymap uses already ran its action.
+        if matches!(self.dialog, Dialog::None) {
+            if let Some(name) = external_tools::take_shortcut(ctx, &self.settings.external_tools) {
+                self.run_tool_named(&name, None);
+            }
+        }
     }
 
     /// The `$Prompt$` dialog: OK runs the tool with the value.
