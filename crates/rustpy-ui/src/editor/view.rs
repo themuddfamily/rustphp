@@ -1133,6 +1133,11 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         CaretRight => state.move_right(false),
         CaretUp => state.move_vertical(-1, false),
         CaretDown => state.move_vertical(1, false),
+        // Column selection mode: Shift+arrows grow a block, not a stream selection.
+        SelectLeft if state.column_mode => state.extend_block_selection(0, -1),
+        SelectRight if state.column_mode => state.extend_block_selection(0, 1),
+        SelectUp if state.column_mode => state.extend_block_selection(-1, 0),
+        SelectDown if state.column_mode => state.extend_block_selection(1, 0),
         SelectLeft => state.move_left(true),
         SelectRight => state.move_right(true),
         SelectUp => state.move_vertical(-1, true),

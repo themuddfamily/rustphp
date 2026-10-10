@@ -640,3 +640,34 @@ fn join_lines_handles_blank_lines_and_continuations() {
     assert_eq!(e.doc.text(), "foo(a)\n");
     assert_eq!(e.primary().head(), ts(4));
 }
+
+#[test]
+fn shift_arrows_in_column_mode_grow_a_block() {
+    let o = opts();
+    let mut e = ed("alpha = 1\nbeta = 2\ngamma = 3\n");
+    e.column_mode = true;
+    caret_at(&mut e, 0, 0);
+    e.extend_block_selection(1, 0);
+    e.extend_block_selection(1, 0);
+    e.extend_block_selection(0, 1);
+    assert_eq!(e.carets.len(), 3);
+    e.insert_text("X", &o);
+    assert_eq!(e.doc.text(), "Xlpha = 1\nXeta = 2\nXamma = 3\n");
+}
+
+#[test]
+fn shrink_selection_forgets_steps_after_the_caret_moved() {
+    let mut e = ed("def f(a, b):\n    return a + b\n\nx = 1\n");
+    caret_at(&mut e, 1, 12);
+    e.extend_selection();
+    e.extend_selection();
+    assert!(e.primary().has_selection());
+    // Ctrl+W then Ctrl+Shift+W goes back one step.
+    e.shrink_selection();
+    assert!(e.primary().has_selection());
+    // After moving elsewhere, shrinking does not jump back to the old selection.
+    caret_at(&mut e, 3, 0);
+    e.shrink_selection();
+    assert_eq!(e.primary().head(), e.primary().sel.anchor);
+    assert_eq!(e.primary_position(), Position::new(3, 0));
+}

@@ -1,7 +1,7 @@
 //! Editing commands operating on [`EditorState`] (roadmap §1.2–§1.4).
 //! Pure logic: no egui types, fully unit-testable.
 
-use rustpy_core::{TextRange, TextSize};
+use rustpy_core::{Position, TextRange, TextSize};
 use rustpy_text::util::{char_class, indent_width, is_camel_hump, leading_whitespace, make_indent, CharClass};
 use rustpy_text::{Edit, EditGroup};
 
@@ -906,6 +906,15 @@ impl EditorState {
     /// Ctrl+W: word → syntax node levels (expression, statement, block,
     /// definition) → whole document; plain text falls back to line levels.
     pub fn extend_selection(&mut self) {
+        // Moving the caret since the last Ctrl+W starts a new history.
+        if self.selection_extended.as_ref() != Some(&self.carets) {
+            self.selection_history.clear();
+        }
+        self.extend_selection_once();
+        self.selection_extended = Some(self.carets.clone());
+    }
+
+    fn extend_selection_once(&mut self) {
         self.selection_history.push(self.carets.clone());
         if self.language == super::Language::Python {
             let parse = self.syntax().clone();
@@ -958,14 +967,18 @@ impl EditorState {
     }
 
     pub fn shrink_selection(&mut self) {
+        // Only undoes Ctrl+W steps when the selection is still what they made.
+        if self.selection_extended.as_ref() != Some(&self.carets) {
+            self.selection_history.clear();
+        }
         if let Some(prev) = self.selection_history.pop() {
             self.set_carets(prev);
+            self.selection_extended = Some(self.carets.clone());
         } else {
             self.collapse_to_primary();
         }
     }
 
-    /// Alt+J: select word at caret, or add a caret at the next occurrence of the selection.
     /// The occurrence session if it still matches the carets (else a new one
     /// that continues from the selections as they are).
     fn occurrence_session(&self) -> (Vec<TextRange>, bool) {
@@ -994,6 +1007,7 @@ impl EditorState {
         all[split..].iter().chain(&all[..split]).copied().collect()
     }
 
+    /// Alt+J: select word at caret, or add a caret at the next occurrence of the selection.
     pub fn add_selection_for_next_occurrence(&mut self) {
         if !self.has_selection() {
             self.select_word_at_carets();
@@ -1037,6 +1051,34 @@ impl EditorState {
         }
         self.set_carets(carets);
         self.occurrences = None;
+    }
+
+    /// Carets of a block selection between two (line, column) corners;
+    /// columns are clipped to each line's length.
+    fn block_carets(&self, anchor: Position, head: Position) -> Vec<Caret> {
+        let (l0, l1) = (anchor.line.min(head.line), anchor.line.max(head.line));
+        (l0..=l1)
+            .map(|line| {
+                let len = self.doc.line_text(line as usize).chars().count() as u32;
+                let s = self.doc.position_to_offset(Position::new(line, anchor.column.min(len)));
+                let e = self.doc.position_to_offset(Position::new(line, head.column.min(len)));
+                Caret::new(s, e)
+            })
+            .collect()
+    }
+
+    /// Shift+arrows in column selection mode: grows the block by lines and columns.
+    pub fn extend_block_selection(&mut self, lines: i32, columns: i32) {
+        let current = self.block.filter(|(a, h)| self.block_carets(*a, *h) == self.carets);
+        let (anchor, head) = current.unwrap_or_else(|| (self.doc.offset_to_position(self.primary().sel.anchor), self.doc.offset_to_position(self.primary().head())));
+        let last_line = self.doc.line_count().saturating_sub(1) as i64;
+        let head = Position::new((head.line as i64 + lines as i64).clamp(0, last_line) as u32, (head.column as i64 + columns as i64).max(0) as u32);
+        let carets = self.block_carets(anchor, head);
+        if !carets.is_empty() {
+            self.set_carets(carets);
+            self.block = Some((anchor, head));
+            self.scroll_to_caret = true;
+        }
     }
 
     /// Alt+Shift+J: removes the occurrence added last.
