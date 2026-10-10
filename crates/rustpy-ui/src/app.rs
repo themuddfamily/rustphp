@@ -3564,11 +3564,23 @@ impl IdeApp {
     }
 
     fn open_everywhere(&mut self, tab: EverywhereTab) {
-        let now = self.frame_count as f64 / 60.0;
+        // Wall-clock seconds (an idle UI renders few frames).
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         if let Some(p) = &self.project {
-            if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) && now - self.everywhere.symbols_scanned_at > 30.0 {
-                self.everywhere.symbols = crate::search_ui::scan_symbols(&p.root);
-                self.everywhere.symbols_scanned_at = now;
+            if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) {
+                if now - self.everywhere.symbols_scanned_at > 5.0 {
+                    self.everywhere.symbols = crate::search_ui::scan_symbols(&p.root);
+                    self.everywhere.symbols_scanned_at = now;
+                }
+                // Open editors' current text wins: unsaved functions are found too.
+                let root = p.root.clone();
+                for t in &self.tabs {
+                    let Some(path) = t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)) else { continue };
+                    if t.state.doc.is_modified() {
+                        self.everywhere.symbols.retain(|(_, _, sp, _)| sp != path);
+                        self.everywhere.symbols.extend(crate::search_ui::symbols_in_text(path, &t.state.doc.text()));
+                    }
+                }
             }
         }
         self.everywhere.open(tab);
