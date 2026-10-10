@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use parking_lot::RwLock;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rustpy_core::{FileId, FileIdAllocator};
 use rustpy_syntax::Parse;
 
@@ -85,15 +85,16 @@ struct Files {
 }
 
 impl Files {
-    /// Drops the cached copy of `path` unless an editor owns it.
-    fn drop_disk_entry(&mut self, path: &Path) {
-        let Some(id) = self.by_path.get(path).copied() else { return };
+    /// Drops the cached copy of `path` unless an editor owns it (module
+    /// lookups pointing at it are left to the caller). Returns the copy, to
+    /// be freed once the lock is released.
+    fn drop_disk_entry(&mut self, path: &Path) -> Option<(FileId, Option<Arc<FileInfo>>)> {
+        let id = self.by_path.get(path).copied()?;
         if self.by_id.get(&id).is_some_and(|f| f.is_open) {
-            return;
+            return None;
         }
         self.by_path.remove(path);
-        self.by_id.remove(&id);
-        self.by_module.retain(|_, v| *v != Some(id));
+        Some((id, self.by_id.remove(&id)))
     }
 }
 
@@ -172,17 +173,62 @@ impl Analysis {
     /// file can make a failed import resolvable, a deleted one can unshadow
     /// another module.
     pub fn invalidate_path(&self, path: &Path) {
-        let mut files = self.files.write();
-        let cached: Vec<PathBuf> = files.by_path.keys().filter(|p| p.starts_with(path)).cloned().collect();
-        for p in &cached {
-            files.drop_disk_entry(p);
+        self.invalidate_paths(&[path.to_path_buf()]);
+    }
+
+    /// [`Analysis::invalidate_path`] for a batch of paths (a burst of file
+    /// watcher events after `git checkout` or a formatter run), in one pass
+    /// over the cache rather than one per path. A path whose cached copy is a
+    /// placeholder (a namespace package's `__init__.py`) changes the set of
+    /// files when it appears.
+    pub fn invalidate_paths(&self, paths: &[PathBuf]) {
+        // Ask the file system before taking the lock.
+        let mut seen: FxHashSet<&Path> = FxHashSet::default();
+        let touched: Vec<(&Path, bool)> = paths.iter().map(PathBuf::as_path).filter(|p| seen.insert(p)).map(|p| (p, p.is_file())).collect();
+        if touched.is_empty() {
+            return;
         }
-        let content_change = cached.len() == 1 && cached[0] == path && path.is_file();
-        if !content_change {
+        // Directories, and deleted paths that may have been directories.
+        let dirs: FxHashSet<&Path> = touched.iter().filter(|(_, is_file)| !is_file).map(|(p, _)| *p).collect();
+        let mut files = self.files.write();
+        let mut dropped: FxHashSet<FileId> = FxHashSet::default();
+        let mut freed: Vec<Arc<FileInfo>> = Vec::new();
+        let mut structural = false;
+        for &(path, is_file) in &touched {
+            let Some(id) = files.by_path.get(path).copied() else {
+                // A file the analysis never read: a new file, or a directory.
+                structural = true;
+                continue;
+            };
+            let read_from_disk = files.by_id.get(&id).is_some_and(|f| f.disk_stamp.is_some());
+            if !is_file || (!read_from_disk && files.by_id.get(&id).is_some_and(|f| !f.is_open)) {
+                structural = true;
+            }
+            if let Some((id, f)) = files.drop_disk_entry(path) {
+                dropped.insert(id);
+                freed.extend(f);
+            }
+        }
+        if !dirs.is_empty() {
+            let below: Vec<PathBuf> = files.by_path.keys().filter(|p| p.ancestors().skip(1).any(|a| dirs.contains(a))).cloned().collect();
+            for p in &below {
+                if let Some((id, f)) = files.drop_disk_entry(p) {
+                    dropped.insert(id);
+                    freed.extend(f);
+                }
+                structural = true;
+            }
+        }
+        if structural {
             files.by_module.clear();
-            drop(files);
+        } else if !dropped.is_empty() {
+            files.by_module.retain(|_, v| v.is_none_or(|id| !dropped.contains(&id)));
+        }
+        drop(files);
+        if structural {
             self.resolver.invalidate();
         }
+        drop(freed);
     }
 
     /// Forgets every file read from disk (and every namespace-package
@@ -193,7 +239,7 @@ impl Analysis {
         let mut files = self.files.write();
         let disk: Vec<PathBuf> = files.by_id.values().filter(|f| !f.is_open && !f.path.starts_with("<typeshed>")).map(|f| f.path.clone()).collect();
         for p in &disk {
-            files.drop_disk_entry(p);
+            let _ = files.drop_disk_entry(p);
         }
         files.by_module.clear();
         drop(files);
