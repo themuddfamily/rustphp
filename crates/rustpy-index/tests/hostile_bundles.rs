@@ -6,7 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use rustpy_index::format::{FORMAT_VERSION, MAGIC, MAX_RATIO, SCHEMA_VERSION};
+use rustpy_index::format::{FORMAT_VERSION, MAGIC, MAX_FILE, MAX_RATIO, SCHEMA_VERSION};
 use rustpy_index::IndexStore;
 
 struct Counting;
@@ -167,6 +167,23 @@ fn hostile_bundles_cannot_take_much_more_memory_than_their_size() {
     let (result, peak) = peak_during(|| IndexStore::load(&path).map(|_| ()));
     assert!(result.is_err());
     assert!(peak < 16 << 20, "peak {} MB", peak >> 20);
+
+    // A file larger than any index (sparse: it takes no disk space) is
+    // refused before it is read; so is something that is not a file.
+    let huge = dir.path().join("huge.rpidx");
+    std::fs::File::create(&huge).unwrap().set_len(MAX_FILE + 1).unwrap();
+    let (result, peak) = peak_during(|| store.import_bundle(&huge).map(|_| ()));
+    assert!(result.unwrap_err().to_string().contains("file too large"));
+    assert!(peak < 1 << 20, "peak {} KB", peak >> 10);
+    let (result, peak) = peak_during(|| IndexStore::load(dir.path()).map(|_| ()));
+    assert!(result.is_err() && peak < 1 << 20);
+    #[cfg(unix)]
+    {
+        // Endless, and reported as 0 bytes long.
+        let (result, peak) = peak_during(|| IndexStore::load(std::path::Path::new("/dev/zero")).map(|_| ()));
+        assert!(result.unwrap_err().to_string().contains("not a RustPy index"));
+        assert!(peak < 1 << 20, "peak {} KB", peak >> 10);
+    }
 
     // Bodies that do decode: memory stays within a small multiple of the
     // body, and the body within MAX_RATIO of the file.

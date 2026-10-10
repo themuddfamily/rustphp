@@ -20,6 +20,25 @@ fn status_widget_parts(room: f32, text_width: f32, spacing: f32) -> (bool, bool)
     (bar && text_width + spacing + STATUS_BAR_WIDTH <= room, bar)
 }
 
+/// Which names to import an explicit Ctrl+Space adds to the lookup: `None`
+/// none, `Some(false)` those of the library index and the standard library,
+/// `Some(true)` also those of the other project modules. A deliberate second
+/// press adds all of them. A first press that found nothing adds the indexed
+/// names at once (as PyCharm does), but not the project modules: their files
+/// would be parsed on the UI thread, which takes seconds in a large project.
+pub(super) fn import_completion_scope(explicit: bool, second_press: bool, found_nothing: bool, prefix: &str) -> Option<bool> {
+    if !explicit || prefix.is_empty() {
+        return None;
+    }
+    if second_press {
+        Some(true)
+    } else if found_nothing {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// A button pressed on the Shared Indexes page (applied after drawing).
 enum IndexAction {
     RefreshLibrary,
@@ -318,6 +337,19 @@ mod tests {
         assert_eq!(status_widget_parts(300.0, 300.0, 14.0), (false, true));
         assert_eq!(status_widget_parts(60.0, 300.0, 14.0), (false, false));
         assert_eq!(status_widget_parts(-20.0, 10.0, 14.0), (false, false));
+    }
+
+    #[test]
+    fn only_a_second_ctrl_space_parses_project_modules() {
+        // A first press that found nothing: library and stdlib names at once.
+        assert_eq!(import_completion_scope(true, false, true, "Fanc"), Some(false));
+        // A deliberate second press (the lookup open, or nothing found at the same caret): everything.
+        assert_eq!(import_completion_scope(true, true, false, "Fanc"), Some(true));
+        assert_eq!(import_completion_scope(true, true, true, "Fanc"), Some(true));
+        // A first press with results, completion while typing, no prefix: nothing to import.
+        assert_eq!(import_completion_scope(true, false, false, "Fanc"), None);
+        assert_eq!(import_completion_scope(false, false, true, "Fanc"), None);
+        assert_eq!(import_completion_scope(true, true, true, ""), None);
     }
 
     #[test]

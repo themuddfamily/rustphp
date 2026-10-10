@@ -1054,7 +1054,9 @@ impl SymbolIndex {
 
     /// A copy restricted to files below roots of the given kinds, as a shared
     /// bundle: roots are renamed (`<stdlib>`, `<site-packages>`) so that no
-    /// local path leaves the machine.
+    /// local path leaves the machine, and pip's editable-install hooks
+    /// (`__editable___<project>_<version>_finder.py` in site-packages), which
+    /// name the user's own projects, are left out.
     pub fn to_bundle(&self, kinds: &[RootKind], meta: IndexMeta) -> SymbolIndex {
         let mut roots: Vec<Root> = Vec::new();
         let mut map: Vec<Option<u32>> = vec![None; self.roots.len()];
@@ -1067,7 +1069,7 @@ impl SymbolIndex {
         let mut b = IndexBuilder::new(roots);
         for (i, f) in self.files.iter().enumerate() {
             let Some(root) = map.get(f.root as usize).copied().flatten() else { continue };
-            if f.hash.is_none() || f.flags & FILE_EXTENSION != 0 {
+            if f.hash.is_none() || f.flags & FILE_EXTENSION != 0 || self.strings.get(f.rel).starts_with("__editable__") {
                 continue;
             }
             let st = FileStamp { root, rel: self.strings.get(f.rel), module: self.strings.get(f.module), size: f.size, mtime_ns: 0, hash: f.hash };
@@ -1354,6 +1356,37 @@ pub(crate) mod tests {
         assert_eq!(bundle.roots()[0].path, PathBuf::from("<stdlib-0>"));
         assert_eq!(bundle.files_by_hash().len(), 1);
         assert_eq!(bundle.meta().symbols, 1);
+    }
+
+    #[test]
+    fn bundles_carry_no_trace_of_the_users_own_projects() {
+        // sys.path of an interpreter with an editable install: the project's
+        // `src` (another root) and pip's finder hook in site-packages.
+        let idx = index_of(
+            &[RootKind::Stdlib, RootKind::Site, RootKind::Other],
+            &[
+                (0, "os.py", "def getcwd(): pass\n"),
+                (1, "pkg/__init__.py", "def helper(): pass\n"),
+                (1, "__editable___acme_billing_0_1_finder.py", "MAPPING: dict[str, str] = {'acme_billing': '/home/me/acme/src/acme_billing'}\nclass _EditableFinder:\n    pass\ndef install():\n    pass\n"),
+                (2, "acme_billing/__init__.py", "def connect(host='db.internal.acme.example', password='hunter2'):\n    pass\n"),
+            ],
+        );
+        assert_eq!(idx.exact_import_candidates("connect", 5).len(), 1, "the library index itself has the project");
+        let bundle = idx.to_bundle(&[RootKind::Stdlib, RootKind::Site], IndexMeta { label: "Python 3.12 libraries".into(), ..Default::default() });
+        assert_eq!(bundle.files().map(|(_, m, _)| m.to_string()).collect::<Vec<_>>(), vec!["os", "pkg"]);
+        for name in ["connect", "install", "MAPPING", "_EditableFinder"] {
+            assert!(bundle.search(name, &SearchOptions::default(), &score).is_empty(), "{name}");
+        }
+        // Not in the bytes written either (header and decompressed body).
+        let bytes = crate::format::encode(&bundle);
+        let meta_len = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+        let mut raw = bytes[..20 + meta_len].to_vec();
+        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&bytes[20 + meta_len..]), &mut raw).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        for secret in ["acme", "hunter2", "/home/me", "/r0", "/r1", "/r2"] {
+            assert!(!text.contains(secret), "{secret:?} in the bundle");
+        }
+        assert!(text.contains("getcwd") && text.contains("helper"));
     }
 
     #[test]

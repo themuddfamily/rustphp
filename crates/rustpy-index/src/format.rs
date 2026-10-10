@@ -50,6 +50,10 @@ const MAX_BODY: u64 = 256 << 20;
 pub const MAX_RATIO: u64 = 8;
 /// Bytes a body may always expand to, whatever its compressed size.
 const RATIO_SLACK: u64 = 4 << 20;
+/// Largest index file read. A body within [`MAX_BODY`] never compresses to
+/// more (zlib adds five bytes per 64 KiB stored block), so a larger file is
+/// refused before it is read into memory.
+pub const MAX_FILE: u64 = 20 + MAX_META as u64 + MAX_BODY + MAX_BODY / 8192 + 64;
 
 /// Why a file could not be read as an index.
 #[derive(Clone, Debug, PartialEq, Eq)]

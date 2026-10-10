@@ -206,10 +206,15 @@ minutes, and from Settings (*Refresh*, *Rebuild*, *Delete*). *File › Invalidat
 rebuilds both.
 
 A shared bundle (*Export* on the Settings page) carries the symbols of the standard library
-(optionally of site-packages too) by content hash, without local paths. Imported, or placed
-in a `shared-indexes` folder next to the RustPy executable, it lets another installation
-build its library index without parsing the files it contains. The whole directory is safe
-to delete.
+(optionally of site-packages too) by content hash, without local paths. With *Include
+site-packages* every package installed there is exported, private ones included; other
+`sys.path` entries (the sources of editable installs, `PYTHONPATH`) and pip's editable-install
+hooks (`__editable__*` modules) never are. Imported, or placed in a `shared-indexes` folder next
+to the RustPy executable, it lets another installation build its library index without parsing
+the files it contains. Bundles come from anywhere, so loading one is bounded: a file larger than
+any index (about 256 MB), a body that expands more than 8× its compressed size beyond its first
+4 MB, or data after the body is refused before it can take much memory. The whole directory is
+safe to delete.
 
 ## The per-project `.rustpy/` directory
 

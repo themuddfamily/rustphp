@@ -634,9 +634,11 @@ pub struct SearchEverywhere {
     focus: bool,
     pub recent_files: Vec<PathBuf>,
     /// Project symbols found by a line scan ([`scan_symbols`]; classes have an
-    /// empty detail): used until the project is indexed. (name, detail, path, line).
-    pub symbols: Vec<(String, String, PathBuf, usize)>,
-    pub symbols_scanned_at: f64,
+    /// empty detail): used until the project is indexed. (name, detail, path,
+    /// line). Only [`Self::rescan_symbols`] fills it, so Go to Class can tell
+    /// classes by their empty detail (the index gives classes with bases one).
+    symbols: Vec<(String, String, PathBuf, usize)>,
+    symbols_scanned_at: f64,
     /// Open editors with unsaved changes: their symbols (line scan) replace
     /// what the index or the scan found in those files.
     unsaved: Vec<(String, String, PathBuf, usize)>,
@@ -663,6 +665,15 @@ impl SearchEverywhere {
         self.last_query = "\u{0}".into();
         self.selected = 0;
         self.focus = true;
+    }
+
+    /// Line-scans the project's symbols (used while there is no project
+    /// index) unless that happened less than `max_age` seconds before `now`.
+    pub fn rescan_symbols(&mut self, root: &Path, now: f64, max_age: f64) {
+        if now - self.symbols_scanned_at > max_age {
+            self.symbols = scan_symbols(root);
+            self.symbols_scanned_at = now;
+        }
     }
 
     /// The text of open editors with unsaved changes, `(path, text)`: Go to
@@ -1046,6 +1057,47 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// The project index of `root`, as the IDE builds it in the background.
+    fn project_index(root: &Path) -> Arc<rustpy_index::SymbolIndex> {
+        let roots = vec![rustpy_index::RootSpec { path: root.to_path_buf(), kind: RootKind::Project }];
+        let files: Vec<rustpy_index::SourceFile> = rustpy_search::project_files(root).into_iter().map(|path| rustpy_index::SourceFile { root: 0, path }).collect();
+        let progress = rustpy_index::Progress::default();
+        let (index, _) = rustpy_index::refresh(None, rustpy_index::IndexMeta::default(), &roots, files, &[], &rustpy_index::BuildOptions::default(), &progress).unwrap();
+        Arc::new(index.expect("a new index"))
+    }
+
+    fn symbol_names(se: &SearchEverywhere) -> Vec<String> {
+        se.items.iter().filter_map(|i| if let NavItem::Symbol { name, .. } = i { Some(name.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn go_to_class_finds_classes_with_bases_with_and_without_the_project_index() {
+        let s = Scratch::new("goto-class", &[("models.py", "class Base:\n    pass\n\n\nclass Order(Base):\n    def total(self):\n        pass\n\n\ndef order_total(order):\n    pass\n")]);
+        let keymap = Keymap::default_keymap();
+        let mut se = SearchEverywhere { tab: EverywhereTab::Classes, query: "order".into(), ..Default::default() };
+        // Indexed: the project index knows `Order` is a class (its detail is `(Base)`).
+        se.index = IndexSnapshot { generation: 1, project: Some(project_index(&s.0)), ..Default::default() };
+        se.rebuild(&s.0, &keymap);
+        assert_eq!(symbol_names(&se), vec!["Order"]);
+        // The project index deleted in Settings: the line scan stands in and
+        // still lists the class with bases (not the function).
+        se.index = IndexSnapshot { generation: 2, ..Default::default() };
+        se.rescan_symbols(&s.0, 100.0, 5.0);
+        se.rebuild(&s.0, &keymap);
+        assert_eq!(symbol_names(&se), vec!["Order"]);
+        se.tab = EverywhereTab::Symbols;
+        se.rebuild(&s.0, &keymap);
+        assert_eq!(symbol_names(&se), vec!["Order", "order_total"]);
+        // Scanned at most every `max_age` seconds.
+        std::fs::write(s.0.join("more.py"), "class OrderLine:\n    pass\n").unwrap();
+        se.rescan_symbols(&s.0, 102.0, 5.0);
+        se.rebuild(&s.0, &keymap);
+        assert!(!symbol_names(&se).contains(&"OrderLine".to_string()));
+        se.rescan_symbols(&s.0, 106.0, 5.0);
+        se.rebuild(&s.0, &keymap);
+        assert!(symbol_names(&se).contains(&"OrderLine".to_string()));
     }
 
     /// Runs a background search to the end, polling like the popup does each frame.

@@ -1833,12 +1833,8 @@ impl IdeApp {
         let mut items = items;
         // (Also when the first press found nothing and the lookup stayed closed.)
         let second_press = self.completion.explicit && (self.completion.visible || (self.completion.doc_version == tab.state.doc.version() && self.completion.caret == caret));
-        // A first press that finds nothing offers the indexed names at once (as
-        // PyCharm does); project modules, which may need parsing, wait for a
-        // deliberate second press.
-        let first_empty = !second_press && items.is_empty();
-        if explicit && (second_press || first_empty) && !prefix.is_empty() {
-            let files = if second_press { self.project_files() } else { Vec::new() };
+        if let Some(with_project) = index_ui::import_completion_scope(explicit, second_press, items.is_empty(), prefix) {
+            let files = if with_project { self.project_files() } else { Vec::new() };
             // Installed packages and the rest of the stdlib, from the library index.
             let library = self.everywhere.index.import_names(prefix, 200);
             for ic in rustpy_semantic::completion2::second_press_complete_with(&analysis, &file, caret, &files, &library) {
@@ -3576,9 +3572,8 @@ impl IdeApp {
             if matches!(tab, EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols) {
                 // The project index lists the symbols; until it is built (or
                 // after it was deleted), a line scan of the project does.
-                if self.everywhere.index.project.is_none() && now - self.everywhere.symbols_scanned_at > 5.0 {
-                    self.everywhere.symbols = crate::search_ui::scan_symbols(&p.root);
-                    self.everywhere.symbols_scanned_at = now;
+                if self.everywhere.index.project.is_none() {
+                    self.everywhere.rescan_symbols(&p.root, now, 5.0);
                 }
                 // Open editors' current text wins: unsaved functions are found too.
                 let root = p.root.clone();

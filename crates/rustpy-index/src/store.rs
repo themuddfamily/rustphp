@@ -11,7 +11,7 @@
 //! (another RustPy window) sees either the old or the new index, never half of
 //! one. Any file can be deleted at any time: the index is rebuilt.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -157,9 +157,25 @@ impl IndexStore {
         self.dir.join("shared")
     }
 
-    /// Loads an index file.
+    /// Loads an index file. Bundles come from anywhere: a file that is not a
+    /// regular file, or larger than any index can be ([`format::MAX_FILE`]),
+    /// is refused without being read.
     pub fn load(path: &Path) -> Result<SymbolIndex, IndexError> {
-        let bytes = std::fs::read(path)?;
+        let file = std::fs::File::open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(FormatError::NotAnIndex.into());
+        }
+        let too_large = || IndexError::Format(FormatError::Damaged("file too large".into()));
+        if meta.len() > format::MAX_FILE {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        // At most one byte past the limit, should the file grow meanwhile.
+        file.take(format::MAX_FILE + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > format::MAX_FILE {
+            return Err(too_large());
+        }
         Ok(format::decode(&bytes)?)
     }
 

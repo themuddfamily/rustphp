@@ -334,6 +334,11 @@ impl BundleCache {
 
     /// The bundles of `store`, loaded on first use (outside the lock).
     fn get(cache: &Mutex<BundleCache>, store: &IndexStore) -> Vec<Arc<SymbolIndex>> {
+        Self::get_with(cache, || store.load_bundles())
+    }
+
+    /// [`Self::get`] with `load` reading the bundles.
+    fn get_with(cache: &Mutex<BundleCache>, load: impl FnOnce() -> Vec<Arc<SymbolIndex>>) -> Vec<Arc<SymbolIndex>> {
         let epoch = {
             let c = cache.lock();
             if let Some(b) = &c.loaded {
@@ -341,7 +346,7 @@ impl BundleCache {
             }
             c.epoch
         };
-        let loaded = store.load_bundles();
+        let loaded = load();
         let mut c = cache.lock();
         if c.epoch == epoch && c.loaded.is_none() {
             c.loaded = Some(loaded.clone());
@@ -1151,6 +1156,178 @@ mod tests {
         fresh.import_bundle(junk);
         wait(&mut fresh);
         assert!(matches!(&fresh.last_message, Some(Err(m)) if m.contains("not a RustPy index")), "{:?}", fresh.last_message);
+    }
+
+    /// Waits (at most 30 s) until `done` holds.
+    fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        let start = Instant::now();
+        while !done() {
+            if start.elapsed() > Duration::from_secs(30) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    /// Files of a save that has not been put in place (or discarded) yet.
+    fn staged_files(dir: &Path) -> usize {
+        std::fs::read_dir(dir).map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().contains(".rpidx.tmp-")).count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_delete_while_a_refresh_saves_is_not_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("main.py"), "def main():\n    pass\n").unwrap();
+        let mut idx = SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        idx.set_project_root(Some(&proj));
+        wait(&mut idx);
+        let file = idx.project_file().unwrap();
+        let saves = file.parent().unwrap().to_path_buf();
+        assert!(file.is_file());
+        // A refresh with something to save, held where it puts the new index
+        // in place (the test holds the lock that Delete takes).
+        std::fs::write(proj.join("other.py"), "class Other:\n    pass\n").unwrap();
+        let save_lock = idx.save_lock.clone();
+        let held = save_lock.lock();
+        idx.refresh_project(Duration::ZERO);
+        let progress = idx.project.job.as_ref().expect("a refresh").progress.clone();
+        assert!(wait_until(|| staged_files(&saves) == 1), "the refresh wrote its index aside and waits");
+        // Delete in Settings lands now: it cancels the refresh and deletes
+        // the file under the lock (held here, so done by hand).
+        idx.project.cancel();
+        idx.store.delete(&file).unwrap();
+        drop(held);
+        assert!(wait_until(|| staged_files(&saves) == 0), "the cancelled refresh dropped what it wrote");
+        assert!(progress.is_cancelled());
+        assert!(!file.exists(), "the deleted index was written back");
+        // `delete` itself cancels a running refresh before it deletes.
+        idx.rebuild_project();
+        wait(&mut idx);
+        assert!(file.is_file());
+        std::fs::write(proj.join("third.py"), "THIRD = 3\n").unwrap();
+        idx.refresh_project(Duration::ZERO);
+        let progress = idx.project.job.as_ref().expect("a refresh").progress.clone();
+        idx.delete(&file).unwrap();
+        assert!(progress.is_cancelled() && idx.project.job.is_none());
+        assert!(wait_until(|| staged_files(&saves) == 0));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!file.exists() && idx.project().is_none() && idx.project_view().unwrap().suppressed);
+    }
+
+    #[test]
+    fn bundles_load_outside_the_lock() {
+        let cache = Mutex::new(BundleCache::default());
+        let bundle = Arc::new(SymbolIndex::empty(IndexMeta::default()));
+        let got = BundleCache::get_with(&cache, || {
+            // Decoding takes seconds for large bundles: meanwhile the UI
+            // thread finishing an import or a delete takes the lock at once.
+            assert!(cache.try_lock().is_some(), "the lock is free while bundles load");
+            BundleCache::invalidate(&cache);
+            vec![bundle.clone()]
+        });
+        assert_eq!(got.len(), 1, "the job uses what it loaded");
+        assert!(cache.lock().loaded.is_none(), "a load overtaken by an import or delete is not kept");
+        // A load nothing overtook is kept: later jobs do not decode again.
+        let first = BundleCache::get_with(&cache, || vec![bundle.clone()]);
+        let again = BundleCache::get_with(&cache, || panic!("loaded twice"));
+        assert!(Arc::ptr_eq(&first[0], &again[0]));
+    }
+
+    #[test]
+    fn exported_bundles_leave_out_editable_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let stdlib = dir.path().join("lib/python3.12");
+        std::fs::create_dir_all(stdlib.join("encodings")).unwrap();
+        std::fs::write(stdlib.join("os.py"), "def getcwd():\n    pass\n").unwrap();
+        std::fs::write(stdlib.join("encodings/__init__.py"), "").unwrap();
+        let site = dir.path().join("site-packages");
+        std::fs::create_dir_all(site.join("lib")).unwrap();
+        std::fs::write(site.join("lib/__init__.py"), "X = 1\n").unwrap();
+        std::fs::write(site.join("__editable___acme_billing_0_1_finder.py"), "MAPPING: dict[str, str] = {'acme_billing': '/home/me/secretproj/src/acme_billing'}\n\ndef install():\n    pass\n").unwrap();
+        // `pip install -e secretproj` put the project's sources on sys.path.
+        let src = dir.path().join("secretproj/src");
+        std::fs::create_dir_all(src.join("acme_billing")).unwrap();
+        std::fs::write(src.join("acme_billing/__init__.py"), "def connect(host='db.internal.acme.example', password='hunter2'):\n    pass\n").unwrap();
+        let mut idx = SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        idx.set_library_interpreter(Some(&interpreter(vec![stdlib, site, src])));
+        wait(&mut idx);
+        assert_eq!(idx.snapshot().import_modules("connect", 5), vec!["acme_billing".to_string()], "found in the IDE");
+        let dest = dir.path().join("libraries.rpidx");
+        idx.export_bundle(dest.clone(), true);
+        wait(&mut idx);
+        assert!(matches!(&idx.last_message, Some(Ok(m)) if m.starts_with("Exported 3 files")), "{:?}", idx.last_message);
+        let bundle = IndexStore::load(&dest).unwrap();
+        let modules: Vec<String> = bundle.files().map(|(_, m, _)| m.to_string()).collect();
+        assert_eq!(modules, vec!["encodings", "os", "lib"]);
+        assert!(bundle.exact_import_candidates("connect", 5).is_empty() && bundle.exact_import_candidates("install", 5).is_empty());
+        assert!(bundle.roots().iter().all(|r| r.path.to_string_lossy().starts_with('<')), "{:?}", bundle.roots());
+        let header = std::fs::read(&dest).unwrap();
+        assert!(!String::from_utf8_lossy(&header).contains("secretproj"));
+    }
+
+    #[test]
+    fn excluded_folders_are_not_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(proj.join("gen")).unwrap();
+        std::fs::write(proj.join("main.py"), "def main():\n    pass\n").unwrap();
+        std::fs::write(proj.join("gen/out.py"), "def generated():\n    pass\n").unwrap();
+        let excluded = [proj.join("gen")];
+        let mut idx = SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        idx.set_project_excluded(excluded.iter());
+        idx.sync(Some(&proj), None);
+        wait(&mut idx);
+        let names = |idx: &SymbolIndexes| project_symbol_list(&idx.project().unwrap()).into_iter().map(|(n, ..)| n).collect::<Vec<_>>();
+        assert_eq!(names(&idx), vec!["main"]);
+        // Marked as not excluded in the Project view: indexed again.
+        idx.set_project_excluded([].iter());
+        idx.maintain();
+        wait(&mut idx);
+        assert_eq!(names(&idx), vec!["generated", "main"]);
+        // And excluded again: dropped from the index.
+        idx.set_project_excluded(excluded.iter());
+        idx.maintain();
+        wait(&mut idx);
+        assert_eq!(names(&idx), vec!["main"]);
+        assert_eq!(idx.snapshot().project_files.map(|f| f.len()), Some(1));
+    }
+
+    #[test]
+    fn project_data_comes_from_the_job_not_the_ui_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("models.py"), "LIMIT = 3\n\nclass Order(Base):\n    def total(self):\n        pass\n\nvalue = 1\n").unwrap();
+        let store = IndexStore::new(dir.path().join("index"));
+        let mut idx = SymbolIndexes::new(store.clone());
+        idx.sync(Some(&proj), None);
+        wait(&mut idx);
+        // The job sent the index together with what consumers derive from it.
+        let data = idx.project.data.clone().expect("derived by the job");
+        let symbols: Vec<(String, String)> = data.symbols.iter().map(|(n, d, ..)| (n.clone(), d.clone())).collect();
+        assert_eq!(symbols, vec![("LIMIT".to_string(), String::new()), ("Order".to_string(), "(Base)".to_string())]);
+        // Snapshots share it: nothing is rebuilt when they are taken, also
+        // after other changes (here the interpreter) bump the generation.
+        let first = idx.snapshot();
+        idx.set_library_interpreter(Some(&interpreter(Vec::new())));
+        wait(&mut idx);
+        let second = idx.snapshot();
+        assert_ne!(first.generation, second.generation);
+        for snap in [&first, &second] {
+            assert!(Arc::ptr_eq(snap.project_symbols.as_ref().unwrap(), &data.symbols));
+            assert!(Arc::ptr_eq(snap.project_files.as_ref().unwrap(), &data.files));
+        }
+        // An index loaded from disk comes with its data too (before its refresh ends).
+        let mut again = SymbolIndexes::new(store);
+        again.sync(Some(&proj), None);
+        assert!(wait_until(|| {
+            again.poll();
+            again.project().is_some()
+        }));
+        assert_eq!(again.snapshot().project_symbols.map(|s| s.len()), Some(2));
     }
 
     #[test]
