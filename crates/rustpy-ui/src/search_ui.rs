@@ -1,15 +1,20 @@
 //! Navigation popups: Find in Files, Go to File, Recent Files, Search
 //! Everywhere (roadmap §2.7, §1.4).
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Sense, Vec2};
-use rustpy_search::{SearchMatch, SearchOptions, SearchResults};
+use rustpy_core::{TextRange, TextSize};
+use rustpy_search::{SearchControl, SearchMatch, SearchOptions, SearchResults, SearchSources, SearchSummary};
 
 use crate::actions::{Action, Keymap};
 use crate::theme::UiTheme;
+
+/// File edits `(path, [(range, new text)])`, ranges in the editor's (or the
+/// file's) current text.
+pub type FileEdits = Vec<(PathBuf, Vec<(TextRange, String)>)>;
 
 /// What a popup asks the application to do.
 pub enum NavEvent {
@@ -18,6 +23,11 @@ pub enum NavEvent {
     Status(String),
     /// Files were modified on disk (replace in files).
     FilesChanged,
+    /// Replace in Files: apply these edits to open editors (undoable) or to
+    /// the files on disk.
+    ApplyEdits { edits: FileEdits, label: String },
+    /// Pin search results in the Find tool window.
+    ShowInFindWindow { title: String, matches: Vec<SearchMatch> },
 }
 
 /// Find in Files / Replace in Files state.
@@ -26,6 +36,7 @@ pub enum SearchScope {
     #[default]
     Project,
     OpenFiles,
+    /// The directory chosen in the Project view, else the current file's.
     CurrentDirectory,
     Tests,
 }
@@ -35,10 +46,24 @@ impl SearchScope {
         match self {
             SearchScope::Project => "Project Files",
             SearchScope::OpenFiles => "Open Files",
-            SearchScope::CurrentDirectory => "Directory of Current File",
+            SearchScope::CurrentDirectory => "Directory",
             SearchScope::Tests => "Project Test Files",
         }
     }
+}
+
+/// Pause after the last keystroke before a search starts.
+const DEBOUNCE: f64 = 0.15;
+
+enum JobMsg {
+    Batch(Vec<SearchMatch>),
+    Done(Result<SearchSummary, String>),
+}
+
+/// A search running on a background thread.
+struct SearchJob {
+    control: Arc<SearchControl>,
+    rx: crossbeam_channel::Receiver<JobMsg>,
 }
 
 #[derive(Default)]
@@ -47,9 +72,13 @@ pub struct FindInFiles {
     pub replace_mode: bool,
     pub scope: SearchScope,
     pub last_scope: SearchScope,
-    /// Open editor paths (for the Open Files scope) and the current file's directory.
+    /// Open editor paths (for the Open Files scope and unsaved text) and the current file's directory.
     pub open_files: Vec<PathBuf>,
     pub current_dir: Option<PathBuf>,
+    /// Directory chosen with *Find in Files…* in the Project view (Directory scope).
+    pub directory: Option<PathBuf>,
+    /// Folders marked *Excluded*: never searched.
+    pub excluded: Vec<PathBuf>,
     pub history: Vec<String>,
     pub query: String,
     pub replacement: String,
@@ -60,15 +89,28 @@ pub struct FindInFiles {
     pub selected: usize,
     pub focus_query: bool,
     pub error: Option<String>,
-    cancel: Option<Arc<AtomicBool>>,
+    /// Occurrences unticked in the replace preview: `(path, line, start column)`.
+    skipped: HashSet<(PathBuf, usize, usize)>,
+    job: Option<SearchJob>,
+    /// When the query or options last changed: the search starts after [`DEBOUNCE`].
+    pending_since: Option<f64>,
+    last_directory: Option<PathBuf>,
+    /// Replacement text per result (replace preview), with the inputs it was made for.
+    previews: Vec<String>,
+    preview_key: Option<(String, String, SearchOptions, usize)>,
+    context: Option<MatchContext>,
 }
 
+/// Code around the selected result: `(path, line, [(line, text)])`.
+type MatchContext = (PathBuf, usize, Vec<(usize, String)>);
 
 impl FindInFiles {
     pub fn open(&mut self, replace: bool, seed: Option<String>) {
         self.visible = true;
         self.replace_mode = replace;
         self.focus_query = true;
+        // The Directory scope follows the current file unless a folder was picked.
+        self.directory = None;
         if let Some(s) = seed {
             if !s.is_empty() && !s.contains('\n') {
                 self.query = s;
@@ -77,46 +119,191 @@ impl FindInFiles {
         self.last_query.clear();
     }
 
-    fn run(&mut self, root: &Path) {
-        if let Some(c) = &self.cancel {
-            c.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.error = None;
-        if self.query.is_empty() {
-            self.results = SearchResults::default();
-        } else {
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.cancel = Some(cancel.clone());
-            let search_root: PathBuf = match self.scope {
-                SearchScope::CurrentDirectory => self.current_dir.clone().unwrap_or_else(|| root.to_path_buf()),
-                _ => root.to_path_buf(),
-            };
-            let mut options = self.options.clone();
-            if self.scope == SearchScope::Tests && options.file_mask.trim().is_empty() {
-                options.file_mask = "test_*.py, *_test.py, tests.py".into();
-            }
-            match rustpy_search::find_in_files(&search_root, &self.query, &options, Some(cancel)) {
-                Ok(r) => self.results = r,
-                Err(e) => {
-                    self.error = Some(e);
-                    self.results = SearchResults::default();
-                }
-            }
-        }
-        self.last_query = self.query.clone();
-        self.last_options = self.options.clone();
-        self.selected = 0;
+    /// *Find in Files…* / *Replace in Files…* on a folder of the Project view.
+    pub fn open_in_directory(&mut self, dir: PathBuf, replace: bool, seed: Option<String>) {
+        self.open(replace, seed);
+        self.directory = Some(dir);
+        self.scope = SearchScope::CurrentDirectory;
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, root: &Path) -> Vec<NavEvent> {
+    /// True while a search is waiting for the debounce or still running.
+    pub fn is_searching(&self) -> bool {
+        self.pending_since.is_some() || self.job.is_some()
+    }
+
+    fn search_root(&self, root: &Path) -> PathBuf {
+        match self.scope {
+            SearchScope::CurrentDirectory => self.directory.clone().or_else(|| self.current_dir.clone()).unwrap_or_else(|| root.to_path_buf()),
+            _ => root.to_path_buf(),
+        }
+    }
+
+    fn cancel_job(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.control.cancel();
+        }
+    }
+
+    /// Starts a background search with the open editors' text in place of the disk.
+    fn start(&mut self, root: &Path, buffer_text: &dyn Fn(&Path) -> Option<String>) {
+        self.cancel_job();
+        self.error = None;
+        self.results = SearchResults::default();
+        self.selected = 0;
+        self.skipped.clear();
+        self.context = None;
+        if self.query.is_empty() {
+            return;
+        }
+        if !self.query.trim().is_empty() {
+            let q = self.query.clone();
+            self.history.retain(|h| h != &q);
+            self.history.insert(0, q);
+            self.history.truncate(15);
+        }
+        let mut options = self.options.clone();
+        if self.scope == SearchScope::Tests && options.file_mask.trim().is_empty() {
+            options.file_mask = "test_*.py, *_test.py, tests.py".into();
+        }
+        if let Err(e) = rustpy_search::build_regex(&self.query, &options) {
+            self.error = Some(e);
+            return;
+        }
+        let overrides: HashMap<PathBuf, String> = self.open_files.iter().filter_map(|p| buffer_text(p).map(|t| (p.clone(), t))).collect();
+        let only = (self.scope == SearchScope::OpenFiles).then(|| self.open_files.clone());
+        let sources = SearchSources { overrides, excluded: self.excluded.clone(), only };
+        let search_root = self.search_root(root);
+        let control = Arc::new(SearchControl::default());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let query = self.query.clone();
+        let thread_control = control.clone();
+        std::thread::spawn(move || {
+            let batch_tx = tx.clone();
+            let sink = move |batch: Vec<SearchMatch>| {
+                let _ = batch_tx.send(JobMsg::Batch(batch));
+            };
+            let r = rustpy_search::find_in_files_with(&search_root, &query, &options, &sources, &thread_control, &sink);
+            let _ = tx.send(JobMsg::Done(r));
+        });
+        self.job = Some(SearchJob { control, rx });
+    }
+
+    /// Takes the results streamed so far; true when something arrived.
+    fn poll(&mut self) -> bool {
+        let Some(job) = &self.job else { return false };
+        let mut got = false;
+        let mut done = None;
+        while let Ok(msg) = job.rx.try_recv() {
+            got = true;
+            match msg {
+                JobMsg::Batch(b) => self.results.matches.extend(b),
+                JobMsg::Done(r) => done = Some(r),
+            }
+        }
+        if got {
+            rustpy_search::sort_matches(&mut self.results.matches);
+        }
+        self.results.files_searched = job.control.files_done.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(r) = done {
+            match r {
+                Ok(s) => {
+                    self.results.files_searched = s.files_searched;
+                    self.results.truncated = s.truncated;
+                }
+                Err(e) => self.error = Some(e),
+            }
+            self.job = None;
+        }
+        got
+    }
+
+    /// Edits for *Replace All*: every result that is still ticked, computed
+    /// against the editor text (or the file on disk) as it is now.
+    pub fn replace_edits(&self, buffer_text: &dyn Fn(&Path) -> Option<String>) -> FileEdits {
+        let mut keep: BTreeMap<PathBuf, HashSet<(usize, usize)>> = BTreeMap::new();
+        for m in &self.results.matches {
+            if !self.skipped.contains(&(m.path.clone(), m.line, m.start)) {
+                keep.entry(m.path.clone()).or_default().insert((m.line, m.start));
+            }
+        }
+        let mut options = self.options.clone();
+        if self.scope == SearchScope::Tests && options.file_mask.trim().is_empty() {
+            options.file_mask = "test_*.py, *_test.py, tests.py".into();
+        }
+        let mut out = Vec::new();
+        for (path, wanted) in keep {
+            let Some(text) = buffer_text(&path).or_else(|| std::fs::read_to_string(&path).ok()) else { continue };
+            let Ok(edits) = rustpy_search::replace_edits(&text, &self.query, &self.replacement, &options, &|line, col| wanted.contains(&(line, col))) else { continue };
+            if !edits.is_empty() {
+                out.push((path, edits.into_iter().map(|(r, s)| (TextRange::new(TextSize::new(r.start as u32), TextSize::new(r.end as u32)), s)).collect()));
+            }
+        }
+        out
+    }
+
+    /// Unticks (or ticks again) one occurrence in the replace preview.
+    pub fn set_skipped(&mut self, path: &Path, line: usize, start: usize, skipped: bool) {
+        let key = (path.to_path_buf(), line, start);
+        if skipped {
+            self.skipped.insert(key);
+        } else {
+            self.skipped.remove(&key);
+        }
+    }
+
+    fn included_count(&self) -> usize {
+        self.results.matches.iter().filter(|m| !self.skipped.contains(&(m.path.clone(), m.line, m.start))).count()
+    }
+
+    fn refresh_previews(&mut self) {
+        let key = (self.query.clone(), self.replacement.clone(), self.options.clone(), self.results.matches.len());
+        if self.preview_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.previews = match rustpy_search::build_regex(&self.query, &self.options) {
+            Ok(re) => self.results.matches.iter().map(|m| rustpy_search::replacement_text(&re, &m.line_text, m.start, &self.replacement, self.options.regex)).collect(),
+            Err(_) => Vec::new(),
+        };
+        self.preview_key = Some(key);
+    }
+
+    fn refresh_context(&mut self, buffer_text: &dyn Fn(&Path) -> Option<String>) {
+        let Some(m) = self.results.matches.get(self.selected) else {
+            self.context = None;
+            return;
+        };
+        if self.context.as_ref().is_some_and(|(p, l, _)| *p == m.path && *l == m.line) {
+            return;
+        }
+        let text = buffer_text(&m.path).or_else(|| std::fs::read_to_string(&m.path).ok()).unwrap_or_default();
+        let first = m.line.saturating_sub(2);
+        let lines: Vec<(usize, String)> = text.lines().enumerate().skip(first).take(5).map(|(i, l)| (i, l.to_string())).collect();
+        self.context = Some((m.path.clone(), m.line, lines));
+    }
+
+    /// Draws the popup. `buffer_text` returns an open editor's text (unsaved
+    /// changes included) for a path, `None` for files that are not open.
+    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, root: &Path, buffer_text: &dyn Fn(&Path) -> Option<String>) -> Vec<NavEvent> {
         let mut events = Vec::new();
         if !self.visible {
+            self.cancel_job();
+            self.pending_since = None;
             return events;
         }
+        let now = ctx.input(|i| i.time);
+        self.poll();
         let mut open = true;
         let title = if self.replace_mode { "Replace in Files" } else { "Find in Files" };
         let mut close = false;
-        egui::Window::new(title).collapsible(false).resizable(true).default_size([820.0, 520.0]).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 60.0)).open(&mut open).show(ctx, |ui| {
+        let mut pin = false;
+        let mut replace_all = false;
+        let mut open_match: Option<usize> = None;
+        let mut toggles: Vec<(PathBuf, usize, usize, bool)> = Vec::new();
+        if self.replace_mode {
+            self.refresh_previews();
+        }
+        self.refresh_context(buffer_text);
+        egui::Window::new(title).collapsible(false).resizable(true).default_size([860.0, 560.0]).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 60.0)).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(420.0).hint_text("Search for…"));
                 if self.focus_query {
@@ -136,11 +323,8 @@ impl FindInFiles {
                     if up && self.selected > 0 {
                         self.selected -= 1;
                     }
-                    if enter {
-                        if let Some(m) = self.results.matches.get(self.selected) {
-                            events.push(NavEvent::OpenFile { path: m.path.clone(), line: Some(m.line), column: Some(m.start) });
-                            close = true;
-                        }
+                    if enter && self.selected < self.results.matches.len() {
+                        open_match = Some(self.selected);
                     }
                 }
                 ui.menu_button("Recent", |ui| {
@@ -169,54 +353,61 @@ impl FindInFiles {
                         self.scope = s;
                     }
                 }
+                if self.scope == SearchScope::CurrentDirectory {
+                    let dir = self.search_root(root);
+                    let shown = dir.strip_prefix(root).ok().map(|r| if r.as_os_str().is_empty() { ".".to_string() } else { r.display().to_string() }).unwrap_or_else(|| dir.display().to_string());
+                    ui.label(egui::RichText::new(shown).monospace().color(theme.text));
+                }
             });
             if self.replace_mode {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.replacement).desired_width(420.0).hint_text("Replace with…"));
-                    let n = self.results.matches.len();
-                    if ui.add_enabled(n > 0, egui::Button::new(format!("Replace All ({n})"))).clicked() {
-                        let mut files: Vec<PathBuf> = self.results.matches.iter().map(|m| m.path.clone()).collect();
-                        files.dedup();
-                        let mut total = 0;
-                        for f in &files {
-                            if let Ok(k) = rustpy_search::replace_in_file(f, &self.query, &self.replacement, &self.options) {
-                                total += k;
-                            }
-                        }
-                        events.push(NavEvent::Status(format!("Replaced {total} occurrence(s) in {} file(s)", files.len())));
-                        events.push(NavEvent::FilesChanged);
-                        self.last_query.clear();
+                    let n = self.included_count();
+                    let ready = n > 0 && self.job.is_none() && self.pending_since.is_none();
+                    if ui.add_enabled(ready, egui::Button::new(format!("Replace All ({n})"))).on_hover_text("Replaces the ticked occurrences; open editors can undo it").clicked() {
+                        replace_all = true;
                     }
                 });
-            }
-            if self.query != self.last_query || self.options != self.last_options || self.scope != self.last_scope {
-                self.run(root);
-                self.last_scope = self.scope;
-                if self.scope == SearchScope::OpenFiles {
-                    let open = self.open_files.clone();
-                    self.results.matches.retain(|m| open.iter().any(|p| p == &m.path));
-                }
-                if !self.query.trim().is_empty() {
-                    let q = self.query.clone();
-                    self.history.retain(|h| h != &q);
-                    self.history.insert(0, q);
-                    self.history.truncate(15);
-                }
             }
             if let Some(e) = &self.error {
                 ui.label(egui::RichText::new(format!("Invalid pattern: {e}")).color(theme.error));
             }
-            let summary = if self.results.truncated { format!("{}+ matches in {} files (truncated)", self.results.matches.len(), self.results.files_searched) } else { format!("{} matches in {} files", self.results.matches.len(), self.results.files_searched) };
-            ui.label(egui::RichText::new(summary).color(theme.text_dim).small());
+            ui.horizontal(|ui| {
+                let n = self.results.matches.len();
+                let summary = match &self.job {
+                    Some(job) => format!("Searching… {}/{} files · {n} matches so far", job.control.files_done.load(std::sync::atomic::Ordering::Relaxed), job.control.files_total.load(std::sync::atomic::Ordering::Relaxed)),
+                    None if self.pending_since.is_some() => "Searching…".to_string(),
+                    None if self.results.truncated => format!("{n}+ matches in {} files (truncated)", self.results.files_searched),
+                    None => format!("{n} matches in {} files", self.results.files_searched),
+                };
+                ui.label(egui::RichText::new(summary).color(theme.text_dim).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(n > 0, egui::Button::new("Open in Find Window")).on_hover_text("Keep these results in the Find tool window").clicked() {
+                        pin = true;
+                    }
+                });
+            });
             ui.separator();
             let mono = egui::FontId::monospace(12.5);
-            let mut clicked: Option<(PathBuf, usize, usize)> = None;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let preview_h = if self.context.is_some() { 110.0 } else { 0.0 };
+            let list_h = (ui.available_height() - preview_h).max(120.0);
+            egui::ScrollArea::vertical().id_salt("find_in_files_rows").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
                 let mut last_file: Option<&Path> = None;
                 for (idx, m) in self.results.matches.iter().enumerate() {
                     if last_file != Some(m.path.as_path()) {
                         let rel = m.path.strip_prefix(root).unwrap_or(&m.path).display().to_string();
-                        ui.label(egui::RichText::new(rel).strong().color(theme.text));
+                        ui.horizontal(|ui| {
+                            if self.replace_mode {
+                                let all_on = !self.results.matches.iter().any(|o| o.path == m.path && self.skipped.contains(&(o.path.clone(), o.line, o.start)));
+                                let mut on = all_on;
+                                if ui.checkbox(&mut on, "").on_hover_text("Replace in this file").changed() {
+                                    for o in self.results.matches.iter().filter(|o| o.path == m.path) {
+                                        toggles.push((o.path.clone(), o.line, o.start, !on));
+                                    }
+                                }
+                            }
+                            ui.label(egui::RichText::new(rel).strong().color(theme.text));
+                        });
                         last_file = Some(m.path.as_path());
                     }
                     let selected = idx == self.selected;
@@ -229,40 +420,112 @@ impl FindInFiles {
                     } else if resp.hovered() {
                         ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
                     }
-                    let line_no = format!("{:>5}  ", m.line + 1);
-                    let g = ui.fonts_mut(|f| f.layout_no_wrap(line_no.clone(), mono.clone(), theme.text_dim));
                     let mut x = rect.left() + 18.0;
                     let y = rect.center().y;
+                    let skipped = self.skipped.contains(&(m.path.clone(), m.line, m.start));
+                    if self.replace_mode {
+                        let mut on = !skipped;
+                        let cb = ui.put(egui::Rect::from_center_size(egui::Pos2::new(x + 6.0, y), Vec2::splat(18.0)), egui::Checkbox::without_text(&mut on));
+                        if cb.changed() {
+                            toggles.push((m.path.clone(), m.line, m.start, !on));
+                        }
+                        x += 20.0;
+                    }
+                    let line_no = format!("{:>5}  ", m.line + 1);
+                    let g = ui.fonts_mut(|f| f.layout_no_wrap(line_no.clone(), mono.clone(), theme.text_dim));
                     ui.painter().galley(egui::Pos2::new(x, y - g.size().y / 2.0), g.clone(), theme.text_dim);
                     x += g.size().x;
                     let text = m.line_text.trim_start();
                     let trimmed = m.line_text.len() - text.len();
-                    let (s, e) = (m.start.saturating_sub(trimmed), m.end.saturating_sub(trimmed));
-                    let parts = [(0, s.min(text.len()), false), (s.min(text.len()), e.min(text.len()), true), (e.min(text.len()), text.len(), false)];
-                    for (a, b, hl) in parts {
-                        if a >= b {
+                    let (s, e) = (m.start.saturating_sub(trimmed).min(text.len()), m.end.saturating_sub(trimmed).min(text.len()));
+                    let (s, e) = if text.is_char_boundary(s) && text.is_char_boundary(e) { (s, e) } else { (0, 0) };
+                    let found = if theme.dark { Color32::from_rgb(0x32, 0x59, 0x3D) } else { Color32::from_rgb(0xE5, 0xF1, 0xE5) };
+                    let removed = if theme.dark { Color32::from_rgb(0x65, 0x3A, 0x3A) } else { Color32::from_rgb(0xF5, 0xD6, 0xD6) };
+                    let replacement = self.previews.get(idx).filter(|_| self.replace_mode && !skipped);
+                    let mut parts: Vec<(String, Option<Color32>, bool)> = vec![(text[..s].to_string(), None, false), (text[s..e].to_string(), Some(if replacement.is_some() { removed } else { found }), replacement.is_some())];
+                    if let Some(r) = replacement {
+                        parts.push((r.clone(), Some(found), false));
+                    }
+                    parts.push((text[e..].to_string(), None, false));
+                    for (piece, bg, strike) in parts {
+                        if piece.is_empty() {
                             continue;
                         }
-                        let piece = &text[a..b];
-                        let g = ui.fonts_mut(|f| f.layout_no_wrap(piece.to_string(), mono.clone(), theme.text));
-                        if hl {
-                            ui.painter().rect_filled(egui::Rect::from_min_size(egui::Pos2::new(x, rect.top() + 2.0), Vec2::new(g.size().x, 16.0)), 2.0, if theme.dark { Color32::from_rgb(0x32, 0x59, 0x3D) } else { Color32::from_rgb(0xE5, 0xF1, 0xE5) });
+                        let g = ui.fonts_mut(|f| f.layout_no_wrap(piece, mono.clone(), theme.text));
+                        let r = egui::Rect::from_min_size(egui::Pos2::new(x, rect.top() + 2.0), Vec2::new(g.size().x, 16.0));
+                        if let Some(bg) = bg {
+                            ui.painter().rect_filled(r, 2.0, bg);
                         }
                         ui.painter().galley(egui::Pos2::new(x, y - g.size().y / 2.0), g.clone(), theme.text);
+                        if strike {
+                            ui.painter().line_segment([egui::Pos2::new(r.left(), y), egui::Pos2::new(r.right(), y)], egui::Stroke::new(1.0, theme.text));
+                        }
                         x += g.size().x;
                     }
                     if resp.clicked() {
-                        clicked = Some((m.path.clone(), m.line, m.start));
+                        self.selected = idx;
+                    }
+                    if resp.double_clicked() {
+                        open_match = Some(idx);
                     }
                 }
             });
-            if let Some((p, l, c)) = clicked {
-                events.push(NavEvent::OpenFile { path: p, line: Some(l), column: Some(c) });
-                close = true;
+            if let Some((path, line, lines)) = &self.context {
+                ui.separator();
+                let rel = path.strip_prefix(root).unwrap_or(path).display().to_string();
+                ui.label(egui::RichText::new(format!("{rel}:{}  (double-click or Enter to open)", line + 1)).small().color(theme.text_dim));
+                for (i, l) in lines {
+                    let color = if i == line { theme.text } else { theme.text_dim };
+                    ui.label(egui::RichText::new(format!("{:>5}  {l}", i + 1)).font(mono.clone()).color(color));
+                }
             }
         });
+        for (path, line, start, skip) in toggles {
+            self.set_skipped(&path, line, start, skip);
+        }
+        if let Some(idx) = open_match {
+            if let Some(m) = self.results.matches.get(idx) {
+                events.push(NavEvent::OpenFile { path: m.path.clone(), line: Some(m.line), column: Some(m.start) });
+                close = true;
+            }
+        }
+        if pin {
+            let scope = if self.scope == SearchScope::CurrentDirectory { format!("{} {}", self.scope.label(), self.search_root(root).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) } else { self.scope.label().to_string() };
+            events.push(NavEvent::ShowInFindWindow { title: format!("Occurrences of '{}' in {scope} ({})", self.query, self.results.matches.len()), matches: self.results.matches.clone() });
+            close = true;
+        }
+        if replace_all {
+            let edits = self.replace_edits(buffer_text);
+            if !edits.is_empty() {
+                events.push(NavEvent::ApplyEdits { edits, label: "Replace in Files".into() });
+            }
+            // Search again so the list shows what is left.
+            self.last_query.clear();
+        }
+        // Query, options or scope changed: (re)start the search after a short pause.
+        if self.query != self.last_query || self.options != self.last_options || self.scope != self.last_scope || self.directory != self.last_directory {
+            self.last_query = self.query.clone();
+            self.last_options = self.options.clone();
+            self.last_scope = self.scope;
+            self.last_directory = self.directory.clone();
+            self.cancel_job();
+            self.pending_since = Some(now);
+        }
+        if let Some(since) = self.pending_since {
+            if now - since >= DEBOUNCE {
+                self.pending_since = None;
+                self.start(root, buffer_text);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(DEBOUNCE - (now - since) + 0.01));
+            }
+        }
+        if self.job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        }
         if !open || close {
             self.visible = false;
+            self.cancel_job();
+            self.pending_since = None;
         }
         events
     }
