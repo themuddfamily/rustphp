@@ -862,7 +862,7 @@ impl EditorState {
         let mut blocks = self.selected_line_blocks();
         for b in &mut blocks {
             for &(first, last) in &hidden {
-                if first >= b.0 + 1 && first <= b.1 + 1 && last > b.1 {
+                if first > b.0 && first <= b.1 + 1 && last > b.1 {
                     b.1 = last;
                 }
             }
