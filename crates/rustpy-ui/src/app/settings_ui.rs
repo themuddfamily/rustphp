@@ -4,6 +4,7 @@
 //! Project (Python Interpreter), Tools (Terminal), Version Control, Plugins.
 
 use super::*;
+use crate::i18n::tr_static;
 use egui::FontId;
 use rustpy_highlight::{highlight_python, HighlightTag, TextStyle};
 use rustpy_templates::{LiveTemplate, TemplateContext};
@@ -38,8 +39,9 @@ pub(super) enum SettingsPage {
 }
 
 impl SettingsPage {
+    /// The page header (`Group › Page`) in the UI language.
     fn title(self) -> &'static str {
-        match self {
+        tr_static(match self {
             SettingsPage::Appearance => "Appearance & Behavior › Appearance",
             SettingsPage::Keymap => "Keymap",
             SettingsPage::EditorGeneral => "Editor › General",
@@ -64,7 +66,7 @@ impl SettingsPage {
             SettingsPage::VersionControl => "Version Control › Git",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::Plugins => "Plugins",
-        }
+        })
     }
 }
 
@@ -458,9 +460,9 @@ impl IdeApp {
         let mut open = true;
         let theme = self.theme.clone();
         let (mut ok, mut apply, mut cancel) = (false, false, false);
-        egui::Window::new("Settings").collapsible(false).resizable(true).default_size([900.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        egui::Window::new(tr_static("Settings")).id(egui::Id::new("Settings")).collapsible(false).resizable(true).default_size([900.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text("🔍 Search settings").desired_width(220.0));
+                ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text(format!("🔍 {}", tr_static("Search settings"))).desired_width(220.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(self.settings_ui.page.title()).strong());
                 });
@@ -470,13 +472,14 @@ impl IdeApp {
                 egui::ScrollArea::vertical().id_salt("settings_tree_scroll").show(ui, |ui| {
                     let filter = self.settings_ui.search.trim().to_lowercase();
                     for (group, pages) in TREE {
-                        let visible: Vec<&(&str, SettingsPage)> = pages.iter().filter(|(name, _)| filter.is_empty() || name.to_lowercase().contains(&filter) || group.to_lowercase().contains(&filter)).collect();
+                        let visible: Vec<&(&str, SettingsPage)> = pages.iter().filter(|(name, _)| crate::i18n::matches_filter(name, &filter) || crate::i18n::matches_filter(group, &filter)).collect();
                         if visible.is_empty() {
                             continue;
                         }
                         // Pages with changes that are not applied yet are marked (blue, with a dot).
                         let current = self.settings_ui.page;
-                        let label = |name: &str, page: SettingsPage, strong: bool| {
+                        let label = |name: &'static str, page: SettingsPage, strong: bool| {
+                            let name = tr_static(name);
                             let mut t = match (modified.contains(&page), page == current) {
                                 (true, false) => egui::RichText::new(format!("{name} •")).color(theme.accent),
                                 (true, true) => egui::RichText::new(format!("{name} •")),
@@ -493,7 +496,7 @@ impl IdeApp {
                             }
                             continue;
                         }
-                        ui.label(egui::RichText::new(*group).strong().color(theme.text));
+                        ui.label(egui::RichText::new(tr_static(group)).strong().color(theme.text));
                         for (name, page) in visible {
                             ui.horizontal(|ui| {
                                 ui.add_space(14.0);
@@ -511,13 +514,13 @@ impl IdeApp {
                         ui.label(egui::RichText::new(m).color(theme.text_dim));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("OK").clicked() {
+                        if ui.button(tr_static("OK")).clicked() {
                             ok = true;
                         }
-                        if ui.add_enabled(!modified.is_empty(), egui::Button::new("Apply")).clicked() {
+                        if ui.add_enabled(!modified.is_empty(), egui::Button::new(tr_static("Apply"))).clicked() {
                             apply = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr_static("Cancel")).clicked() {
                             cancel = true;
                         }
                     });
@@ -796,7 +799,7 @@ impl IdeApp {
     }
 
     fn page_appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Theme");
+        ui.heading(tr_static("Theme"));
         ui.horizontal(|ui| {
             let dark = self.theme.dark;
             if ui.selectable_label(dark, "Dark (Darcula)").clicked() && !dark {
@@ -807,7 +810,9 @@ impl IdeApp {
             }
         });
         ui.add_space(8.0);
-        ui.heading("UI Options");
+        crate::i18n::language_section(ui, &mut self.settings.appearance.language);
+        ui.add_space(8.0);
+        ui.heading(tr_static("UI Options"));
         let before = self.settings.appearance.ui_font_size;
         ui.horizontal(|ui| {
             ui.label("UI font size");
@@ -825,7 +830,7 @@ impl IdeApp {
             ui.add_enabled(false, egui::Checkbox::new(value, label)).on_disabled_hover_text("Not supported yet");
         }
         ui.add_space(8.0);
-        ui.heading("System Settings");
+        ui.heading(tr_static("System Settings"));
         ui.checkbox(&mut self.settings.reopen_last_project, "Reopen projects on startup");
         ui.checkbox(&mut self.settings.confirm_exit, "Confirm before exiting the IDE");
         ui.checkbox(&mut self.settings.show_tips_on_startup, "Show tips on startup");
@@ -941,7 +946,7 @@ impl IdeApp {
             ui.end_row();
             for &a in Action::ALL {
                 let text = a.text();
-                if !filter.is_empty() && !text.to_lowercase().contains(&filter) && !a.id().to_lowercase().contains(&filter) && !self.keymap.shortcut_text(a).to_lowercase().contains(&filter) {
+                if !filter.is_empty() && !text.to_lowercase().contains(&filter) && !a.english_text().to_lowercase().contains(&filter) && !a.id().to_lowercase().contains(&filter) && !self.keymap.shortcut_text(a).to_lowercase().contains(&filter) {
                     continue;
                 }
                 ui.label(text);
@@ -1600,6 +1605,9 @@ mod tests {
         assert!(page_modified(SettingsPage::CodeStyle, &old, &new));
         new.editor.show_line_numbers = !new.editor.show_line_numbers;
         assert!(page_modified(SettingsPage::EditorGeneral, &old, &new));
+        let mut language = old.clone();
+        language.appearance.language = "ja".into();
+        assert!(page_modified(SettingsPage::Appearance, &old, &language), "the UI language is on the Appearance page");
         new.set_open_project_in(rustpy_settings::OpenProjectIn::NewWindow);
         assert!(page_modified(SettingsPage::Appearance, &old, &new));
         new.trusted_locations.push(PathBuf::from("/work"));

@@ -238,8 +238,9 @@ enum BottomTool {
 }
 
 impl BottomTool {
+    /// The tool window title in the UI language.
     fn title(self) -> &'static str {
-        match self {
+        crate::i18n::tr_static(match self {
             BottomTool::Terminal => "Terminal",
             BottomTool::Run => "Run",
             BottomTool::Problems => "Problems",
@@ -258,7 +259,7 @@ impl BottomTool {
             BottomTool::Database => "Database",
             BottomTool::Diagram => "Diagram",
             BottomTool::Endpoints => "Endpoints",
-        }
+        })
     }
 }
 
@@ -5091,6 +5092,8 @@ impl IdeApp {
             }
         };
         egui::MenuBar::new().ui(ui, |ui| {
+            // Translates menu_button/checkbox labels: the English literals below are the catalog keys.
+            let ui = &mut crate::i18n::LocalizedUi::new(ui);
             ui.menu_button("File", |ui| {
                 item(ui, &mut pending, Action::NewProject);
                 item(ui, &mut pending, Action::NewFile);
@@ -5109,7 +5112,7 @@ impl IdeApp {
                 ui.menu_button("Recent Projects", |ui| {
                     let recents = self.settings.recent_projects.clone();
                     if recents.is_empty() {
-                        ui.label("(none)");
+                        ui.label(crate::i18n::tr_static("(none)"));
                     }
                     for p in recents {
                         if ui.button(p.display().to_string()).clicked() {
@@ -5177,7 +5180,7 @@ impl IdeApp {
                 ui.menu_button("Appearance", |ui| {
                     ui.checkbox(&mut self.settings.appearance.show_tool_window_bars, "Tool Window Bars");
                     ui.checkbox(&mut self.settings.appearance.show_status_bar, "Status Bar");
-                    ui.add_enabled(false, egui::Checkbox::new(&mut self.settings.appearance.show_navigation_bar, "Navigation Bar")).on_disabled_hover_text("Not supported yet");
+                    ui.add_enabled(false, egui::Checkbox::new(&mut self.settings.appearance.show_navigation_bar, crate::i18n::tr_static("Navigation Bar"))).on_disabled_hover_text(crate::i18n::tr_static("Not supported yet"));
                     ui.separator();
                     for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode] {
                         item(ui, &mut pending, a);
@@ -8284,6 +8287,7 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::i18n::sync_language(ui.ctx(), &self.settings.appearance.language);
         {
             let project = self.project.as_ref().map(|p| p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             let file = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.title());
@@ -8590,13 +8594,13 @@ impl eframe::App for IdeApp {
             let theme = self.theme.clone();
             egui::Panel::left("project_panel").resizable(true).default_size(260.0).min_size(140.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(self.left_tool == LeftTool::Project, egui::RichText::new("Project").strong()).clicked() {
+                    if ui.selectable_label(self.left_tool == LeftTool::Project, egui::RichText::new(crate::i18n::tr_static("Project")).strong()).clicked() {
                         self.left_tool = LeftTool::Project;
                     }
-                    if ui.selectable_label(self.left_tool == LeftTool::Structure, egui::RichText::new("Structure").strong()).clicked() {
+                    if ui.selectable_label(self.left_tool == LeftTool::Structure, egui::RichText::new(crate::i18n::tr_static("Structure")).strong()).clicked() {
                         self.left_tool = LeftTool::Structure;
                     }
-                    if ui.selectable_label(self.left_tool == LeftTool::Bookmarks, egui::RichText::new("Bookmarks").strong()).clicked() {
+                    if ui.selectable_label(self.left_tool == LeftTool::Bookmarks, egui::RichText::new(crate::i18n::tr_static("Bookmarks")).strong()).clicked() {
                         self.left_tool = LeftTool::Bookmarks;
                     }
                 });
