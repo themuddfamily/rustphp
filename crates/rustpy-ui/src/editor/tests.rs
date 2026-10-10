@@ -671,3 +671,26 @@ fn shrink_selection_forgets_steps_after_the_caret_moved() {
     assert_eq!(e.primary().head(), e.primary().sel.anchor);
     assert_eq!(e.primary_position(), Position::new(3, 0));
 }
+
+#[test]
+fn line_commands_take_collapsed_folds_along() {
+    let src = "def f():\n    a = 1\n    b = 2\nx = 0\n";
+    // Delete Line on a collapsed def removes its body too.
+    let mut e = ed(src);
+    e.toggle_fold_at_line(0);
+    caret_at(&mut e, 0, 0);
+    e.delete_lines();
+    assert_eq!(e.doc.text(), "x = 0\n");
+    // Duplicate Line duplicates the folded block.
+    let mut e = ed(src);
+    e.toggle_fold_at_line(0);
+    caret_at(&mut e, 0, 0);
+    e.duplicate();
+    assert_eq!(e.doc.text(), "def f():\n    a = 1\n    b = 2\ndef f():\n    a = 1\n    b = 2\nx = 0\n");
+    // Moving `x = 0` up passes the collapsed def as a whole.
+    let mut e = ed(src);
+    e.toggle_fold_at_line(0);
+    caret_at(&mut e, 3, 0);
+    e.move_lines(false);
+    assert_eq!(e.doc.text(), "x = 0\ndef f():\n    a = 1\n    b = 2\n");
+}

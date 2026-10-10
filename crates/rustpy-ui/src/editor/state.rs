@@ -854,6 +854,26 @@ impl EditorState {
         blocks
     }
 
+    /// [`EditorState::selected_line_blocks`] with each block extended over the
+    /// collapsed folds whose header it contains (a folded body moves, is
+    /// duplicated or deleted with its header).
+    pub fn selected_line_blocks_with_folds(&mut self) -> Vec<(usize, usize)> {
+        let hidden = self.hidden_line_ranges();
+        let mut blocks = self.selected_line_blocks();
+        for b in &mut blocks {
+            for &(first, last) in &hidden {
+                if first >= b.0 + 1 && first <= b.1 + 1 && last > b.1 {
+                    b.1 = last;
+                }
+            }
+        }
+        blocks.dedup_by(|next, prev| next.0 <= prev.1 + 1 && {
+            prev.1 = prev.1.max(next.1);
+            true
+        });
+        blocks
+    }
+
     pub fn file_name(&self) -> String {
         self.title()
     }

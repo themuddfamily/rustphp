@@ -402,7 +402,7 @@ impl EditorState {
     /// Ctrl+Y: delete all lines touched by carets.
     pub fn delete_lines(&mut self) {
         let group = self.group_for(LastOp::Other);
-        let blocks = self.selected_line_blocks();
+        let blocks = self.selected_line_blocks_with_folds();
         let edits: Vec<Edit> = blocks
             .iter()
             .map(|&(a, b)| {
@@ -445,6 +445,8 @@ impl EditorState {
         let mut edits = Vec::new();
         // (insertion point, anchor and head relative to it in the new text)
         let mut targets = Vec::new();
+        // A collapsed fold is duplicated with its header line.
+        let hidden = self.hidden_line_ranges();
         for k in &self.carets {
             if k.has_selection() {
                 let text = self.doc.slice(k.range());
@@ -455,8 +457,9 @@ impl EditorState {
                 targets.push((at, k.sel.anchor + len, k.sel.head + len));
             } else {
                 let line = self.doc.line_of(k.head());
-                let lr = self.doc.line_range(line);
-                let text = self.doc.line_text(line);
+                let end_line = hidden.iter().find(|(first, _)| *first == line + 1).map(|&(_, last)| last).unwrap_or(line);
+                let lr = TextRange::new(self.doc.line_range(line).start(), self.doc.line_range(end_line).end());
+                let text = self.doc.slice(lr);
                 edits.push(Edit::insert(lr.end(), format!("\n{text}")));
                 let col = k.head() - lr.start();
                 let new_head = lr.end() + ts(1) + col;
@@ -477,10 +480,12 @@ impl EditorState {
 
     /// Alt+Shift+Up/Down: move selected lines.
     pub fn move_lines(&mut self, down: bool) {
-        let blocks = self.selected_line_blocks();
+        let blocks = self.selected_line_blocks_with_folds();
         if blocks.is_empty() {
             return;
         }
+        // A collapsed fold next to the block is passed as a whole.
+        let hidden = self.hidden_line_ranges();
         let last_line = self.doc.line_count() - 1;
         if (!down && blocks[0].0 == 0) || (down && blocks.last().unwrap().1 >= last_line) {
             return;
@@ -492,13 +497,15 @@ impl EditorState {
             let block = TextRange::new(self.doc.line_range(a).start(), self.doc.line_range(b).end());
             let block_text = self.doc.slice(block);
             if down {
-                let other = self.doc.line_range(b + 1);
+                let other_end = hidden.iter().find(|(first, _)| *first == b + 2).map(|&(_, last)| last).unwrap_or(b + 1);
+                let other = TextRange::new(self.doc.line_range(b + 1).start(), self.doc.line_range(other_end).end());
                 let other_text = self.doc.slice(other);
                 let whole = TextRange::new(block.start(), other.end());
                 edits.push(Edit::replace(whole, format!("{other_text}\n{block_text}")));
                 shifts.push((block, other_text.len() as i64 + 1));
             } else {
-                let other = self.doc.line_range(a - 1);
+                let other_start = hidden.iter().find(|(_, last)| *last == a - 1).map(|&(first, _)| first - 1).unwrap_or(a - 1);
+                let other = TextRange::new(self.doc.line_range(other_start).start(), self.doc.line_range(a - 1).end());
                 let other_text = self.doc.slice(other);
                 let whole = TextRange::new(other.start(), block.end());
                 edits.push(Edit::replace(whole, format!("{block_text}\n{other_text}")));
