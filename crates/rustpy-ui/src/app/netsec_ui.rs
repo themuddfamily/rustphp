@@ -79,6 +79,18 @@ fn environment_proxies() -> Vec<String> {
     ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"].iter().filter_map(|name| rustpy_net::proxy::process_env(name).map(|v| format!("{name}={}", redact_proxy_url(v.trim())))).collect()
 }
 
+/// How an accepted certificate is trusted, for the Server Certificates list.
+pub(super) fn trusted_for(cert: &rustpy_net::AcceptedCertificate) -> String {
+    let mut parts = Vec::new();
+    if cert.anchor {
+        parts.push("certificate authority".to_string());
+    }
+    if !cert.hosts.is_empty() {
+        parts.push(cert.hosts.join(", "));
+    }
+    parts.join("; ")
+}
+
 fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix("~/") {
         Some(rest) => dirs::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(path)),
@@ -399,7 +411,7 @@ impl IdeApp {
                 }
             });
             ui.add_space(4.0);
-            ui.label(RichText::new("Accept it only if you know why the server uses this certificate, e.g. a company proxy or a self-signed development server. Accepted certificates are listed in Settings › Tools › Server Certificates.").color(theme.text_dim).small());
+            ui.label(RichText::new(format!("Accept it only if you know why the server uses this certificate, e.g. a self-signed development server. It is then trusted for {} only; to trust a company's certificate authority for every server, import its certificate in Settings › Tools › Server Certificates.", prompt.host)).color(theme.text_dim).small());
             if !prompt.waiting {
                 ui.label(RichText::new("The request that met this certificate has failed; repeat it after accepting.").color(theme.warning).small());
             }
@@ -599,8 +611,8 @@ impl IdeApp {
             ui.label(RichText::new("None yet.").color(theme.text_dim));
         } else {
             egui::ScrollArea::vertical().id_salt("accepted_certs").max_height(180.0).show(ui, |ui| {
-                egui::Grid::new("accepted_certs_grid").num_columns(4).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
-                    for h in ["Issued to", "Issued by", "Valid until", ""] {
+                egui::Grid::new("accepted_certs_grid").num_columns(5).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
+                    for h in ["Issued to", "Issued by", "Valid until", "Trusted for", ""] {
                         ui.label(RichText::new(h).strong());
                     }
                     ui.end_row();
@@ -611,6 +623,7 @@ impl IdeApp {
                         }
                         ui.label(cert.info.issuer_name());
                         ui.label(cert.info.not_after.map(|t| rustpy_net::x509::format_time(t)[..10].to_string()).unwrap_or_default());
+                        ui.label(trusted_for(cert));
                         ui.label(RichText::new(&cert.note).color(theme.text_dim).small());
                         ui.end_row();
                     }
@@ -645,7 +658,7 @@ impl IdeApp {
             }
         });
         message_label(ui, &theme, &self.settings_ui.netsec.cert_message);
-        ui.label(RichText::new(format!("Stored as PEM files in {}. An accepted certificate authority also trusts the certificates it issued. Changes to this list take effect immediately.", dir.display())).color(theme.text_dim).small());
+        ui.label(RichText::new(format!("A certificate accepted when RustPy asked is trusted for that server only. An imported certificate is trusted as a certificate authority: the certificates it issued are trusted for the names they are issued for. Stored as PEM files in {}; changes to this list take effect immediately.", dir.display())).color(theme.text_dim).small());
     }
 
     pub(super) fn page_passwords(&mut self, ui: &mut egui::Ui) {
@@ -780,6 +793,15 @@ mod tests {
         assert_eq!(redact_proxy_url("me@proxy:8080"), "me@proxy:8080", "a user without a password stays");
         assert_eq!(redact_proxy_url("user:pw@proxy:8080"), "user:****@proxy:8080");
         assert_eq!(redact_proxy_url("http://a:b@c@host/x"), "http://a:****@host/x", "the last @ ends the credentials");
+    }
+
+    #[test]
+    fn trust_column() {
+        let der = vec![0x30, 0x00];
+        let cert = |hosts: &[&str], anchor| rustpy_net::AcceptedCertificate { path: None, der: der.clone(), info: CertificateInfo::from_der(&der), note: String::new(), hosts: hosts.iter().map(|h| h.to_string()).collect(), anchor };
+        assert_eq!(trusted_for(&cert(&["a.test", "b.test"], false)), "a.test, b.test");
+        assert_eq!(trusted_for(&cert(&[], true)), "certificate authority");
+        assert_eq!(trusted_for(&cert(&["a.test"], true)), "certificate authority; a.test");
     }
 
     #[test]

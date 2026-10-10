@@ -126,6 +126,9 @@ fn untrusted_certificate_prompt_accept_then_trusted() {
     clear_prompt_handler();
     configure(cfg.clone());
     assert_eq!(get(&cfg, &url, server).unwrap(), "secure hello");
+    // Only for the host it was accepted for: `localhost` (also in the
+    // certificate) is not covered.
+    assert!(get(&cfg, &format!("https://localhost:{}/", server.port()), server).is_err());
     // Removing it brings the error back.
     cfg.cert_store().remove(&stored[0].info.sha256).unwrap();
     assert!(get(&cfg, &url, server).is_err());
@@ -172,7 +175,28 @@ fn accept_automatically_stores_the_certificate() {
     let server = tls_server(SELF_SIGNED_PEM, SELF_SIGNED_KEY, "auto");
     let url = format!("https://self.test:{}/", server.port());
     assert_eq!(get(&cfg, &url, server).unwrap(), "auto");
-    assert_eq!(cfg.cert_store().list().len(), 1);
+    let stored = cfg.cert_store().list();
+    assert_eq!(stored.len(), 1);
+    assert_eq!((stored[0].hosts.clone(), stored[0].anchor), (vec!["self.test".to_string()], false));
+}
+
+#[test]
+fn a_certificate_accepted_from_a_prompt_is_no_certificate_authority() {
+    let (_g, dir, cfg) = setup();
+    let server = tls_server(LEAF_PEM, LEAF_KEY, "from leaf");
+    let url = format!("https://leaf.test:{}/", server.port());
+    // A CA certificate accepted for its own server (as from a prompt) does not
+    // vouch for the certificates it issued...
+    cfg.cert_store().add(&pem_to_der(CA_PEM), "ca.test").unwrap();
+    configure(cfg.clone());
+    let e = get(&cfg, &url, server).unwrap_err();
+    assert!(e.contains("UnknownIssuer"), "{e}");
+    // ...an imported one does.
+    let ca_file = dir.path().join("ca.pem");
+    std::fs::write(&ca_file, CA_PEM).unwrap();
+    cfg.cert_store().import_file(&ca_file).unwrap();
+    configure(cfg.clone());
+    assert_eq!(get(&cfg, &url, server).unwrap(), "from leaf");
 }
 
 #[test]

@@ -125,10 +125,11 @@ fn build_tls_config(cfg: &NetConfig) -> Arc<rustls::ClientConfig> {
         let (added, _) = roots.add_parsable_certificates(certs::system_certificates().iter().map(|d| rustls::pki_types::CertificateDer::from(d.as_slice())));
         extra += added;
     }
-    // Accepted certificates also act as trust anchors, so an accepted (corporate)
-    // CA covers every server certificate it issues.
+    // Imported certificates are trust anchors, so an imported (corporate) CA
+    // covers every server certificate it issues. Certificates accepted from a
+    // prompt are not: they are pinned to their host (see `certs`).
     let store = cfg.cert_store();
-    let (added, _) = roots.add_parsable_certificates(store.ders().into_iter().map(rustls::pki_types::CertificateDer::from));
+    let (added, _) = roots.add_parsable_certificates(store.anchors().into_iter().map(rustls::pki_types::CertificateDer::from));
     extra += added;
     let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build().expect("the bundled root store is not empty");
     let verifier = verifier::ConfirmingVerifier { inner, store, accept_automatically: cfg.certificates.accept_automatically };

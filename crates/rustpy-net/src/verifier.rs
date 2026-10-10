@@ -1,14 +1,16 @@
 //! Server certificate verification that can ask the user.
 //!
 //! [`ConfirmingVerifier`] runs the normal WebPKI checks (bundled Mozilla roots,
-//! the system CA bundle, accepted CA certificates). When they fail it accepts
-//! the certificate if it is exactly an accepted one; with "accept non-trusted
-//! certificates automatically" it accepts and remembers it; otherwise it queues
-//! a [`CertificatePrompt`] and the connection waits (up to [`PROMPT_TIMEOUT`])
-//! for the user's answer, given through [`answer_prompt`]. Connections made on
-//! the UI thread never wait: they fail, the prompt stays visible, and accepting
-//! it makes the next attempt succeed. A rejected certificate is not asked about
-//! again for five minutes, so a batch of requests does not repeat the question.
+//! the system CA bundle, imported CA certificates). When they fail it accepts
+//! the certificate if exactly this certificate was accepted for this host;
+//! with "accept non-trusted certificates automatically" it accepts and
+//! remembers it for the host; otherwise it queues a [`CertificatePrompt`] and
+//! the connection waits (up to [`PROMPT_TIMEOUT`]) for the user's answer, given
+//! through [`answer_prompt`]. Connections made on the UI thread never wait:
+//! they fail, the prompt stays visible, and accepting it makes the next attempt
+//! succeed. A rejected certificate is not asked about again for five minutes,
+//! so a batch of requests does not repeat the question. An accepted certificate
+//! is pinned to its host only (see [`crate::certs`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -22,7 +24,7 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, DigitallySignedStruct, Error, SignatureScheme};
 
-use crate::certs::{is_accepted, CertStore};
+use crate::certs::{is_accepted_for, CertStore};
 use crate::x509::{format_time, sha256, CertificateInfo};
 
 /// How long a connection waits for the answer to a certificate prompt.
@@ -58,8 +60,8 @@ struct Prompts {
     pending: Vec<Pending>,
     /// Recent answers by prompt id, read by the connections that waited.
     answered: Vec<(u64, bool, Instant)>,
-    /// Recently rejected certificates.
-    rejected: HashMap<[u8; 32], Instant>,
+    /// Recently rejected certificates, per host.
+    rejected: HashMap<([u8; 32], String), Instant>,
     next_id: u64,
 }
 
@@ -112,10 +114,11 @@ pub fn answer_prompt(id: u64, accept: bool) {
     let now = Instant::now();
     p.answered.retain(|(_, _, at)| now.duration_since(*at) < Duration::from_secs(600));
     p.answered.push((id, accept, now));
+    let rejection = (entry.fingerprint, entry.prompt.host.clone());
     if accept {
-        p.rejected.remove(&entry.fingerprint);
+        p.rejected.remove(&rejection);
     } else {
-        p.rejected.insert(entry.fingerprint, now);
+        p.rejected.insert(rejection, now);
     }
     drop(p);
     if accept {
@@ -136,14 +139,16 @@ fn ask(host: &str, problem: String, ee: &[u8], intermediates: &[CertificateDer<'
     let fingerprint = sha256(ee);
     let on_ui_thread = ui_thread == Some(std::thread::current().id());
     let mut p = prompts();
-    if let Some(at) = p.rejected.get(&fingerprint).copied() {
+    let rejection = (fingerprint, host.to_string());
+    if let Some(at) = p.rejected.get(&rejection).copied() {
         if at.elapsed() < REJECTION_MEMORY {
             return false;
         }
-        p.rejected.remove(&fingerprint);
+        p.rejected.remove(&rejection);
     }
     let mut created = false;
-    let id = match p.pending.iter_mut().find(|x| x.fingerprint == fingerprint) {
+    // One question per certificate and host: the answer pins it to that host.
+    let id = match p.pending.iter_mut().find(|x| x.fingerprint == fingerprint && x.prompt.host == host) {
         Some(x) => {
             if !on_ui_thread {
                 x.waiters += 1;
@@ -249,10 +254,10 @@ impl ServerCertVerifier for ConfirmingVerifier {
             Err(e) => e,
         };
         let Error::InvalidCertificate(cert_error) = &error else { return Err(error) };
-        if is_accepted(&sha256(end_entity.as_ref())) {
+        let host = server_name.to_str().into_owned();
+        if is_accepted_for(&sha256(end_entity.as_ref()), &host) {
             return Ok(ServerCertVerified::assertion());
         }
-        let host = server_name.to_str().into_owned();
         if self.accept_automatically {
             log::warn!("accepting the untrusted certificate of {host} automatically: {error}");
             if let Err(e) = self.store.add(end_entity.as_ref(), &host) {
