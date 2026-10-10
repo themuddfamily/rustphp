@@ -140,7 +140,8 @@ impl IdeApp {
     }
 
     /// Opens `url` with the browser of Settings › Tools › Web Browsers (the
-    /// system's default when none is set).
+    /// system's default when none is set; on Windows through `explorer`, which
+    /// unlike `cmd /C start` leaves `&` in a query string alone).
     pub(super) fn open_url(&mut self, url: &str) {
         let browser = self.settings.browser.trim().to_string();
         let program = if !browser.is_empty() {
@@ -148,15 +149,11 @@ impl IdeApp {
         } else if cfg!(target_os = "macos") {
             "open".to_string()
         } else if cfg!(windows) {
-            "cmd".to_string()
+            "explorer".to_string()
         } else {
             "xdg-open".to_string()
         };
-        let mut command = std::process::Command::new(&program);
-        if cfg!(windows) && program == "cmd" {
-            command.args(["/C", "start", ""]);
-        }
-        match command.arg(url).spawn() {
+        match std::process::Command::new(&program).arg(url).spawn() {
             Ok(_) => self.set_status(format!("Opened {url}")),
             Err(e) => self.set_status(format!("Cannot open the browser ({program}): {e}")),
         }
@@ -207,8 +204,9 @@ impl IdeApp {
         self.pending_action = Some(Action::Rename);
     }
 
-    /// Packages were installed or removed in an environment the project
-    /// contains: failed (and successful) imports are resolved again.
+    /// Packages were installed or removed (in an environment the project
+    /// contains, or by the Python Packages tool window): failed (and
+    /// successful) imports are resolved again.
     pub(super) fn installed_packages_changed(&mut self) {
         if let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) {
             analysis.invalidate_modules();

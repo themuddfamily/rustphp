@@ -36,6 +36,8 @@ pub enum DocKind {
     Function,
     /// A function or attribute of a class (`str.split`).
     Method,
+    /// A module-level constant or special form (`math.pi`, `typing.Optional`).
+    Attribute,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +137,14 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
         }
         _ => return None,
     };
-    let (def_file, range) = crate::stub_docs::definition_of(&ty)?;
+    let Some((def_file, range)) = crate::stub_docs::definition_of(&ty) else {
+        // A constant or special form (`math.pi`, `sys.argv`, `typing.Optional`):
+        // documented under the module the code took it from.
+        let via = via?;
+        let module_file = db.module(&via)?;
+        let origin = origin_of(db, &module_file, &via);
+        return Some(DocTarget { module: via.clone(), defined_in: via, qualname: vec![name], kind: DocKind::Attribute, exception: false, origin, path: module_file.path.clone() });
+    };
     let def_file = db.file(def_file)?;
     let defined_in = def_file.module_name.clone()?;
     let qualname = match range {
@@ -269,6 +278,7 @@ fn stdlib_url(t: &DocTarget, (major, minor): (u32, u32)) -> Option<String> {
             _ if t.exception => format!("{base}exceptions.html#{q}"),
             DocKind::Class | DocKind::Function => format!("{base}functions.html#{q}"),
             DocKind::Method => format!("{base}stdtypes.html#{q}"),
+            DocKind::Attribute => format!("{base}constants.html#{q}"),
         });
     }
     let page = if t.module == "asyncio" { asyncio_page(&t.defined_in).to_string() } else { t.module.to_lowercase() };
@@ -372,7 +382,7 @@ mod tests {
     fn standard_library_pages() {
         let db = Analysis::for_project(Path::new("/proj"));
         let p = Path::new("/proj/main.py");
-        let src = "import os\nimport io\nimport json\nimport math\nimport asyncio\nimport collections\nfrom os import getcwd\n\n\ndef mine():\n    pass\n\n\nprint(len('a b'.split()))\nraise ValueError('x')\nmath.sqrt(2)\nos.path.join('a')\ngetcwd()\nio.StringIO().getvalue()\nasyncio.sleep(1)\ncollections.OrderedDict()\njson.JSONDecodeError\nmine()\n";
+        let src = "import os\nimport io\nimport json\nimport math\nimport asyncio\nimport collections\nfrom os import getcwd\nfrom typing import Optional\n\n\ndef mine():\n    pass\n\n\nprint(len('a b'.split()))\nraise ValueError('x')\nmath.sqrt(2)\nos.path.join('a')\ngetcwd()\nio.StringIO().getvalue()\nasyncio.sleep(1)\ncollections.OrderedDict()\njson.JSONDecodeError\nmine()\nmath.pi\nx: Optional[int] = None\nlocal = 1\nlocal\n";
         let docs = "https://docs.python.org/3.12/library/";
         let expect = |at: &str, page: Option<&str>| assert_eq!(url(&db, p, src, at), page.map(|s| format!("{docs}{s}")), "{at}");
         expect("print(", Some("functions.html#print"));
@@ -388,8 +398,12 @@ mod tests {
         expect("OrderedDict", Some("collections.html#collections.OrderedDict"));
         expect("JSONDecodeError", Some("json.html#json.JSONDecodeError"));
         expect("json\nimport math", Some("json.html#module-json"));
+        // Constants and special forms: under the module they come from.
+        expect("pi\n", Some("math.html#math.pi"));
+        expect("Optional[", Some("typing.html#typing.Optional"));
         // Project code has no external documentation.
         expect("mine()", None);
+        expect("local\n", None);
         // The interpreter's version picks the documentation version.
         let id = db.file_for_path(p).unwrap();
         assert_eq!(external_doc_url(&db, &id, TextSize::new(src.find("sqrt").unwrap() as u32), (3, 9), &[]).as_deref(), Some("https://docs.python.org/3.9/library/math.html#math.sqrt"));

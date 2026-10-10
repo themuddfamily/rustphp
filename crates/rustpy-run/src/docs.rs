@@ -43,7 +43,11 @@ pub fn load_or_dump(interpreter: &Interpreter, cache_dir: &Path) -> Option<Strin
         return None;
     }
     std::fs::create_dir_all(cache_dir).ok()?;
-    let tmp = cache_dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    // Unique per dump: two dumps for one version (interpreters switched back and
+    // forth) never write the same file.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = cache_dir.join(format!(".{name}.{}-{n}.tmp", std::process::id()));
     let text = dump_to(&interpreter.path, &tmp).then(|| std::fs::read_to_string(&tmp).ok()).flatten().filter(|t| looks_valid(t));
     match &text {
         Some(_) => {
@@ -63,8 +67,9 @@ pub fn dump_to(python: &Path, out: &Path) -> bool {
     crate::interpreter::run_with_timeout(python, &["-I", "-c", DUMP_SOURCE, &out], Duration::from_secs(60)).is_some()
 }
 
+/// A complete dump of the current format (a truncated or older file is redone).
 fn looks_valid(text: &str) -> bool {
-    text.starts_with('{') && text.trim_end().ends_with('}') && text.contains(&format!("\"format\": {FORMAT}"))
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v["format"].as_u64() == Some(u64::from(FORMAT)) && v["docs"].is_object())
 }
 
 #[cfg(test)]
@@ -93,8 +98,10 @@ mod tests {
         std::fs::write(dir.path().join(cache_file_name(&i)), cached).unwrap();
         assert_eq!(load_or_dump(&i, dir.path()).as_deref(), Some(cached));
         // An outdated or broken cache is not, and a remote interpreter is not run.
-        std::fs::write(dir.path().join(cache_file_name(&i)), "{\"format\": 0}").unwrap();
-        assert_eq!(load_or_dump(&i, dir.path()), None);
+        for stale in ["{\"docs\": {}, \"format\": 0}", "{\"docs\": {\"builtins.len\": \"Return the", "{\"format\": 1, \"note\": \"}\"}"] {
+            std::fs::write(dir.path().join(cache_file_name(&i)), stale).unwrap();
+            assert_eq!(load_or_dump(&i, dir.path()), None, "{stale}");
+        }
     }
 
     #[test]

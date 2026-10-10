@@ -8579,6 +8579,9 @@ impl eframe::App for IdeApp {
         if self.packages_panel.poll() {
             ctx.request_repaint();
         }
+        if self.packages_panel.take_packages_changed() {
+            self.installed_packages_changed();
+        }
         {
             let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
             if self.http_panel.poll(&root) {
