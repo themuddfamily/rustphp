@@ -37,6 +37,7 @@ rustpy-notebook = { path = "crates/rustpy-notebook" }
 rustpy-deploy = { path = "crates/rustpy-deploy" }
 rustpy-gherkin = { path = "crates/rustpy-gherkin" }
 rustpy-spell = { path = "crates/rustpy-spell" }
+rustpy-textmate = { path = "crates/rustpy-textmate" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"
@@ -56,6 +57,7 @@ once_cell = "1"
 regex = "1"
 unicode-width = "0.2"
 unicode-segmentation = "1"
+unicode-ident = "1"
 memchr = "2"
 bitflags = "2"
 dirs = "6"

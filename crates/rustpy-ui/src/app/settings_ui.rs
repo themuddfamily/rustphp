@@ -29,9 +29,11 @@ pub(super) enum SettingsPage {
     WebBrowsers,
     AiAssistant,
     LiveTemplates,
+    TextMateBundles,
     Interpreter,
     Terminal,
     VersionControl,
+    TrustedLocations,
     Plugins,
 }
 
@@ -56,9 +58,11 @@ impl SettingsPage {
             SettingsPage::AiAssistant => "Tools › AI Assistant",
             SettingsPage::Inspections => "Editor › Inspections",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
+            SettingsPage::TextMateBundles => "Editor › TextMate Bundles",
             SettingsPage::Interpreter => "Project › Python Interpreter",
             SettingsPage::Terminal => "Tools › Terminal",
             SettingsPage::VersionControl => "Version Control › Git",
+            SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::Plugins => "Plugins",
         }
     }
@@ -67,9 +71,10 @@ impl SettingsPage {
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
+    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
+    ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
     ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant)]),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
@@ -89,10 +94,104 @@ pub(super) struct SettingsUi {
     pub venv_status: Option<String>,
     pub venv_rx: Option<crossbeam_channel::Receiver<Result<(), String>>>,
     pub message: Option<String>,
+    /// Grammars of the TextMate bundles (Editor › TextMate Bundles).
+    pub textmate: super::textmate_bundles::TextMateBundles,
     /// A recorded shortcut already used by another action: (action, chord, current owner).
     pub keymap_conflict: Option<(Action, KeyChord, Action)>,
     /// "Find by shortcut": the next pressed chord becomes the filter.
     pub find_by_shortcut: bool,
+    /// State when the dialog opened (or was last applied): Cancel restores it.
+    pub snapshot: Option<Box<SettingsSnapshot>>,
+    pub trusted_location_input: String,
+}
+
+/// What the Settings dialog can change in place: restored on Cancel.
+pub(super) struct SettingsSnapshot {
+    pub settings: Settings,
+    pub scheme: ColorScheme,
+    pub keymap: Keymap,
+    /// Last frame the dialog was drawn (a dialog closed by something else counts as cancelled).
+    pub frame: u64,
+}
+
+/// egui's default text styles scaled for a UI font size (13 = 100 %). Always
+/// computed from the defaults, so applying it again never compounds.
+pub(super) fn scaled_text_styles(ui_font_size: f32) -> std::collections::BTreeMap<egui::TextStyle, FontId> {
+    let scale = (ui_font_size / 13.0).clamp(0.6, 2.0);
+    egui::Style::default().text_styles.into_iter().map(|(k, f)| (k, FontId::new(f.size * scale, f.family))).collect()
+}
+
+/// Shortcut overrides of `keymap` relative to the defaults, as stored in settings.
+fn custom_shortcuts_of(keymap: &Keymap) -> Vec<(String, Vec<String>)> {
+    Action::ALL.iter().copied().filter(|a| !keymap.is_default(*a)).map(|a| (a.id().to_string(), keymap.shortcuts(a).iter().map(|c| c.to_string()).collect())).collect()
+}
+
+/// Whether `page` shows a value that differs between `old` and `new`.
+pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) -> bool {
+    let (a, b) = (&old.editor, &new.editor);
+    match page {
+        SettingsPage::Appearance => old.appearance != new.appearance || old.reopen_last_project != new.reopen_last_project || old.confirm_exit != new.confirm_exit || old.show_tips_on_startup != new.show_tips_on_startup || old.open_project_in() != new.open_project_in(),
+        SettingsPage::Keymap => old.custom_shortcuts != new.custom_shortcuts || old.quick_list != new.quick_list,
+        SettingsPage::EditorGeneral => {
+            let strip = |e: &rustpy_settings::EditorSettings| {
+                let mut e = e.clone();
+                e.font_family.clear();
+                e.font_size = 0.0;
+                e.line_spacing = 0.0;
+                e.enable_ligatures = false;
+                e.color_scheme.clear();
+                (e.tab_size, e.indent_size, e.use_tab_character, e.right_margin) = (0, 0, false, 0);
+                e.visual_guides.clear();
+                (e.inlay_parameter_hints, e.inlay_type_hints, e.rainbow_brackets) = (false, false, false);
+                e
+            };
+            strip(a) != strip(b)
+        }
+        SettingsPage::EditorFont => (&a.font_family, a.font_size, a.line_spacing, a.enable_ligatures) != (&b.font_family, b.font_size, b.line_spacing, b.enable_ligatures),
+        SettingsPage::ColorScheme => a.color_scheme != b.color_scheme || a.rainbow_brackets != b.rainbow_brackets || old.semantic_highlighting != new.semantic_highlighting,
+        SettingsPage::CodeStyle => old.code_style != new.code_style || old.copyright != new.copyright || (a.tab_size, a.indent_size, a.use_tab_character, a.right_margin, &a.visual_guides) != (b.tab_size, b.indent_size, b.use_tab_character, b.right_margin, &b.visual_guides),
+        SettingsPage::InlayHints => (a.inlay_parameter_hints, a.inlay_type_hints) != (b.inlay_parameter_hints, b.inlay_type_hints),
+        SettingsPage::Inspections => old.inspections != new.inspections,
+        SettingsPage::CodeCompletion => old.completion != new.completion,
+        SettingsPage::PythonTools => old.collect_runtime_types != new.collect_runtime_types || old.docstring_format != new.docstring_format,
+        SettingsPage::Intentions => old.disabled_intentions != new.disabled_intentions,
+        SettingsPage::Refactoring => old.refactoring != new.refactoring,
+        SettingsPage::ExternalTools => old.external_tools != new.external_tools,
+        SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
+        SettingsPage::WebBrowsers => old.browser != new.browser,
+        SettingsPage::AiAssistant => old.ai != new.ai,
+        SettingsPage::Terminal => old.terminal != new.terminal,
+        SettingsPage::VersionControl => old.vcs != new.vcs,
+        SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
+        SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
+        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
+    }
+}
+
+/// Quick Switch Scheme (Ctrl+`) popup.
+#[derive(Default)]
+pub(super) struct QuickSwitchState {
+    pub filter: String,
+    pub selected: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum QuickItem {
+    Theme(bool),
+    Scheme(String),
+}
+
+/// The editor color scheme to use after switching to a dark (`dark`) or light theme:
+/// the current one when it already fits, else the one last used with that theme,
+/// else the builtin default.
+pub(super) fn scheme_for_theme(dark: bool, current: &str, current_is_dark: bool, remembered: &str, is_dark: impl Fn(&str) -> Option<bool>) -> String {
+    if current_is_dark == dark {
+        return current.to_string();
+    }
+    if !remembered.is_empty() && is_dark(remembered) == Some(dark) {
+        return remembered.to_string();
+    }
+    if dark { "Darcula" } else { "IntelliJ Light" }.to_string()
 }
 
 /// Builtin scheme or a user scheme saved under `<config>/colors/<name>.json`.
@@ -170,32 +269,195 @@ impl IdeApp {
         }
     }
 
+    /// Mirrors the keymap's overrides into the settings (saved by Apply / OK).
     fn store_custom_shortcuts(&mut self) {
-        self.settings.custom_shortcuts = Action::ALL
-            .iter()
-            .copied()
-            .filter(|a| !self.keymap.is_default(*a))
-            .map(|a| (a.id().to_string(), self.keymap.shortcuts(a).iter().map(|c| c.to_string()).collect()))
-            .collect();
-        let _ = self.settings.save();
+        self.settings.custom_shortcuts = custom_shortcuts_of(&self.keymap);
     }
 
     pub(super) fn apply_ui_font_size(&mut self, ctx: &egui::Context) {
         self.theme.apply(ctx);
-        let scale = (self.settings.appearance.ui_font_size / 13.0).clamp(0.6, 2.0);
-        if (scale - 1.0).abs() > 0.01 {
-            ctx.all_styles_mut(|s| {
-                for f in s.text_styles.values_mut() {
-                    f.size *= scale;
+        let styles = scaled_text_styles(self.settings.appearance.ui_font_size);
+        ctx.all_styles_mut(|s| s.text_styles = styles.clone());
+    }
+
+    /// Settings to write to disk: while the Settings dialog has edits that were not
+    /// applied, the state from before them.
+    pub(super) fn settings_to_persist(&self) -> &Settings {
+        self.settings_ui.snapshot.as_ref().map(|s| &s.settings).unwrap_or(&self.settings)
+    }
+
+    fn take_settings_snapshot(&mut self) {
+        self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot { settings: self.settings.clone(), scheme: self.scheme.clone(), keymap: self.keymap.clone(), frame: self.frame_count }));
+    }
+
+    /// Cancel: puts back everything the dialog changed in place.
+    pub(super) fn restore_settings_snapshot(&mut self, ctx: &egui::Context) {
+        let Some(snap) = self.settings_ui.snapshot.take() else { return };
+        self.settings = snap.settings;
+        self.scheme = snap.scheme;
+        self.keymap = snap.keymap;
+        self.theme = UiTheme::for_name(&self.settings.appearance.theme);
+        self.apply_ui_font_size(ctx);
+        self.terminal_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
+        for t in &mut self.tabs {
+            // Inlay hint and inspection switches may have changed back.
+            t.state.semantic_version = None;
+        }
+    }
+
+    /// Switches the UI theme. The editor scheme follows only when it does not fit
+    /// the new theme: then the scheme last used with that theme comes back (a
+    /// custom one too), else Darcula / IntelliJ Light. Does not save.
+    pub(super) fn switch_theme(&mut self, dark: bool, ctx: &egui::Context) {
+        let current = self.scheme.name.clone();
+        if self.scheme.dark == self.theme.dark {
+            if self.theme.dark {
+                self.settings.appearance.dark_scheme = current.clone();
+            } else {
+                self.settings.appearance.light_scheme = current.clone();
+            }
+        }
+        self.theme = if dark { UiTheme::dark() } else { UiTheme::light() };
+        self.settings.appearance.theme = if dark { "Dark" } else { "Light" }.into();
+        let remembered = if dark { self.settings.appearance.dark_scheme.clone() } else { self.settings.appearance.light_scheme.clone() };
+        let name = scheme_for_theme(dark, &current, self.scheme.dark, &remembered, |n| scheme_by_name(n).map(|s| s.dark));
+        if name != current {
+            if let Some(s) = scheme_by_name(&name) {
+                self.scheme = s;
+            }
+        }
+        self.settings.editor.color_scheme = self.scheme.name.clone();
+        self.apply_ui_font_size(ctx);
+    }
+
+    /// Selects editor scheme `name`, switching the UI theme too when the scheme is
+    /// for the other one (a light scheme in the dark theme). Does not save.
+    fn set_editor_scheme(&mut self, name: &str, ctx: &egui::Context) {
+        let Some(s) = scheme_by_name(name) else { return };
+        if s.dark != self.theme.dark {
+            self.switch_theme(s.dark, ctx);
+        }
+        if s.dark {
+            self.settings.appearance.dark_scheme = name.to_string();
+        } else {
+            self.settings.appearance.light_scheme = name.to_string();
+        }
+        self.scheme = s;
+        self.settings.editor.color_scheme = name.to_string();
+    }
+
+    /// Quick Switch Scheme: theme and editor color scheme in one popup (filter,
+    /// arrows, Enter; Esc closes). The choice applies and is saved at once.
+    pub(super) fn quick_switch_dialog(&mut self, ctx: &egui::Context, mut st: Box<QuickSwitchState>) {
+        let mut items: Vec<(&str, String, QuickItem, bool)> = vec![("Theme", "Dark (Darcula)".into(), QuickItem::Theme(true), self.theme.dark), ("Theme", "IntelliJ Light".into(), QuickItem::Theme(false), !self.theme.dark)];
+        let mut names: Vec<String> = ColorScheme::builtin_names().iter().map(|s| s.to_string()).collect();
+        names.extend(user_scheme_names());
+        for n in names {
+            let current = n == self.scheme.name;
+            items.push(("Editor Color Scheme", n.clone(), QuickItem::Scheme(n), current));
+        }
+        let q = st.filter.trim().to_lowercase();
+        items.retain(|(section, label, _, _)| q.is_empty() || label.to_lowercase().contains(&q) || section.to_lowercase().contains(&q));
+        st.selected = st.selected.min(items.len().saturating_sub(1));
+        let theme = self.theme.clone();
+        let mut open = true;
+        let mut chosen: Option<usize> = None;
+        egui::Window::new("Quick Switch Scheme").collapsible(false).resizable(false).default_width(320.0).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0)).open(&mut open).show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text("Type to filter").desired_width(f32::INFINITY));
+            r.request_focus();
+            if r.changed() {
+                st.selected = 0;
+            }
+            let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            if down && st.selected + 1 < items.len() {
+                st.selected += 1;
+            }
+            if up {
+                st.selected = st.selected.saturating_sub(1);
+            }
+            if enter && !items.is_empty() {
+                chosen = Some(st.selected);
+            }
+            if esc {
+                chosen = Some(usize::MAX);
+            }
+            let mut section = "";
+            for (i, (sec, label, _, current)) in items.iter().enumerate() {
+                if *sec != section {
+                    section = sec;
+                    ui.label(egui::RichText::new(*sec).color(theme.text_dim).small());
                 }
-            });
+                let text = if *current { format!("• {label}") } else { format!("   {label}") };
+                if ui.selectable_label(i == st.selected, text).clicked() {
+                    chosen = Some(i);
+                }
+            }
+        });
+        match chosen {
+            Some(i) if i < items.len() => {
+                match items[i].2.clone() {
+                    QuickItem::Theme(dark) => {
+                        if dark != self.theme.dark {
+                            self.switch_theme(dark, ctx);
+                        }
+                    }
+                    QuickItem::Scheme(name) => self.set_editor_scheme(&name, ctx),
+                }
+                let _ = self.settings.save();
+                self.focus_editor = true;
+            }
+            Some(_) => self.focus_editor = true,
+            None if open => self.dialog = Dialog::QuickSwitch(st),
+            None => self.focus_editor = true,
+        }
+    }
+
+    /// Reports a `settings.json` that could not be loaded (it was backed up), once.
+    pub(super) fn startup_notices(&mut self) {
+        if let Some(err) = Settings::take_load_error() {
+            let then = std::mem::replace(&mut self.dialog, Dialog::None);
+            self.dialog = Dialog::Notice { title: "Settings Not Loaded".into(), text: err.to_string(), then: Some(Box::new(then)) };
+        }
+    }
+
+    pub(super) fn notice_dialog(&mut self, ctx: &egui::Context, title: String, text: String, then: Option<Box<Dialog>>) {
+        let mut open = true;
+        let mut ok = false;
+        egui::Window::new(title.as_str()).collapsible(false).resizable(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+            ui.label(&text);
+            ui.add_space(6.0);
+            if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
+                ok = true;
+            }
+        });
+        if ok || !open {
+            self.dialog = then.map(|d| *d).unwrap_or(Dialog::None);
+            self.focus_editor = true;
+        } else {
+            self.dialog = Dialog::Notice { title, text, then };
         }
     }
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
+        // A dialog that was closed some other way (another dialog replaced it) counts as cancelled.
+        if self.settings_ui.snapshot.as_ref().is_some_and(|s| s.frame + 1 < self.frame_count) {
+            self.restore_settings_snapshot(ctx);
+        }
+        if self.settings_ui.snapshot.is_none() {
+            self.take_settings_snapshot();
+            self.settings_ui.message = None;
+        }
+        let frame = self.frame_count;
+        let modified: Vec<SettingsPage> = match &self.settings_ui.snapshot {
+            Some(s) => TREE.iter().flat_map(|(_, pages)| pages.iter().map(|(_, p)| *p)).filter(|p| page_modified(*p, &s.settings, &self.settings) || (*p == SettingsPage::ColorScheme && s.scheme != self.scheme)).collect(),
+            None => Vec::new(),
+        };
+        if let Some(s) = &mut self.settings_ui.snapshot {
+            s.frame = frame;
+        }
         let mut open = true;
         let theme = self.theme.clone();
-        let mut close = false;
+        let (mut ok, mut apply, mut cancel) = (false, false, false);
         egui::Window::new("Settings").collapsible(false).resizable(true).default_size([900.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text("🔍 Search settings").desired_width(220.0));
@@ -212,8 +474,21 @@ impl IdeApp {
                         if visible.is_empty() {
                             continue;
                         }
+                        // Pages with changes that are not applied yet are marked (blue, with a dot).
+                        let current = self.settings_ui.page;
+                        let label = |name: &str, page: SettingsPage, strong: bool| {
+                            let mut t = match (modified.contains(&page), page == current) {
+                                (true, false) => egui::RichText::new(format!("{name} •")).color(theme.accent),
+                                (true, true) => egui::RichText::new(format!("{name} •")),
+                                _ => egui::RichText::new(name),
+                            };
+                            if strong {
+                                t = t.strong();
+                            }
+                            t
+                        };
                         if pages.len() == 1 && pages[0].0 == *group {
-                            if ui.selectable_label(self.settings_ui.page == pages[0].1, egui::RichText::new(*group).strong()).clicked() {
+                            if ui.selectable_label(self.settings_ui.page == pages[0].1, label(group, pages[0].1, true)).clicked() {
                                 self.settings_ui.page = pages[0].1;
                             }
                             continue;
@@ -222,7 +497,7 @@ impl IdeApp {
                         for (name, page) in visible {
                             ui.horizontal(|ui| {
                                 ui.add_space(14.0);
-                                if ui.selectable_label(self.settings_ui.page == *page, *name).clicked() {
+                                if ui.selectable_label(self.settings_ui.page == *page, label(name, *page, false)).clicked() {
                                     self.settings_ui.page = *page;
                                 }
                             });
@@ -237,15 +512,13 @@ impl IdeApp {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("OK").clicked() {
-                            let _ = self.settings.save();
-                            close = true;
+                            ok = true;
                         }
-                        if ui.button("Apply").clicked() {
-                            let _ = self.settings.save();
-                            self.settings_ui.message = Some("Settings saved".into());
+                        if ui.add_enabled(!modified.is_empty(), egui::Button::new("Apply")).clicked() {
+                            apply = true;
                         }
                         if ui.button("Cancel").clicked() {
-                            close = true;
+                            cancel = true;
                         }
                     });
                 });
@@ -436,20 +709,89 @@ impl IdeApp {
                     }
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
+                    SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
                     SettingsPage::VersionControl => self.page_vcs(ui),
+                    SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
                     SettingsPage::Plugins => self.page_plugins(ui),
                 }
             });
         });
+        if ok || apply {
+            self.settings_ui.message = Some(match self.settings.save() {
+                Ok(()) => "Settings saved".into(),
+                Err(e) => format!("Cannot save settings: {e}"),
+            });
+            self.take_settings_snapshot();
+        }
         if let Some(d) = self.pending_dialog.take() {
+            // Another dialog takes over (Add Remote Interpreter…): keep the edits.
+            let _ = self.settings.save();
+            self.settings_ui.snapshot = None;
+            self.settings_ui.recording = None;
             self.dialog = d;
-        } else if open && !close {
-            self.dialog = Dialog::Settings;
-        } else {
+        } else if ok || cancel || !open {
+            if !ok {
+                self.restore_settings_snapshot(ctx);
+            }
+            self.settings_ui.snapshot = None;
             self.settings_ui.recording = None;
             self.focus_editor = true;
+        } else {
+            self.dialog = Dialog::Settings;
+        }
+    }
+
+    fn page_trusted_locations(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        ui.heading("Trusted Locations");
+        ui.label(egui::RichText::new("Projects inside these directories open in normal mode: their run configurations, startup tasks, tools and virtual environments can run. Other projects open in safe mode until you trust them. A project cannot trust itself: trust is stored only in the IDE settings.").color(theme.text_dim));
+        ui.add_space(4.0);
+        let mut remove: Option<usize> = None;
+        for (i, l) in self.settings.trusted_locations.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(l.display().to_string());
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.settings.trusted_locations.remove(i);
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.trusted_location_input).hint_text("/path/to/directory (~ allowed)").desired_width(360.0));
+            if ui.button("Add").clicked() {
+                let raw = self.settings_ui.trusted_location_input.trim().to_string();
+                let path = match raw.strip_prefix("~/").or(if raw == "~" { Some("") } else { None }) {
+                    Some(rest) => dirs::home_dir().map(|h| h.join(rest)).unwrap_or_else(|| PathBuf::from(&raw)),
+                    None => PathBuf::from(&raw),
+                };
+                if !path.is_absolute() {
+                    self.settings_ui.message = Some("Enter an absolute directory path".into());
+                } else if !self.settings.trusted_locations.contains(&path) {
+                    self.settings.trusted_locations.push(path);
+                    self.settings_ui.trusted_location_input.clear();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.heading("Trusted Projects");
+        if self.settings.trusted_projects.is_empty() {
+            ui.label(egui::RichText::new("None yet (File › Trust Project, or Trust Project when a project opens).").color(theme.text_dim));
+        }
+        let mut forget: Option<usize> = None;
+        for (i, p) in self.settings.trusted_projects.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(p.display().to_string());
+                if ui.small_button("Remove").on_hover_text("Open it in safe mode again next time").clicked() {
+                    forget = Some(i);
+                }
+            });
+        }
+        if let Some(i) = forget {
+            self.settings.trusted_projects.remove(i);
         }
     }
 
@@ -458,10 +800,10 @@ impl IdeApp {
         ui.horizontal(|ui| {
             let dark = self.theme.dark;
             if ui.selectable_label(dark, "Dark (Darcula)").clicked() && !dark {
-                self.toggle_theme(ctx);
+                self.switch_theme(true, ctx);
             }
             if ui.selectable_label(!dark, "IntelliJ Light").clicked() && dark {
-                self.toggle_theme(ctx);
+                self.switch_theme(false, ctx);
             }
         });
         ui.add_space(8.0);
@@ -477,15 +819,25 @@ impl IdeApp {
         let a = &mut self.settings.appearance;
         ui.checkbox(&mut a.show_tool_window_bars, "Show tool window bars");
         ui.checkbox(&mut a.show_status_bar, "Show status bar");
-        ui.checkbox(&mut a.show_navigation_bar, "Show navigation bar");
         ui.checkbox(&mut a.show_main_toolbar, "Show main toolbar");
-        ui.checkbox(&mut a.compact_mode, "Compact mode");
-        ui.checkbox(&mut a.show_memory_indicator, "Show memory indicator");
+        // Stored, but nothing reads them yet: shown disabled rather than pretending to work.
+        for (value, label) in [(&mut a.show_navigation_bar, "Show navigation bar"), (&mut a.compact_mode, "Compact mode"), (&mut a.show_memory_indicator, "Show memory indicator")] {
+            ui.add_enabled(false, egui::Checkbox::new(value, label)).on_disabled_hover_text("Not supported yet");
+        }
         ui.add_space(8.0);
         ui.heading("System Settings");
         ui.checkbox(&mut self.settings.reopen_last_project, "Reopen projects on startup");
         ui.checkbox(&mut self.settings.confirm_exit, "Confirm before exiting the IDE");
         ui.checkbox(&mut self.settings.show_tips_on_startup, "Show tips on startup");
+        ui.horizontal(|ui| {
+            ui.label("Open project in:");
+            let cur = self.settings.open_project_in();
+            for (label, v) in [("Ask", rustpy_settings::OpenProjectIn::Ask), ("This window", rustpy_settings::OpenProjectIn::CurrentWindow), ("New window", rustpy_settings::OpenProjectIn::NewWindow)] {
+                if ui.selectable_label(cur == v, label).clicked() {
+                    self.settings.set_open_project_in(v);
+                }
+            }
+        });
     }
 
     fn page_keymap(&mut self, ui: &mut egui::Ui) {
@@ -514,7 +866,6 @@ impl IdeApp {
             if ui.button("Reset to preset").on_hover_text("Drop your own shortcut changes").clicked() {
                 self.keymap = Keymap::preset(&self.settings.keymap);
                 self.settings.custom_shortcuts.clear();
-                let _ = self.settings.save();
             }
         });
         if self.settings_ui.find_by_shortcut {
@@ -637,7 +988,7 @@ impl IdeApp {
         });
         ui.checkbox(&mut e.block_caret, "Use block caret");
         ui.heading("Scrolling");
-        ui.checkbox(&mut e.smooth_scrolling, "Smooth scrolling");
+        ui.add_enabled(false, egui::Checkbox::new(&mut e.smooth_scrolling, "Smooth scrolling")).on_disabled_hover_text("Not supported yet");
         ui.checkbox(&mut e.scroll_beyond_end, "Scroll beyond the end of the file");
         ui.heading("Appearance");
         ui.checkbox(&mut e.show_line_numbers, "Show line numbers");
@@ -656,6 +1007,19 @@ impl IdeApp {
         ui.checkbox(&mut e.smart_home_end, "Smart Home/End");
         ui.checkbox(&mut e.smart_backspace, "Smart Backspace (unindent)");
         ui.checkbox(&mut e.camel_humps_words, "Use CamelHumps words");
+        ui.checkbox(&mut e.jump_outside_brackets_with_tab, "Jump outside closing bracket/quote with Tab");
+        ui.horizontal(|ui| {
+            ui.label("Reformat on paste");
+            for (label, v) in [("Do not reformat", rustpy_settings::ReformatOnPaste::None), ("Indent block", rustpy_settings::ReformatOnPaste::IndentBlock)] {
+                if ui.selectable_label(e.reformat_on_paste == v, label).clicked() {
+                    e.reformat_on_paste = v;
+                }
+            }
+        });
+        ui.label(egui::RichText::new("Python").strong());
+        ui.checkbox(&mut e.auto_close_triple_quotes, "Insert closing triple quotes");
+        ui.checkbox(&mut e.insert_docstring_stub, "Insert documentation comment stub on Enter after \"\"\"");
+        ui.checkbox(&mut e.insert_self_in_methods, "Insert 'self' when defining a method");
         ui.heading("Code Folding");
         ui.checkbox(&mut e.code_folding, "Enable code folding");
         ui.checkbox(&mut e.fold_imports_by_default, "Collapse imports by default");
@@ -695,7 +1059,7 @@ impl IdeApp {
             ui.add(egui::Slider::new(&mut e.line_spacing, 1.0..=2.0));
             ui.end_row();
             ui.label("Enable ligatures");
-            ui.checkbox(&mut e.enable_ligatures, "");
+            ui.add_enabled(false, egui::Checkbox::new(&mut e.enable_ligatures, "")).on_disabled_hover_text("Not supported yet: the editor draws characters one by one");
             ui.end_row();
         });
         ui.label(egui::RichText::new("Bundled font: rustphp Mono (Regular, Bold, Italic, Bold Italic). Other families fall back to the bundled font.").color(self.theme.text_dim).small());
@@ -747,7 +1111,6 @@ impl IdeApp {
                         if let Some(s) = scheme_by_name(n) {
                             self.scheme = s;
                             self.settings.editor.color_scheme = n.clone();
-                            let _ = self.settings.save();
                         }
                     }
                 }
@@ -761,9 +1124,9 @@ impl IdeApp {
                 let _ = std::fs::create_dir_all(&dir);
                 match serde_json::to_string_pretty(&s).map_err(|e| e.to_string()).and_then(|t| std::fs::write(dir.join(format!("{name}.json")), t).map_err(|e| e.to_string())) {
                     Ok(()) => {
+                        // The scheme file is written now; selecting it is applied with Apply / OK.
                         self.scheme = s;
                         self.settings.editor.color_scheme = name;
-                        let _ = self.settings.save();
                         self.settings_ui.message = Some("Scheme saved".into());
                     }
                     Err(e) => self.settings_ui.message = Some(format!("Cannot save scheme: {e}")),
@@ -1186,5 +1549,63 @@ impl IdeApp {
             });
         }
         ui.label(egui::RichText::new("Third-party plugins are not supported yet (roadmap §7).").color(self.theme.text_dim).small());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_font_size_does_not_compound() {
+        let defaults = egui::Style::default().text_styles;
+        assert_eq!(scaled_text_styles(13.0), defaults, "13 is 100 %");
+        let big = scaled_text_styles(16.0);
+        let body = &big[&egui::TextStyle::Body];
+        assert!((body.size - defaults[&egui::TextStyle::Body].size * 16.0 / 13.0).abs() < 1e-4);
+        // Dragging the slider applies the size many times: the result only depends on the value.
+        let mut styles = defaults.clone();
+        for size in [14.0, 15.0, 16.0, 17.0, 13.0] {
+            styles = scaled_text_styles(size);
+        }
+        assert_eq!(styles, defaults);
+    }
+
+    #[test]
+    fn modified_pages_follow_their_settings() {
+        let old = Settings::default();
+        let mut new = old.clone();
+        assert!(!page_modified(SettingsPage::Appearance, &old, &new));
+        new.editor.font_size = 15.0;
+        assert!(page_modified(SettingsPage::EditorFont, &old, &new));
+        assert!(!page_modified(SettingsPage::EditorGeneral, &old, &new), "font fields belong to the Font page");
+        new.editor.tab_size = 2;
+        assert!(page_modified(SettingsPage::CodeStyle, &old, &new));
+        new.editor.show_line_numbers = !new.editor.show_line_numbers;
+        assert!(page_modified(SettingsPage::EditorGeneral, &old, &new));
+        new.set_open_project_in(rustpy_settings::OpenProjectIn::NewWindow);
+        assert!(page_modified(SettingsPage::Appearance, &old, &new));
+        new.trusted_locations.push(PathBuf::from("/work"));
+        assert!(page_modified(SettingsPage::TrustedLocations, &old, &new));
+        assert!(!page_modified(SettingsPage::Inspections, &old, &new));
+    }
+
+    #[test]
+    fn theme_switch_keeps_fitting_and_remembered_schemes() {
+        let is_dark = |n: &str| match n {
+            "Darcula" | "My Dark" => Some(true),
+            "IntelliJ Light" | "My Light" => Some(false),
+            _ => None,
+        };
+        // A custom dark scheme is replaced by the builtin light one…
+        assert_eq!(scheme_for_theme(false, "My Dark", true, "", is_dark), "IntelliJ Light");
+        // …and comes back when switching to dark again.
+        assert_eq!(scheme_for_theme(true, "IntelliJ Light", false, "My Dark", is_dark), "My Dark");
+        // A remembered custom light scheme is used for the light theme.
+        assert_eq!(scheme_for_theme(false, "My Dark", true, "My Light", is_dark), "My Light");
+        // A scheme that already fits the new theme is kept.
+        assert_eq!(scheme_for_theme(false, "My Light", false, "", is_dark), "My Light");
+        // A remembered scheme that no longer exists falls back to the builtin.
+        assert_eq!(scheme_for_theme(true, "IntelliJ Light", false, "Deleted", is_dark), "Darcula");
     }
 }

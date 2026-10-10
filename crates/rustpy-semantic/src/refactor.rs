@@ -44,6 +44,28 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
     out
 }
 
+/// Applies `edits` like [`apply_edits`], but refuses edits that do not fit
+/// `text` (out of bounds, splitting a multi-byte character, or overlapping
+/// another edit) instead of panicking or splicing garbage. Use it for text
+/// that may differ from the text the edits were computed on (files on disk).
+pub fn try_apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
+    let mut sorted = edits.to_vec();
+    sorted.sort_by(|(a, ta), (b, tb)| (a.start(), a.end()).cmp(&(b.start(), b.end())).then_with(|| ta.cmp(tb)));
+    sorted.dedup();
+    let mut prev_end = 0usize;
+    for (r, _) in &sorted {
+        let (s, e) = (usize::from(r.start()), usize::from(r.end()));
+        if e > text.len() || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
+            return Err(format!("the edit at {s}..{e} does not fit the current text"));
+        }
+        if s < prev_end {
+            return Err(format!("overlapping edits at offset {s}"));
+        }
+        prev_end = e;
+    }
+    Ok(apply_edits(text, &sorted))
+}
+
 // ---------------------------------------------------------------------------
 // Text helpers (shared with `intentions`)
 // ---------------------------------------------------------------------------
@@ -102,6 +124,75 @@ pub(crate) fn deletion_range(text: &str, range: TextRange) -> TextRange {
         }
     }
     rng(start, end)
+}
+
+/// Edits removing the statements `stmts` (all of one file) without breaking
+/// the code around them: a block that loses every statement keeps a `pass`
+/// (the body of `if TYPE_CHECKING:` or `try:`), a statement sharing its line
+/// (`import os; import sys`, `if x: import os`) loses only itself and one
+/// `;`, and a statement on lines of its own takes those lines (see
+/// [`deletion_range`]).
+pub(crate) fn statement_removals(text: &str, stmts: &[SyntaxNode]) -> Vec<Edit> {
+    let mut out: Vec<Edit> = Vec::new();
+    let mut emptied: Vec<SyntaxNode> = Vec::new();
+    for stmt in stmts {
+        let Some(parent) = stmt.parent() else { continue };
+        let siblings: Vec<SyntaxNode> = parent.children().filter(|c| ast::Stmt::can_cast(c.kind())).collect();
+        if parent.kind() == SyntaxKind::BLOCK && siblings.iter().all(|s| stmts.contains(s)) {
+            if emptied.contains(&parent) {
+                continue;
+            }
+            emptied.push(parent);
+            let (first, last) = (&siblings[0], &siblings[siblings.len() - 1]);
+            let start: usize = first.text_range().start().into();
+            if text[line_start(text, start)..start].trim().is_empty() {
+                let ind = indent_at(text, start);
+                out.push((rng(line_start(text, start), stmt_lines(text, last.text_range()).end().into()), format!("{ind}pass\n")));
+            } else {
+                // `if x: import os`: the body is on the header's line.
+                out.push((TextRange::new(first.text_range().start(), last.text_range().end()), "pass".into()));
+            }
+            continue;
+        }
+        out.push((single_statement_removal(text, stmt, stmts), String::new()));
+    }
+    // Neighbours on one line both going (`import a; import b`) share their `;`.
+    out.sort_by_key(|(r, _)| (r.start(), r.end()));
+    let mut merged: Vec<Edit> = Vec::new();
+    for (r, t) in out {
+        match merged.last_mut() {
+            Some((last, lt)) if last.end() >= r.start() && lt.is_empty() && t.is_empty() => *last = last.cover(r),
+            _ => merged.push((r, t)),
+        }
+    }
+    // A line left without statements goes as a whole.
+    for (r, t) in &mut merged {
+        let (s, e): (usize, usize) = (r.start().into(), r.end().into());
+        let ends_line = e > 0 && text.as_bytes()[e - 1] == b'\n';
+        if t.is_empty() && !ends_line && text[line_start(text, s)..s].trim().is_empty() && text[e..line_end(text, e)].trim().is_empty() {
+            *r = deletion_range(text, *r);
+        }
+    }
+    merged
+}
+
+/// The range removing `stmt` when its block keeps other statements: a `;`
+/// shared with a statement on the same line goes with it (preferably the
+/// one towards a statement that stays), otherwise its whole lines.
+fn single_statement_removal(text: &str, stmt: &SyntaxNode, removed: &[SyntaxNode]) -> TextRange {
+    let (s, e): (usize, usize) = (stmt.text_range().start().into(), stmt.text_range().end().into());
+    let same_line = |a: usize, b: usize| text.get(a..b).is_some_and(|between| !between.contains('\n') && between.contains(';'));
+    let next = stmt.next_sibling().filter(|n| ast::Stmt::can_cast(n.kind()) && same_line(e, n.text_range().start().into()));
+    let prev = stmt.prev_sibling().filter(|p| ast::Stmt::can_cast(p.kind()) && same_line(p.text_range().end().into(), s));
+    match (next, prev) {
+        // `stmt; kept`: drop `stmt; `.
+        (Some(n), _) if !removed.contains(&n) => rng(s, n.text_range().start().into()),
+        // `other; stmt`: drop `; stmt`.
+        (_, Some(p)) => rng(p.text_range().end().into(), e),
+        // `stmt; removed` first on its line: drop `stmt; `, the next removal takes the rest.
+        (Some(n), None) => rng(s, n.text_range().start().into()),
+        (None, None) => deletion_range(text, stmt.text_range()),
+    }
 }
 
 /// Offset right after the last non-blank line ending before `end`.
@@ -291,6 +382,24 @@ pub fn expression_candidates(file: &FileInfo, offset: TextSize) -> Vec<TextRange
     out
 }
 
+/// Names a new binding in `scope` would capture: names used in it (or in
+/// scopes nested in it) that resolve outside it, to an enclosing scope or
+/// the builtins (`next = next(it)` raises UnboundLocalError).
+fn shadowable_names(file: &FileInfo, scope: ScopeId) -> HashSet<String> {
+    let within = |mut s: ScopeId| -> bool {
+        loop {
+            if s == scope {
+                return true;
+            }
+            match file.scopes.scope(s).parent {
+                Some(p) => s = p,
+                None => return false,
+            }
+        }
+    };
+    file.scopes.references.iter().filter(|r| within(r.scope) && r.resolved.is_none_or(|b| !within(file.scopes.binding(b).scope))).map(|r| r.name.to_string()).collect()
+}
+
 /// Names bound in the scope chain at `offset`.
 pub(crate) fn taken_names(file: &FileInfo, offset: TextSize) -> HashSet<String> {
     let mut out = HashSet::new();
@@ -336,7 +445,11 @@ fn base_name(expr: &ast::Expr) -> String {
             };
             match callee.as_str() {
                 "len" => "length".into(),
-                "str" | "repr" | "format" => "text".into(),
+                "str" | "repr" | "format" | "input" => "text".into(),
+                "next" | "anext" => "item".into(),
+                "iter" | "aiter" => "iterator".into(),
+                "type" => "kind".into(),
+                "id" => "identifier".into(),
                 "int" | "float" | "abs" | "round" | "sum" | "min" | "max" => "number".into(),
                 "list" | "sorted" | "reversed" | "tuple" => "items".into(),
                 "dict" => "mapping".into(),
@@ -530,8 +643,309 @@ fn check_extractable(expr: &ast::Expr) -> Result<(), String> {
 // Extract variable
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Occurrences replaced by "replace all"
+// ---------------------------------------------------------------------------
+
+/// Whether the expression at `range` is a bare number, bool or `None`
+/// literal: equal values elsewhere are rarely the same concept, so "replace
+/// this occurrence only" is the better default.
+pub fn is_trivial_literal(file: &FileInfo, range: TextRange) -> bool {
+    match expr_at(file, range) {
+        Some(ast::Expr::Literal(_)) => true,
+        Some(ast::Expr::Unary(u)) => matches!(u.operand(), Some(ast::Expr::Literal(_))),
+        _ => false,
+    }
+}
+
+/// Whether "replace all occurrences" should be the preselected choice for
+/// the expression at `range`: not for a bare literal (equal values
+/// elsewhere are rarely the same concept), nor for an expression calling
+/// something that may have side effects (`compute(x)`, `obj.load()`):
+/// computing it once instead of at every occurrence changes what the code does.
+pub fn replace_all_by_default(file: &FileInfo, range: TextRange) -> bool {
+    if is_trivial_literal(file, range) {
+        return false;
+    }
+    let Some(expr) = expr_at(file, range) else { return false };
+    !expr.syntax().descendants().any(|n| match n.kind() {
+        SyntaxKind::CALL_EXPR => ast::CallExpr::cast(n).is_none_or(|c| call_effect(&c) != CallEffect::Pure),
+        SyntaxKind::AWAIT_EXPR | SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR | SyntaxKind::NAMED_EXPR => true,
+        _ => false,
+    })
+}
+
+/// Occurrences that "replace all occurrences" replaces when extracting the
+/// expression at `range` into a variable (`constant == false`) or into a
+/// module constant, sorted and always including the selected expression
+/// (empty when nothing extractable is selected).
+///
+/// A variable only takes occurrences at or after the selected statement in
+/// the same scope that would still see the same value: none past an
+/// assignment to a name the expression reads or a call that may mutate one
+/// (`items.append(x)`, `process(items)`, also through an alias `other =
+/// items`), none after an occurrence that itself changes it (`items.pop()`,
+/// `next(it)`), and none in a loop that changes such a name while the
+/// variable would be computed outside the loop.
+/// A constant skips docstrings, annotations, `match` patterns and places
+/// where a local name would shadow it.
+pub fn extract_occurrences(file: &FileInfo, range: TextRange, constant: bool) -> Vec<TextRange> {
+    let Some(expr) = expr_at(file, range) else { return Vec::new() };
+    if constant {
+        let name = constant_name(file, &expr);
+        constant_occurrences(file, &expr, &name)
+    } else {
+        variable_occurrences(file, &expr)
+    }
+}
+
+fn variable_occurrences(file: &FileInfo, expr: &ast::Expr) -> Vec<TextRange> {
+    let text: &str = &file.text;
+    let sel = expr.text_range();
+    if matches!(expr, ast::Expr::Name(_)) {
+        return vec![sel];
+    }
+    let Some(stmt) = stmt_of(expr.syntax()) else { return vec![sel] };
+    let root = file.parse.syntax_node();
+    let scope = file.scopes.scope_at(sel.start());
+    let region = scope_node(file, scope);
+    let norm = normalize(slice(text, sel));
+    let from = stmt.syntax().text_range().start();
+    let mut candidates: Vec<TextRange> = region
+        .descendants()
+        .filter(|n| n.kind() == expr.syntax().kind())
+        .filter(|n| {
+            let r = n.text_range();
+            r != sel && r.start() >= from && file.scopes.scope_at(r.start()) == scope && !is_assignment_target(n) && normalize(slice(text, r)) == norm
+        })
+        .map(|n| n.text_range())
+        .collect();
+    candidates.sort_by_key(|r| r.start());
+    candidates.dedup();
+    let barriers = mutation_barriers(file, expr, scope, &region);
+    let mut chosen = vec![sel];
+    for c in candidates {
+        if chosen.iter().any(|o| o.intersect(c).is_some_and(|i| !i.is_empty())) {
+            continue;
+        }
+        let mut trial = chosen.clone();
+        trial.push(c);
+        trial.sort_by_key(|r| r.start());
+        let Some(first) = node_with_range(&root, trial[0]) else { continue };
+        let Some(anchor) = anchor_stmt(&first, &trial) else { continue };
+        if hoisting_is_safe(&root, &anchor, &trial, &barriers) {
+            chosen = trial;
+        }
+    }
+    chosen
+}
+
+/// What a call may do to the values it is called on or with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallEffect {
+    /// A side-effect-free builtin or read-only method (`len(x)`, `s.strip()`).
+    Pure,
+    /// Known to change its receiver or argument, or the world outside
+    /// (`items.pop()`, `next(it)`, `print(x)`): every evaluation differs.
+    Mutating,
+    /// Anything else (`compute(x)`, `obj.load()`): it may change them.
+    Unknown,
+}
+
+/// Builtins without side effects on their arguments.
+/// (Not `all`, `any`, `max`, `min`, `sorted`, `sum`, `tuple` or `frozenset`:
+/// given an iterator or a file they consume it.)
+const PURE_BUILTINS: &[&str] = &["abs", "ascii", "bin", "bool", "callable", "chr", "complex", "divmod", "float", "format", "getattr", "hasattr", "hash", "hex", "id", "int", "isinstance", "issubclass", "len", "oct", "ord", "pow", "repr", "round", "str", "type"];
+/// Builtins that consume or change their arguments, or do I/O.
+const MUTATING_BUILTINS: &[&str] = &["anext", "breakpoint", "delattr", "exec", "input", "next", "open", "print", "setattr"];
+/// Methods that only read their receiver (strings, bytes, numbers, sequences, dict views).
+const PURE_METHODS: &[&str] = &[
+    "as_integer_ratio", "bit_length", "capitalize", "casefold", "center", "conjugate", "count", "decode", "encode", "endswith", "expandtabs", "find", "format", "format_map", "index", "is_integer", "isalnum", "isalpha", "isascii", "isdecimal", "isdigit", "isdisjoint", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "issubset", "issuperset", "istitle", "isupper", "items", "keys", "ljust", "lower", "lstrip", "partition", "removeprefix", "removesuffix", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split", "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "values", "zfill",
+];
+/// Methods that change their receiver or consume from it (containers, iterators, files, queues, locks).
+const MUTATING_METHODS: &[&str] = &[
+    "__next__", "acquire", "add", "append", "appendleft", "clear", "close", "difference_update", "discard", "extend", "extendleft", "flush", "get_nowait", "insert", "intersection_update", "pop", "popitem", "popleft", "put", "put_nowait", "read", "readline", "readlines", "release", "remove", "reverse", "rotate", "seek", "send", "setdefault", "sort", "symmetric_difference_update", "throw", "truncate", "update", "write", "writelines",
+];
+
+fn call_effect(call: &ast::CallExpr) -> CallEffect {
+    let (name, pure, mutating) = match call.callee() {
+        Some(ast::Expr::Name(n)) => (n.name_text(), PURE_BUILTINS, MUTATING_BUILTINS),
+        Some(ast::Expr::Attribute(a)) => (a.attr_text(), PURE_METHODS, MUTATING_METHODS),
+        _ => return CallEffect::Unknown,
+    };
+    if pure.contains(&name.as_str()) {
+        CallEffect::Pure
+    } else if mutating.contains(&name.as_str()) {
+        CallEffect::Mutating
+    } else {
+        CallEffect::Unknown
+    }
+}
+
+/// A point where a value read by the extracted expression may change.
+struct Barrier {
+    /// Position after which the change is visible.
+    at: TextSize,
+    /// The node making the change.
+    range: TextRange,
+    /// The change certainly happens (`x = ...`, `items.pop()`): made by an
+    /// occurrence itself, it still gives the occurrences after it another value.
+    certain: bool,
+}
+
+/// Points where a value read by `expr` may change: assignments to (and
+/// `del` of) its names, item / attribute assignments on them, and calls of
+/// their methods or receiving them as arguments, except side-effect-free
+/// ones (`len(items)`, `name.strip()`). Calls through aliases (`other =
+/// items; other.append(x)`) count too.
+fn mutation_barriers(file: &FileInfo, expr: &ast::Expr, scope: ScopeId, region: &SyntaxNode) -> Vec<Barrier> {
+    let root = file.parse.syntax_node();
+    let names: HashSet<String> = expr.syntax().descendants().filter_map(ast::NameExpr::cast).map(|n| n.name_text()).collect();
+    // Names bound to one of those values (`other = items`), transitively.
+    let mut watched = names.clone();
+    loop {
+        let before = watched.len();
+        for b in &file.scopes.bindings {
+            if b.scope != scope || b.kind != BindingKind::Assignment || watched.contains(b.name.as_str()) {
+                continue;
+            }
+            if b.value.and_then(|v| node_with_range(&root, v)).and_then(ast::NameExpr::cast).is_some_and(|n| watched.contains(&n.name_text())) {
+                watched.insert(b.name.to_string());
+            }
+        }
+        if watched.len() == before {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for b in &file.scopes.bindings {
+        if b.scope != scope || !names.contains(b.name.as_str()) {
+            continue;
+        }
+        // `x = f(x)` reads `x` before writing it: the write lands after the statement.
+        let at = match b.kind {
+            BindingKind::Assignment | BindingKind::AugAssignment | BindingKind::Annotation | BindingKind::TypeAlias => b.node_range.end(),
+            _ => b.range.end(),
+        };
+        out.push(Barrier { at, range: b.range, certain: true });
+    }
+    for r in &file.scopes.references {
+        if r.scope == scope && r.is_write && names.contains(r.name.as_str()) {
+            out.push(Barrier { at: r.range.end(), range: r.range, certain: true });
+        }
+    }
+    let call_barrier = |call: &SyntaxNode| {
+        let effect = ast::CallExpr::cast(call.clone()).map_or(CallEffect::Unknown, |c| call_effect(&c));
+        (effect != CallEffect::Pure).then(|| Barrier { at: call.text_range().end(), range: call.text_range(), certain: effect == CallEffect::Mutating })
+    };
+    for n in region.descendants().filter(|n| n.kind() == SyntaxKind::NAME_EXPR) {
+        let Some(name) = ast::NameExpr::cast(n.clone()).map(|x| x.name_text()) else { continue };
+        if !watched.contains(&name) || file.scopes.scope_at(n.text_range().start()) != scope {
+            continue;
+        }
+        // The attribute / subscript chain rooted at the name.
+        let mut cur = n.clone();
+        while let Some(p) = cur.parent() {
+            if matches!(p.kind(), SyntaxKind::ATTRIBUTE_EXPR | SyntaxKind::SUBSCRIPT_EXPR) && p.children().next().as_ref() == Some(&cur) {
+                cur = p;
+            } else {
+                break;
+            }
+        }
+        let Some(parent) = cur.parent() else { continue };
+        if cur != n && is_assignment_target(&cur) {
+            let at = stmt_of(&cur).map(|s| s.syntax().text_range().end()).unwrap_or(cur.text_range().end());
+            out.push(Barrier { at, range: cur.text_range(), certain: true });
+        } else if cur != n && parent.kind() == SyntaxKind::CALL_EXPR && parent.children().next().as_ref() == Some(&cur) {
+            out.extend(call_barrier(&parent));
+        } else if matches!(parent.kind(), SyntaxKind::ARG | SyntaxKind::KEYWORD_ARG | SyntaxKind::STAR_ARG | SyntaxKind::STAR_STAR_ARG) {
+            if let Some(call) = parent.ancestors().find(|a| a.kind() == SyntaxKind::CALL_EXPR) {
+                out.extend(call_barrier(&call));
+            }
+        }
+    }
+    out
+}
+
+/// Whether computing the expression once, right before `anchor`, gives every
+/// occurrence the value it computes today.
+fn hoisting_is_safe(root: &SyntaxNode, anchor: &SyntaxNode, occurrences: &[TextRange], barriers: &[Barrier]) -> bool {
+    let start = anchor.text_range().start();
+    // A change an occurrence may make happens either way, unless it is
+    // certain (`items.pop()`): then the occurrences after it see another value.
+    let live: Vec<&Barrier> = barriers.iter().filter(|b| b.certain || !occurrences.iter().any(|o| o.contains_range(b.range))).collect();
+    for occ in occurrences {
+        if live.iter().any(|b| b.at >= start && b.at <= occ.start()) {
+            return false;
+        }
+        // A loop between the new variable (inserted in the anchor's block) and
+        // the occurrence used to re-evaluate the expression on every iteration.
+        let Some(node) = node_with_range(root, *occ) else { return false };
+        let block = anchor.parent();
+        for l in node.ancestors().take_while(|a| Some(a) != block.as_ref()) {
+            let repeated = match l.kind() {
+                SyntaxKind::FOR_STMT => l.children().find(|c| c.kind() == SyntaxKind::BLOCK).is_some_and(|b| b.text_range().contains_range(*occ)),
+                SyntaxKind::WHILE_STMT => l.children().find(|c| c.kind() == SyntaxKind::ELSE_CLAUSE).is_none_or(|e| !e.text_range().contains_range(*occ)),
+                _ => false,
+            };
+            if repeated && live.iter().any(|b| l.text_range().contains_range(b.range)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Name Introduce Constant gives the literal (unique at module level and in
+/// the scopes around the literal).
+fn constant_name(file: &FileInfo, expr: &ast::Expr) -> String {
+    let mut taken = taken_names(file, expr.text_range().start());
+    taken.extend(file.scopes.scope(file.scopes.module_scope()).bindings.keys().map(|k| k.to_string()));
+    suggest_name(expr, &taken, true)
+}
+
+fn constant_occurrences(file: &FileInfo, expr: &ast::Expr, name: &str) -> Vec<TextRange> {
+    let text: &str = &file.text;
+    let sel = expr.text_range();
+    let norm = normalize(slice(text, sel));
+    let mut out = vec![sel];
+    for n in file.parse.syntax_node().descendants().filter(|n| n.kind() == expr.syntax().kind()) {
+        let r = n.text_range();
+        if r != sel && normalize(slice(text, r)) == norm && constant_can_replace(file, &n, name) {
+            out.push(r);
+        }
+    }
+    out.sort_by_key(|r| r.start());
+    out.dedup();
+    out
+}
+
+/// Whether the literal `node` can become a reference to the module constant `name`.
+fn constant_can_replace(file: &FileInfo, node: &SyntaxNode, name: &str) -> bool {
+    // Docstrings stay; `Literal[1]` in annotations stays; in `case 1:` a bare
+    // name would turn the value pattern into a capture pattern.
+    if node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT) || node.ancestors().any(|a| matches!(a.kind(), SyntaxKind::ANNOTATION | SyntaxKind::RETURN_ANNOTATION) || a.kind().is_pattern()) {
+        return false;
+    }
+    // A local binding of the same name would shadow the constant.
+    let mut cur = Some(file.scopes.scope_at(node.text_range().start()));
+    while let Some(id) = cur {
+        let s = file.scopes.scope(id);
+        if s.kind != ScopeKind::Module && s.bindings.contains_key(name) {
+            return false;
+        }
+        cur = s.parent;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Extract variable
+// ---------------------------------------------------------------------------
+
 /// Extracts the expression selected by `range` (or at the caret when empty)
-/// into a local variable introduced before the containing statement.
+/// into a local variable introduced before the containing statement. With
+/// `replace_all`, the occurrences of [`extract_occurrences`] are replaced too.
 pub fn extract_variable(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, replace_all: bool) -> Result<Refactoring, String> {
     let _ = db;
     let text: &str = &file.text;
@@ -540,25 +954,12 @@ pub fn extract_variable(db: &Analysis, file: &Arc<FileInfo>, range: TextRange, r
     check_extractable(&expr)?;
     let stmt = stmt_of(expr.syntax()).ok_or("Cannot find the statement containing the expression")?;
     check_not_in_comprehension(file, &expr, stmt.syntax())?;
-    let scope = file.scopes.scope_at(expr.text_range().start());
-    let mut occurrences = vec![expr.text_range()];
-    if replace_all && !matches!(expr, ast::Expr::Name(_)) {
-        let region = scope_node(file, scope);
-        let norm = normalize(slice(text, expr.text_range()));
-        for n in region.descendants().filter(|n| n.kind() == expr.syntax().kind()) {
-            let r = n.text_range();
-            if r == expr.text_range() || normalize(slice(text, r)) != norm || file.scopes.scope_at(r.start()) != scope || is_assignment_target(&n) {
-                continue;
-            }
-            occurrences.push(r);
-        }
-        occurrences.sort_by_key(|r| r.start());
-        occurrences.dedup();
-    }
+    let occurrences = if replace_all { variable_occurrences(file, &expr) } else { vec![expr.text_range()] };
     let first = occurrences[0];
     let first_node = node_with_range(&root, first).ok_or("Cannot locate the expression")?;
     let anchor = anchor_stmt(&first_node, &occurrences).ok_or("Cannot find a place for the new variable")?;
-    let taken = taken_names(file, expr.text_range().start());
+    let mut taken = taken_names(file, expr.text_range().start());
+    taken.extend(shadowable_names(file, file.scopes.scope_at(anchor.text_range().start())));
     let name = suggest_name(&expr, &taken, false);
     let indent = indent_at(text, anchor.text_range().start().into());
     let insert_at = line_start(text, anchor.text_range().start().into());
@@ -857,10 +1258,10 @@ fn is_literal_like(expr: &ast::Expr) -> bool {
     }
 }
 
-/// Introduces a module-level `CONSTANT = <literal>` after the imports.
+/// Introduces a module-level `CONSTANT = <literal>` after the imports. With
+/// `replace_all`, the occurrences of [`extract_occurrences`] are replaced too.
 pub fn introduce_constant(file: &Arc<FileInfo>, range: TextRange, replace_all: bool) -> Result<Refactoring, String> {
     let text: &str = &file.text;
-    let root = file.parse.syntax_node();
     let expr = expr_at(file, range).ok_or("Select a literal to extract")?;
     if !is_literal_like(&expr) {
         return Err("Only literals can be introduced as constants".into());
@@ -868,23 +1269,12 @@ pub fn introduce_constant(file: &Arc<FileInfo>, range: TextRange, replace_all: b
     if expr.syntax().parent().is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT) {
         return Err("A docstring cannot be introduced as a constant".into());
     }
-    let mut taken = taken_names(file, expr.text_range().start());
-    taken.extend(file.scopes.scope(file.scopes.module_scope()).bindings.keys().map(|k| k.to_string()));
-    let name = suggest_name(&expr, &taken, true);
-    let insert_at: usize = crate::inspections::import_insert_offset(file).into();
-    let mut occurrences = vec![expr.text_range()];
-    if replace_all {
-        let norm = normalize(slice(text, expr.text_range()));
-        for n in root.descendants().filter(|n| n.kind() == expr.syntax().kind()) {
-            let r = n.text_range();
-            if r == expr.text_range() || normalize(slice(text, r)) != norm || n.parent().is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT) {
-                continue;
-            }
-            occurrences.push(r);
-        }
-        occurrences.sort_by_key(|r| r.start());
-        occurrences.dedup();
+    let name = constant_name(file, &expr);
+    if !constant_can_replace(file, expr.syntax(), &name) {
+        return Err("This literal cannot be replaced by a name here (annotation or match pattern)".into());
     }
+    let insert_at: usize = crate::inspections::import_insert_offset(file).into();
+    let occurrences = if replace_all { constant_occurrences(file, &expr, &name) } else { vec![expr.text_range()] };
     if occurrences.iter().any(|r| usize::from(r.start()) < insert_at) {
         return Err("The literal is used before the import block".into());
     }
@@ -973,7 +1363,10 @@ pub fn introduce_parameter(db: &Analysis, file: &Arc<FileInfo>, range: TextRange
     if !locals.is_empty() {
         return Err(format!("The expression depends on local variable(s): {}", locals.join(", ")));
     }
-    let taken = taken_names(file, expr.text_range().start());
+    let mut taken = taken_names(file, expr.text_range().start());
+    if let Some(fs) = file.scopes.scope_for_node(func.syntax().text_range()) {
+        taken.extend(shadowable_names(file, fs));
+    }
     let name = suggest_name(&expr, &taken, false);
     let params = func.params().ok_or("The function has no parameter list")?;
     let expr_text = slice(text, expr.text_range()).trim().to_string();
@@ -1252,68 +1645,98 @@ pub fn reorder_parameters(db: &Analysis, file: &Arc<FileInfo>, func_offset: Text
 // Safe delete
 // ---------------------------------------------------------------------------
 
-/// Deletes the definition at `offset` when nothing else in the file uses it.
-pub fn safe_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<Refactoring, String> {
-    let offset = crate::clamp_offset(file, offset);
+/// Why Safe Delete produced no edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SafeDeleteError {
+    /// Nothing that can be deleted at the caret.
+    Invalid(String),
+    /// The symbol is still used: every usage across the project.
+    Used { name: String, usages: Vec<usages::Usage> },
+}
+
+impl std::fmt::Display for SafeDeleteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SafeDeleteError::Invalid(m) => f.write_str(m),
+            SafeDeleteError::Used { name, usages } => {
+                let files: HashSet<&std::path::Path> = usages.iter().map(|u| u.path.as_path()).collect();
+                write!(f, "'{name}' has {} usage(s) in {} file(s)", usages.len(), files.len())
+            }
+        }
+    }
+}
+
+impl From<String> for SafeDeleteError {
+    fn from(m: String) -> Self {
+        SafeDeleteError::Invalid(m)
+    }
+}
+
+impl From<&str> for SafeDeleteError {
+    fn from(m: &str) -> Self {
+        SafeDeleteError::Invalid(m.to_string())
+    }
+}
+
+/// The definition Safe Delete removes.
+struct DeletePlan {
+    name: String,
+    /// The whole definition: uses inside it (recursion) do not block.
+    def_range: TextRange,
+    edits: Vec<Edit>,
+    /// For an import alias: its binding (only this file can use it).
+    import_binding: Option<BindingId>,
+}
+
+fn plan_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<DeletePlan, String> {
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     // Import aliases: `import os` / `from m import x` (resolved through the scope model).
     if let Some((id, b)) = file.scopes.binding_at(offset).filter(|(_, b)| matches!(b.kind, BindingKind::Import(_))) {
         let name = b.name.to_string();
-        let refs: Vec<usize> = file.scopes.references_to(id).into_iter().map(|r| line_no(text, r.range.start().into())).collect();
-        if !refs.is_empty() {
-            let shown: Vec<String> = refs.iter().take(10).map(|l| l.to_string()).collect();
-            return Err(format!("'{name}' is used at line(s) {}", shown.join(", ")));
-        }
         let alias = node_with_range(&root, b.node_range).ok_or("Cannot find the import")?;
         let alias = alias.ancestors().find(|n| n.kind() == SyntaxKind::IMPORT_ALIAS).ok_or("Cannot find the import")?;
         let stmt = alias.parent().ok_or("Malformed import")?;
         let aliases = stmt.children().filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS).count();
-        let mut ed = Edits::default();
-        if aliases <= 1 {
-            ed.add(deletion_range(text, stmt.text_range()), "");
-        } else {
-            ed.add(element_with_comma(text, &alias), "");
-        }
-        let (edits, _) = ed.finish();
-        return Ok(Refactoring { title: format!("Safe delete '{name}'"), edits, rename_ranges: Vec::new(), name });
+        let edits = if aliases <= 1 { statement_removals(text, &[stmt]) } else { vec![(element_with_comma(text, &alias), String::new())] };
+        return Ok(DeletePlan { name, def_range: alias.text_range(), edits, import_binding: Some(id) });
     }
     let sym = usages::symbol_at(db, file, offset).ok_or("Place the caret on a definition")?;
     let name = sym.name().to_string();
+    let mut import_binding = None;
     let def_node: SyntaxNode = match &sym {
         Symbol::Name { def, .. } => {
             if def.file.path != file.path {
                 return Err(format!("'{name}' is defined in another file"));
             }
             let b = def.binding();
+            if matches!(b.kind, BindingKind::Import(_)) {
+                import_binding = Some(def.binding);
+            }
             node_with_range(&root, b.node_range).ok_or("Cannot find the definition")?
         }
         Symbol::Member { decl: Some((f, r)), .. } if f.path == file.path => {
-            let n = node_with_range(&root, *r).ok_or("Cannot find the definition")?;
-            n.ancestors().find(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::CLASS_DEF)).ok_or("Cannot find the definition")?
+            // The declaration range is the name token (`def grow`, `self.size = ...`).
+            let tok = token_at(&root, r.start()).ok_or("Cannot find the definition")?;
+            tok.parent_ancestors().find(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::CLASS_DEF)).ok_or("Cannot find the definition")?
         }
         _ => return Err(format!("Cannot determine the definition of '{name}'")),
     };
     let def_range = def_node.text_range();
-    let others: Vec<usize> = usages::usages_in_file(db, file, offset).into_iter().filter(|u| !u.is_definition && !def_range.contains_range(u.range)).map(|u| u.line + 1).collect();
-    if !others.is_empty() {
-        let mut lines = others;
-        lines.dedup();
-        let shown: Vec<String> = lines.iter().take(10).map(|l| l.to_string()).collect();
-        return Err(format!("'{name}' is used at line(s) {}{}", shown.join(", "), if lines.len() > 10 { ", …" } else { "" }));
-    }
     let mut ed = Edits::default();
     match def_node.kind() {
         SyntaxKind::IMPORT_ALIAS => {
             let stmt = def_node.parent().ok_or("Malformed import")?;
             let aliases = stmt.children().filter(|c| c.kind() == SyntaxKind::IMPORT_ALIAS).count();
             if aliases <= 1 {
-                ed.add(stmt_lines(text, stmt.text_range()), "");
+                for (r, t) in statement_removals(text, &[stmt]) {
+                    ed.add(r, t);
+                }
             } else {
                 ed.add(element_with_comma(text, &def_node), "");
             }
         }
-        SyntaxKind::PARAM => {
+        SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM => {
             return Err("Use Change Signature to remove a parameter".into());
         }
         _ => {
@@ -1323,22 +1746,131 @@ pub fn safe_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Res
                     return Err("Cannot delete one target of a multiple assignment".into());
                 }
             }
-            let siblings = stmt.parent().map(|p| p.children().filter(|c| ast::Stmt::can_cast(c.kind())).count()).unwrap_or(2);
-            if siblings <= 1 && stmt.parent().is_some_and(|p| p.kind() == SyntaxKind::BLOCK) {
-                let ind = indent_at(text, stmt.text_range().start().into());
-                ed.add(stmt_lines(text, stmt.text_range()), format!("{ind}pass\n"));
-            } else {
-                ed.add(deletion_range(text, stmt.text_range()), "");
+            for (r, t) in statement_removals(text, &[stmt]) {
+                ed.add(r, t);
             }
         }
     }
     let (edits, _) = ed.finish();
-    Ok(Refactoring { title: format!("Safe delete '{name}'"), edits, rename_ranges: Vec::new(), name })
+    Ok(DeletePlan { name, def_range, edits, import_binding })
+}
+
+/// Usages that keep the definition of `plan` alive, across the project.
+fn delete_blockers(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, plan: &DeletePlan, project_files: &[std::path::PathBuf]) -> Vec<usages::Usage> {
+    let mut out: Vec<usages::Usage> = match plan.import_binding {
+        // An import binding: its uses in this file, and in files importing it
+        // from here (a re-export, `from .core import Engine` in `pkg/__init__.py`).
+        Some(id) => {
+            let mut v: Vec<usages::Usage> = file.scopes.references_to(id).into_iter().map(|r| usages::usage_at(file, r.range, r.is_write, false)).collect();
+            v.extend(usages::reexport_usages(db, &crate::infer::Definition { file: file.clone(), binding: id }, project_files));
+            v
+        }
+        None => usages::find_usages(db, file, offset, project_files).into_iter().filter(|u| !u.is_definition && !(u.path == file.path && plan.def_range.contains_range(u.range))).collect(),
+    };
+    out.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start().cmp(&b.range.start())));
+    out.dedup_by(|a, b| a.path == b.path && a.range == b.range);
+    out
+}
+
+/// Deletes the definition at `offset` when nothing in the project uses it;
+/// otherwise reports every usage ([`SafeDeleteError::Used`]).
+pub fn safe_delete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[std::path::PathBuf]) -> Result<Refactoring, SafeDeleteError> {
+    let offset = crate::clamp_offset(file, offset);
+    let plan = plan_delete(db, file, offset)?;
+    let usages = delete_blockers(db, file, offset, &plan, project_files);
+    if !usages.is_empty() {
+        return Err(SafeDeleteError::Used { name: plan.name, usages });
+    }
+    Ok(Refactoring { title: format!("Safe delete '{}'", plan.name), edits: plan.edits, rename_ranges: Vec::new(), name: plan.name })
+}
+
+/// "Delete Anyway": deletes the definition (or re-exporting import) at
+/// `offset` although it is still used, and removes the `from module import
+/// name` imports of it from other files, which would otherwise fail when the
+/// importing module loads. A block left without statements keeps a `pass`.
+pub fn safe_delete_anyway(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[std::path::PathBuf]) -> Result<crate::refactor2::MultiFileRefactoring, String> {
+    let offset = crate::clamp_offset(file, offset);
+    let plan = plan_delete(db, file, offset)?;
+    let mut changes: Vec<(std::path::PathBuf, Vec<Edit>)> = vec![(file.path.clone(), plan.edits.clone())];
+    // Import aliases naming the symbol, grouped by importing statement:
+    // (file, statement start) -> (file, statement, removed aliases).
+    type Removals = (Arc<FileInfo>, TextRange, Vec<TextRange>);
+    let mut by_stmt: BTreeMap<(std::path::PathBuf, TextSize), Removals> = BTreeMap::new();
+    for u in delete_blockers(db, file, offset, &plan, project_files) {
+        if u.path == file.path {
+            continue;
+        }
+        let Some(f) = db.file_for_path(&u.path) else { continue };
+        let Some(tok) = token_at(&f.parse.syntax_node(), u.range.start()) else { continue };
+        let Some(alias) = tok.parent().filter(|p| p.kind() == SyntaxKind::IMPORT_ALIAS) else { continue };
+        let Some(stmt) = alias.parent().filter(|p| p.kind() == SyntaxKind::IMPORT_FROM_STMT) else { continue };
+        let entry = by_stmt.entry((u.path.clone(), stmt.text_range().start())).or_insert_with(|| (f.clone(), stmt.text_range(), Vec::new()));
+        if !entry.2.contains(&alias.text_range()) {
+            entry.2.push(alias.text_range());
+        }
+    }
+    // Per file: statements losing every alias (removed together, so that a
+    // block they empty keeps a `pass`), and edits to the others.
+    type FileRemovals = (Arc<FileInfo>, Vec<SyntaxNode>, Vec<Edit>);
+    let mut by_file: BTreeMap<std::path::PathBuf, FileRemovals> = BTreeMap::new();
+    for ((path, _), (f, stmt_range, removed)) in by_stmt {
+        let text: &str = &f.text;
+        let Some(node) = node_with_range(&f.parse.syntax_node(), stmt_range) else { continue };
+        let Some(stmt) = ast::ImportFromStmt::cast(node.clone()) else { continue };
+        let all: Vec<ast::ImportAlias> = stmt.aliases().collect();
+        let entry = by_file.entry(path).or_insert_with(|| (f.clone(), Vec::new(), Vec::new()));
+        if removed.len() >= all.len() {
+            entry.1.push(node);
+        } else if let [only] = removed.as_slice() {
+            let Some(alias) = all.iter().find(|a| a.syntax().text_range() == *only) else { continue };
+            entry.2.push((element_with_comma(text, alias.syntax()), String::new()));
+        } else {
+            let keep: Vec<String> = all.iter().filter(|a| !removed.contains(&a.syntax().text_range())).map(|a| a.syntax().text().to_string()).collect();
+            entry.2.push((stmt_range, format!("from {} import {}", stmt.module_path(), keep.join(", "))));
+        }
+    }
+    for (path, (f, whole, mut edits)) in by_file {
+        edits.extend(statement_removals(&f.text, &whole));
+        edits.sort_by_key(|(r, _)| r.start());
+        match changes.iter_mut().find(|(p, _)| *p == path) {
+            Some((_, v)) => v.extend(edits),
+            None => changes.push((path, edits)),
+        }
+    }
+    Ok(crate::refactor2::MultiFileRefactoring { title: format!("Safe delete '{}'", plan.name), changes })
 }
 
 // ---------------------------------------------------------------------------
 // Move to top level
 // ---------------------------------------------------------------------------
+
+/// What Move (F6) acts on at the caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MoveTarget {
+    /// A function nested in another function: lifted to the module level
+    /// ([`move_to_top_level`]).
+    NestedFunction(String),
+    /// The top-level function or class around the caret: moved to another
+    /// module (`refactor2::move_symbol`).
+    TopLevel(String),
+}
+
+/// The Move refactoring that applies at `offset`, if any.
+pub fn move_target_at(file: &FileInfo, offset: TextSize) -> Option<MoveTarget> {
+    let offset = crate::clamp_offset(file, offset);
+    let tok = token_at(&file.parse.syntax_node(), offset)?;
+    if let Some(func) = tok.parent_ancestors().find_map(ast::FuncDef::cast) {
+        if !func.is_method() && enclosing_func(func.syntax()).is_some() {
+            return Some(MoveTarget::NestedFunction(func.name_text()));
+        }
+    }
+    let top = tok.parent_ancestors().filter(|n| matches!(n.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF)).last()?;
+    if top.parent().map(|p| p.kind()) != Some(SyntaxKind::MODULE) {
+        return None;
+    }
+    let name = ast::FuncDef::cast(top.clone()).map(|f| f.name_text()).or_else(|| ast::ClassDef::cast(top).map(|c| c.name_text()))?;
+    (!name.is_empty()).then_some(MoveTarget::TopLevel(name))
+}
 
 /// Moves the nested function at `offset` out of its enclosing function to the
 /// module level (after the enclosing top-level statement).
@@ -1404,7 +1936,7 @@ pub fn move_to_top_level(file: &Arc<FileInfo>, offset: TextSize) -> Result<Refac
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn setup(src: &str) -> (Analysis, Arc<FileInfo>) {
         let db = Analysis::for_project(Path::new("/proj"));
@@ -1461,8 +1993,9 @@ mod tests {
         let src2 = "value = compute()\n";
         let (db, f) = setup(src2);
         let r = extract_variable(&db, &f, sel(src2, "compute()"), false).unwrap();
-        assert_eq!(r.name, "compute");
-        assert_eq!(apply_edits(src2, &r.edits), "compute = compute()\nvalue = compute\n");
+        // Not `compute = compute()`, which would replace the function it calls.
+        assert_eq!(r.name, "compute1");
+        assert_eq!(apply_edits(src2, &r.edits), "compute1 = compute()\nvalue = compute1\n");
     }
 
     #[test]
@@ -1592,12 +2125,120 @@ mod tests {
     fn safe_delete_checks_usages() {
         let src = "import os, sys\n\ndef unused():\n    pass\n\ndef used():\n    return sys.argv\n\nused()\n";
         let (db, f) = setup(src);
-        let r = safe_delete(&db, &f, at(src, "unused")).unwrap();
+        let files = vec![f.path.clone()];
+        let r = safe_delete(&db, &f, at(src, "unused"), &files).unwrap();
         assert_eq!(apply_edits(src, &r.edits), "import os, sys\n\ndef used():\n    return sys.argv\n\nused()\n");
-        let err = safe_delete(&db, &f, at(src, "def used") + ts(4)).unwrap_err();
-        assert!(err.contains("line(s) 9"), "{err}");
-        let r = safe_delete(&db, &f, at(src, "os")).unwrap();
+        match safe_delete(&db, &f, at(src, "def used") + ts(4), &files).unwrap_err() {
+            SafeDeleteError::Used { name, usages } => {
+                assert_eq!(name, "used");
+                assert_eq!(usages.iter().map(|u| u.line + 1).collect::<Vec<_>>(), vec![9]);
+            }
+            e => panic!("{e}"),
+        }
+        let r = safe_delete(&db, &f, at(src, "os"), &files).unwrap();
         assert_eq!(apply_edits(src, &r.edits), "import sys\n\ndef unused():\n    pass\n\ndef used():\n    return sys.argv\n\nused()\n");
+        // The import is used in this file: only this file is consulted.
+        assert!(matches!(safe_delete(&db, &f, at(src, "sys\n"), &files), Err(SafeDeleteError::Used { .. })));
+    }
+
+    #[test]
+    fn safe_delete_sees_usages_in_other_files() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let main = "LIMIT = 3\n\n\ndef helper():\n    return helper\n\n\nclass Box:\n    def grow(self):\n        pass\n\n    def spare(self):\n        pass\n";
+        let other = "from main import helper, LIMIT\nfrom main import Box\n\n\ndef run(b: Box):\n    b.grow()\n    return helper(), LIMIT\n";
+        let mp = PathBuf::from("/proj/main.py");
+        let op = PathBuf::from("/proj/other.py");
+        db.set_file_text(&mp, main);
+        db.set_file_text(&op, other);
+        let f = db.file_for_path(&mp).unwrap();
+        let files = vec![mp.clone(), op.clone()];
+        // A function used only from another module (its own recursion does not count).
+        match safe_delete(&db, &f, at(main, "helper():"), &files).unwrap_err() {
+            SafeDeleteError::Used { usages, .. } => {
+                assert!(usages.iter().all(|u| u.path == op), "{usages:?}");
+                assert_eq!(usages.len(), 2, "import + call: {usages:?}");
+            }
+            e => panic!("{e}"),
+        }
+        // A method used through a typed instance in another file.
+        assert!(matches!(safe_delete(&db, &f, at(main, "grow"), &files), Err(SafeDeleteError::Used { .. })));
+        assert!(safe_delete(&db, &f, at(main, "spare"), &files).is_ok());
+        assert!(matches!(safe_delete(&db, &f, at(main, "LIMIT"), &files), Err(SafeDeleteError::Used { .. })));
+        // Delete Anyway removes the definition and the import of it.
+        let m = safe_delete_anyway(&db, &f, at(main, "helper():"), &files).unwrap();
+        let edits = |p: &PathBuf| m.changes.iter().find(|(q, _)| q == p).map(|(_, e)| e.clone()).unwrap_or_default();
+        assert_eq!(apply_edits(main, &edits(&mp)), "LIMIT = 3\n\n\nclass Box:\n    def grow(self):\n        pass\n\n    def spare(self):\n        pass\n");
+        assert_eq!(apply_edits(other, &edits(&op)), "from main import LIMIT\nfrom main import Box\n\n\ndef run(b: Box):\n    b.grow()\n    return helper(), LIMIT\n");
+        let m = safe_delete_anyway(&db, &f, at(main, "class Box") + ts(6), &files).unwrap();
+        assert_eq!(apply_edits(other, &m.changes.iter().find(|(q, _)| *q == op).map(|(_, e)| e.clone()).unwrap()), "from main import helper, LIMIT\n\n\ndef run(b: Box):\n    b.grow()\n    return helper(), LIMIT\n");
+    }
+
+    #[test]
+    fn extract_occurrences_offer_this_or_all() {
+        let src = "def f(items, x):\n    a = len(items) + 1\n    print(len(items))\n    items.append(x)\n    b = len(items)\n    return a + b\n";
+        let (db, f) = setup(src);
+        // The mutation stops "all" before the third occurrence.
+        let occ = extract_occurrences(&f, sel(src, "len(items)"), false);
+        assert_eq!(occ.len(), 2, "{occ:?}");
+        let r = extract_variable(&db, &f, sel(src, "len(items)"), true).unwrap();
+        assert_eq!(apply_edits(src, &r.edits), "def f(items, x):\n    length = len(items)\n    a = length + 1\n    print(length)\n    items.append(x)\n    b = len(items)\n    return a + b\n");
+        let r = extract_variable(&db, &f, sel(src, "len(items)"), false).unwrap();
+        assert_eq!(apply_edits(src, &r.edits), "def f(items, x):\n    length = len(items)\n    a = length + 1\n    print(len(items))\n    items.append(x)\n    b = len(items)\n    return a + b\n");
+        // Starting after the mutation only reaches later occurrences.
+        let third = src.rfind("len(items)").unwrap();
+        assert_eq!(extract_occurrences(&f, rng(third, third + 10), false), vec![rng(third, third + 10)]);
+        // An assignment to a name the expression reads.
+        let src = "def g(n):\n    a = n * 2\n    n = n + 1\n    return a + n * 2\n";
+        let (_, f) = setup(src);
+        assert_eq!(extract_occurrences(&f, sel(src, "n * 2"), false).len(), 1);
+        // A loop that mutates the list: the occurrence inside cannot be hoisted.
+        let src = "def h(items):\n    total = sum(items)\n    for i in range(3):\n        print(sum(items))\n        items.append(i)\n";
+        let (_, f) = setup(src);
+        assert_eq!(extract_occurrences(&f, sel(src, "sum(items)"), false).len(), 1);
+        // Pure reuse is offered.
+        let src = "def k(a, b):\n    if a:\n        return (a + b) * 2\n    return (a + b) * 3\n";
+        let (_, f) = setup(src);
+        assert_eq!(extract_occurrences(&f, sel(src, "(a + b)"), false).len(), 2);
+    }
+
+    #[test]
+    fn introduce_constant_occurrences_skip_patterns_annotations_and_shadowing() {
+        let src = "from typing import Literal\n\n\ndef f(x: Literal[1], NUMBER=0):\n    match x:\n        case 1:\n            return x[1]\n    return x + 1\n\n\ndef g(y):\n    return y + 1\n";
+        let (_, f) = setup(src);
+        let ret = src.find("y + 1").unwrap() + 4;
+        assert!(is_trivial_literal(&f, rng(ret, ret + 1)));
+        let occ = extract_occurrences(&f, rng(ret, ret + 1), true);
+        // Only g's `1`: f binds NUMBER (shadowing), the annotation and the case pattern stay literal.
+        assert_eq!(occ, vec![rng(ret, ret + 1)]);
+        let r = introduce_constant(&f, rng(ret, ret + 1), true).unwrap();
+        assert_eq!(r.name, "NUMBER");
+        assert!(apply_edits(src, &r.edits).contains("    return y + NUMBER\n"));
+        assert!(apply_edits(src, &r.edits).contains("        case 1:\n"));
+        let case = src.find("case 1").unwrap() + 5;
+        assert!(introduce_constant(&f, rng(case, case + 1), false).is_err());
+        let src = "def f():\n    return connect('db', 'db')\n\n\nURL = 'db'\n";
+        let (_, f) = setup(src);
+        assert_eq!(extract_occurrences(&f, sel(src, "'db'"), true).len(), 3);
+        assert!(!is_trivial_literal(&f, sel(src, "'db'")));
+    }
+
+    #[test]
+    fn move_target_depends_on_the_caret() {
+        let src = "def outer():\n    def inner():\n        pass\n    return inner\n\n\nclass C:\n    def m(self):\n        pass\n\n\nX = 1\n";
+        let (_, f) = setup(src);
+        assert_eq!(move_target_at(&f, at(src, "pass")), Some(MoveTarget::NestedFunction("inner".into())));
+        assert_eq!(move_target_at(&f, at(src, "return inner")), Some(MoveTarget::TopLevel("outer".into())));
+        assert_eq!(move_target_at(&f, at(src, "self")), Some(MoveTarget::TopLevel("C".into())));
+        assert_eq!(move_target_at(&f, at(src, "X = 1")), None);
+    }
+
+    #[test]
+    fn try_apply_edits_refuses_misfits() {
+        assert_eq!(try_apply_edits("abc", &[(rng(1, 2), "X".into())]).unwrap(), "aXc");
+        assert!(try_apply_edits("abc", &[(rng(2, 9), "X".into())]).is_err());
+        assert!(try_apply_edits("é", &[(rng(1, 2), "X".into())]).is_err());
+        assert!(try_apply_edits("abcdef", &[(rng(1, 4), "X".into()), (rng(2, 5), "Y".into())]).is_err());
+        assert_eq!(try_apply_edits("abc", &[(rng(1, 1), "X".into()), (rng(1, 2), "Y".into())]).unwrap(), "aXYc");
     }
 
     #[test]

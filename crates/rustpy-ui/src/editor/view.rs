@@ -11,7 +11,7 @@ use rustpy_settings::EditorSettings;
 use rustpy_text::util::char_width;
 
 use super::state::{Caret, EditOptions, EditorState};
-use crate::actions::{Action, KeyChord, Keymap};
+use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
 /// Per-tab view state that is not part of the document model.
@@ -21,6 +21,8 @@ pub struct EditorView {
     drag_anchor: Option<TextSize>,
     pub zoom_delta: f32,
     last_click_time: f64,
+    /// Where the last click was (a double-click needs both clicks close together).
+    last_click_pos: egui::Pos2,
     click_count: u32,
     /// Screen rectangle of the primary caret after the last frame.
     pub caret_screen_rect: Option<Rect>,
@@ -44,7 +46,7 @@ pub struct EditorView {
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, last_click_pos: egui::Pos2::ZERO, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
     }
 }
 
@@ -71,6 +73,9 @@ pub struct ViewConfig<'a> {
     pub annotations: Option<&'a [(String, u8, String)]>,
     /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded.
     pub coverage: &'a [(usize, u8)],
+    /// False while a dialog or popup owns the keyboard: the editor gives up
+    /// focus so typing cannot change the document behind it.
+    pub keyboard: bool,
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -121,7 +126,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let annotation_w = if cfg.annotations.is_some() { 190.0 } else { 0.0 };
     let gutter_w = (if cfg.settings.show_line_numbers { digits as f32 * char_w + 34.0 } else { 24.0 }) + annotation_w;
     let tab_size = cfg.opts.tab_size;
-    // Folding: make sure the primary caret is not inside a hidden region.
+    // Folding: "collapse by default" settings once per file; no folds while
+    // folding is off; the primary caret is never inside a hidden region.
+    if cfg.settings.code_folding {
+        state.apply_default_folds(cfg.settings.fold_imports_by_default, cfg.settings.fold_docstrings_by_default);
+    } else if !state.folded.is_empty() {
+        state.expand_all_folds();
+    }
     let caret_head = state.primary().head();
     state.reveal_offset(caret_head);
     let hidden = if cfg.settings.code_folding { state.hidden_line_ranges() } else { Vec::new() };
@@ -143,9 +154,24 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let row_count = rows.len().max(1);
     let wrap_px = if soft_wrap { wrap_cols as f32 * char_w + 0.5 } else { f32::INFINITY };
     let visual_rows_of = |line: usize| -> usize { rows_per_line.as_ref().and_then(|r| r.get(line)).map(|n| (*n).max(1) as usize).unwrap_or(1) };
+    // Gutter fold markers: per header line, whether a region starting there is
+    // folded and the placeholder to draw (regions are sorted outermost first).
     let fold_starts: HashMap<usize, (bool, String)> = if cfg.settings.code_folding {
-        let regions: Vec<(usize, String)> = state.fold_regions().iter().map(|f| (f.first_line, f.placeholder.clone())).collect();
-        regions.into_iter().map(|(line, ph)| (line, (state.folded.contains(&line), ph))).collect()
+        let mut starts: HashMap<usize, (bool, String)> = HashMap::new();
+        for f in state.fold_regions().to_vec() {
+            let folded = state.is_folded(&f);
+            match starts.get_mut(&f.first_line) {
+                Some(entry) => {
+                    if folded && !entry.0 {
+                        *entry = (true, f.placeholder);
+                    }
+                }
+                None => {
+                    starts.insert(f.first_line, (folded, f.placeholder));
+                }
+            }
+        }
+        starts
     } else {
         HashMap::new()
     };
@@ -184,10 +210,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         if resp.hovered() {
             ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
         }
-        if cfg.request_focus || resp.clicked() || resp.drag_started() {
+        if cfg.keyboard && (cfg.request_focus || resp.clicked() || resp.drag_started()) {
             resp.request_focus();
         }
-        let focused = resp.has_focus();
+        if !cfg.keyboard && resp.has_focus() {
+            ui.memory_mut(|m| m.surrender_focus(view.id));
+        }
+        let focused = resp.has_focus() && cfg.keyboard;
         view.focused = focused;
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
@@ -212,8 +241,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
 
         // ---- layout visible lines ---------------------------------------
-        let spans = state.highlight_spans().to_vec();
         let first_line = rows.get(first_row).copied().unwrap_or(0);
+        let last_line = rows.get(last_row.saturating_sub(1)).copied().unwrap_or(first_line);
+        let (spans, highlighting) = state.view_highlight_spans(first_line, last_line);
+        if highlighting {
+            ui.ctx().request_repaint();
+        }
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
@@ -233,7 +266,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             // Inlay hints of this line as (byte offset in line, label).
             let hs = all_hints.partition_point(|h| h.offset < lr.start());
             let he = all_hints.partition_point(|h| h.offset <= lr.end());
-            let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (usize::from(h.offset - lr.start()).min(text.len()), h.label.as_str())).collect();
+            // Hints come from the last analysis: after an edit their offsets may be
+            // stale until it reruns, so keep them on character boundaries.
+            let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (rustpy_core::floor_char_boundary(&text, usize::from(h.offset - lr.start())), h.label.as_str())).collect();
             let (map, hint_layout) = if line_hints.is_empty() { (map, Vec::new()) } else { display_map_with_hints(&text, tab_size, &line_hints) };
             let mut job = LayoutJob::default();
             job.wrap.max_width = wrap_px;
@@ -245,8 +280,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let mut local_spans = Vec::new();
             while span_idx < spans.len() && (u32::from(spans[span_idx].range.start()) as usize) < line_start + line_len {
                 let s = spans[span_idx];
-                let s_start = (u32::from(s.range.start()) as usize).max(line_start) - line_start;
-                let s_end = (u32::from(s.range.end()) as usize).min(line_start + line_len) - line_start;
+                let s_start = rustpy_core::floor_char_boundary(&text, (u32::from(s.range.start()) as usize).max(line_start) - line_start);
+                let s_end = rustpy_core::floor_char_boundary(&text, (u32::from(s.range.end()) as usize).min(line_start + line_len) - line_start);
                 if s_start < s_end {
                     local_spans.push((s_start, s_end, s.tag));
                 }
@@ -868,7 +903,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
             });
             ui.menu_button("Go To", |ui| {
-                for a in [Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GotoSuperMethod] {
+                // (Go to Type Declaration has no implementation yet, so it is not offered here.)
+                for a in [Action::GoToDeclaration, Action::GotoImplementation, Action::GotoSuperMethod] {
                     run(ui, a);
                 }
             });
@@ -900,7 +936,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
         if !view.sticky_consumed_click && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
-            if let Some(pointer) = resp.interact_pointer_pos() {
+            // A drag selection starts where the button went down, not where egui
+            // recognised the drag (a few pixels later).
+            let pointer = if resp.drag_started_by(egui::PointerButton::Primary) { ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) } else { resp.interact_pointer_pos() };
+            if let Some(pointer) = pointer {
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);
                 view.blink_anchor = time;
@@ -916,12 +955,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     view.ctrl_click = Some(off);
                     view.click_count = 0;
                 } else if resp.clicked() {
-                    if time - view.last_click_time < 0.4 {
+                    if time - view.last_click_time < 0.4 && pointer.distance(view.last_click_pos) < 6.0 {
                         view.click_count += 1;
                     } else {
                         view.click_count = 1;
                     }
                     view.last_click_time = time;
+                    view.last_click_pos = pointer;
                 } else {
                     view.click_count = 1;
                 }
@@ -1015,6 +1055,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             view.drag_anchor = None;
         }
 
+        let mut consumed: Vec<(egui::Key, egui::Modifiers)> = Vec::new();
         if focused {
             let zoom = ui.input(|i| i.zoom_delta()) - 1.0;
             if zoom != 0.0 && cfg.settings.mouse_wheel_zoom {
@@ -1033,6 +1074,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
                         state.insert_text(&t, cfg.opts);
                     }
+                    // egui-winit reports every Ctrl+…+V as a paste: let the keymap have
+                    // Ctrl+Shift+V (Paste from History) and Ctrl+Alt+Shift+V (Paste as Plain Text).
+                    egui::Event::Paste(t) if mods.command && (mods.shift || mods.alt) => match cfg.keymap.lookup(crate::actions::KeyChord::new(egui::Key::V, mods)) {
+                        Some(action) => events.push(ViewEvent::Action(action)),
+                        None if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
+                        None => state.paste(&t, cfg.opts),
+                    },
                     egui::Event::Paste(t) if t.len() > LARGE_PASTE_BYTES => events.push(ViewEvent::LargePaste(t)),
                     egui::Event::Paste(t) => state.paste(&t, cfg.opts),
                     egui::Event::Copy => {
@@ -1045,12 +1093,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                         ui.ctx().copy_text(t.clone());
                         events.push(ViewEvent::Copied(t));
                     }
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                        let chord = KeyChord::new(key, modifiers);
-                        if let Some(action) = cfg.keymap.lookup(chord) {
+                    egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
+                        if let Some(action) = cfg.keymap.lookup_key(key, physical_key, modifiers) {
                             view.blink_anchor = time;
                             if handle_editor_action(action, state, cfg.opts) {
                                 events.push(ViewEvent::Performed(action));
+                                // Ctrl chords the editor handled must not reach egui's own
+                                // shortcuts (e.g. Ctrl+Minus/Equals GUI zoom) or other widgets.
+                                if modifiers.command || modifiers.ctrl {
+                                    consumed.push((key, modifiers));
+                                }
                             } else {
                                 events.push(ViewEvent::Action(action));
                             }
@@ -1059,6 +1111,30 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     _ => {}
                 }
             }
+        }
+        if !consumed.is_empty() {
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if consumed.contains(&(*key, *modifiers)))));
+        }
+        // Ctrl+Up/Down: scroll by lines, keeping the caret inside the viewport.
+        if state.pending_scroll_lines != 0 {
+            let lines = std::mem::take(&mut state.pending_scroll_lines);
+            let max_top = (content_h - viewport.height()).max(0.0);
+            let new_top = (viewport.min.y + lines as f32 * line_h).clamp(0.0, max_top);
+            ui.scroll_with_delta(Vec2::new(0.0, viewport.min.y - new_top));
+            if !rows.is_empty() {
+                let first_visible = (((new_top - 2.0) / line_h).ceil().max(0.0) as usize).min(rows.len() - 1);
+                let last_visible = ((((new_top + viewport.height() - 2.0) / line_h).floor() as usize).saturating_sub(1)).clamp(first_visible, rows.len() - 1);
+                let caret = state.primary();
+                let pos = state.doc.offset_to_position(caret.head());
+                let goal = caret.goal_column.unwrap_or(pos.column);
+                let row = line_row(pos.line as usize).unwrap_or(0);
+                let target_row = if row < first_visible { Some(first_visible) } else if row > last_visible { Some(last_visible) } else { None };
+                if let Some(r) = target_row {
+                    let off = state.doc.position_to_offset(Position::new(rows[r] as u32, goal));
+                    state.set_carets(vec![Caret { sel: rustpy_text::Selection::caret(off), goal_column: Some(goal) }]);
+                }
+            }
+            state.scroll_to_caret = false;
         }
     });
     events
@@ -1070,6 +1146,7 @@ pub fn is_editor_action(action: Action) -> bool {
     matches!(
         action,
         ToggleFold | ExpandRegion | CollapseRegion | ExpandAll | CollapseAll | NextMethod | PreviousMethod | MatchingBrace | CaretLeft | CaretRight | CaretUp | CaretDown | SelectLeft | SelectRight | SelectUp | SelectDown | CaretWordLeft | CaretWordRight | SelectWordLeft | SelectWordRight | CaretLineStart | CaretLineEnd | SelectLineStart | SelectLineEnd | CaretPageUp | CaretPageDown | SelectPageUp | SelectPageDown | CaretTextStart | CaretTextEnd | SelectTextStart | SelectTextEnd | Backspace | Delete | Enter | StartNewLine | StartNewLineBefore | IndentSelection | UnindentSelection | Escape | SelectAll | ExtendSelection | ShrinkSelection | AddSelectionForNextOccurrence | UnselectOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow | DuplicateLine | DeleteLine | JoinLines | MoveLineUp | MoveStatementUp | MoveLineDown | MoveStatementDown | CommentLine | ToggleCase | DeleteToWordStart | DeleteToWordEnd | DeleteToLineStart | DeleteToLineEnd | ToggleInsertState | ToggleColumnSelectionMode | Undo | Redo
+            | ScrollUp | ScrollDown | CodeBlockStart | CodeBlockEnd | CommentBlock | MoveElementLeft | MoveElementRight | SortLines | ReverseLines | RemoveDuplicateLines | TrimTrailingWhitespace | ConvertIndentsToSpaces | ConvertIndentsToTabs
     )
 }
 
@@ -1081,6 +1158,11 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         CaretRight => state.move_right(false),
         CaretUp => state.move_vertical(-1, false),
         CaretDown => state.move_vertical(1, false),
+        // Column selection mode: Shift+arrows grow a block, not a stream selection.
+        SelectLeft if state.column_mode => state.extend_block_selection(0, -1),
+        SelectRight if state.column_mode => state.extend_block_selection(0, 1),
+        SelectUp if state.column_mode => state.extend_block_selection(-1, 0),
+        SelectDown if state.column_mode => state.extend_block_selection(1, 0),
         SelectLeft => state.move_left(true),
         SelectRight => state.move_right(true),
         SelectUp => state.move_vertical(-1, true),
@@ -1120,9 +1202,24 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         DuplicateLine => state.duplicate(),
         DeleteLine => state.delete_lines(),
         JoinLines => state.join_lines(),
-        MoveLineUp | MoveStatementUp => state.move_lines(false),
-        MoveLineDown | MoveStatementDown => state.move_lines(true),
+        MoveLineUp => state.move_lines(false),
+        MoveLineDown => state.move_lines(true),
+        MoveStatementUp => state.move_statement(false),
+        MoveStatementDown => state.move_statement(true),
+        MoveElementLeft => state.move_element(false),
+        MoveElementRight => state.move_element(true),
         CommentLine => state.toggle_line_comment(),
+        CommentBlock => state.toggle_block_comment(),
+        SortLines => state.sort_lines(),
+        ReverseLines => state.reverse_lines(),
+        RemoveDuplicateLines => state.remove_duplicate_lines(),
+        TrimTrailingWhitespace => state.trim_trailing_whitespace(),
+        ConvertIndentsToSpaces => state.convert_indents(false, opts),
+        ConvertIndentsToTabs => state.convert_indents(true, opts),
+        ScrollUp => state.pending_scroll_lines -= 1,
+        ScrollDown => state.pending_scroll_lines += 1,
+        CodeBlockStart => state.move_to_code_block(false),
+        CodeBlockEnd => state.move_to_code_block(true),
         ToggleCase => state.toggle_case(),
         DeleteToWordStart => state.delete_to_word_start(opts),
         DeleteToWordEnd => state.delete_to_word_end(opts),
@@ -1137,18 +1234,8 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
             state.redo();
         }
         ToggleFold => state.toggle_fold_at_caret(),
-        ExpandRegion => {
-            let line = state.doc.line_of(state.primary().head());
-            if state.folded.contains(&line) {
-                state.toggle_fold_at_line(line);
-            }
-        }
-        CollapseRegion => {
-            let line = state.doc.line_of(state.primary().head());
-            if !state.folded.contains(&line) {
-                state.toggle_fold_at_caret();
-            }
-        }
+        ExpandRegion => state.expand_region_at_caret(),
+        CollapseRegion => state.collapse_region_at_caret(),
         ExpandAll => state.expand_all_folds(),
         CollapseAll => state.collapse_all_folds(),
         NextMethod => state.move_to_definition(true),

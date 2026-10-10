@@ -134,6 +134,12 @@ pub(super) struct NewProjectState {
     pub name: String,
     pub kind: ProjectKind,
     pub create_venv: bool,
+    /// Create the environment with uv (`uv venv --seed`) instead of `python -m venv`.
+    pub use_uv: bool,
+    /// `uv` found on PATH.
+    pub uv: Option<PathBuf>,
+    /// `--system-site-packages`.
+    pub inherit_site_packages: bool,
     pub base_interpreter: Option<PathBuf>,
     pub interpreters: Vec<Interpreter>,
     pub interp_rx: Option<crossbeam_channel::Receiver<Vec<Interpreter>>>,
@@ -148,7 +154,8 @@ impl NewProjectState {
         std::thread::spawn(move || {
             let _ = tx.send(rustpy_run::discover_interpreters(None));
         });
-        Self { browser: FileBrowser::new(start), name: "pythonProject".into(), kind: ProjectKind::Pure, create_venv: true, base_interpreter: None, interpreters: Vec::new(), interp_rx: Some(rx), create_main: true, git_init: false, error: None }
+        let uv = super::project_setup::find_on_path("uv");
+        Self { browser: FileBrowser::new(start), name: "pythonProject".into(), kind: ProjectKind::Pure, create_venv: true, use_uv: false, uv, inherit_site_packages: false, base_interpreter: None, interpreters: Vec::new(), interp_rx: Some(rx), create_main: true, git_init: false, error: None }
     }
 }
 
@@ -217,7 +224,7 @@ impl IdeApp {
             }
         });
         if let Some(p) = open_recent {
-            self.open_project(&p);
+            self.request_open_project(&p);
         }
         if let Some(p) = remove_recent {
             self.settings.recent_projects.retain(|r| r != &p);
@@ -270,7 +277,7 @@ impl IdeApp {
         });
         if let Some(p) = chosen {
             if p.is_dir() {
-                self.open_project(&p);
+                self.request_open_project(&p);
             } else if p.is_file() {
                 if self.project.is_none() {
                     let root = p.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
@@ -325,6 +332,18 @@ impl IdeApp {
                 ui.radio_value(&mut st.create_venv, true, "Project venv (.venv)");
                 ui.radio_value(&mut st.create_venv, false, "Custom / system interpreter");
             });
+            if st.create_venv {
+                ui.horizontal(|ui| {
+                    ui.label("Create with:");
+                    ui.radio_value(&mut st.use_uv, false, "venv");
+                    let has_uv = st.uv.is_some();
+                    ui.add_enabled_ui(has_uv, |ui| ui.radio_value(&mut st.use_uv, true, "uv")).response.on_disabled_hover_text("uv was not found on PATH");
+                    ui.checkbox(&mut st.inherit_site_packages, "Inherit global site-packages");
+                });
+                if st.kind != ProjectKind::Pure {
+                    ui.label(egui::RichText::new("requirements.txt is installed into .venv once it exists (output in the Python Packages tool window).").color(theme.text_dim).small());
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label(if st.create_venv { "Base interpreter:" } else { "Interpreter:" });
                 let current = st.base_interpreter.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "(detecting…)".into());
@@ -378,7 +397,16 @@ impl IdeApp {
         if root.exists() && std::fs::read_dir(root).map(|mut d| d.next().is_some()).unwrap_or(false) {
             return Err(format!("{} already exists and is not empty", root.display()));
         }
+        // The new project replaces this one: its editors are saved first.
+        if self.tabs.iter().any(|t| t.state.doc.is_modified()) {
+            self.save_all();
+            let unsaved: Vec<String> = self.tabs.iter().filter(|t| t.state.doc.is_modified()).map(|t| t.state.title()).collect();
+            if !unsaved.is_empty() {
+                return Err(format!("Save or close these files first: {}", unsaved.join(", ")));
+            }
+        }
         std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let root = &root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         if st.create_main {
             let main = "# This is a sample Python script.\n\n# Press Shift+F10 to execute it or replace it with your code.\n# Press Double Shift to search everywhere for classes, files, tool windows, actions, and settings.\n\n\ndef print_hi(name: str) -> None:\n    # Use a breakpoint in the code line below to debug your script.\n    print(f\"Hi, {name}\")  # Press Ctrl+F8 to toggle the breakpoint.\n\n\n# Press the green button in the gutter to run the script.\nif __name__ == \"__main__\":\n    print_hi(\"RustPy\")\n";
             std::fs::write(root.join("main.py"), main).map_err(|e| e.to_string())?;
@@ -405,90 +433,65 @@ impl IdeApp {
             }
             ProjectKind::Django => {
                 std::fs::write(root.join("requirements.txt"), "django>=5.0\n").map_err(|e| e.to_string())?;
-                let base = st.base_interpreter.clone().unwrap_or_else(|| PathBuf::from("python3"));
-                let name: String = st.name.trim().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect();
-                let out = std::process::Command::new(&base).args(["-m", "django", "startproject", &name, "."]).current_dir(root).output();
-                match out {
-                    Ok(o) if o.status.success() => {}
-                    _ => {
-                        // Django not installed in the base interpreter: minimal manage.py so the project still works after `pip install django`.
-                        let _ = std::fs::write(root.join("manage.py"), format!("#!/usr/bin/env python\nimport os\nimport sys\n\n\ndef main():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"{name}.settings\")\n    from django.core.management import execute_from_command_line\n\n    execute_from_command_line(sys.argv)\n\n\nif __name__ == \"__main__\":\n    main()\n"));
-                        let _ = std::fs::create_dir_all(root.join(&name));
-                        let _ = std::fs::write(root.join(&name).join("__init__.py"), "");
-                        let _ = std::fs::write(root.join(&name).join("settings.py"), format!("SECRET_KEY = \"dev\"\nDEBUG = True\nALLOWED_HOSTS = [\"*\"]\nROOT_URLCONF = \"{name}.urls\"\nINSTALLED_APPS = [\"django.contrib.contenttypes\", \"django.contrib.auth\"]\nDATABASES = {{\"default\": {{\"ENGINE\": \"django.db.backends.sqlite3\", \"NAME\": \"db.sqlite3\"}}}}\n"));
-                        let _ = std::fs::write(root.join(&name).join("urls.py"), "from django.http import HttpResponse\nfrom django.urls import path\n\n\ndef index(request):\n    return HttpResponse(\"Hello from Django!\")\n\n\nurlpatterns = [path(\"\", index)]\n");
-                    }
-                }
+                // manage.py and the package come from `django startproject`, run with the
+                // new environment once Django is installed into it (project_setup).
                 run_cfg = Some(RunConfig { name: "Django server".into(), kind: rustpy_run::RunConfigKind::Python { script: root.join("manage.py") }, parameters: "runserver".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
             }
         }
+        // Everything the project needs at open time goes to disk first: the run
+        // configuration, the interpreter choice, and trust (the user created it).
+        if let Some(cfg) = run_cfg {
+            let mut store = RunConfigStore::load(root);
+            store.upsert(cfg.clone());
+            store.selected = Some(cfg.name.clone());
+            let _ = store.save(root);
+        }
+        let base = st.base_interpreter.clone().unwrap_or_else(|| PathBuf::from("python3"));
+        if !st.create_venv {
+            if let Some(chosen) = &st.base_interpreter {
+                let ws = Workspace { interpreter: Some(chosen.clone()), ..Default::default() };
+                let _ = ws.save(root);
+            }
+        }
+        if self.settings.trust_project(root) {
+            let _ = self.settings.save();
+        }
         self.open_project(root);
-        if let (Some(cfg), Some(p)) = (run_cfg, &mut self.project) {
-            p.run_configs.upsert(cfg.clone());
-            p.run_configs.selected = Some(cfg.name.clone());
-            let _ = p.run_configs.save(&p.root);
+        if !self.project.as_ref().is_some_and(|p| &p.root == root) {
+            return Err(format!("{} was created but could not be opened", root.display()));
         }
-        if st.create_venv {
-            let base = st.base_interpreter.clone().unwrap_or_else(|| PathBuf::from("python3"));
-            let target = root.join(".venv");
-            let (tx, rx) = crossbeam_channel::unbounded();
-            std::thread::spawn(move || {
-                let out = std::process::Command::new(&base).args(["-m", "venv"]).arg(&target).output();
-                let res = match out {
-                    Ok(o) if o.status.success() => Ok(()),
-                    Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-                    Err(e) => Err(e.to_string()),
-                };
-                let _ = tx.send(res);
-            });
-            self.pending_venv = Some((root.to_path_buf(), rx));
-            self.set_status("Creating virtual environment…");
+        let django_name = super::project_setup::django_project_name(&st.name);
+        let tool = if st.use_uv && st.uv.is_some() { super::project_setup::EnvTool::Uv } else { super::project_setup::EnvTool::Venv };
+        let steps = super::project_setup::plan(st.kind, st.create_venv, tool, st.inherit_site_packages, root.join("requirements.txt").is_file(), &django_name);
+        let open: Vec<PathBuf> = match st.kind {
+            ProjectKind::Pure if st.create_main => vec![root.join("main.py")],
+            ProjectKind::Pure => Vec::new(),
+            ProjectKind::Flask => vec![root.join("app.py")],
+            ProjectKind::FastApi => vec![root.join("main.py")],
+            ProjectKind::Django => vec![root.join("manage.py")],
+        };
+        // Files that exist open now; the others (Django's manage.py) once the setup made them.
+        let (now, later): (Vec<PathBuf>, Vec<PathBuf>) = open.into_iter().partition(|f| f.is_file());
+        for f in now {
+            self.open_file(&f);
         }
-        if st.create_main && st.kind == ProjectKind::Pure {
-            self.open_file(&root.join("main.py"));
-        }
-        match st.kind {
-            ProjectKind::Flask => self.open_file(&root.join("app.py")),
-            ProjectKind::FastApi => self.open_file(&root.join("main.py")),
-            ProjectKind::Django => self.open_file(&root.join("manage.py")),
-            ProjectKind::Pure => {}
+        if !steps.is_empty() {
+            self.pending_venv = Some(Box::new(super::project_setup::ProjectSetup::new(root.clone(), base, steps, later)));
         }
         Ok(())
     }
 
-    /// Re-runs interpreter discovery for the open project (after creating a venv).
+    /// Re-runs interpreter discovery for the open project (after creating a venv or
+    /// trusting the project). The project's own venvs are probed only once trusted.
     pub(super) fn rediscover_interpreters(&mut self) {
+        let trusted = !self.safe_mode;
         let Some(p) = &mut self.project else { return };
         let (tx, rx) = crossbeam_channel::unbounded();
         let root = p.root.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(rustpy_run::discover_interpreters(Some(&root)));
+            let _ = tx.send(rustpy_run::discover_interpreters_with(Some(&root), trusted));
         });
         p.interpreter_rx = Some(rx);
-    }
-
-    pub(super) fn poll_pending_venv(&mut self, ctx: &egui::Context) {
-        let Some((root, rx)) = &self.pending_venv else { return };
-        match rx.try_recv() {
-            Ok(res) => {
-                let root = root.clone();
-                self.pending_venv = None;
-                match res {
-                    Ok(()) => {
-                        self.set_status(format!("Virtual environment created in {}", root.join(".venv").display()));
-                        if self.project.as_ref().is_some_and(|p| p.root == root) {
-                            // Prefer the new venv.
-                            let mut ws = Workspace::load(&root);
-                            ws.interpreter = Some(root.join(".venv").join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" }));
-                            let _ = ws.save(&root);
-                            self.rediscover_interpreters();
-                        }
-                    }
-                    Err(e) => self.set_status(format!("Creating the virtual environment failed: {e}")),
-                }
-            }
-            Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(250)),
-        }
     }
 
     pub(super) fn clone_dialog(&mut self, ctx: &egui::Context, mut st: Box<CloneState>) {
@@ -510,7 +513,7 @@ impl IdeApp {
             }
         }
         if let Some(p) = done {
-            self.open_project(&p);
+            self.request_open_project(&p);
             self.focus_editor = true;
             return;
         }

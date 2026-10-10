@@ -10,7 +10,7 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Sink;
 use crate::db::{Analysis, FileInfo};
-use crate::infer::Inferer;
+use crate::infer::{Inferer, SynthKind};
 use crate::scope::BindingKind;
 use crate::types::{LiteralValue, ParamKind, Signature, Type};
 
@@ -18,12 +18,17 @@ const ARGS: &str = "PyArgumentList";
 const TYPES: &str = "PyTypeChecker";
 
 /// Decorators that keep the decorated function's call signature.
-const SIGNATURE_PRESERVING: &[&str] = &["staticmethod", "classmethod", "abstractmethod", "abc.abstractmethod", "overload", "typing.overload", "lru_cache", "functools.lru_cache", "cache", "functools.cache", "wraps", "functools.wraps", "final", "typing.final", "override", "typing.override", "property"];
+const SIGNATURE_PRESERVING: &[&str] = &["staticmethod", "classmethod", "abstractmethod", "abc.abstractmethod", "overload", "typing.overload", "lru_cache", "functools.lru_cache", "cache", "functools.cache", "wraps", "functools.wraps", "final", "typing.final", "override", "typing.override", "property", "contextmanager", "contextlib.contextmanager", "asynccontextmanager", "contextlib.asynccontextmanager"];
 
 pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
     let inf = Inferer::new(db);
     let root = file.parse.syntax_node();
+    let env = if file.is_stub { db.resolver.static_env() } else { db.resolver.static_env().for_user_code() };
     for node in root.descendants() {
+        // Version/platform branches that cannot run on the target interpreter.
+        if matches!(node.kind(), SyntaxKind::CALL_EXPR | SyntaxKind::FUNC_DEF | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::ATTRIBUTE_EXPR) && crate::static_cond::in_dead_branch(&node, &env) {
+            continue;
+        }
         match node.kind() {
             SyntaxKind::CALL_EXPR => check_call(&inf, file, &node, sink),
             SyntaxKind::FUNC_DEF => check_returns(&inf, file, &node, sink),
@@ -39,6 +44,8 @@ pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
 struct Checkable {
     sig: Arc<Signature>,
     annotated: Vec<String>,
+    /// TypedDict constructors also accept a positional mapping (not modelled).
+    mapping_arg: bool,
 }
 
 /// Signature to check a call against, if it is known precisely enough.
@@ -56,7 +63,19 @@ fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Exp
         Type::Function(s) | Type::BoundMethod(s, _) => s.clone(),
         Type::Class(c, _) => {
             let info = inf.class_info(c)?;
-            if info.is_dataclass || info.is_enum_like || info.is_protocol || !info.keywords.is_empty() {
+            if info.is_enum_like || info.is_protocol {
+                return None;
+            }
+            // Generated `__init__`: checked for the stdlib forms, whose fields
+            // are fully known when every base class resolves.
+            if let Some((sig, kind)) = inf.generated_constructor(c) {
+                if !matches!(kind, SynthKind::Dataclass | SynthKind::NamedTuple | SynthKind::TypedDict) || inf.has_unknown_base_ignoring(c, &["TypedDict"]) {
+                    return None;
+                }
+                let annotated = sig.params.iter().filter(|p| !p.ty.is_unknown()).map(|p| p.name.to_string()).collect();
+                return Some(Checkable { sig, annotated, mapping_arg: kind == SynthKind::TypedDict });
+            }
+            if info.is_dataclass || !info.keywords.is_empty() {
                 return None;
             }
             if inf.mro(c).iter().any(|k| matches!(k.name.as_str(), "NamedTuple" | "TypedDict" | "Enum" | "type" | "Protocol")) {
@@ -113,7 +132,7 @@ fn callable_signature(inf: &Inferer<'_>, file: &Arc<FileInfo>, callee: &ast::Exp
             return None;
         }
     }
-    Some(Checkable { sig, annotated })
+    Some(Checkable { sig, annotated, mapping_arg: false })
 }
 
 /// True when some scope declares `name` global (its module value may change at runtime).
@@ -152,7 +171,7 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
         return;
     }
     let callee_ty = inf.type_of_expr(file, &callee);
-    let Some(Checkable { sig, annotated }) = callable_signature(inf, file, &callee, &callee_ty) else { return };
+    let Some(Checkable { sig, annotated, mapping_arg }) = callable_signature(inf, file, &callee, &callee_ty) else { return };
     let typed = |p: &crate::types::Param| annotated.iter().any(|a| *a == p.name.as_str());
     let mut positional: Vec<ast::Expr> = Vec::new();
     let mut keywords: Vec<ast::KeywordArg> = Vec::new();
@@ -174,6 +193,9 @@ fn check_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, node: &SyntaxNode, sink: 
             ast::AnyArg::Star(_) => has_star = true,
             ast::AnyArg::StarStar(_) => has_star_star = true,
         }
+    }
+    if mapping_arg && (!positional.is_empty() || has_star) {
+        return;
     }
     let params = &sig.params;
     let positional_slots: Vec<usize> = params.iter().enumerate().filter(|(_, p)| matches!(p.kind, ParamKind::PositionalOnly | ParamKind::Normal)).map(|(i, _)| i).collect();

@@ -16,6 +16,8 @@ use crate::infer::Inferer;
 use crate::scope::{BindingKind, ScopeKind};
 use crate::types::Type;
 
+pub use crate::completion_ctx::{completion_context, insert_text_for, CompletionContext};
+
 /// A navigation target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
@@ -83,6 +85,54 @@ pub fn ident_at(file: &FileInfo, offset: TextSize) -> Option<SyntaxToken> {
     }
 }
 
+/// What the keyword argument `name=` of a call refers to.
+#[derive(Clone, Debug)]
+pub enum KeywordTarget {
+    /// The parameter of the called function.
+    Param(crate::infer::Definition),
+    /// The callee is known but has no parameter that can be passed by this
+    /// keyword (it takes `**kwargs`, or the parameter is positional-only).
+    NoParam,
+    /// The callee's type is unknown.
+    Unresolved,
+}
+
+/// Resolves the keyword argument whose name token is `tok` through the
+/// callee's inferred signature (constructors resolve to `__init__`).
+pub fn keyword_target(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, tok: &SyntaxToken) -> KeywordTarget {
+    let Some(kw) = tok.parent().filter(|p| p.kind() == SyntaxKind::KEYWORD_ARG) else { return KeywordTarget::Unresolved };
+    // Keywords of a class header (`metaclass=`) are not call arguments.
+    let Some(call) = kw.parent().filter(|p| p.kind() == SyntaxKind::ARG_LIST).and_then(|l| l.parent()).and_then(ast::CallExpr::cast) else { return KeywordTarget::NoParam };
+    let Some(callee) = call.callee() else { return KeywordTarget::Unresolved };
+    let sig = match inf.type_of_expr(file, &callee) {
+        Type::Function(s) | Type::BoundMethod(s, _) => Some(s),
+        Type::Overloaded(v) => v.first().cloned(),
+        Type::Class(c, _) => inf.constructor(&c).and_then(|t| t.signature().cloned()),
+        _ => None,
+    };
+    let Some(def_ref) = sig.as_ref().and_then(|s| s.def.clone()) else { return KeywordTarget::Unresolved };
+    let name = tok.text();
+    let by_keyword = sig.as_ref().and_then(|s| s.params.iter().find(|p| p.name == name)).is_some_and(|p| !matches!(p.kind, crate::types::ParamKind::PositionalOnly | crate::types::ParamKind::VarArgs | crate::types::ParamKind::KwArgs));
+    if !by_keyword {
+        return KeywordTarget::NoParam;
+    }
+    let Some(f) = db.file(def_ref.file) else { return KeywordTarget::Unresolved };
+    let Some(scope) = f.scopes.scope_for_node(def_ref.range) else { return KeywordTarget::Unresolved };
+    match f.scopes.bindings_in(scope, name).iter().copied().find(|id| f.scopes.binding(*id).kind == BindingKind::Param) {
+        Some(binding) => KeywordTarget::Param(crate::infer::Definition { file: f, binding }),
+        None => KeywordTarget::NoParam,
+    }
+}
+
+/// The parameter a keyword argument names (`f(key=1)` → `key` of `f`), or
+/// `None` when the callee cannot be resolved or has no such parameter.
+pub fn keyword_arg_param(db: &Analysis, file: &Arc<FileInfo>, tok: &SyntaxToken) -> Option<crate::infer::Definition> {
+    match keyword_target(db, &Inferer::new(db), file, tok) {
+        KeywordTarget::Param(d) => Some(d),
+        _ => None,
+    }
+}
+
 /// Go to Declaration: definition(s) of the symbol at `offset`.
 pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);
@@ -124,29 +174,18 @@ pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
             let base = inf.type_of_expr(file, &obj);
             member_locations(db, &inf, &base, tok.text())
         }
-        SyntaxKind::KEYWORD_ARG => {
+        SyntaxKind::KEYWORD_ARG => match keyword_target(db, &inf, file, &tok) {
             // Keyword argument → parameter of the called function.
-            let Some(call) = parent.ancestors().find_map(ast::CallExpr::cast) else { return Vec::new() };
-            let Some(callee) = call.callee() else { return Vec::new() };
-            let ty = inf.type_of_expr(file, &callee);
-            let name = tok.text();
-            let sig_def = match &ty {
-                Type::Function(s) | Type::BoundMethod(s, _) => s.def.clone(),
-                Type::Overloaded(v) => v.first().and_then(|s| s.def.clone()),
-                Type::Class(c, _) => inf.constructor(c).and_then(|t| t.signature().and_then(|s| s.def.clone())),
-                _ => None,
-            };
-            if let Some(def) = sig_def {
-                if let Some(f) = db.file(def.file) {
-                    if let Some(scope) = f.scopes.scope_for_node(def.range) {
-                        if let Some(id) = f.scopes.bindings_in(scope, name).first() {
-                            return vec![Location { path: f.path.clone(), range: f.scopes.binding(*id).range, is_stub: f.is_stub }];
-                        }
-                    }
+            KeywordTarget::Param(def) => vec![Location { path: def.file.path.clone(), range: def.binding().range, is_stub: def.file.is_stub }],
+            _ => {
+                // Generated `__init__` (dataclass, NamedTuple, …): the field declaration.
+                let callee = parent.ancestors().find_map(ast::CallExpr::cast).and_then(|c| c.callee());
+                match callee.map(|c| inf.type_of_expr(file, &c)) {
+                    Some(Type::Class(c, args)) if inf.generated_constructor(&c).is_some() => member_locations(db, &inf, &Type::Instance(c, args), tok.text()),
+                    _ => Vec::new(),
                 }
             }
-            Vec::new()
-        }
+        },
         SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::GLOBAL_STMT | SyntaxKind::NONLOCAL_STMT | SyntaxKind::MATCH_CAPTURE_PATTERN => {
             vec![Location { path: file.path.clone(), range: tok.text_range(), is_stub: file.is_stub }]
         }
@@ -227,6 +266,16 @@ fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -
             }
         }
         Type::SelfType(c) => return member_locations(db, inf, &Type::Instance(c.clone(), vec![]), name),
+        Type::Super { after, receiver } => {
+            for (cls, _) in inf.super_mro(after, receiver).map(|(classes, _)| classes).unwrap_or_default() {
+                if let Some(m) = inf.class_info(&cls).and_then(|info| info.members.get(name).cloned()) {
+                    if let Some(f) = db.file(m.file) {
+                        push(&f, m.range);
+                    }
+                    break;
+                }
+            }
+        }
         Type::Union(ts) => {
             for t in ts {
                 for l in member_locations(db, inf, t, name) {
@@ -304,6 +353,8 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
         _ => return None,
     };
     let (signature, kind, doc) = describe(&inf, &name, &ty);
+    // Stubs carry no docstrings: use the interpreter's source of the same name.
+    let doc = doc.or_else(|| crate::stub_docs::doc_for_type(db, &ty));
     Some(HoverInfo { signature: user_facing_types(&signature), docstring: doc, origin, kind: Some(kind) })
 }
 
@@ -476,7 +527,8 @@ pub fn signature_help(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> 
             idx
         }
     };
-    Some(SignatureHelp { label, params, active, docstring: sig.docstring.as_ref().map(|d| d.lines().next().unwrap_or("").to_string()), overloads: sigs.len() })
+    let docstring = sig.docstring.as_ref().map(|d| d.to_string()).or_else(|| crate::stub_docs::doc_for_type(db, &Type::Function(sig.clone())));
+    Some(SignatureHelp { label, params, active, docstring: docstring.map(|d| d.lines().next().unwrap_or("").to_string()), overloads: sigs.len() })
 }
 
 /// Semantic diagnostics: syntax errors plus unresolved references.
@@ -486,9 +538,18 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
     if file.is_stub {
         return out;
     }
+    // Code under `if sys.version_info < ...` / `sys.platform` guards that cannot run
+    // on the target interpreter is not checked against its API (both branches
+    // of `if TYPE_CHECKING:` are).
+    let env = db.resolver.static_env().for_user_code();
+    let root = file.parse.syntax_node();
+    let dead = |range: TextRange| match root.covering_element(range) {
+        rustpy_syntax::rowan::NodeOrToken::Node(n) => crate::static_cond::in_dead_branch(&n, &env),
+        rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent().is_some_and(|n| crate::static_cond::in_dead_branch(&n, &env)),
+    };
     // Unresolved names.
     for r in &file.scopes.references {
-        if r.resolved.is_some() || r.is_write {
+        if r.resolved.is_some() || r.is_write || dead(r.range) {
             continue;
         }
         if inf.resolve_name(file, r.scope, &r.name).is_some() {
@@ -500,8 +561,13 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
         out.push(Diagnostic::new(r.range, Severity::Error, "PyUnresolvedReferences", format!("Unresolved reference '{}'", r.name)));
     }
     // Unresolved attributes on known types and unresolved imports.
-    let root = file.parse.syntax_node();
+    // Classes whose hierarchy is fully known and has no `__getattr__` (memoized per class).
+    let mut checkable_classes: std::collections::HashMap<crate::types::ClassRef, bool> = std::collections::HashMap::new();
+    let mut checkable = |c: &crate::types::ClassRef| *checkable_classes.entry(c.clone()).or_insert_with(|| !has_dynamic_getattr(&inf, c) && !inf.has_unknown_base(c));
     for node in root.descendants() {
+        if matches!(node.kind(), SyntaxKind::ATTRIBUTE_EXPR | SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT) && crate::static_cond::in_dead_branch(&node, &env) {
+            continue;
+        }
         match node.kind() {
             SyntaxKind::ATTRIBUTE_EXPR => {
                 let Some(attr) = ast::AttributeExpr::cast(node.clone()) else { continue };
@@ -509,7 +575,8 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                 let base = inf.type_of_expr(file, &obj);
                 let check = match &base {
                     Type::Module(_) => true,
-                    Type::Instance(c, _) | Type::Class(c, _) => !has_dynamic_getattr(&inf, c),
+                    Type::Instance(c, _) | Type::Class(c, _) => checkable(c),
+                    Type::Super { receiver, .. } => receiver.class_ref().is_some_and(&mut checkable),
                     _ => false,
                 };
                 if !check {
@@ -521,10 +588,22 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                     if is_assign_target {
                         continue;
                     }
+                    // Names a stub defines for another platform (`os.startfile` on Linux),
+                    // or leaves out although the runtime module has them.
+                    if let Type::Module(fid) = &base {
+                        if db.file(*fid).is_some_and(|m| defined_on_other_platform(db, &m, name_tok.text(), 0) || missing_from_stub(db, &m, name_tok.text())) {
+                            continue;
+                        }
+                    }
                     let what = match &base {
                         Type::Module(fid) => format!("Cannot find reference '{}' in '{}'", name_tok.text(), db.file(*fid).and_then(|m| m.module_name.clone()).unwrap_or_default()),
                         Type::Class(c, _) => format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), c.name),
                         Type::Instance(c, _) => format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), c.name),
+                        // `super().x`: name the class the lookup starts from.
+                        Type::Super { after, receiver } => {
+                            let next = inf.super_mro(after, receiver).and_then(|(classes, _)| classes.first().map(|(c, _)| c.name.to_string())).unwrap_or_else(|| "object".into());
+                            format!("Unresolved attribute reference '{}' for class '{}'", name_tok.text(), next)
+                        }
                         _ => continue,
                     };
                     out.push(Diagnostic::new(name_tok.text_range(), Severity::Warning, "PyUnresolvedReferences", what));
@@ -557,7 +636,7 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                         for alias in imp.aliases() {
                             let name = alias.name();
                             let found = inf.resolve_in_module(&m, &name, 0).is_some() || m.module_name.as_ref().is_some_and(|mn| db.module(&format!("{mn}.{name}")).is_some()) || (m.module_name.is_none() && db.resolver.resolve_relative(&file.path, imp.level(), &if module.is_empty() { name.clone() } else { format!("{module}.{name}") }).is_some());
-                            if !found && !has_module_getattr(&m) {
+                            if !found && !has_module_getattr(&m) && !defined_on_other_platform(db, &m, &name, 0) && !missing_from_stub(db, &m, &name) {
                                 if let Some(t) = alias.name_token() {
                                     out.push(Diagnostic::new(t.text_range(), Severity::Error, "PyUnresolvedReferences", format!("Cannot find reference '{}' in '{}'", name, imp.module_path())));
                                 }
@@ -571,6 +650,28 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
     }
     out.sort_by_key(|d| d.range.start());
     out
+}
+
+/// Whether `m` is a stub that leaves out `name` although the interpreter's
+/// source of the module defines it.
+fn missing_from_stub(db: &Analysis, m: &Arc<FileInfo>, name: &str) -> bool {
+    m.is_stub && m.module_name.as_deref().is_some_and(|module| crate::stub_docs::source_defines(db, module, name))
+}
+
+/// Whether stub `m` defines `name` for some other platform than the target
+/// one (directly or through a star import such as `asyncio.windows_events`).
+fn defined_on_other_platform(db: &Analysis, m: &Arc<FileInfo>, name: &str, depth: usize) -> bool {
+    let Some(env) = &m.static_env else { return false };
+    if depth > 2 {
+        return false;
+    }
+    let any = env.any_platform();
+    let scopes = crate::scope::build_with(&m.parse, Some(&any));
+    let ms = scopes.module_scope();
+    if !scopes.bindings_in(ms, name).is_empty() {
+        return true;
+    }
+    scopes.scope(ms).star_imports.iter().any(|star| db.module_relative(m, star.level, star.module.trim_start_matches('.')).is_some_and(|sm| defined_on_other_platform(db, &sm, name, depth + 1)))
 }
 
 fn has_dynamic_getattr(inf: &Inferer<'_>, c: &crate::types::ClassRef) -> bool {
@@ -592,8 +693,15 @@ fn has_module_getattr(m: &FileInfo) -> bool {
 }
 
 /// Code completion at `offset`. `prefix` is the identifier typed so far.
+/// Comments, string literals, numbers and new-name positions get no items
+/// (after `def` in a class body: the overridable base-class methods).
 pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
+    match completion_context(&file.text, offset) {
+        CompletionContext::Code => {}
+        CompletionContext::DefinitionName => return crate::completion_ctx::override_completions(db, file, offset),
+        _ => return Vec::new(),
+    }
     let inf = Inferer::new(db);
     let text = &file.text;
     let off = usize::from(offset).min(text.len());
@@ -608,7 +716,7 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
     let words: Vec<&str> = pre.split_whitespace().collect();
     let is_from = words.first() == Some(&"from");
     let has_import = words.contains(&"import");
-    if (words.first() == Some(&"import") && !is_from) || (is_from && has_import && pre.ends_with(',') && false) {
+    if (words.first() == Some(&"import") && !is_from && !pre.ends_with('.')) || (is_from && has_import && pre.ends_with(',') && false) {
         for m in db.resolver.top_level_modules() {
             items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
         }
@@ -643,7 +751,7 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
     }
     // `import os.<prefix>` → submodules
     if words.first() == Some(&"import") && pre.ends_with('.') {
-        let typed = words.get(1).copied().unwrap_or("");
+        let typed = words.last().copied().unwrap_or("").rsplit(',').next().unwrap_or("");
         for m in db.resolver.submodules(typed.trim_end_matches('.')) {
             items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
         }
@@ -685,8 +793,24 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         }
     }
 
-    // Names in scope (LEGB) + builtins + keywords.
-    let scope = file.scopes.scope_at(offset);
+    // Names in scope (LEGB) + builtins + keywords. A function's scope runs to
+    // the next statement, so on the blank lines after its body the caret's
+    // indentation decides: dedented to the `def` (or further) is outside it.
+    let mut scope = file.scopes.scope_at(offset);
+    let indent = before[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    while let Some(parent) = file.scopes.scope(scope).parent {
+        let sc = file.scopes.scope(scope);
+        if !matches!(sc.kind, ScopeKind::Function | ScopeKind::Class) {
+            break;
+        }
+        let def_start = usize::from(sc.range.start()).min(text.len());
+        let def_line = text[..def_start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        // On the header line itself (`def f(): return x`) the caret is inside.
+        if line_start <= def_line || indent > def_start - def_line {
+            break;
+        }
+        scope = parent;
+    }
     let mut seen: std::collections::HashSet<SmolStr> = std::collections::HashSet::new();
     let mut cur = Some(scope);
     let mut depth = 0u8;
@@ -788,7 +912,7 @@ fn short_detail(ty: &Type) -> String {
     }
 }
 
-fn finish(mut items: Vec<CompletionItem>, prefix: &str) -> Vec<CompletionItem> {
+pub(crate) fn finish(mut items: Vec<CompletionItem>, prefix: &str) -> Vec<CompletionItem> {
     let lower = prefix.to_lowercase();
     items.retain(|i| matches_prefix(&i.label, &lower));
     items.sort_by(|a, b| {

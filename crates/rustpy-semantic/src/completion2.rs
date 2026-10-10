@@ -479,6 +479,10 @@ fn suggestions_for(inf: &Inferer<'_>, file: &Arc<FileInfo>, scope: ScopeId, expe
 pub fn smart_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<CompletionItem> {
     let offset = crate::clamp_offset(file, offset);
     let base = features::complete(db, file, offset);
+    // Comments, strings and new-name positions: no expected-type suggestions.
+    if !features::completion_context(&file.text, offset).is_code() {
+        return base;
+    }
     let Some((expected, _ctx)) = expected_type(db, file, offset) else { return base };
     if expected.is_unknown() || matches!(expected, Type::Any) {
         return base;
@@ -590,7 +594,7 @@ pub fn second_press_complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSi
     let offset = crate::clamp_offset(file, offset);
     let text: &str = &file.text;
     let (_, prefix) = typed_prefix(text, offset);
-    if prefix.is_empty() {
+    if prefix.is_empty() || !features::completion_context(text, offset).is_code() {
         return Vec::new();
     }
     let lower = prefix.to_lowercase();

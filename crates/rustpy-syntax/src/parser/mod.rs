@@ -10,7 +10,10 @@ mod stmt;
 #[cfg(test)]
 mod tests;
 
-use rowan::{GreenNode, GreenNodeBuilder};
+use std::hash::{Hash, Hasher};
+
+use rowan::{GreenNode, GreenNodeData, GreenToken, NodeOrToken};
+use rustc_hash::{FxHashMap, FxHasher};
 use rustpy_core::{Diagnostic, TextRange, TextSize};
 
 use crate::lexer::{tokenize, Token};
@@ -25,6 +28,10 @@ pub struct Parse {
 }
 
 impl Parse {
+    /// Assembles a parse result from its parts (used by incremental reparsing).
+    pub(crate) fn new(green: GreenNode, errors: Vec<Diagnostic>) -> Parse {
+        Parse { green, errors }
+    }
     pub fn syntax_node(&self) -> SyntaxNode {
         SyntaxNode::new_root(self.green.clone())
     }
@@ -46,7 +53,7 @@ pub fn parse(text: &str) -> Parse {
     stmt::module(&mut p);
     let (events, parse_errors) = p.finish();
     errors.extend(parse_errors);
-    let green = Sink::new(text, &tokens, events).build();
+    let green = Sink::new(text, &tokens, events).build(&mut errors);
     errors.sort_by_key(|d| d.range.start());
     Parse { green, errors }
 }
@@ -61,17 +68,85 @@ pub fn parse_expression(text: &str) -> Parse {
         if p.at(NEWLINE) {
             p.bump_any();
         } else {
+            p.push_error("unexpected token after expression");
             let e = p.start();
             p.bump_any();
             e.complete(&mut p, ERROR);
-            p.push_error("unexpected token after expression");
         }
     }
     m.complete(&mut p, MODULE);
     let (events, parse_errors) = p.finish();
     errors.extend(parse_errors);
-    let green = Sink::new(text, &tokens, events).build();
+    let green = Sink::new(text, &tokens, events).build(&mut errors);
+    errors.sort_by_key(|d| d.range.start());
     Parse { green, errors }
+}
+
+/// The statement list a run of statements belongs to (see [`parse_statement_run`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StatementList {
+    /// The module body (`stmt::module` loop).
+    Module,
+    /// The body of an indented `BLOCK` (`stmt::block` loop).
+    Block,
+}
+
+/// Why [`parse_statement_run`] did not stop exactly at its stop token.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RunMismatch {
+    /// A statement consumed the stop token.
+    Overran,
+    /// A `DEDENT` ended the block before the stop token.
+    EndedEarly,
+}
+
+/// Incremental-reparse entry point: runs the statement loop of `list` over
+/// `tokens` (lexed from `text`), stopping at the loop head once the next
+/// significant token is `tokens[stop]` (the end of input when
+/// `stop == tokens.len()`). Returns a `MODULE`/`BLOCK` node built from
+/// `tokens[..stop]` whose children are the parsed elements, plus the parser
+/// errors; an error if the loop did not stop exactly before `tokens[stop]`.
+pub(crate) fn parse_statement_run(text: &str, tokens: &[Token], list: StatementList, stop: usize, ctx: RunContext) -> Result<(GreenNode, Vec<Diagnostic>), RunMismatch> {
+    debug_assert!(stop <= tokens.len());
+    let mut p = Parser::new(text, tokens);
+    p.depth = ctx.depth;
+    p.max_depth = ctx.depth;
+    let stop_sig = p.sig.partition_point(|&i| i < stop);
+    let m = p.start();
+    while p.pos < stop_sig {
+        match list {
+            StatementList::Module => stmt::module_item(&mut p),
+            StatementList::Block if p.at(DEDENT) => return Err(RunMismatch::EndedEarly),
+            StatementList::Block => stmt::block_item(&mut p),
+        }
+    }
+    if p.pos != stop_sig {
+        return Err(RunMismatch::Overran);
+    }
+    m.complete(&mut p, if list == StatementList::Module { MODULE } else { BLOCK });
+    // The full parse may start the run up to `slack` deeper: it must not reach
+    // the nesting limit either.
+    if p.max_depth + ctx.slack > MAX_DEPTH {
+        return Err(RunMismatch::Overran);
+    }
+    let (events, mut errors) = p.finish();
+    let mut sink = Sink::new(text, &tokens[..stop], events);
+    sink.depth_offset = ctx.tree_depth.saturating_sub(1);
+    let green = sink.build(&mut errors);
+    Ok((green, errors))
+}
+
+/// Parser state a full parse has at the start of a statement run (see
+/// [`parse_statement_run`]), so a run is parsed exactly as it would be in place.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct RunContext {
+    /// Nesting budget ([`Parser::enter`]) used by the enclosing blocks.
+    pub depth: u32,
+    /// How much more budget the full parse may have used at the run start
+    /// (blocks entered through an unexpected indent have no BLOCK node).
+    pub slack: u32,
+    /// Depth of the statement list's node in the full tree (the root is 1).
+    pub tree_depth: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -182,13 +257,44 @@ pub struct Parser<'a> {
     pos: usize,
     events: Vec<Event>,
     errors: Vec<Diagnostic>,
-    steps: u32,
+    /// Token position seen by the last [`Parser::step`] call, and how many
+    /// consecutive calls saw it.
+    stall_pos: usize,
+    stall_steps: u32,
+    /// Current nesting of recursive grammar rules (see [`Parser::enter`]).
+    depth: u32,
+    /// Highest `depth` reached (statement runs check it against their slack).
+    max_depth: u32,
+    /// Set by `from __future__ import barry_as_FLUFL`, which makes `<>` the
+    /// inequality operator (and `!=` an error), like in CPython.
+    barry_as_flufl: bool,
 }
+
+/// Consecutive [`Parser::step`] calls without progress that mean a loop is stuck.
+const STALL_LIMIT: u32 = 10_000;
+
+/// Budget for the nesting of recursive grammar rules, in units of roughly
+/// 100–130 bytes of stack (about 1 MiB in total, half of a default thread
+/// stack). Each kind of nesting is charged by its stack cost: see the
+/// `*_COST` constants. Valid Python stays far below the budget because CPython
+/// gives up first: at 200 nested brackets, 100 indentation levels and about
+/// 6000 chained unary operators / conditional expressions. Deeper input gets
+/// a diagnostic instead of overflowing the stack.
+const MAX_DEPTH: u32 = 8_000;
+
+/// A recursive expression rule: unary operators, `not`, `**`, lambda bodies,
+/// conditional branches, patterns.
+pub(crate) const EXPR_COST: u32 = 1;
+/// A nested format spec or an indented block.
+pub(crate) const BLOCK_COST: u32 = 2;
+/// Brackets, strings and calls/subscripts: the recursion re-enters the whole
+/// operator-precedence chain, which costs about eight times more stack.
+pub(crate) const BRACKET_COST: u32 = 8;
 
 impl<'a> Parser<'a> {
     fn new(text: &'a str, tokens: &'a [Token]) -> Self {
         let sig = tokens.iter().enumerate().filter(|(_, t)| !t.kind.is_trivia()).map(|(i, _)| i).collect();
-        Self { text, sig, tokens, pos: 0, events: Vec::with_capacity(tokens.len() * 2), errors: Vec::new(), steps: 0 }
+        Self { text, sig, tokens, pos: 0, events: Vec::with_capacity(tokens.len() * 2), errors: Vec::new(), stall_pos: usize::MAX, stall_steps: 0, depth: 0, max_depth: 0, barry_as_flufl: false }
     }
 
     fn finish(self) -> (Vec<Event>, Vec<Diagnostic>) {
@@ -340,39 +446,211 @@ impl<'a> Parser<'a> {
         self.errors.truncate(cp.errors);
     }
 
-    /// Guards against infinite loops in recovery code.
+    /// Called at the head of every grammar loop. Guards against loops that
+    /// make no progress (which would be a parser bug): after
+    /// [`STALL_LIMIT`] iterations at the same token, that token is skipped
+    /// as an error so that parsing always terminates.
     pub fn step(&mut self) -> bool {
-        self.steps += 1;
-        if self.steps > 10_000_000 {
-            panic!("parser appears stuck at {:?}", self.current_range());
+        if self.pos != self.stall_pos {
+            self.stall_pos = self.pos;
+            self.stall_steps = 0;
+            return true;
+        }
+        self.stall_steps += 1;
+        if self.stall_steps > STALL_LIMIT {
+            // Every loop stops at EOF, so being stuck there is impossible.
+            assert!(!self.at(EOF), "parser stuck at end of input");
+            self.stall_steps = 0;
+            self.push_error("internal error: the parser made no progress here");
+            let m = self.start();
+            self.bump_any();
+            m.complete(self, ERROR);
         }
         true
+    }
+
+    /// Enters a recursive grammar rule that needs `cost` units of the nesting
+    /// budget ([`MAX_DEPTH`]). Returns `false` (after reporting an error) when
+    /// the input is nested too deeply to parse safely; the caller must then
+    /// not recurse. Every successful `enter` must be paired with a
+    /// [`Parser::leave`] of the same cost.
+    pub fn enter(&mut self, cost: u32) -> bool {
+        if self.depth + cost > MAX_DEPTH {
+            self.push_error("too many nested expressions or blocks");
+            return false;
+        }
+        self.depth += cost;
+        self.max_depth = self.max_depth.max(self.depth);
+        true
+    }
+
+    /// [`Parser::enter`] for expressions and patterns: when the input is
+    /// nested too deeply, the rest of the logical line is skipped (as one
+    /// ERROR node) so that absurd nesting yields one diagnostic and a
+    /// shallow tree instead of an error per remaining level.
+    pub fn enter_expr(&mut self, cost: u32) -> bool {
+        if self.enter(cost) {
+            return true;
+        }
+        if !self.at(NEWLINE) && !self.at(EOF) {
+            let m = self.start();
+            while !self.at(NEWLINE) && !self.at(EOF) {
+                self.bump_any();
+            }
+            m.complete(self, ERROR);
+        }
+        false
+    }
+
+    pub fn leave(&mut self, cost: u32) {
+        self.depth -= cost;
     }
 
     pub fn errors_len(&self) -> usize {
         self.errors.len()
     }
+
+    /// Reports the spelling of an inequality operator (at the current
+    /// `NOT_EQ` token) that is invalid in this module.
+    pub fn check_not_eq_spelling(&mut self) {
+        match (self.nth_text(0), self.barry_as_flufl) {
+            ("<>", false) => self.push_error("use '!=' instead of '<>'"),
+            ("!=", true) => self.push_error("with Barry as BDFL, use '<>' instead of '!='"),
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Green tree builder
+
+type GreenElement = NodeOrToken<GreenNode, GreenToken>;
+
+/// Builds green trees like `rowan::GreenNodeBuilder` and deduplicates tokens
+/// and small nodes the same way, but keeps the hash of every interned node:
+/// rowan's interner re-hashes whole subtrees whenever its table grows, which
+/// is quadratic on deep trees such as long attribute or call chains.
+#[derive(Default)]
+struct TreeBuilder<'t> {
+    /// Open nodes: kind and index of their first child in `children`.
+    parents: Vec<(SyntaxKind, usize)>,
+    /// Children of the open nodes with their interning hash (0: not interned).
+    children: Vec<(u64, GreenElement)>,
+    tokens: FxHashMap<(SyntaxKind, &'t str), (u64, GreenToken)>,
+    /// Interned nodes by hash; a bucket only holds more than one node on a
+    /// hash collision.
+    nodes: FxHashMap<u64, Vec<GreenNode>>,
+}
+
+impl<'t> TreeBuilder<'t> {
+    fn token(&mut self, kind: SyntaxKind, text: &'t str) {
+        let (hash, token) = self
+            .tokens
+            .entry((kind, text))
+            .or_insert_with(|| {
+                let mut h = FxHasher::default();
+                (kind, text).hash(&mut h);
+                (h.finish() | 1, GreenToken::new(kind.into(), text))
+            })
+            .clone();
+        self.children.push((hash, NodeOrToken::Token(token)));
+    }
+
+    fn start_node(&mut self, kind: SyntaxKind) {
+        self.parents.push((kind, self.children.len()));
+    }
+
+    fn finish_node(&mut self) {
+        let (kind, first) = self.parents.pop().expect("finish_node without start_node");
+        let children = &self.children[first..];
+        // Like rowan: only nodes with at most three interned children are interned.
+        let hash = if children.len() <= 3 && children.iter().all(|(h, _)| *h != 0) {
+            let mut h = FxHasher::default();
+            kind.hash(&mut h);
+            for (child, _) in children {
+                child.hash(&mut h);
+            }
+            h.finish() | 1
+        } else {
+            0
+        };
+        let node = if hash == 0 {
+            GreenNode::new(kind.into(), self.children.drain(first..).map(|(_, e)| e))
+        } else {
+            let bucket = self.nodes.entry(hash).or_default();
+            match bucket.iter().find(|n| n.kind() == kind.into() && same_children(n, &self.children[first..])) {
+                Some(n) => {
+                    let n = n.clone();
+                    self.children.truncate(first);
+                    n
+                }
+                None => {
+                    let n = GreenNode::new(kind.into(), self.children.drain(first..).map(|(_, e)| e));
+                    bucket.push(n.clone());
+                    n
+                }
+            }
+        };
+        self.children.push((hash, NodeOrToken::Node(node)));
+    }
+
+    fn finish(mut self) -> GreenNode {
+        assert!(self.parents.is_empty(), "unfinished nodes");
+        match self.children.pop() {
+            Some((_, NodeOrToken::Node(root))) if self.children.is_empty() => root,
+            _ => panic!("the tree must have exactly one root node"),
+        }
+    }
+}
+
+/// Whether `node` has exactly these children (by identity: they are interned).
+fn same_children(node: &GreenNodeData, children: &[(u64, GreenElement)]) -> bool {
+    node.children().len() == children.len()
+        && node.children().zip(children).all(|(a, (_, b))| match (a, b) {
+            (NodeOrToken::Node(a), NodeOrToken::Node(b)) => std::ptr::eq(a, &**b),
+            (NodeOrToken::Token(a), NodeOrToken::Token(b)) => std::ptr::eq(a, &**b),
+            _ => false,
+        })
 }
 
 // ---------------------------------------------------------------------------
 // Sink: events → green tree
+
+/// Depth limit of the syntax tree. Dropping or walking a rowan tree recurses
+/// once per level (about 80 bytes of stack each), and some inputs nest
+/// without any parser recursion — a 50 000-term `a + a + …` chain or
+/// `a.b.b.b…` is parsed by a loop — so their trees could be deep enough to
+/// overflow a 2 MiB thread stack when dropped. Nodes below the limit are not
+/// opened: their tokens are attached to the node at the limit (the tree stays
+/// lossless) and one error is reported. CPython 3.12 itself rejects such
+/// chains beyond about 10 000 terms.
+const MAX_TREE_DEPTH: usize = 12_000;
 
 struct Sink<'a> {
     text: &'a str,
     tokens: &'a [Token],
     token_pos: usize,
     events: Vec<Event>,
-    builder: GreenNodeBuilder<'static>,
+    builder: TreeBuilder<'a>,
+    /// Depth of the built root's parent in the full tree (statement runs).
+    depth_offset: usize,
 }
 
 impl<'a> Sink<'a> {
     fn new(text: &'a str, tokens: &'a [Token], events: Vec<Event>) -> Self {
-        Self { text, tokens, token_pos: 0, events, builder: GreenNodeBuilder::new() }
+        Self { text, tokens, token_pos: 0, events, builder: TreeBuilder::default(), depth_offset: 0 }
     }
 
-    fn build(mut self) -> GreenNode {
+    /// Builds the tree; a diagnostic is added to `errors` if it had to be
+    /// flattened (see [`MAX_TREE_DEPTH`]).
+    fn build(mut self, errors: &mut Vec<Diagnostic>) -> GreenNode {
         let mut forward_parents: Vec<SyntaxKind> = Vec::new();
+        // Number of builder nodes currently open.
         let mut depth = 0usize;
+        // For every node started by the events: whether it was opened in the
+        // builder (`false`: flattened away by the depth limit).
+        let mut opened: Vec<bool> = Vec::new();
+        let mut flattened_at: Option<TextRange> = None;
         let events = std::mem::take(&mut self.events);
         let mut events: Vec<Option<Event>> = events.into_iter().map(Some).collect();
         let last = events.len().saturating_sub(1);
@@ -401,8 +679,15 @@ impl<'a> Sink<'a> {
                         self.eat_trivia();
                     }
                     for kind in forward_parents.drain(..).rev() {
-                        self.builder.start_node(kind.into());
-                        depth += 1;
+                        if depth + self.depth_offset < MAX_TREE_DEPTH {
+                            self.builder.start_node(kind);
+                            depth += 1;
+                            opened.push(true);
+                        } else {
+                            let here = self.tokens.get(self.token_pos).map_or_else(|| TextRange::empty(TextSize::new(self.text.len() as u32)), |t| t.range);
+                            flattened_at.get_or_insert(here);
+                            opened.push(false);
+                        }
                     }
                 }
                 Event::Finish => {
@@ -413,8 +698,10 @@ impl<'a> Sink<'a> {
                             self.push_token(k);
                         }
                     }
-                    self.builder.finish_node();
-                    depth -= 1;
+                    if opened.pop().expect("every Finish event has a Start") {
+                        self.builder.finish_node();
+                        depth -= 1;
+                    }
                 }
                 Event::Token { kind } => {
                     self.eat_trivia();
@@ -423,6 +710,9 @@ impl<'a> Sink<'a> {
             }
         }
         debug_assert_eq!(self.token_pos, self.tokens.len(), "all tokens must be consumed");
+        if let Some(range) = flattened_at {
+            errors.push(Diagnostic::error(range, "syntax", "too many nested expressions or blocks"));
+        }
         self.builder.finish()
     }
 
@@ -437,7 +727,7 @@ impl<'a> Sink<'a> {
 
     fn push_token(&mut self, kind: SyntaxKind) {
         let t = self.tokens[self.token_pos];
-        self.builder.token(kind.into(), &self.text[t.range]);
+        self.builder.token(kind, &self.text[t.range]);
         self.token_pos += 1;
     }
 }

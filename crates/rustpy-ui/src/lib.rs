@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod app;
 pub mod console_panel;
+pub mod console_view;
 pub mod input_script;
 pub mod learn_panel;
 pub mod endpoints_panel;
@@ -23,6 +24,7 @@ pub mod services_panel;
 pub mod test_panel;
 pub mod editor;
 pub mod git_panel;
+pub mod history_store;
 pub mod project_tree;
 pub mod run_panel;
 pub mod run_context;
@@ -30,6 +32,7 @@ pub mod run_anything;
 pub mod run_config_dialog;
 pub mod search_ui;
 pub mod terminal_panel;
+pub mod text_selection;
 pub mod theme;
 
 use std::path::PathBuf;
@@ -86,6 +89,9 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
+            // Ctrl+Minus / Ctrl+Equals are folding shortcuts; the IDE zooms
+            // through its own Increase/Decrease Font Size actions instead.
+            cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let project_dir = open_path.clone();
             let mut app = app::IdeApp::new(settings, open_path);
             if welcome {

@@ -398,8 +398,8 @@ print("##rustpy-table##" + __rustpy_table({expr}))
         let g = ui.fonts_mut(|f| f.layout_no_wrap(v.name.clone(), egui::FontId::proportional(13.0), name_color));
         ui.painter().galley(egui::Pos2::new(x + 14.0, y - g.size().y / 2.0), g.clone(), name_color);
         let mut value = v.value.clone();
-        if value.len() > 120 {
-            value.truncate(117);
+        if value.chars().count() > 120 {
+            value = value.chars().take(117).collect();
             value.push('…');
         }
         let text = format!(" = {}", value.replace('\n', "⏎"));

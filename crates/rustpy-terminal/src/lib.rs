@@ -119,6 +119,75 @@ pub fn key_to_bytes(key: Key, mods: Mods, app_cursor: bool) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Rows of scrollback kept above the live screen.
+pub const SCROLLBACK_LINES: usize = 10_000;
+
+/// A cell position in the whole terminal buffer: `line` counts rows from the
+/// oldest scrollback row (0) down through the live screen, so it does not
+/// change when the view is scrolled; `col` is a cell column (a caret position
+/// in `0..=cols` when used as a range bound).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BufferPos {
+    pub line: usize,
+    pub col: u16,
+}
+
+impl BufferPos {
+    pub const fn new(line: usize, col: u16) -> Self {
+        Self { line, col }
+    }
+}
+
+/// Number of rows currently held in the scrollback above the live screen
+/// (always 0 on the alternate screen). The view's scroll offset is kept.
+pub fn history_len(screen: &mut vt100::Screen) -> usize {
+    let offset = screen.scrollback();
+    screen.set_scrollback(usize::MAX);
+    let len = screen.scrollback();
+    screen.set_scrollback(offset);
+    len
+}
+
+/// Plain text between two buffer positions (`end` exclusive), e.g. a mouse
+/// selection that may reach into the scrollback. Rows the terminal wrapped
+/// are joined without a newline; trailing blanks are dropped where a
+/// selected row runs to its end. The view's scroll offset is restored.
+pub fn buffer_text(screen: &mut vt100::Screen, start: BufferPos, end: BufferPos) -> String {
+    let mut out = String::new();
+    if end <= start {
+        return out;
+    }
+    let saved = screen.scrollback();
+    let hist = history_len(screen);
+    let (rows, cols) = screen.size();
+    let total = hist + usize::from(rows);
+    let mut offset = saved;
+    let last = end.line.min(total.saturating_sub(1));
+    for line in start.line..=last {
+        // Scroll just enough that `line` is on screen, then read it as a visible row.
+        let top = hist - offset;
+        if line < top || line >= top + usize::from(rows) {
+            offset = hist.saturating_sub(line);
+            screen.set_scrollback(offset);
+        }
+        let row = (line - (hist - offset)) as u16;
+        let c0 = if line == start.line { start.col.min(cols) } else { 0 };
+        let c1 = if line == end.line { end.col.min(cols) } else { cols };
+        let wrapped = screen.row_wrapped(row);
+        let text = screen.contents_between(row, c0, row, c1);
+        if line == last {
+            out.push_str(if c1 >= cols && !wrapped { text.trim_end() } else { &text });
+        } else if wrapped {
+            out.push_str(&text);
+        } else {
+            out.push_str(text.trim_end());
+            out.push('\n');
+        }
+    }
+    screen.set_scrollback(saved);
+    out
+}
+
 /// The default interactive shell for this platform.
 pub fn default_shell() -> String {
     if cfg!(windows) {
@@ -172,7 +241,7 @@ impl Terminal {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| anyhow::anyhow!("{e}"))?;
         let writer = pair.master.take_writer().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 10_000)));
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, SCROLLBACK_LINES)));
         let exited = Arc::new(AtomicBool::new(false));
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
         {
@@ -248,6 +317,19 @@ impl Terminal {
         f(p.screen())
     }
 
+    /// Runs `f` with the current screen and the number of scrollback rows
+    /// above it, read consistently under one lock (see [`BufferPos`]).
+    pub fn with_buffer<R>(&self, f: impl FnOnce(&vt100::Screen, usize) -> R) -> R {
+        let mut p = self.parser.lock();
+        let hist = history_len(p.screen_mut());
+        f(p.screen(), hist)
+    }
+
+    /// Plain text between two buffer positions (see [`buffer_text`]).
+    pub fn text_between(&self, start: BufferPos, end: BufferPos) -> String {
+        buffer_text(self.parser.lock().screen_mut(), start, end)
+    }
+
     /// Scrolls the viewport into the scrollback (`delta` lines, positive = older).
     pub fn scroll(&self, delta: i32) {
         let mut p = self.parser.lock();
@@ -299,6 +381,43 @@ mod tests {
         assert_eq!(key_to_bytes(Key::Left, Mods { ctrl: true, ..Default::default() }, false), Some(b"\x1b[1;5D".to_vec()));
         assert_eq!(key_to_bytes(Key::Char('x'), Mods { alt: true, ..Default::default() }, false), Some(b"\x1bx".to_vec()));
         assert_eq!(key_to_bytes(Key::Enter, Mods::default(), false), Some(b"\r".to_vec()));
+    }
+
+    fn parser_with(rows: u16, cols: u16, bytes: &[u8]) -> vt100::Parser {
+        let mut p = vt100::Parser::new(rows, cols, 100);
+        p.process(bytes);
+        p
+    }
+
+    #[test]
+    fn buffer_text_reaches_into_scrollback() {
+        let mut p = parser_with(3, 10, b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        let s = p.screen_mut();
+        assert_eq!(history_len(s), 2, "`one` and `two` scrolled off");
+        let all = buffer_text(s, BufferPos::new(0, 0), BufferPos::new(4, 10));
+        assert_eq!(all, "one\ntwo\nthree\nfour\nfive");
+        assert_eq!(buffer_text(s, BufferPos::new(1, 1), BufferPos::new(2, 3)), "wo\nthr");
+        assert_eq!(buffer_text(s, BufferPos::new(3, 1), BufferPos::new(3, 3)), "ou");
+        assert_eq!(buffer_text(s, BufferPos::new(3, 3), BufferPos::new(3, 1)), "", "reversed range");
+        assert_eq!(buffer_text(s, BufferPos::new(4, 0), BufferPos::new(9, 0)), "five", "clamped to the buffer");
+        assert_eq!(s.scrollback(), 0, "view offset restored");
+        // The same positions address the same text while the view is scrolled back.
+        s.set_scrollback(2);
+        assert_eq!(buffer_text(s, BufferPos::new(1, 0), BufferPos::new(3, 4)), "two\nthree\nfour");
+        assert_eq!(s.scrollback(), 2);
+        assert_eq!(history_len(s), 2);
+        assert_eq!(s.scrollback(), 2);
+    }
+
+    #[test]
+    fn buffer_text_joins_wrapped_rows_and_trims_line_ends() {
+        let mut p = parser_with(4, 5, b"abcdefgh\r\nab   \r\ncd");
+        let s = p.screen_mut();
+        // "abcdefgh" wraps after 5 columns: one logical line over two rows.
+        assert_eq!(buffer_text(s, BufferPos::new(0, 0), BufferPos::new(1, 5)), "abcdefgh");
+        assert_eq!(buffer_text(s, BufferPos::new(0, 2), BufferPos::new(3, 5)), "cdefgh\nab\ncd");
+        // A selection that stops inside a row keeps what it covers.
+        assert_eq!(buffer_text(s, BufferPos::new(2, 0), BufferPos::new(2, 3)), "ab ");
     }
 
     #[test]

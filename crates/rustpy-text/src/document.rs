@@ -297,8 +297,11 @@ impl Document {
         }
         (start < end).then(|| TextRange::new(start, end))
     }
+    /// `offset` limited to the text and moved back to a character boundary
+    /// (a stale offset can point into a multi-byte character).
     pub fn clamp(&self, offset: TextSize) -> TextSize {
-        offset.min(self.len())
+        let off = usize::from(offset.min(self.len()));
+        TextSize::new(self.rope.char_to_byte(self.rope.byte_to_char(off)) as u32)
     }
     pub fn clamp_range(&self, range: TextRange) -> TextRange {
         TextRange::new(self.clamp(range.start()), self.clamp(range.end()))
@@ -329,8 +332,12 @@ impl Document {
     }
 
     /// Replaces the whole content without recording undo history (used for reload).
+    /// The version still increases (with no change log entry), so caches keyed
+    /// by it see the new text and incremental consumers do a full refresh.
     pub fn reset(&mut self, text: &str) {
+        let version = self.version + 1;
         *self = Self::new(text);
+        self.version = version;
     }
 
     /// Replaces the entire text as a single undoable step.
@@ -454,6 +461,14 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clamp_moves_stale_offsets_to_character_boundaries() {
+        let d = Document::new("aé b");
+        assert_eq!(d.clamp(TextSize::new(2)), TextSize::new(1), "inside 'é'");
+        assert_eq!(d.clamp(TextSize::new(3)), TextSize::new(3));
+        assert_eq!(d.clamp(TextSize::new(99)), d.len());
+    }
+
     use super::*;
     use pretty_assertions::assert_eq;
 
@@ -518,6 +533,24 @@ mod tests {
         d.edit(vec![Edit::insert(ts(1), "\r\nX")], &[], &[], EditGroup::Separate, None).unwrap();
         assert_eq!(d.text(), "a\nX\nb\n");
         assert_eq!(d.to_bytes(), b"a\r\nX\r\nb\r\n");
+    }
+
+    #[test]
+    fn reset_keeps_the_version_increasing() {
+        // A freshly opened (version 0) document reloaded from disk must not
+        // look unchanged to caches keyed by the version.
+        let mut d = Document::new("old\n");
+        assert_eq!(d.version(), 0);
+        d.reset("new text\n");
+        assert_eq!(d.version(), 1);
+        assert_eq!(d.text(), "new text\n");
+        assert!(!d.is_modified());
+        assert!(!d.can_undo());
+        // The change log does not cover the reload: consumers refresh fully.
+        assert_eq!(d.changes_since(0), None);
+        d.edit(vec![Edit::insert(ts(0), "x")], &[], &[], EditGroup::Separate, None).unwrap();
+        assert_eq!(d.version(), 2);
+        assert_eq!(d.changes_since(1).map(|c| c.len()), Some(1));
     }
 
     #[test]

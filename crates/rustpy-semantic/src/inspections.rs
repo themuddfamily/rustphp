@@ -76,13 +76,15 @@ pub(crate) fn line_of(text: &str, off: TextSize) -> usize {
 
 /// Byte offset of the start of the line containing `off`.
 pub(crate) fn line_start(text: &str, off: usize) -> usize {
-    text[..off.min(text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0)
+    // Callers pass `end - 1` style offsets that can fall inside a multi-byte
+    // character; a line break is never part of one.
+    text[..rustpy_core::floor_char_boundary(text, off)].rfind('\n').map(|i| i + 1).unwrap_or(0)
 }
 
 /// Byte offset just after the newline ending the line containing `off`
 /// (or the text length).
 pub(crate) fn line_end_incl(text: &str, off: usize) -> usize {
-    let off = off.min(text.len());
+    let off = rustpy_core::floor_char_boundary(text, off);
     text[off..].find('\n').map(|i| off + i + 1).unwrap_or(text.len())
 }
 
@@ -255,6 +257,30 @@ fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, St
     let text: &str = &file.text;
     let exported = dunder_all(file);
     let module_scope = file.scopes.module_scope();
+    // Names that are read anywhere through a module-level import binding. A
+    // reference resolves to one binding only, but `import xml.dom` and
+    // `import xml.sax` both bind `xml` (and try/except imports rebind a name),
+    // so every import of a used name counts as used.
+    let mut used_names: std::collections::HashSet<&str> = file
+        .scopes
+        .references
+        .iter()
+        .filter_map(|r| r.resolved)
+        .map(|id| file.scopes.binding(id))
+        .filter(|b| b.scope == module_scope && matches!(b.kind, BindingKind::Import(_)))
+        .map(|b| b.name.as_str())
+        .collect();
+    // Forward references in string annotations (`x: "Decimal"`).
+    for tok in file.parse.syntax_node().descendants_with_tokens().filter_map(|e| e.into_token()) {
+        if tok.kind() == rustpy_syntax::SyntaxKind::STRING && tok.parent_ancestors().any(|a| matches!(a.kind(), rustpy_syntax::SyntaxKind::ANNOTATION | rustpy_syntax::SyntaxKind::RETURN_ANNOTATION)) {
+            let t = tok.text();
+            for word in t.split(|c: char| !rustpy_core::is_ident_continue(c)).filter(|w| !w.is_empty()) {
+                if let Some(b) = file.scopes.bindings.iter().find(|b| b.name.as_str() == word && b.scope == module_scope) {
+                    used_names.insert(b.name.as_str());
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
     for (i, b) in file.scopes.bindings.iter().enumerate() {
         let BindingKind::Import(info) = &b.kind else { continue };
@@ -269,7 +295,7 @@ fn unused_import_bindings(file: &Arc<FileInfo>) -> Vec<(TextRange, TextRange, St
             continue;
         }
         let id = crate::scope::BindingId(i as u32);
-        if file.scopes.references.iter().any(|r| r.resolved == Some(id)) {
+        if used_names.contains(b.name.as_str()) || file.scopes.references.iter().any(|r| r.resolved == Some(id)) {
             continue;
         }
         let line = line_of(text, b.range.start());

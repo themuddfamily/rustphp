@@ -82,6 +82,27 @@ fn run_with_timeout(path: &Path, args: &[&str], timeout: Duration) -> Option<Vec
 
 /// Candidate interpreter paths with their origin kind, without probing.
 pub fn candidate_paths(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
+    candidate_paths_with(project_root, true)
+}
+
+/// Like [`candidate_paths`]; with `include_project_envs` false (an untrusted
+/// project) nothing inside `project_root` is a candidate: neither its
+/// `.venv`/`venv`/`env`/`.env` nor a `python` found there through `PATH` or
+/// `VIRTUAL_ENV`. Probing runs the binary, so this keeps safe mode from
+/// executing a file committed to the repository.
+pub fn candidate_paths_with(project_root: Option<&Path>, include_project_envs: bool) -> Vec<(PathBuf, String)> {
+    let mut out = all_candidates(if include_project_envs { project_root } else { None });
+    if let (Some(root), false) = (project_root, include_project_envs) {
+        let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        out.retain(|(p, _)| {
+            let real = p.canonicalize().unwrap_or_else(|_| p.clone());
+            !p.starts_with(root) && !real.starts_with(&real_root)
+        });
+    }
+    out
+}
+
+fn all_candidates(project_root: Option<&Path>) -> Vec<(PathBuf, String)> {
     let home = dirs::home_dir().unwrap_or_default();
     let mut out = project_tool_envs(project_root);
     for c in candidate_paths_in(project_root, &home, &|k| std::env::var(k).ok()) {
@@ -302,8 +323,14 @@ fn dedup_candidates(mut out: Vec<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
 
 /// Discovers and probes interpreters (slow: runs each candidate once).
 pub fn discover_interpreters(project_root: Option<&Path>) -> Vec<Interpreter> {
+    discover_interpreters_with(project_root, true)
+}
+
+/// Like [`discover_interpreters`]; pass `include_project_envs = false` while the
+/// project is not trusted, so no binary from inside it is run (see [`candidate_paths_with`]).
+pub fn discover_interpreters_with(project_root: Option<&Path>, include_project_envs: bool) -> Vec<Interpreter> {
     let mut out = Vec::new();
-    for (p, kind) in candidate_paths(project_root) {
+    for (p, kind) in candidate_paths_with(project_root, include_project_envs) {
         if let Some(i) = probe(&p, &kind) {
             if !out.iter().any(|x: &Interpreter| x.prefix == i.prefix && x.version == i.version) {
                 out.push(i);
@@ -316,6 +343,50 @@ pub fn discover_interpreters(project_root: Option<&Path>) -> Vec<Interpreter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project whose `.venv/bin/python` (or `Scripts/python.exe`) is a marker file.
+    fn fake_project(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("rustpy-interp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = if cfg!(windows) { "Scripts" } else { "bin" };
+        let exe = if cfg!(windows) { "python.exe" } else { "python" };
+        for venv in [".venv", "venv"] {
+            let dir = root.join(venv).join(bin);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(exe);
+            std::fs::write(&file, "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        root
+    }
+
+    fn fake_python_ran(root: &Path) -> bool {
+        let dir = root.join(".venv").join(if cfg!(windows) { "Scripts" } else { "bin" });
+        std::fs::read_dir(dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".ran"))
+    }
+
+    #[test]
+    fn untrusted_project_envs_are_not_candidates() {
+        let root = fake_project("untrusted");
+        let trusted = candidate_paths_with(Some(&root), true);
+        assert!(trusted.iter().any(|(p, kind)| p.starts_with(&root) && kind == "project venv"), "{trusted:?}");
+        let untrusted = candidate_paths_with(Some(&root), false);
+        assert!(untrusted.iter().all(|(p, _)| !p.starts_with(&root)), "{untrusted:?}");
+        // Discovery in safe mode never executes the committed "python"…
+        let _ = discover_interpreters_with(Some(&root), false);
+        assert!(!fake_python_ran(&root));
+        // …while trusted discovery probes (runs) it.
+        #[cfg(unix)]
+        {
+            let _ = discover_interpreters_with(Some(&root), true);
+            assert!(fake_python_ran(&root));
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
 
     #[test]
     fn probes_system_python() {

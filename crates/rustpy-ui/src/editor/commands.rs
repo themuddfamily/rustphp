@@ -1,7 +1,7 @@
 //! Editing commands operating on [`EditorState`] (roadmap §1.2–§1.4).
 //! Pure logic: no egui types, fully unit-testable.
 
-use rustpy_core::{TextRange, TextSize};
+use rustpy_core::{Position, TextRange, TextSize};
 use rustpy_text::util::{char_class, indent_width, is_camel_hump, leading_whitespace, make_indent, CharClass};
 use rustpy_text::{Edit, EditGroup};
 
@@ -12,6 +12,10 @@ fn ts(n: usize) -> TextSize {
 }
 
 const DEDENT_KEYWORDS: &[&str] = &["return", "pass", "break", "continue", "raise"];
+
+/// Enter lexes the text before the caret; beyond this much text it falls back
+/// to the line-based indentation rules.
+const SMART_ENTER_MAX_PREFIX: usize = 1024 * 1024;
 
 impl EditorState {
     // ===== text insertion ====================================================
@@ -61,6 +65,17 @@ impl EditorState {
         if self.has_selection() {
             return false;
         }
+        if self.language.is_pythonic() {
+            if c == ':' && opts.auto_indent && self.dedent_clause_on_colon(opts) {
+                return true;
+            }
+            if c == '(' && opts.insert_self && self.insert_self_parameter() {
+                return true;
+            }
+            if (c == '"' || c == '\'') && opts.close_triple_quotes && opts.auto_close_quotes && self.close_triple_quote(c) {
+                return true;
+            }
+        }
         // Type over a closing bracket/quote that was auto-inserted.
         if matches!(c, ')' | ']' | '}' | '"' | '\'') && (opts.auto_close_brackets || opts.auto_close_quotes) && self.carets.iter().all(|k| self.doc.char_at(k.head()) == Some(c)) {
             let group = self.group_for(LastOp::Typing);
@@ -78,7 +93,11 @@ impl EditorState {
                 let edits: Vec<Edit> = self.carets.iter().map(|k| Edit::insert(k.head(), pair_text.clone())).collect();
                 let edits = sorted(edits);
                 let new_carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), false) + ts(c.len_utf8()))).collect();
-                self.apply(edits, new_carets, group, None);
+                if self.apply(edits, new_carets, group, None) {
+                    // Remember the closers so Tab can jump over them.
+                    let heads: Vec<TextSize> = self.carets.iter().map(Caret::head).collect();
+                    self.auto_closers.extend(heads);
+                }
                 return true;
             }
         }
@@ -91,8 +110,15 @@ impl EditorState {
         // Only before whitespace / closing delimiters / end of line.
         let next_ok = matches!(next, None | Some(' ' | '\t' | '\n' | ')' | ']' | '}' | ',' | ';' | ':'));
         if c == '"' || c == '\'' {
-            // Not right after a word character or the same quote (end of a string).
-            let prev_ok = !prev.is_some_and(|p| rustpy_core::is_ident_continue(p) || p == c);
+            // Not right after a word character or the same quote (end of a string),
+            // except a string prefix such as f, r, b, rb or fr.
+            let prefix_ok = self.language.is_pythonic() && {
+                let before = self.doc.slice(TextRange::new(self.doc.clamp(at - TextSize::new(u32::from(at).min(3))), at));
+                let word: String = before.chars().rev().take_while(|ch| rustpy_core::is_ident_continue(*ch)).collect::<Vec<_>>().into_iter().rev().collect();
+                let start = at - TextSize::of(word.as_str());
+                ["r", "u", "b", "f", "t", "rb", "br", "fr", "rf", "tr", "rt"].contains(&word.to_ascii_lowercase().as_str()) && !self.doc.char_before(start).is_some_and(rustpy_core::is_ident_continue)
+            };
+            let prev_ok = prefix_ok || !prev.is_some_and(|p| rustpy_core::is_ident_continue(p) || p == c);
             // Typing the third quote of a triple-quoted string: auto-close the triple.
             return next_ok && prev_ok;
         }
@@ -116,6 +142,11 @@ impl EditorState {
         let group = self.group_for(LastOp::Other);
         let mut edits = Vec::new();
         let mut new_heads = Vec::new();
+        // Python: indentation from the tokens before the caret (brackets,
+        // multi-line headers, continuations). Lexing is linear, so skip it for
+        // huge files and many carets.
+        let smart = opts.auto_indent && self.language.is_pythonic() && !self.is_large_file() && self.carets.len() <= 8;
+        let full_text = if smart { self.doc.text() } else { String::new() };
         for k in &self.carets {
             let start = k.range().start();
             let line = self.doc.line_of(start);
@@ -125,14 +156,27 @@ impl EditorState {
             let mut indent = if opts.auto_indent { indent_width(&line_text, opts.tab_size) } else { 0 };
             let trimmed = before_caret.trim_end();
             let mut insert_closing_line = false;
-            if opts.auto_indent && self.language == super::Language::Python {
+            let mut closer_indent = indent.saturating_sub(opts.indent_size);
+            if before_caret.trim().is_empty() {
+                // At the line start or inside its indentation: the line moves
+                // down unchanged and keeps its own indentation.
+                indent = indent_width(&line_text, opts.tab_size);
+            } else if smart && usize::from(start) <= SMART_ENTER_MAX_PREFIX {
+                if let Some(e) = super::python_indent::indent_after_enter(&full_text[..usize::from(start)], opts.tab_size, opts.indent_size) {
+                    indent = e.indent;
+                    if let Some(c) = e.closer_indent {
+                        closer_indent = c;
+                        insert_closing_line = matches!(self.doc.char_at(k.range().end()), Some(')' | ']' | '}'));
+                    }
+                }
+            } else if opts.auto_indent && self.language.is_pythonic() {
                 if trimmed.ends_with(':') && !trimmed.trim_start().starts_with('#') {
                     indent += opts.indent_size;
                 } else if trimmed.ends_with(['(', '[', '{']) {
                     indent += opts.indent_size;
                     let after = self.doc.char_at(k.range().end());
                     insert_closing_line = matches!(after, Some(')' | ']' | '}'));
-                } else if DEDENT_KEYWORDS.iter().any(|kw| trimmed.trim_start() == *kw || trimmed.trim_start().starts_with(&format!("{kw} "))) && trimmed.trim_start().len() == trimmed.len() - leading_whitespace(trimmed).len() {
+                } else if DEDENT_KEYWORDS.iter().any(|kw| trimmed.trim_start() == *kw || trimmed.trim_start().starts_with(&format!("{kw} "))) {
                     indent = indent.saturating_sub(opts.indent_size);
                 }
             }
@@ -145,7 +189,7 @@ impl EditorState {
             let mut text = format!("\n{indent_str}");
             let head_rel = text.len();
             if insert_closing_line {
-                let outer = make_indent(indent.saturating_sub(opts.indent_size), opts.use_tabs, opts.tab_size);
+                let outer = make_indent(closer_indent, opts.use_tabs, opts.tab_size);
                 text.push('\n');
                 text.push_str(&outer);
             }
@@ -181,10 +225,18 @@ impl EditorState {
         self.apply(edits, carets, group, None);
     }
 
-    /// Tab: indent selected lines or insert indentation at carets.
+    /// Tab: indent selected lines, jump past an auto-inserted closing
+    /// bracket/quote, or insert indentation at carets.
     pub fn tab(&mut self, opts: &EditOptions) {
-        if self.carets.iter().any(|k| k.has_selection() && self.doc.line_of(k.range().start()) != self.doc.line_of(k.range().end())) {
+        // Like PyCharm, any selection (also within one line) indents its lines.
+        if self.has_selection() {
             self.indent_lines(opts);
+            return;
+        }
+        if opts.jump_outside_brackets_with_tab && !self.auto_closers.is_empty() && self.carets.iter().all(|k| self.auto_closers.contains(&k.head())) {
+            let carets = self.carets.iter().map(|k| Caret::at(self.doc.next_boundary(k.head()))).collect();
+            self.set_carets(carets);
+            self.last_op = LastOp::Other;
             return;
         }
         let group = self.group_for(LastOp::Typing);
@@ -304,7 +356,8 @@ impl EditorState {
             return;
         }
         let group = self.group_for(LastOp::Deleting);
-        let edits: Vec<Edit> = self.carets.iter().filter(|k| k.head() < self.doc.len()).map(|k| Edit::delete(TextRange::new(k.head(), self.doc.next_boundary(k.head())))).collect();
+        // Sorted: carets are not in document order (the primary one comes first).
+        let edits = sorted(self.carets.iter().filter(|k| k.head() < self.doc.len()).map(|k| Edit::delete(TextRange::new(k.head(), self.doc.next_boundary(k.head())))).collect());
         let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), false))).collect();
         self.apply(edits, carets, group, None);
     }
@@ -349,7 +402,7 @@ impl EditorState {
     /// Ctrl+Y: delete all lines touched by carets.
     pub fn delete_lines(&mut self) {
         let group = self.group_for(LastOp::Other);
-        let blocks = self.selected_line_blocks();
+        let blocks = self.selected_line_blocks_with_folds();
         let edits: Vec<Edit> = blocks
             .iter()
             .map(|&(a, b)| {
@@ -390,35 +443,49 @@ impl EditorState {
     pub fn duplicate(&mut self) {
         let group = self.group_for(LastOp::Other);
         let mut edits = Vec::new();
-        let mut carets = Vec::new();
+        // (insertion point, anchor and head relative to it in the new text)
+        let mut targets = Vec::new();
+        // A collapsed fold is duplicated with its header line.
+        let hidden = self.hidden_line_ranges();
         for k in &self.carets {
             if k.has_selection() {
                 let text = self.doc.slice(k.range());
                 let at = k.range().end();
                 let len = ts(text.len());
                 edits.push(Edit::insert(at, text));
-                carets.push((k.sel.anchor + len, k.sel.head + len));
+                // The copy follows the original: select it.
+                targets.push((at, k.sel.anchor + len, k.sel.head + len));
             } else {
                 let line = self.doc.line_of(k.head());
-                let lr = self.doc.line_range(line);
-                let text = self.doc.line_text(line);
+                let end_line = hidden.iter().find(|(first, _)| *first == line + 1).map(|&(_, last)| last).unwrap_or(line);
+                let lr = TextRange::new(self.doc.line_range(line).start(), self.doc.line_range(end_line).end());
+                let text = self.doc.slice(lr);
                 edits.push(Edit::insert(lr.end(), format!("\n{text}")));
                 let col = k.head() - lr.start();
                 let new_head = lr.end() + ts(1) + col;
-                carets.push((new_head, new_head));
+                targets.push((lr.end(), new_head, new_head));
             }
         }
         let edits = sorted(edits);
-        let carets = carets.into_iter().map(|(a, h)| Caret::new(a, h)).collect();
+        // Text inserted for carets earlier in the document shifts the later ones.
+        let carets = targets
+            .into_iter()
+            .map(|(at, a, h)| {
+                let shift = map_offset(&edits, at, false) - at;
+                Caret::new(a + shift, h + shift)
+            })
+            .collect();
         self.apply(edits, carets, group, Some("Duplicate"));
     }
 
     /// Alt+Shift+Up/Down: move selected lines.
     pub fn move_lines(&mut self, down: bool) {
-        let blocks = self.selected_line_blocks();
+        let blocks = self.selected_line_blocks_with_folds();
         if blocks.is_empty() {
             return;
         }
+        // A collapsed fold next to the block is passed as a whole.
+        let hidden = self.hidden_line_ranges();
         let last_line = self.doc.line_count() - 1;
         if (!down && blocks[0].0 == 0) || (down && blocks.last().unwrap().1 >= last_line) {
             return;
@@ -430,13 +497,15 @@ impl EditorState {
             let block = TextRange::new(self.doc.line_range(a).start(), self.doc.line_range(b).end());
             let block_text = self.doc.slice(block);
             if down {
-                let other = self.doc.line_range(b + 1);
+                let other_end = hidden.iter().find(|(first, _)| *first == b + 2).map(|&(_, last)| last).unwrap_or(b + 1);
+                let other = TextRange::new(self.doc.line_range(b + 1).start(), self.doc.line_range(other_end).end());
                 let other_text = self.doc.slice(other);
                 let whole = TextRange::new(block.start(), other.end());
                 edits.push(Edit::replace(whole, format!("{other_text}\n{block_text}")));
                 shifts.push((block, other_text.len() as i64 + 1));
             } else {
-                let other = self.doc.line_range(a - 1);
+                let other_start = hidden.iter().find(|(_, last)| *last == a - 1).map(|&(first, _)| first - 1).unwrap_or(a - 1);
+                let other = TextRange::new(self.doc.line_range(other_start).start(), self.doc.line_range(a - 1).end());
                 let other_text = self.doc.slice(other);
                 let whole = TextRange::new(other.start(), block.end());
                 edits.push(Edit::replace(whole, format!("{block_text}\n{other_text}")));
@@ -459,39 +528,80 @@ impl EditorState {
     pub fn join_lines(&mut self) {
         let group = self.group_for(LastOp::Other);
         let mut edits = Vec::new();
+        // Caret for each block: the first join point (absolute, pre-edit start + offset).
+        let mut joins: Vec<(TextSize, TextSize, usize)> = Vec::new();
         let comment = self.language.line_comment();
+        let python = self.language.is_pythonic();
+        let line_count = self.doc.line_count();
         for &(a, b) in &self.selected_line_blocks() {
             let last = if a == b { a } else { b - 1 };
-            for l in a..=last {
-                if l + 1 >= self.doc.line_count() {
-                    break;
-                }
-                let cur = self.doc.line_text(l);
-                let next = self.doc.line_text(l + 1);
-                let cur_trim_len = cur.trim_end().len();
+            let end_line = (last + 1).min(line_count.saturating_sub(1));
+            if end_line <= a {
+                continue;
+            }
+            // One edit per block: joining pairwise produced overlapping edits
+            // around whitespace-only lines, and the whole batch was rejected.
+            let mut joined = self.doc.line_text(a).to_string();
+            let mut first_join = None;
+            for l in a + 1..=end_line {
+                let next = self.doc.line_text(l);
+                let mut cur = joined.trim_end().to_string();
                 let mut next_trimmed = next.trim_start();
+                // A backslash continuation is no longer needed on one line.
+                let continued = python && cur.ends_with('\\') && !cur.trim_start().starts_with('#');
+                if continued {
+                    cur.pop();
+                    cur = cur.trim_end().to_string();
+                }
                 if let Some(c) = comment {
                     if cur.trim_start().starts_with(c) && next_trimmed.starts_with(c) {
                         next_trimmed = next_trimmed[c.len()..].trim_start();
                     }
                 }
-                let sep = if cur_trim_len == 0 || next_trimmed.is_empty() || cur.trim_end().ends_with(['(', '[', '{']) || next_trimmed.starts_with([')', ']', '}', ',']) { "" } else { " " };
-                let start = self.doc.line_range(l).start() + ts(cur_trim_len);
-                let end = self.doc.line_range(l + 1).start() + ts(next.len() - next_trimmed.len());
-                edits.push(Edit::replace(TextRange::new(start, end), sep.to_string()));
+                // `"abc" \` + `"def"`: one literal (implicit concatenation).
+                let quote = cur.chars().last().filter(|q| *q == '"' || *q == '\'');
+                if continued && quote.is_some_and(|q| next_trimmed.starts_with(q) && !next_trimmed.starts_with(&format!("{q}{q}")) && !cur.ends_with(&format!("{q}{q}{q}"))) {
+                    cur.pop();
+                    next_trimmed = &next_trimmed[1..];
+                    first_join.get_or_insert(cur.len());
+                    joined = format!("{cur}{next_trimmed}");
+                    continue;
+                }
+                let sep = if cur.trim().is_empty() || next_trimmed.is_empty() || cur.ends_with(['(', '[', '{']) || next_trimmed.starts_with([')', ']', '}', ',']) { "" } else { " " };
+                first_join.get_or_insert(cur.len());
+                joined = format!("{cur}{sep}{next_trimmed}");
             }
+            let range = TextRange::new(self.doc.line_range(a).start(), self.doc.line_range(end_line).end());
+            joins.push((range.start(), range.end(), first_join.unwrap_or(0)));
+            edits.push(Edit::replace(range, joined));
         }
         if edits.is_empty() {
             return;
         }
         let edits = sorted(edits);
-        let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.range().start(), true))).collect();
+        let carets = self
+            .carets
+            .iter()
+            .map(|k| {
+                let off = k.range().start();
+                match joins.iter().find(|(s, e, _)| *s <= off && off <= *e) {
+                    Some((s, _, j)) => Caret::at(map_offset(&edits, *s, false) + ts(*j)),
+                    None => Caret::at(map_offset(&edits, off, true)),
+                }
+            })
+            .collect();
         self.apply(edits, carets, group, Some("Join Lines"));
     }
 
-    /// Ctrl+/: toggle line comments on selected lines.
+    /// Ctrl+/: toggle line comments on selected lines (block-comment pairs
+    /// around each line in languages without line comments, e.g. HTML).
     pub fn toggle_line_comment(&mut self) {
-        let Some(prefix) = self.language.line_comment() else { return };
+        let Some(prefix) = self.language.line_comment() else {
+            if let Some((open, close)) = self.language.block_comment() {
+                self.toggle_lines_block_wrapped(open, close);
+            }
+            return;
+        };
         let group = self.group_for(LastOp::Other);
         let lines: Vec<usize> = self.selected_lines();
         let non_blank: Vec<usize> = lines.iter().copied().filter(|&l| !self.doc.line_text(l).trim().is_empty()).collect();
@@ -516,15 +626,7 @@ impl EditorState {
         let edits = sorted(edits);
         let carets = self.carets.iter().map(|k| Caret::new(map_offset(&edits, k.sel.anchor, true), map_offset(&edits, k.sel.head, true))).collect();
         self.apply(edits, carets, group, Some("Comment"));
-        // PyCharm moves the caret to the next line when commenting a single line without selection.
-        if lines.len() == 1 && self.carets.len() == 1 && !self.has_selection() {
-            let k = self.primary();
-            let line = self.doc.line_of(k.head());
-            if line + 1 < self.doc.line_count() {
-                let col = self.doc.offset_to_position(k.head()).column;
-                self.set_carets(vec![Caret::at(self.doc.position_to_offset(rustpy_core::Position::new(line as u32 + 1, col)))]);
-            }
-        }
+        self.caret_down_after_single_line_comment(lines.len());
     }
 
     /// Ctrl+Shift+U: toggle case of selections (or word at caret).
@@ -578,18 +680,39 @@ impl EditorState {
         let lines: Vec<&str> = text.lines().collect();
         let distribute = self.carets.len() > 1 && lines.len() == self.carets.len();
         let whole_lines = text.ends_with('\n') && !self.has_selection() && !distribute;
+        // Reformat on paste (Python): shift the block to the caret's indentation.
+        let reindent = self.reindents_paste(&text, opts);
+        let carets_before = self.carets.clone();
         if whole_lines {
             // Line-wise paste goes above the caret line (like PyCharm copying whole lines).
-            let edits: Vec<Edit> = self.carets.iter().map(|k| Edit::insert(self.doc.line_range(self.doc.line_of(k.head())).start(), text.clone())).collect();
+            let edits: Vec<Edit> = carets_before
+                .iter()
+                .map(|k| {
+                    let line = self.doc.line_of(k.head());
+                    let t = if reindent { self.reindented_line_paste(line, &text, opts) } else { text.clone() };
+                    Edit::insert(self.doc.line_range(line).start(), t)
+                })
+                .collect();
             let edits = sorted(edits);
-            let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), true))).collect();
+            let carets = carets_before.iter().map(|k| Caret::at(map_offset(&edits, k.head(), true))).collect();
             self.apply(edits, carets, group, Some("Paste"));
             return;
         }
         let pieces: Vec<String> = if distribute { lines.iter().map(|s| s.to_string()).collect() } else { vec![text.clone(); self.carets.len()] };
-        let edits: Vec<Edit> = self.carets.iter().zip(&pieces).map(|(k, p)| Edit::replace(k.range(), reindent_paste(p, opts))).collect();
-        let edits = sorted(edits);
-        let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.range().start(), true))).collect();
+        let mut edits: Vec<Edit> = carets_before
+            .iter()
+            .zip(&pieces)
+            .map(|(k, p)| {
+                let (range, t) = if reindent { self.reindented_paste(k.range(), p, opts) } else { (k.range(), p.clone()) };
+                Edit::replace(range, t)
+            })
+            .collect();
+        edits = sorted(edits);
+        if edits.windows(2).any(|w| w[1].range.start() < w[0].range.end()) {
+            // Widened ranges of carets on one line collide: paste without re-indenting.
+            edits = sorted(carets_before.iter().zip(&pieces).map(|(k, p)| Edit::replace(k.range(), p.clone())).collect());
+        }
+        let carets = carets_before.iter().map(|k| Caret::at(map_offset(&edits, k.range().start(), true))).collect();
         self.apply(edits, carets, group, Some("Paste"));
     }
 
@@ -628,16 +751,27 @@ impl EditorState {
         });
     }
 
+    /// Moves carets `delta` visible lines up/down (folded lines are skipped).
     pub fn move_vertical(&mut self, delta: i64, select: bool) {
+        let hidden = if self.folded.is_empty() { Vec::new() } else { self.hidden_line_ranges() };
+        let line_count = self.doc.line_count();
+        let last_hidden = hidden.last().is_some_and(|(_, b)| *b + 1 >= line_count);
         let moved: Vec<Caret> = self
             .carets
             .iter()
             .map(|k| {
                 let pos = self.doc.offset_to_position(k.head());
                 let goal = k.goal_column.unwrap_or(pos.column);
-                let line = (pos.line as i64 + delta).clamp(0, self.doc.line_count() as i64 - 1) as u32;
+                let line = step_visible_lines(pos.line as usize, delta, line_count, &hidden) as u32;
                 let head = if line == pos.line && delta != 0 {
-                    if delta < 0 { ts(0) } else { self.doc.len() }
+                    if delta < 0 {
+                        ts(0)
+                    } else if last_hidden {
+                        // The end of the file is folded away: stop at the end of this line.
+                        self.doc.line_range(line as usize).end()
+                    } else {
+                        self.doc.len()
+                    }
                 } else {
                     self.doc.position_to_offset(rustpy_core::Position::new(line, goal))
                 };
@@ -779,6 +913,15 @@ impl EditorState {
     /// Ctrl+W: word → syntax node levels (expression, statement, block,
     /// definition) → whole document; plain text falls back to line levels.
     pub fn extend_selection(&mut self) {
+        // Moving the caret since the last Ctrl+W starts a new history.
+        if self.selection_extended.as_ref() != Some(&self.carets) {
+            self.selection_history.clear();
+        }
+        self.extend_selection_once();
+        self.selection_extended = Some(self.carets.clone());
+    }
+
+    fn extend_selection_once(&mut self) {
         self.selection_history.push(self.carets.clone());
         if self.language == super::Language::Python {
             let parse = self.syntax().clone();
@@ -831,40 +974,74 @@ impl EditorState {
     }
 
     pub fn shrink_selection(&mut self) {
+        // Only undoes Ctrl+W steps when the selection is still what they made.
+        if self.selection_extended.as_ref() != Some(&self.carets) {
+            self.selection_history.clear();
+        }
         if let Some(prev) = self.selection_history.pop() {
             self.set_carets(prev);
+            self.selection_extended = Some(self.carets.clone());
         } else {
             self.collapse_to_primary();
         }
+    }
+
+    /// The occurrence session if it still matches the carets (else a new one
+    /// that continues from the selections as they are).
+    fn occurrence_session(&self) -> (Vec<TextRange>, bool) {
+        match &self.occurrences {
+            Some((added, words)) if !added.is_empty() && added.iter().all(|r| self.carets.iter().any(|k| k.range() == *r)) && added.len() == self.carets.len() => (added.clone(), *words),
+            _ => {
+                let mut ranges: Vec<TextRange> = self.carets.iter().map(|k| k.range()).collect();
+                // The primary caret is the newest when nothing else is known.
+                let n = ranges.len().min(1);
+                ranges.rotate_left(n);
+                (ranges, false)
+            }
+        }
+    }
+
+    /// Offsets of `needle` in `text` from `from` on, wrapping around; with
+    /// `words`, only matches that stand as whole identifiers.
+    fn occurrence_after(text: &str, needle: &str, from: usize, words: bool) -> Vec<usize> {
+        let is_word = |i: usize| {
+            let before = text[..i].chars().next_back();
+            let after = text[i + needle.len()..].chars().next();
+            !before.is_some_and(rustpy_core::is_ident_continue) && !after.is_some_and(rustpy_core::is_ident_continue)
+        };
+        let all: Vec<usize> = text.match_indices(needle).map(|(i, _)| i).filter(|&i| !words || is_word(i)).collect();
+        let split = all.partition_point(|&i| i < from);
+        all[split..].iter().chain(&all[..split]).copied().collect()
     }
 
     /// Alt+J: select word at caret, or add a caret at the next occurrence of the selection.
     pub fn add_selection_for_next_occurrence(&mut self) {
         if !self.has_selection() {
             self.select_word_at_carets();
+            self.occurrences = Some((self.carets.iter().map(|k| k.range()).collect(), true));
             return;
         }
-        let last = *self.carets.iter().max_by_key(|k| k.range().end()).unwrap();
-        let needle = self.doc.slice(last.range());
+        let (mut added, words) = self.occurrence_session();
+        let Some(&last) = added.last() else { return };
+        let needle = self.doc.slice(last);
         if needle.is_empty() {
             return;
         }
         let text = self.doc.text();
-        let from = usize::from(last.range().end());
-        let found = text[from..].find(&needle).map(|i| i + from).or_else(|| text[..from].find(&needle));
-        if let Some(start) = found {
-            let r = TextRange::at(ts(start), ts(needle.len()));
-            if self.carets.iter().any(|k| k.range() == r) {
-                return;
-            }
+        // Search on from the occurrence added last; wrap to the top once.
+        let next = Self::occurrence_after(&text, &needle, usize::from(last.end()), words).into_iter().map(|i| TextRange::at(ts(i), ts(needle.len()))).find(|r| !self.carets.iter().any(|k| k.range() == *r));
+        if let Some(r) = next {
             let mut carets = self.carets.clone();
             carets.push(Caret::new(r.start(), r.end()));
             self.set_carets(carets);
+            added.push(r);
+            self.occurrences = Some((added, words));
         }
     }
 
     pub fn select_all_occurrences(&mut self) {
-        if !self.has_selection() {
+        let words = !self.has_selection();
+        if words {
             self.select_word_at_carets();
         }
         let needle = self.doc.slice(self.primary().range());
@@ -873,18 +1050,55 @@ impl EditorState {
         }
         let text = self.doc.text();
         let mut carets = vec![self.primary()];
-        for (i, _) in text.match_indices(&needle) {
+        for i in Self::occurrence_after(&text, &needle, 0, words) {
             let r = TextRange::at(ts(i), ts(needle.len()));
             if r != self.primary().range() {
                 carets.push(Caret::new(r.start(), r.end()));
             }
         }
         self.set_carets(carets);
+        self.occurrences = None;
     }
 
+    /// Carets of a block selection between two (line, column) corners;
+    /// columns are clipped to each line's length.
+    fn block_carets(&self, anchor: Position, head: Position) -> Vec<Caret> {
+        let (l0, l1) = (anchor.line.min(head.line), anchor.line.max(head.line));
+        (l0..=l1)
+            .map(|line| {
+                let len = self.doc.line_text(line as usize).chars().count() as u32;
+                let s = self.doc.position_to_offset(Position::new(line, anchor.column.min(len)));
+                let e = self.doc.position_to_offset(Position::new(line, head.column.min(len)));
+                Caret::new(s, e)
+            })
+            .collect()
+    }
+
+    /// Shift+arrows in column selection mode: grows the block by lines and columns.
+    pub fn extend_block_selection(&mut self, lines: i32, columns: i32) {
+        let current = self.block.filter(|(a, h)| self.block_carets(*a, *h) == self.carets);
+        let (anchor, head) = current.unwrap_or_else(|| (self.doc.offset_to_position(self.primary().sel.anchor), self.doc.offset_to_position(self.primary().head())));
+        let last_line = self.doc.line_count().saturating_sub(1) as i64;
+        let head = Position::new((head.line as i64 + lines as i64).clamp(0, last_line) as u32, (head.column as i64 + columns as i64).max(0) as u32);
+        let carets = self.block_carets(anchor, head);
+        if !carets.is_empty() {
+            self.set_carets(carets);
+            self.block = Some((anchor, head));
+            self.scroll_to_caret = true;
+        }
+    }
+
+    /// Alt+Shift+J: removes the occurrence added last.
     pub fn unselect_occurrence(&mut self) {
-        if self.carets.len() > 1 {
-            self.carets.pop();
+        if self.carets.len() <= 1 {
+            return;
+        }
+        let (mut added, words) = self.occurrence_session();
+        let Some(last) = added.pop() else { return };
+        let carets: Vec<Caret> = self.carets.iter().copied().filter(|k| k.range() != last).collect();
+        if carets.len() < self.carets.len() && !carets.is_empty() {
+            self.set_carets(carets);
+            self.occurrences = Some((added, words));
         }
     }
 
@@ -1041,18 +1255,43 @@ fn sorted(mut edits: Vec<Edit>) -> Vec<Edit> {
     edits
 }
 
+/// The line `delta` visible lines away from `line`; `hidden` holds the folded
+/// `(first, last)` line ranges (sorted, merged). Moving into a fold lands on
+/// its header (up) or on the first line after it (down).
+fn step_visible_lines(mut line: usize, delta: i64, line_count: usize, hidden: &[(usize, usize)]) -> usize {
+    let last = line_count.saturating_sub(1);
+    for _ in 0..delta.unsigned_abs() {
+        let next = if delta > 0 {
+            if line >= last {
+                break;
+            }
+            line + 1
+        } else {
+            if line == 0 {
+                break;
+            }
+            line - 1
+        };
+        line = match hidden.iter().find(|(a, b)| *a <= next && next <= *b) {
+            Some(&(_, b)) if delta > 0 => {
+                if b >= last {
+                    break;
+                }
+                b + 1
+            }
+            Some(&(a, _)) => a.saturating_sub(1),
+            None => next,
+        };
+    }
+    line
+}
+
 fn visual_column(line: &str, char_col: usize, tab_size: usize) -> usize {
     let mut col = 0;
     for c in line.chars().take(char_col) {
         col += rustpy_text::util::char_width(c, tab_size, col);
     }
     col
-}
-
-/// Normalizes indentation of pasted multi-line text so that continuation
-/// lines keep their relative indent (reformat-on-paste: indent only).
-fn reindent_paste(text: &str, _opts: &EditOptions) -> String {
-    text.to_string()
 }
 
 #[cfg(test)]

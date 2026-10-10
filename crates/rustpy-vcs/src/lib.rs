@@ -195,11 +195,16 @@ impl GitRepo {
 
     /// Content of `path` in HEAD, if tracked.
     pub fn head_text(&self, path: &Path) -> Option<String> {
+        self.head_bytes(path).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// Raw content of `path` in HEAD (binary-safe), if tracked.
+    pub fn head_bytes(&self, path: &Path) -> Option<Vec<u8>> {
         let rel = self.rel(path)?;
         let head = self.repo.head().ok()?.peel_to_tree().ok()?;
         let entry = head.get_path(&rel).ok()?;
         let blob = self.repo.find_blob(entry.id()).ok()?;
-        Some(String::from_utf8_lossy(blob.content()).into_owned())
+        Some(blob.content().to_vec())
     }
 
     /// Gutter change markers: diff of HEAD vs `current` (LF-normalized text).
@@ -384,9 +389,9 @@ impl GitRepo {
 
     /// Reverts a file to its HEAD content (Rollback).
     pub fn rollback(&self, path: &Path) -> anyhow::Result<()> {
-        match self.head_text(path) {
-            Some(text) => {
-                std::fs::write(path, text)?;
+        match self.head_bytes(path) {
+            Some(bytes) => {
+                std::fs::write(path, bytes)?;
                 Ok(())
             }
             None => {
@@ -397,6 +402,21 @@ impl GitRepo {
                 Ok(())
             }
         }
+    }
+
+    /// Removes `path` from the index and keeps the working-tree file: rolls back a
+    /// staged addition without deleting the local copy.
+    pub fn unstage(&self, path: &Path) -> anyhow::Result<()> {
+        let rel = self.rel(path).ok_or_else(|| anyhow::anyhow!("{} is outside the repository", path.display()))?;
+        match self.repo.head().ok().and_then(|h| h.peel_to_commit().ok()) {
+            Some(head) => self.repo.reset_default(Some(head.as_object()), [rel.as_path()])?,
+            None => {
+                let mut index = self.repo.index()?;
+                index.remove_path(&rel)?;
+                index.write()?;
+            }
+        }
+        Ok(())
     }
 
     /// Last commit message (for the commit dialog's history / amend).
@@ -510,6 +530,18 @@ mod tests {
     }
 
     #[test]
+    fn rollback_restores_binary_files_byte_for_byte() {
+        let (dir, r) = repo();
+        let bytes: Vec<u8> = (0..=255u8).chain([0xff, 0xfe, 0x00, 0x80]).collect();
+        let file = dir.path().join("image.bin");
+        std::fs::write(&file, &bytes).unwrap();
+        r.commit(std::slice::from_ref(&file), "add binary", false).unwrap();
+        std::fs::write(&file, b"changed").unwrap();
+        r.rollback(&file).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    #[test]
     fn status_commit_log_and_branches() {
         let (dir, r) = repo();
         assert_eq!(r.status().unwrap().len(), 0);
@@ -545,6 +577,21 @@ mod tests {
         r.rollback(&dir.path().join("sub/c.py")).unwrap();
         assert!(!dir.path().join("sub/c.py").exists());
         assert!(r.head_message().unwrap().starts_with("second"));
+    }
+
+    #[test]
+    fn unstage_keeps_the_local_copy() {
+        let (dir, r) = repo();
+        let f = dir.path().join("new.py");
+        std::fs::write(&f, "x = 1\n").unwrap();
+        let mut index = r.repo.index().unwrap();
+        index.add_path(Path::new("new.py")).unwrap();
+        index.write().unwrap();
+        let status_of = |r: &GitRepo| r.status().unwrap().into_iter().find(|e| e.path.ends_with("new.py")).map(|e| e.status);
+        assert_eq!(status_of(&r), Some(FileStatus::Added));
+        r.unstage(&r.root().join("new.py")).unwrap();
+        assert!(f.exists(), "the file is kept");
+        assert_eq!(status_of(&r), Some(FileStatus::Untracked));
     }
 
     #[test]

@@ -75,7 +75,7 @@ pub fn parse_line(line: &str, state: &mut SgrState) -> Vec<StyledSpan> {
     spans
 }
 
-fn apply_sgr(params: &str, st: &mut SgrState) {
+pub(crate) fn apply_sgr(params: &str, st: &mut SgrState) {
     let nums: Vec<u32> = if params.is_empty() { vec![0] } else { params.split(';').filter_map(|p| p.parse().ok()).collect() };
     let mut i = 0;
     while i < nums.len() {

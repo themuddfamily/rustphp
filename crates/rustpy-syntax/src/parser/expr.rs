@@ -1,7 +1,7 @@
 //! Expression grammar with full Python precedence, comprehensions, calls,
 //! subscripts/slices, lambdas, f-strings and assignment targets.
 
-use super::{stmt, CompletedMarker, Parser, TokenSet};
+use super::{stmt, CompletedMarker, Parser, TokenSet, BLOCK_COST, BRACKET_COST, EXPR_COST};
 use crate::syntax_kind::SyntaxKind::{self, *};
 
 const EXPR_FIRST: TokenSet = TokenSet::new(&[IDENT, INT_NUMBER, FLOAT_NUMBER, COMPLEX_NUMBER, STRING, FSTRING_START, TSTRING_START, L_PAREN, L_BRACK, L_BRACE, MINUS, PLUS, TILDE, NOT_KW, LAMBDA_KW, AWAIT_KW, NONE_KW, TRUE_KW, FALSE_KW, ELLIPSIS, STAR, STAR_STAR, YIELD_KW]);
@@ -145,7 +145,23 @@ pub(super) fn expression(p: &mut Parser<'_>) -> bool {
     expression_cm(p).is_some()
 }
 
+/// Runs a recursive rule under the nesting guard of [`Parser::enter`], so
+/// that absurdly nested input cannot overflow the stack.
+fn nested(p: &mut Parser<'_>, cost: u32, rule: fn(&mut Parser<'_>) -> Option<CompletedMarker>) -> Option<CompletedMarker> {
+    if !p.enter_expr(cost) {
+        return None;
+    }
+    let result = rule(p);
+    p.leave(cost);
+    result
+}
+
 fn expression_cm(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+    // Every nested bracket, lambda body and conditional branch comes through here.
+    nested(p, EXPR_COST, expression_inner)
+}
+
+fn expression_inner(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if p.at(LAMBDA_KW) {
         return Some(lambda(p));
     }
@@ -208,7 +224,7 @@ fn inversion(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if p.at(NOT_KW) {
         let m = p.start();
         p.bump_any();
-        if inversion(p).is_none() {
+        if nested(p, EXPR_COST, inversion).is_none() {
             p.push_error("expected expression after 'not'");
         }
         return Some(m.complete(p, NOT_EXPR));
@@ -235,6 +251,10 @@ fn comparison(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 IS_KW => {
                     p.bump_any();
                     p.eat(NOT_KW);
+                }
+                NOT_EQ => {
+                    p.check_not_eq_spelling();
+                    p.bump_any();
                 }
                 _ => p.bump_any(),
             }
@@ -291,7 +311,7 @@ fn factor(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if matches!(p.current(), PLUS | MINUS | TILDE) {
         let m = p.start();
         p.bump_any();
-        if factor(p).is_none() {
+        if nested(p, EXPR_COST, factor).is_none() {
             p.push_error("expected expression after unary operator");
         }
         return Some(m.complete(p, UNARY_EXPR));
@@ -304,7 +324,8 @@ fn power(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if p.at(STAR_STAR) {
         let m = lhs.precede(p);
         p.bump_any();
-        if factor(p).is_none() {
+        // `**` is right-associative: `a ** b ** c` recurses.
+        if nested(p, EXPR_COST, factor).is_none() {
             p.push_error("expected expression after '**'");
         }
         return Some(m.complete(p, BINARY_EXPR));
@@ -337,15 +358,17 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 }
                 m.complete(p, ATTRIBUTE_EXPR)
             }
-            L_PAREN => {
+            L_PAREN | L_BRACK if p.enter_expr(BRACKET_COST) => {
                 let m = lhs.precede(p);
-                arguments(p);
-                m.complete(p, CALL_EXPR)
-            }
-            L_BRACK => {
-                let m = lhs.precede(p);
-                subscript(p);
-                m.complete(p, SUBSCRIPT_EXPR)
+                let kind = if p.at(L_PAREN) {
+                    arguments(p);
+                    CALL_EXPR
+                } else {
+                    subscript(p);
+                    SUBSCRIPT_EXPR
+                };
+                p.leave(BRACKET_COST);
+                m.complete(p, kind)
             }
             _ => break,
         };
@@ -475,11 +498,20 @@ fn atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             p.bump_any();
             m.complete(p, LITERAL_EXPR)
         }
-        STRING | FSTRING_START | TSTRING_START => strings(p),
-        L_PAREN => paren_or_tuple_or_genexp(p),
-        L_BRACK => list_or_comp(p),
-        L_BRACE => dict_or_set(p),
-        YIELD_KW => yield_expr(p),
+        STRING | FSTRING_START | TSTRING_START | L_PAREN | L_BRACK | L_BRACE | YIELD_KW => {
+            if !p.enter_expr(BRACKET_COST) {
+                return None;
+            }
+            let m = match kind {
+                L_PAREN => paren_or_tuple_or_genexp(p),
+                L_BRACK => list_or_comp(p),
+                L_BRACE => dict_or_set(p),
+                YIELD_KW => yield_expr(p),
+                _ => strings(p),
+            };
+            p.leave(BRACKET_COST);
+            m
+        }
         _ => return None,
     })
 }
@@ -563,7 +595,10 @@ fn fstring_replacement(p: &mut Parser<'_>) {
             p.step();
             match p.current() {
                 FSTRING_MIDDLE | TSTRING_MIDDLE => p.bump_any(),
-                L_BRACE => fstring_replacement(p),
+                L_BRACE if p.enter_expr(BLOCK_COST) => {
+                    fstring_replacement(p);
+                    p.leave(BLOCK_COST);
+                }
                 _ => break,
             }
         }

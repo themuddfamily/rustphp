@@ -150,14 +150,16 @@ mod tests {
 
     #[test]
     fn rejects_foreign_files_and_path_traversal() {
-        let d = tmp("bad");
+        // One level down, so `..` lands in a directory only this test uses.
+        let d = tmp("bad").join("config");
+        std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("x.json"), "{\"format\":\"other\"}").unwrap();
         assert!(import_bundle(&d, &d.join("x.json")).is_err());
         std::fs::write(d.join("y.json"), "{\"format\":\"rustpy-settings\",\"files\":{\"a.json\":\"1\",\"../evil\":\"x\"}}").unwrap();
         assert!(import_bundle(&d, &d.join("y.json")).is_err());
         assert!(!d.join("a.json").exists(), "nothing is written when any path is unsafe");
         assert!(!d.parent().unwrap().join("evil").exists());
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
 
     #[test]

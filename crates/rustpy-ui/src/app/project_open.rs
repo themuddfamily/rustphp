@@ -1,0 +1,214 @@
+//! Opening projects safely: trust is IDE-level only (Trust Project, Trusted
+//! Locations), File › Open / Recent Projects / Get from VCS / a dropped folder
+//! ask "This Window / New Window" while a project is open, and unsaved editors
+//! are saved before the project changes (edits that cannot be saved are only
+//! dropped after an explicit "Discard").
+
+use super::*;
+use rustpy_settings::OpenProjectIn;
+
+/// A question asked before a project opens.
+pub(super) struct OpenProjectState {
+    pub root: PathBuf,
+    /// Modified editors that could not be saved: asks whether to discard them.
+    pub unsaved: Vec<String>,
+    /// "Remember my decision" for the This Window / New Window question.
+    pub remember: bool,
+}
+
+/// What a request to open `target` does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum OpenDecision {
+    /// No project is open, or the user chose this window.
+    OpenHere,
+    AlreadyOpen,
+    NewWindow,
+    Ask,
+}
+
+pub(super) fn decide_open(current: Option<&Path>, target: &Path, pref: OpenProjectIn) -> OpenDecision {
+    match current {
+        None => OpenDecision::OpenHere,
+        Some(c) if c == target => OpenDecision::AlreadyOpen,
+        Some(_) => match pref {
+            OpenProjectIn::Ask => OpenDecision::Ask,
+            OpenProjectIn::CurrentWindow => OpenDecision::OpenHere,
+            OpenProjectIn::NewWindow => OpenDecision::NewWindow,
+        },
+    }
+}
+
+/// Starts another RustPy process on `root` (settings are merged safely between
+/// processes, see `rustpy_settings::persist`).
+pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut child = std::process::Command::new(exe).arg(root).stdin(std::process::Stdio::null()).spawn()?;
+    // Reap the child when it exits so it does not linger as a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+impl IdeApp {
+    /// File › Open, Recent Projects, Get from VCS and dropped folders: opens `root`
+    /// here, in a new window, or asks, per Settings › System Settings.
+    pub(super) fn request_open_project(&mut self, root: &Path) {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let current = self.project.as_ref().map(|p| p.root.clone());
+        match decide_open(current.as_deref(), &root, self.settings.open_project_in()) {
+            OpenDecision::OpenHere => self.open_project(&root),
+            OpenDecision::AlreadyOpen => self.set_status(format!("{} is already open", root.display())),
+            OpenDecision::NewWindow => self.open_in_new_window(&root),
+            OpenDecision::Ask => self.dialog = Dialog::OpenProject(Box::new(OpenProjectState { root, unsaved: Vec::new(), remember: false })),
+        }
+    }
+
+    pub(super) fn open_in_new_window(&mut self, root: &Path) {
+        // The new process reads settings.json: write this window's state first.
+        let _ = self.settings.save();
+        self.save_workspace();
+        match spawn_new_window(root) {
+            Ok(()) => self.set_status(format!("Opening {} in a new window", root.display())),
+            Err(e) => self.set_status(format!("Cannot start a new window: {e}")),
+        }
+    }
+
+    /// Saves modified editors before the project changes (PyCharm saves on project
+    /// close). Returns false, and asks whether to discard them, when some could not
+    /// be saved (untitled scratch editors, write errors).
+    pub(super) fn save_before_switching(&mut self, root: &Path) -> bool {
+        if !self.tabs.iter().any(|t| t.state.doc.is_modified()) {
+            return true;
+        }
+        self.save_all();
+        let unsaved: Vec<String> = self.tabs.iter().filter(|t| t.state.doc.is_modified()).map(|t| t.state.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| t.state.title())).collect();
+        if unsaved.is_empty() {
+            return true;
+        }
+        self.dialog = Dialog::OpenProject(Box::new(OpenProjectState { root: root.to_path_buf(), unsaved, remember: false }));
+        false
+    }
+
+    pub(super) fn open_project_dialog(&mut self, ctx: &egui::Context, mut st: Box<OpenProjectState>) {
+        #[derive(PartialEq)]
+        enum Choice {
+            ThisWindow,
+            NewWindow,
+            Discard,
+            Cancel,
+        }
+        let theme = self.theme.clone();
+        let mut open = true;
+        let mut choice: Option<Choice> = None;
+        let name = st.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| st.root.display().to_string());
+        let title = if st.unsaved.is_empty() { "Open Project" } else { "Unsaved Changes" };
+        egui::Window::new(title).collapsible(false).resizable(false).default_width(500.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+            if st.unsaved.is_empty() {
+                ui.label(format!("Open '{name}' in this window or in a new window?"));
+                ui.label(egui::RichText::new(st.root.display().to_string()).color(theme.text_dim).small());
+                ui.add_space(4.0);
+                ui.checkbox(&mut st.remember, "Remember my decision (Settings › Appearance & Behavior › Appearance)");
+                ui.horizontal(|ui| {
+                    if ui.button("This Window").clicked() {
+                        choice = Some(Choice::ThisWindow);
+                    }
+                    if ui.button("New Window").clicked() {
+                        choice = Some(Choice::NewWindow);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(Choice::Cancel);
+                    }
+                });
+            } else {
+                ui.label(format!("These files have changes that could not be saved. Discard the changes and open '{name}'?"));
+                for f in &st.unsaved {
+                    ui.label(egui::RichText::new(format!("• {f}")).color(theme.warning));
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Discard Changes and Open").clicked() {
+                        choice = Some(Choice::Discard);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(Choice::Cancel);
+                    }
+                });
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                choice = Some(Choice::Cancel);
+            }
+        });
+        if st.remember && matches!(choice, Some(Choice::ThisWindow | Choice::NewWindow)) {
+            self.settings.set_open_project_in(if choice == Some(Choice::ThisWindow) { OpenProjectIn::CurrentWindow } else { OpenProjectIn::NewWindow });
+            let _ = self.settings.save();
+        }
+        match choice {
+            Some(Choice::ThisWindow) => self.open_project(&st.root),
+            Some(Choice::NewWindow) => self.open_in_new_window(&st.root),
+            Some(Choice::Discard) => {
+                // Only the editors the user saw listed are dropped; open_project closes the rest.
+                self.tabs.retain(|t| !t.state.doc.is_modified());
+                self.active = None;
+                self.open_project(&st.root);
+            }
+            Some(Choice::Cancel) => self.focus_editor = true,
+            None if open => self.dialog = Dialog::OpenProject(st),
+            None => self.focus_editor = true,
+        }
+    }
+
+    /// File › Trust Project.
+    pub(super) fn trust_current_project(&mut self) {
+        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+            self.trust_project_at(&root);
+        }
+    }
+
+    /// Records `root` as trusted in the IDE settings. For the open project this
+    /// leaves safe mode and rediscovers interpreters, now including its own venvs.
+    pub(super) fn trust_project_at(&mut self, root: &Path) {
+        if self.settings.trust_project(root) {
+            let _ = self.settings.save();
+        }
+        if !self.project.as_ref().is_some_and(|p| p.root == root) {
+            return;
+        }
+        let was_safe = self.safe_mode;
+        self.safe_mode = false;
+        if was_safe {
+            self.rediscover_interpreters();
+        }
+        self.save_workspace();
+        self.set_status("Project trusted");
+    }
+
+    /// Writes an explicitly chosen interpreter to `workspace.json` (`save_workspace`
+    /// keeps the recorded one in safe mode and while discovery runs).
+    pub(super) fn record_interpreter_choice(&self, path: &Path) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        let mut ws = Workspace::load(&root);
+        if ws.interpreter.as_deref() == Some(path) {
+            return;
+        }
+        ws.interpreter = Some(path.to_path_buf());
+        if let Err(e) = ws.save(&root) {
+            log::warn!("cannot save workspace: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_decision_follows_the_setting() {
+        let a = Path::new("/p/a");
+        let b = Path::new("/p/b");
+        assert_eq!(decide_open(None, a, OpenProjectIn::NewWindow), OpenDecision::OpenHere, "nothing open: open here");
+        assert_eq!(decide_open(Some(a), a, OpenProjectIn::Ask), OpenDecision::AlreadyOpen);
+        assert_eq!(decide_open(Some(a), b, OpenProjectIn::Ask), OpenDecision::Ask);
+        assert_eq!(decide_open(Some(a), b, OpenProjectIn::CurrentWindow), OpenDecision::OpenHere);
+        assert_eq!(decide_open(Some(a), b, OpenProjectIn::NewWindow), OpenDecision::NewWindow);
+    }
+}

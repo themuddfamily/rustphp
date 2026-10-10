@@ -47,6 +47,9 @@ pub struct PackagesPanel {
     vulns_status: Option<String>,
     /// Run the vulnerability check as soon as the installed list is loaded.
     pub vuln_check_pending: bool,
+    /// Set when a pip task finishes, to its exit code, for callers that started it
+    /// with `adopt_task`.
+    finished: Option<Option<i32>>,
 }
 
 impl PackagesPanel {
@@ -85,6 +88,20 @@ impl PackagesPanel {
             }
             Err(e) => Some(e.to_string()),
         }
+    }
+
+    /// Shows a pip task started elsewhere (the New Project setup) in this tool
+    /// window; `take_finished` reports its exit code.
+    pub fn adopt_task(&mut self, task: PipTask) {
+        self.finished = None;
+        self.log.clear();
+        self.log.push(format!("$ {}", task.command_line));
+        self.task = Some(task);
+    }
+
+    /// The exit code of the pip task that finished since the last call.
+    pub fn take_finished(&mut self) -> Option<Option<i32>> {
+        self.finished.take()
     }
 
     pub fn install_requirements(&mut self, path: &Path) -> Option<String> {
@@ -185,6 +202,7 @@ impl PackagesPanel {
             }
             if !t.is_running() {
                 let code = t.exit_code();
+                self.finished = Some(code);
                 let label = t.kind.label();
                 self.log.push(match code {
                     Some(0) => format!("{label}: finished successfully"),

@@ -36,6 +36,8 @@ pub enum TreeAction {
     MarkSourceRoot(PathBuf),
     MarkExcluded(PathBuf),
     Unmark(PathBuf),
+    /// Local History › Show History (a folder lists deleted files too).
+    LocalHistory(PathBuf),
 }
 
 pub struct ProjectTree {
@@ -244,6 +246,13 @@ impl ProjectTree {
                 *action = Some(TreeAction::RevealInFiles(entry.path.clone()));
                 ui.close();
             }
+            ui.menu_button("Local History", |ui| {
+                let hint = if entry.is_dir { "Snapshots of the files in this folder, including deleted ones" } else { "Snapshots of this file" };
+                if ui.button("Show History").on_hover_text(hint).clicked() {
+                    *action = Some(TreeAction::LocalHistory(entry.path.clone()));
+                    ui.close();
+                }
+            });
             if entry.is_dir && !is_root {
                 ui.menu_button("Mark Directory as", |ui| {
                     let is_src = self.source_roots.contains(&entry.path);

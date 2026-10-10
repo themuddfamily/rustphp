@@ -104,28 +104,9 @@ impl ClassInfo {
 
     fn collect_members(&mut self, file: &FileInfo, class: &ast::ClassDef) {
         let Some(body) = class.body() else { return };
-        // Flatten `if sys.version_info ...:` / `else:` blocks (typeshed convention).
-        let mut stmts: Vec<ast::Stmt> = Vec::new();
-        fn flatten(block: &ast::Block, out: &mut Vec<ast::Stmt>) {
-            for s in block.statements() {
-                if let ast::Stmt::If(i) = &s {
-                    if let Some(b) = i.body() {
-                        flatten(&b, out);
-                    }
-                    for e in i.elif_clauses() {
-                        if let Some(b) = e.body() {
-                            flatten(&b, out);
-                        }
-                    }
-                    if let Some(b) = i.else_clause().and_then(|e| e.body()) {
-                        flatten(&b, out);
-                    }
-                } else {
-                    out.push(s);
-                }
-            }
-        }
-        flatten(&body, &mut stmts);
+        // Flatten `if sys.version_info ...:` / `else:` blocks (typeshed convention);
+        // in stubs only the branches live for the target interpreter count.
+        let stmts = crate::static_cond::flatten_live(&body, file.static_env.as_ref());
         let cscope = file.scopes.scope(self.scope);
         for stmt in stmts {
             match &stmt {
