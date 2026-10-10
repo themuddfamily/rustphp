@@ -501,6 +501,9 @@ impl TextMateBundles {
         }
         let scope = match best {
             Some((_, scope)) => scope.to_string(),
+            // First-line detection only for files without an extension (scripts):
+            // `notes.txt` must not become Raku because its first line says "my class".
+            None if path.extension().is_some() => return None,
             None => {
                 let line = first_line();
                 let line = line.trim_end_matches(['\r', '\n']);
@@ -523,6 +526,11 @@ impl TextMateBundles {
         // Editors opened with another language than their file name gives
         // (hex dumps of binary files) keep it.
         if !matches!(base, Language::PlainText | Language::Other) || Language::from_path(path) != base || path.starts_with("<typeshed>") {
+            return None;
+        }
+        // Hex dumps of binary files (read-only, `00000000  ...` lines) whose name
+        // also maps to plain text (`trace.log`, extension-less) stay plain.
+        if state.doc.is_read_only() && state.doc.line_text(0).starts_with("00000000  ") {
             return None;
         }
         self.pick(path, || state.doc.line_text(0))
@@ -548,7 +556,10 @@ impl TextMateBundles {
                     ui.label(egui::RichText::new(&g.name).color(theme.text));
                     ui.label(dim(g.scope.clone()));
                     let files = if g.files.is_empty() { "embedded in other grammars only".to_string() } else { g.files.join(", ") };
-                    ui.label(dim(files));
+                    // Long association lists (VS Code's XML: hundreds of names) must not
+                    // widen the Settings window: shorten, with the full list on hover.
+                    let short: String = if files.chars().count() > 60 { files.chars().take(57).collect::<String>() + "…" } else { files.clone() };
+                    ui.label(dim(short)).on_hover_text(files);
                     match self.unsupported.get(&g.scope) {
                         None if self.check_rx.is_some() => {
                             ui.label(dim("checking patterns…".into()));

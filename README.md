@@ -21,8 +21,9 @@ open (`[ ]`); its status log records what changed.
   structural search and replace, type/method/call hierarchies, rename (in place), extract
   variable/method/constant, inline, change signature, move, pull up/push down, safe delete.
 - **Run, debug, test:** run configurations, debugpy-based debugger (breakpoints, frames, variables,
-  watches, evaluate), pytest/unittest runner, coverage, profiler, Python Console with variables and
-  a DataFrame viewer, Jupyter-style `# %%` support in progress.
+  watches, evaluate), pytest/unittest runner, branch coverage, profiler, Python Console with
+  variables, a DataFrame viewer, Execute Selection (Alt+Shift+E), Run File in Console and
+  Jupyter-style `# %%` code cells.
 - **Tools:** Git (commit, diff, log/graph, branches, merge/rebase basics, stash, blame, conflicts),
   terminal, Python Packages (pip or uv) with PyPI and OSV vulnerability checks, HTTP client, SQLite
   database tools, Docker in Services, Endpoints (Flask/FastAPI/Django), Jinja2/Django templates,

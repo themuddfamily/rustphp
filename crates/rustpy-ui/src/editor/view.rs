@@ -71,7 +71,8 @@ pub struct ViewConfig<'a> {
     pub bookmarks: &'a [(usize, Option<char>)],
     /// Git blame annotations per line (0-based): `(text, color band, tooltip)`.
     pub annotations: Option<&'a [(String, u8, String)]>,
-    /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded.
+    /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded,
+    /// 3 = partially covered (a branch never ran).
     pub coverage: &'a [(usize, u8)],
     /// False while a dialog or popup owns the keyboard: the editor gives up
     /// focus so typing cannot change the document behind it.
@@ -235,6 +236,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let y = row_y(row);
                 let h = line_h * visual_rows_of(exec) as f32;
                 painter.rect_filled(Rect::from_min_max(Pos2::new(clip.left(), y), Pos2::new(clip.right(), y + h)), 0.0, if cfg.theme.dark { Color32::from_rgb(0x2D, 0x60, 0x99) } else { Color32::from_rgb(0xBF, 0xD6, 0xF2) });
+            }
+        }
+
+        // `#%%` code cells: a separator above each marker line, as PyCharm draws them.
+        if state.language == super::Language::Python {
+            for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
+                if row_sub[row] == 0 && state.doc.line_slice(line).chars().next() == Some('#') && super::console_code::is_cell_marker(&state.doc.line_text(line)) {
+                    let y = row_y(row);
+                    painter.line_segment([Pos2::new(clip.left(), y), Pos2::new(clip.right(), y)], Stroke::new(1.0, rgb(cfg.scheme.editor.indent_guide_active)));
+                }
             }
         }
 
@@ -605,6 +616,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let color = match cfg.coverage[idx].1 {
                     0 => Color32::from_rgb(0x4C, 0xA6, 0x4C),
                     1 => Color32::from_rgb(0xD0, 0x50, 0x50),
+                    3 => Color32::from_rgb(0xD8, 0xB4, 0x3C),
                     _ => Color32::from_rgb(0x80, 0x80, 0x80),
                 };
                 let y = row_y(row);
@@ -672,7 +684,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 if r.hovered() {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
-                r.clone().on_hover_text("Run (Ctrl+Shift+F10)");
+                let tip = if super::console_code::is_cell_marker(&state.doc.line_text(line)) { "Run Cell in Python Console" } else { "Run (Ctrl+Shift+F10)" };
+                r.clone().on_hover_text(tip);
                 if r.clicked() {
                     events.push(ViewEvent::GutterRun(line));
                 }
@@ -720,7 +733,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let probe_text = state.doc.line_text(probe_line);
             let indent = probe_text.len() - probe_text.trim_start().len();
             // One char into the first word so the token belongs to the statement, not the indent.
-            let probe = state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32);
+            // Clamped: on an empty last line `start + 1` lies past the end of the text.
+            let probe = (state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32)).min(state.doc.len());
             let crumbs = super::syntax_support::breadcrumbs(state.syntax(), probe);
             let mut header_lines: Vec<usize> = crumbs
                 .iter()
@@ -852,7 +866,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
             }
         }
+        let is_python = state.language == super::Language::Python;
         resp.context_menu(|ui| {
+            let has_cells = is_python && state.doc.rope().lines().any(|l| l.chars().next() == Some('#') && super::console_code::is_cell_marker(&l.to_string()));
             let mut run = |ui: &mut egui::Ui, a: Action| {
                 if ui.add(egui::Button::new(a.text()).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
                     if is_editor_action(a) && handle_editor_action(a, state, cfg.opts) {
@@ -896,6 +912,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             ui.separator();
             run(ui, Action::RunContext);
             run(ui, Action::DebugContext);
+            if is_python {
+                run(ui, Action::ExecuteInConsole);
+                run(ui, Action::RunFileInConsole);
+            }
+            if has_cells {
+                run(ui, Action::RunCell);
+            }
             ui.separator();
             run(ui, Action::LocalHistory);
             run(ui, Action::Annotate);
