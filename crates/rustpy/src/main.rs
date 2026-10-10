@@ -1,6 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 fn main() -> anyhow::Result<()> {
+    // Started by git or ssh as the ask-pass program: answer the prompt through
+    // the running IDE and exit, without logging or opening a window.
+    if let Some(code) = rustpy_ui::askpass_helper_main() {
+        std::process::exit(code);
+    }
     // Log to stderr and to <config>/log/rustpy.log (the idea.log equivalent).
     let log_dir = rustpy_settings::Settings::config_dir().join("log");
     let _ = std::fs::create_dir_all(&log_dir);

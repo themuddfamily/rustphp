@@ -162,8 +162,22 @@ impl NewProjectState {
 pub(super) struct CloneState {
     pub url: String,
     pub dir: String,
-    pub rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    /// The running `git clone`: job id (for ask-pass), process, target directory.
+    pub job: Option<(u64, rustpy_vcs::GitJob, PathBuf)>,
     pub log: String,
+}
+
+impl CloneState {
+    pub fn new(dir: PathBuf) -> CloneState {
+        CloneState { url: String::new(), dir: dir.display().to_string(), job: None, log: String::new() }
+    }
+}
+
+/// The directory `git clone <url>` creates (`repo` for `…/repo.git`, `git@host:user/repo`).
+fn clone_dir_name(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let name = trimmed.rsplit(['/', ':', '\\']).next().unwrap_or("");
+    if name.is_empty() { "repo".to_string() } else { name.to_string() }
 }
 
 /// Does `dir` look like a project root worth auto-opening?
@@ -197,7 +211,7 @@ impl IdeApp {
                         self.dialog = Dialog::OpenPath(Box::new(FileBrowser::new(dirs_home())));
                     }
                     if ui.add(egui::Button::new("Get from VCS").min_size(Vec2::new(150.0, 34.0))).clicked() {
-                        self.dialog = Dialog::CloneRepo(Box::new(CloneState { url: String::new(), dir: dirs_home().display().to_string(), rx: None, log: String::new() }));
+                        self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dirs_home())));
                     }
                 });
                 ui.add_space(18.0);
@@ -499,17 +513,27 @@ impl IdeApp {
         let mut open = true;
         let mut cancel = false;
         let mut done: Option<PathBuf> = None;
-        if let Some(rx) = &st.rx {
-            match rx.try_recv() {
-                Ok(Ok(path)) => {
-                    st.rx = None;
-                    done = Some(PathBuf::from(path));
+        // The clone runs as a background git job: progress, Cancel, and
+        // credential / passphrase prompts through the ask-pass dialog.
+        if let Some((_, job, _)) = &mut st.job {
+            for line in job.poll() {
+                self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Output, line);
+            }
+            if job.is_running() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            } else if let Some((id, job, target)) = st.job.take() {
+                let output = job.output();
+                self.git_panel.jobs.job_finished(id, job.succeeded(), &output);
+                if job.succeeded() {
+                    self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Success, "Cloned".into());
+                    done = Some(target);
+                } else if job.was_stopped() {
+                    self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Failure, "Cancelled".into());
+                    st.log = "Clone cancelled".into();
+                } else {
+                    self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Failure, "Failed".into());
+                    st.log = format!("Clone failed: {}", rustpy_vcs::describe_failure(&job.summary_line()));
                 }
-                Ok(Err(e)) => {
-                    st.rx = None;
-                    st.log = e;
-                }
-                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
             }
         }
         if let Some(p) = done {
@@ -517,18 +541,27 @@ impl IdeApp {
             self.focus_editor = true;
             return;
         }
+        let mut start = false;
         egui::Window::new("Get from Version Control").collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            egui::Grid::new("clone_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("URL:");
-                ui.add(egui::TextEdit::singleline(&mut st.url).hint_text("https://github.com/user/repo.git").desired_width(420.0));
-                ui.end_row();
-                ui.label("Directory:");
-                ui.add(egui::TextEdit::singleline(&mut st.dir).desired_width(420.0));
-                ui.end_row();
+            let running = st.job.is_some();
+            ui.add_enabled_ui(!running, |ui| {
+                egui::Grid::new("clone_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("URL:");
+                    ui.add(egui::TextEdit::singleline(&mut st.url).hint_text("https://github.com/user/repo.git or git@github.com:user/repo.git").desired_width(420.0));
+                    ui.end_row();
+                    ui.label("Directory:");
+                    ui.add(egui::TextEdit::singleline(&mut st.dir).desired_width(420.0));
+                    ui.end_row();
+                });
             });
-            let running = st.rx.is_some();
-            if !st.log.is_empty() {
-                ui.label(egui::RichText::new(&st.log).color(if running { theme.text_dim } else { theme.error }).small());
+            if let Some((_, job, target)) = &st.job {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    let line = job.progress.clone().or_else(|| job.lines.last().cloned()).unwrap_or_else(|| format!("Cloning into {}…", target.display()));
+                    ui.label(egui::RichText::new(line).color(theme.text_dim).small());
+                });
+            } else if !st.log.is_empty() {
+                ui.label(egui::RichText::new(&st.log).color(theme.error).small());
             }
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -536,21 +569,7 @@ impl IdeApp {
                         cancel = true;
                     }
                     if ui.add_enabled(!running && !st.url.trim().is_empty(), egui::Button::new("Clone")).clicked() {
-                        let url = st.url.trim().to_string();
-                        let name = url.trim_end_matches('/').trim_end_matches(".git").rsplit('/').next().unwrap_or("repo").to_string();
-                        let target = PathBuf::from(st.dir.trim()).join(name);
-                        let (tx, rx) = crossbeam_channel::unbounded();
-                        std::thread::spawn(move || {
-                            let out = std::process::Command::new("git").arg("clone").arg(&url).arg(&target).output();
-                            let res = match out {
-                                Ok(o) if o.status.success() => Ok(target.display().to_string()),
-                                Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-                                Err(e) => Err(e.to_string()),
-                            };
-                            let _ = tx.send(res);
-                        });
-                        st.rx = Some(rx);
-                        st.log = "Cloning…".into();
+                        start = true;
                     }
                 });
             });
@@ -558,10 +577,47 @@ impl IdeApp {
                 cancel = true;
             }
         });
+        if start {
+            let url = st.url.trim().to_string();
+            let parent = PathBuf::from(st.dir.trim());
+            let target = parent.join(clone_dir_name(&url));
+            let cwd = if parent.is_dir() { parent.clone() } else { dirs_home() };
+            let (id, env) = self.git_panel.jobs.new_job();
+            let args = vec!["clone".to_string(), "--progress".into(), url, target.display().to_string()];
+            match rustpy_vcs::GitJob::spawn(&cwd, &args, &env) {
+                Ok(job) => {
+                    self.git_panel.jobs.log(crate::git_jobs::ConsoleKind::Command, format!("$ {}", job.command_line));
+                    st.job = Some((id, job, target));
+                    st.log.clear();
+                }
+                Err(e) => st.log = format!("{e:#}"),
+            }
+        }
+        // Cancel while cloning stops the clone and keeps the dialog.
+        if cancel {
+            if let Some((_, job, _)) = &mut st.job {
+                job.stop();
+                cancel = false;
+            }
+        }
         if open && !cancel {
             self.dialog = Dialog::CloneRepo(st);
         } else {
             self.focus_editor = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::clone_dir_name;
+
+    #[test]
+    fn clone_directory_names_follow_git() {
+        assert_eq!(clone_dir_name("https://github.com/user/repo.git"), "repo");
+        assert_eq!(clone_dir_name("git@github.com:user/repo.git"), "repo");
+        assert_eq!(clone_dir_name("git@host:repo"), "repo");
+        assert_eq!(clone_dir_name("/srv/git/project.git/"), "project");
+        assert_eq!(clone_dir_name(""), "repo");
     }
 }

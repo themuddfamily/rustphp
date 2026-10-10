@@ -1,0 +1,82 @@
+//! Network Git operations off the UI thread (roadmap §4.1 Fetch, Pull,
+//! Update Project, Push): starting them, and reacting when they end. The
+//! jobs themselves, the Git console and the ask-pass dialog live in
+//! [`crate::git_jobs`].
+
+use super::*;
+use crate::git_jobs::{FinishedJob, GitOp};
+
+impl IdeApp {
+    /// Starts Fetch or Pull (Update Project) in the background.
+    pub(super) fn start_git_op(&mut self, op: GitOp) {
+        let Some((root, project_root)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), p.root.clone()))) else {
+            self.set_status("Not a Git repository");
+            return;
+        };
+        if let Some(r) = &self.git_panel.jobs.running {
+            self.set_status(format!("Wait for the running Git operation to finish ({})", r.job.command_line));
+            return;
+        }
+        let args: Vec<String> = match &op {
+            GitOp::Fetch => vec!["fetch".into(), "--all".into(), "--prune".into(), "--progress".into()],
+            GitOp::Pull => vec!["pull".into(), "--ff-only".into(), "--progress".into()],
+            GitOp::Push { .. } => return,
+        };
+        if op == GitOp::Pull {
+            // Like Update Project in PyCharm: editors are saved and the working
+            // tree is copied to Local History before files change.
+            self.save_all();
+            if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                crate::git_panel::snapshot_working_tree(g, &project_root, "Before update", false);
+            }
+        }
+        let status = format!("{}…", op.title());
+        match self.git_panel.jobs.start(op, &root, args) {
+            Ok(()) => self.set_status(status),
+            Err(e) => self.set_status(e),
+        }
+    }
+
+    /// Every frame: applies the Git executable setting, collects the
+    /// running job's output, and shows the ask-pass dialog.
+    pub(super) fn poll_git_jobs(&mut self, ctx: &egui::Context) {
+        rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
+        for notice in self.git_panel.jobs.poll_prompts() {
+            self.set_status(notice);
+        }
+        if let Some(done) = self.git_panel.jobs.poll() {
+            self.git_job_finished(done);
+        }
+        if self.git_panel.jobs.is_busy() || self.git_panel.jobs.has_prompt() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let theme = self.theme.clone();
+        self.git_panel.jobs.prompt_window(ctx, &theme);
+    }
+
+    fn git_job_finished(&mut self, done: FinishedJob) {
+        // The whole output is in the Git tool window › Console.
+        let failure = |what: &str| format!("{what} failed: {}", rustpy_vcs::describe_failure(&done.summary));
+        if done.op == GitOp::Pull {
+            // Even a failed or cancelled pull may have changed files.
+            self.reload_changed_files();
+            self.reload_analysis_from_disk();
+        }
+        let msg = match &done.op {
+            _ if done.stopped => format!("{} cancelled", done.op.title()),
+            GitOp::Fetch if done.success => "Fetched from all remotes".to_string(),
+            GitOp::Fetch => failure("Fetch"),
+            GitOp::Pull if done.success => {
+                let last = done.output.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("From ")).unwrap_or("done");
+                format!("Project updated: {last}")
+            }
+            GitOp::Pull => failure("Update"),
+            GitOp::Push { request, commits } => rustpy_vcs::push_result_message(request, done.success, &done.output, *commits),
+        };
+        if let Some(p) = &mut self.project {
+            p.git_refreshed = -100.0;
+        }
+        self.git_panel.last_refresh = -100.0;
+        self.set_status(msg);
+    }
+}

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use egui::{Color32, Sense, Vec2};
 use rustpy_vcs::{CommitFile, CommitInfo, FileStatus, GitRepo, StatusEntry};
 
+use crate::git_jobs::{GitJobs, GitOp};
 use crate::history_store;
 use crate::theme::UiTheme;
 
@@ -96,6 +97,8 @@ fn snapshot_working_tree_in(base: &Path, repo: &GitRepo, root: &Path, label: &st
 pub enum GitTab {
     LocalChanges,
     Log,
+    /// Git commands the IDE ran and their output.
+    Console,
 }
 
 pub enum GitEvent {
@@ -109,8 +112,10 @@ pub enum GitEvent {
     FilesChanged,
     /// "Generate with AI" in the commit message box.
     GenerateCommitMessage,
-    /// Push the current branch (run in the background by the app).
+    /// Push the current branch (directly, or through the Push dialog).
     Push,
+    /// Fetch or Pull in the background.
+    Run(GitOp),
 }
 
 pub struct GitPanel {
@@ -147,11 +152,13 @@ pub struct GitPanel {
     confirm_note: Option<(String, Option<&'static str>)>,
     /// Project root (Local History is kept per project).
     root: PathBuf,
+    /// Background fetch/pull/push, the Git console and ask-pass prompts.
+    pub jobs: GitJobs,
 }
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, confirm: None, confirm_note: None, root: PathBuf::new() }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, confirm: None, confirm_note: None, root: PathBuf::new(), jobs: GitJobs::default() }
     }
 }
 
@@ -236,33 +243,31 @@ impl GitPanel {
             if ui.selectable_label(self.tab == GitTab::Log, "Log").clicked() {
                 self.tab = GitTab::Log;
             }
+            if ui.selectable_label(self.tab == GitTab::Console, "Console").on_hover_text("Git commands run by the IDE and their output").clicked() {
+                self.tab = GitTab::Console;
+            }
             if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
                 self.refresh(repo, now);
             }
+            let busy = self.jobs.is_busy();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Fetch").clicked() {
-                    events.push(GitEvent::Status(match repo.run_git(&["fetch", "--all", "--prune"]) {
-                        Ok(_) => "Fetched".into(),
-                        Err(e) => format!("{e}"),
-                    }));
+                if ui.add_enabled(!busy, egui::Button::new("Fetch")).on_hover_text("Fetch all remotes (in the background)").clicked() {
+                    events.push(GitEvent::Run(GitOp::Fetch));
                 }
-                if ui.button("Pull").clicked() {
-                    snapshot_working_tree(repo, &self.root, "Before update", false);
-                    events.push(GitEvent::Status(match repo.run_git(&["pull", "--ff-only"]) {
-                        Ok(o) => format!("Pull: {}", o.lines().last().unwrap_or("done")),
-                        Err(e) => format!("{e}"),
-                    }));
-                    events.push(GitEvent::FilesChanged);
+                if ui.add_enabled(!busy, egui::Button::new("Pull")).on_hover_text("Fast-forward the current branch (in the background)").clicked() {
+                    events.push(GitEvent::Run(GitOp::Pull));
                 }
-                if ui.button("Push").clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("Push")).on_hover_text("Push the current branch; Git › Push… shows what will be pushed first").clicked() {
                     events.push(GitEvent::Push);
                 }
+                self.jobs.status_ui(ui, theme);
             });
         });
         ui.separator();
         match self.tab {
             GitTab::LocalChanges => self.local_changes(ui, theme, repo, now, &mut events),
             GitTab::Log => self.log_ui(ui, theme, repo, &mut events),
+            GitTab::Console => self.jobs.console_ui(ui, theme),
         }
         self.confirm_window(ui.ctx(), theme, repo, now, &mut events);
         events

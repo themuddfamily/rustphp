@@ -14,13 +14,16 @@ use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
 mod editor_actions;
+mod git_ops;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
 mod project_dialogs;
 mod project_open;
 mod project_setup;
+mod push_dialog;
 mod refactor_ui;
+mod remotes_dialog;
 mod settings_ui;
 mod signature_ui;
 mod structural_ui;
@@ -284,6 +287,10 @@ enum Dialog {
     RunConfigurations,
     InterpreterPicker,
     Branches,
+    /// Git › Push….
+    Push(Box<push_dialog::PushState>),
+    /// Git › Manage Remotes….
+    Remotes(Box<remotes_dialog::RemotesState>),
     ConfirmClose { tab: usize, then_exit: bool },
     NewFile(String),
     /// New file with a template kind in a directory.
@@ -1590,31 +1597,6 @@ impl IdeApp {
             }
             Err(e) => self.set_status(format!("Cannot write {}: {e}", target.display())),
         }
-    }
-
-    /// `git push` (setting the upstream on a first push) on a worker thread.
-    fn push_in_background(&mut self) {
-        let Some((root, args)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), g.push_args()))) else {
-            self.set_status("Not a Git repository");
-            return;
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let msg = match rustpy_vcs::GitRepo::run_git_in(&root, &args) {
-                Ok(o) => format!("Pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
-                Err(e) => {
-                    let text = e.to_string();
-                    if text.contains("could not read Username") || text.contains("Permission denied") || text.contains("Authentication failed") {
-                        format!("Push failed: authentication required (configure an SSH key or a credential helper): {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
-                    } else {
-                        format!("Push failed: {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
-                    }
-                }
-            };
-            let _ = tx.send(msg);
-        });
-        self.background_status.push(rx);
-        self.set_status("Pushing…");
     }
 
     /// Re-scans the project's Python files for HTTP routes.
@@ -4358,7 +4340,7 @@ impl IdeApp {
             CloseProject => self.close_project(),
             GetFromVcs => {
                 let dir = self.project.as_ref().and_then(|p| p.root.parent().map(Path::to_path_buf)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
-                self.dialog = Dialog::CloneRepo(Box::new(CloneState { url: String::new(), dir: dir.display().to_string(), rx: None, log: String::new() }));
+                self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dir)));
             }
             CodeCleanup => self.code_cleanup(),
             CheckRegExp => {
@@ -4736,20 +4718,10 @@ impl IdeApp {
                     }
                 }
             }
-            Push => self.push_in_background(),
-            UpdateProject => {
-                let msg = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))).map(|(g, root)| {
-                    crate::git_panel::snapshot_working_tree(g, root, "Before update", false);
-                    match g.run_git(&["pull", "--ff-only"]) {
-                        Ok(o) => format!("Updated: {}", o.lines().last().unwrap_or("done")),
-                        Err(e) => e.to_string(),
-                    }
-                });
-                if let Some(m) = msg {
-                    self.set_status(m);
-                    self.reload_changed_files();
-                }
-            }
+            Push => self.open_push_dialog(),
+            UpdateProject => self.start_git_op(crate::git_jobs::GitOp::Pull),
+            GitFetch => self.start_git_op(crate::git_jobs::GitOp::Fetch),
+            ManageRemotes => self.open_remotes_dialog(),
             ToggleRunView => self.toggle_bottom(BottomTool::Run),
             ToggleStructureView => {
                 self.settings.appearance.show_tool_window_bars = true;
@@ -5258,7 +5230,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Git", |ui| {
-                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::ShowDiff, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView] {
+                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::GitFetch, Action::VcsPopup, Action::GitBranches, Action::ManageRemotes, Action::ShowDiff, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -6404,7 +6376,8 @@ impl IdeApp {
                             self.reload_analysis_from_disk();
                             refresh = true;
                         }
-                        GitEvent::Push => self.push_in_background(),
+                        GitEvent::Push => self.quick_push(),
+                        GitEvent::Run(op) => self.start_git_op(op),
                         GitEvent::GenerateCommitMessage => {
                             let (diff, recent) = {
                                 let git = self.project.as_ref().and_then(|p| p.git.as_ref());
@@ -7220,6 +7193,8 @@ impl IdeApp {
                     self.dialog = Dialog::RunConfigurations;
                 }
             }
+            Dialog::Push(st) => self.push_dialog(ctx, st),
+            Dialog::Remotes(st) => self.remotes_dialog(ctx, st),
             Dialog::Branches => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -8593,6 +8568,7 @@ impl eframe::App for IdeApp {
         }
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
+        self.poll_git_jobs(&ctx);
         self.tasks_tick(&ctx);
         {
             let theme = self.theme.clone();
