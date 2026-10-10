@@ -550,12 +550,14 @@ pub enum NavItem {
     File { path: PathBuf, score: i32 },
     Symbol { name: String, detail: String, path: PathBuf, line: usize, score: i32 },
     Action { action: Action, score: i32 },
+    /// An External Tool (Settings › Tools › External Tools).
+    Tool { tool: crate::external_tools::ToolEntry, score: i32 },
 }
 
 impl NavItem {
     fn score(&self) -> i32 {
         match self {
-            NavItem::File { score, .. } | NavItem::Symbol { score, .. } | NavItem::Action { score, .. } => *score,
+            NavItem::File { score, .. } | NavItem::Symbol { score, .. } | NavItem::Action { score, .. } | NavItem::Tool { score, .. } => *score,
         }
     }
 }
@@ -598,7 +600,7 @@ impl SearchEverywhere {
         self.recent_files.truncate(50);
     }
 
-    fn rebuild(&mut self, root: &Path, keymap: &Keymap) {
+    fn rebuild(&mut self, root: &Path, keymap: &Keymap, tools: &[crate::external_tools::ToolEntry]) {
         let q = self.query.trim();
         let mut items: Vec<NavItem> = Vec::new();
         let tab = self.tab;
@@ -639,6 +641,12 @@ impl SearchEverywhere {
                     items.push(NavItem::Action { action: *a, score: s - if tab == EverywhereTab::All { 100 } else { 0 } });
                 }
             }
+            for t in tools {
+                // By name, or by its group ("External Tools", "Formatters").
+                if let Some(s) = rustpy_search::fuzzy_score(&t.name, q).or_else(|| rustpy_search::fuzzy_score(&format!("{} {}", t.group, t.name), q).map(|s| s - 50)) {
+                    items.push(NavItem::Tool { tool: t.clone(), score: s - if tab == EverywhereTab::All { 100 } else { 0 } });
+                }
+            }
         }
         items.sort_by_key(|i| std::cmp::Reverse(i.score()));
         items.truncate(80);
@@ -652,7 +660,7 @@ impl SearchEverywhere {
             return events;
         }
         if self.query != self.last_query || self.tab != self.last_tab {
-            self.rebuild(root, keymap);
+            self.rebuild(root, keymap, &crate::external_tools::published_tools(ctx));
             self.last_query = self.query.clone();
             self.last_tab = self.tab;
         }
@@ -745,6 +753,12 @@ impl SearchEverywhere {
                                 ui.painter().text(egui::Pos2::new(rect.left() + 28.0, y), Align2::LEFT_CENTER, action.text(), egui::FontId::proportional(13.5), fg);
                                 ui.painter().text(egui::Pos2::new(rect.right() - 8.0, y), Align2::RIGHT_CENTER, keymap.shortcut_text(*action), egui::FontId::proportional(12.0), dim);
                             }
+                            NavItem::Tool { tool, .. } => {
+                                badge(ui, rect.left() + 12.0, y, "T", Color32::from_rgb(0x4E, 0xAA, 0x4E));
+                                let group = if tool.group.is_empty() { "External Tools".to_string() } else { tool.group.clone() };
+                                ui.painter().text(egui::Pos2::new(rect.left() + 28.0, y), Align2::LEFT_CENTER, format!("{} ({group})", tool.name), egui::FontId::proportional(13.5), fg);
+                                ui.painter().text(egui::Pos2::new(rect.right() - 8.0, y), Align2::RIGHT_CENTER, &tool.shortcut, egui::FontId::proportional(12.0), dim);
+                            }
                         }
                         if resp.clicked() {
                             activate = Some(idx);
@@ -761,6 +775,8 @@ impl SearchEverywhere {
                             NavItem::File { path, .. } => events.push(NavEvent::OpenFile { path, line: suffix.map(|(l, _)| l.saturating_sub(1)), column: suffix.and_then(|(_, c)| c).map(|c| c.saturating_sub(1)) }),
                             NavItem::Symbol { path, line, .. } => events.push(NavEvent::OpenFile { path, line: Some(line), column: None }),
                             NavItem::Action { action, .. } => events.push(NavEvent::RunAction(action)),
+                            // On the active editor's file, as Tools › External Tools does.
+                            NavItem::Tool { tool, .. } => crate::external_tools::request_run(ctx, crate::external_tools::ToolRequest { name: tool.name, file: None }),
                         }
                         close = true;
                     }

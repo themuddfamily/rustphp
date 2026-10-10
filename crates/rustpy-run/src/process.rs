@@ -53,6 +53,9 @@ pub struct RunSession {
     pub console: ConsoleBuffer,
     output_bytes: usize,
     pub finished_at: Option<Instant>,
+    /// The configuration this session runs (set by [`RunSession::spawn`]), so
+    /// Rerun can repeat it even when it is not a stored run configuration.
+    pub config: Option<RunConfig>,
     child: Option<Arc<Mutex<Child>>>,
     rx: Receiver<OutputChunk>,
     status_rx: Receiver<SessionStatus>,
@@ -100,6 +103,10 @@ impl RunSession {
                 program = PathBuf::from(if cfg!(windows) { "cmd" } else { "sh" });
                 args.push(script.to_string_lossy().into_owned());
             }
+            RunConfigKind::Program { program: p, args: a } => {
+                program = resolve_program(p);
+                args.extend(a.iter().cloned());
+            }
         }
         args.extend(RunConfig::split_args(&cfg.parameters));
         let cwd = cfg.working_dir.clone().unwrap_or_else(|| project_root.to_path_buf());
@@ -122,7 +129,9 @@ impl RunSession {
     /// Spawns the configuration's process.
     pub fn spawn(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> RunSession {
         let (program, args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
-        Self::spawn_command(id, &cfg.name, &program, &args, &cwd, &env)
+        let mut session = Self::spawn_command(id, &cfg.name, &program, &args, &cwd, &env);
+        session.config = Some(cfg.clone());
+        session
     }
 
     /// Spawns an explicit command line as a run session.
@@ -130,7 +139,7 @@ impl RunSession {
         let command_line = std::iter::once(program.to_string_lossy().into_owned()).chain(args.iter().cloned()).map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a }).collect::<Vec<_>>().join(" ");
         let (tx, rx) = unbounded();
         let (status_tx, status_rx) = unbounded();
-        let mut session = RunSession { id, name: name.to_string(), command_line: command_line.clone(), started: Instant::now(), status: SessionStatus::Running, output: Vec::new(), console: ConsoleBuffer::default(), output_bytes: 0, finished_at: None, child: None, rx, status_rx, stdin: None };
+        let mut session = RunSession { id, name: name.to_string(), command_line: command_line.clone(), started: Instant::now(), status: SessionStatus::Running, output: Vec::new(), console: ConsoleBuffer::default(), output_bytes: 0, finished_at: None, config: None, child: None, rx, status_rx, stdin: None };
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(cwd).envs(env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
@@ -287,6 +296,18 @@ unsafe fn libc_kill(pid: i32, sig: i32) {
     unsafe { kill(pid, sig) };
 }
 
+/// A bare program name (`black`) looked up on `PATH` the way the shell would,
+/// including `PATHEXT` on Windows (`black.cmd`); paths and unknown names are
+/// returned as they are, so the spawn error names what the user typed.
+pub fn resolve_program(program: &Path) -> PathBuf {
+    if program.components().count() == 1 && !program.is_absolute() {
+        if let Ok(found) = which::which(program) {
+            return found;
+        }
+    }
+    program.to_path_buf()
+}
+
 /// Forwards a pipe's output as soon as it arrives, not only at line ends, so
 /// prompts and `\r` progress bars show while they are written.
 fn spawn_reader<R: Read + Send + 'static>(mut reader: R, kind: OutputKind, tx: Sender<OutputChunk>) {
@@ -366,6 +387,39 @@ pub fn file_links(line: &str) -> Vec<(std::ops::Range<usize>, PathBuf, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_runs_without_a_shell() {
+        let Ok(py) = which::which("python3") else { return };
+        let dir = tempfile::tempdir().unwrap();
+        // Spaces, quotes and shell metacharacters reach the program unchanged.
+        let args: Vec<String> = ["-c", "import sys; print(sys.argv[1:])", "/My Projects/a b.py", "$HOME;echo x|y", "it's"].iter().map(|s| s.to_string()).collect();
+        let cfg = RunConfig { name: "tool".into(), kind: RunConfigKind::Program { program: py, args: args.clone() }, working_dir: Some(dir.path().to_path_buf()), ..Default::default() };
+        let (_, built, cwd, _) = RunSession::command_for(&cfg, None, dir.path());
+        assert_eq!(built, args);
+        assert_eq!(cwd, dir.path());
+        let mut s = RunSession::spawn(1, &cfg, None, dir.path());
+        let start = Instant::now();
+        while s.is_running() && start.elapsed().as_secs() < 20 {
+            s.poll();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        s.poll();
+        let text = s.text();
+        assert!(text.contains(r#"['/My Projects/a b.py', '$HOME;echo x|y', "it's"]"#), "{text}");
+    }
+
+    #[test]
+    fn bare_program_names_resolve_on_path() {
+        if which::which("python3").is_err() {
+            return;
+        }
+        let p = resolve_program(Path::new("python3"));
+        assert!(p.is_absolute(), "{p:?}");
+        // Paths and names that are not found stay as written.
+        assert_eq!(resolve_program(Path::new("./tool.sh")), PathBuf::from("./tool.sh"));
+        assert_eq!(resolve_program(Path::new("no-such-program-xyz")), PathBuf::from("no-such-program-xyz"));
+    }
 
     #[test]
     fn runs_python_and_captures_output() {

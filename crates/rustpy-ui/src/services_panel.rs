@@ -93,6 +93,7 @@ fn kind_group(kind: &RunConfigKind) -> &'static str {
         RunConfigKind::Pytest { .. } => "Python tests",
         RunConfigKind::Unittest { .. } => "Python tests",
         RunConfigKind::ShellScript { .. } => "Shell Script",
+        RunConfigKind::Program { .. } => "External Tools",
     }
 }
 

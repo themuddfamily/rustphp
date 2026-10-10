@@ -24,6 +24,8 @@ pub struct AppearanceSettings {
     /// UI theme name: "Dark", "Light", "High Contrast".
     pub theme: String,
     pub ui_font_size: f32,
+    /// UI font family (an installed font); empty: the bundled default.
+    pub ui_font_family: String,
     pub show_tool_window_bars: bool,
     pub show_status_bar: bool,
     pub show_navigation_bar: bool,
@@ -38,7 +40,7 @@ pub struct AppearanceSettings {
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
-        Self { theme: "Dark".into(), ui_font_size: 13.0, show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false, dark_scheme: String::new(), light_scheme: String::new() }
+        Self { theme: "Dark".into(), ui_font_size: 13.0, ui_font_family: String::new(), show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false, dark_scheme: String::new(), light_scheme: String::new() }
     }
 }
 
@@ -56,6 +58,10 @@ pub struct AiSettings {
     pub base_url: String,
     pub refusal_fallback: bool,
 }
+
+/// Shortcut changes of a keymap preset: `(action id, shortcuts)`; an empty
+/// list unbinds the action.
+pub type ShortcutOverrides = Vec<(String, Vec<String>)>;
 
 /// Editor → General / Appearance / Font / Code Style basics.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -273,6 +279,8 @@ pub struct ExternalTool {
     pub arguments: String,
     pub working_dir: String,
     pub show_console: bool,
+    /// Keyboard shortcut that runs the tool ("Ctrl+Alt+B"); empty: none.
+    pub shortcut: String,
 }
 
 /// Settings › Editor › TextMate Bundles entry: a TextMate bundle folder
@@ -368,8 +376,12 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
     pub keymap: String,
-    /// Keymap overrides: `(action id, shortcuts)`; an empty list unbinds the action.
+    /// Keymap overrides of the selected preset (`keymap`): `(action id, shortcuts)`;
+    /// an empty list unbinds the action.
     pub custom_shortcuts: Vec<(String, Vec<String>)>,
+    /// The overrides of the other presets, `(preset, overrides)`: each preset keeps
+    /// its own changes, which come back when it is selected again.
+    pub keymap_overrides: Vec<(String, ShortcutOverrides)>,
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub vcs: VcsSettings,
@@ -487,6 +499,38 @@ impl Settings {
         }
         self.trusted_projects.push(root.to_path_buf());
         true
+    }
+
+    /// The selected keymap preset ("Default" when unset).
+    pub fn keymap_name(&self) -> &str {
+        if self.keymap.is_empty() { "Default" } else { &self.keymap }
+    }
+
+    /// Selects keymap preset `name`: the shortcut changes of the current preset
+    /// are put aside, and `name`'s own changes (if any) become `custom_shortcuts`.
+    pub fn switch_keymap(&mut self, name: &str) {
+        let current = self.keymap_name().to_string();
+        if current == name {
+            return;
+        }
+        self.keymap_overrides.retain(|(p, _)| *p != current);
+        let mine = std::mem::take(&mut self.custom_shortcuts);
+        if !mine.is_empty() {
+            self.keymap_overrides.push((current, mine));
+        }
+        if let Some(i) = self.keymap_overrides.iter().position(|(p, _)| p == name) {
+            self.custom_shortcuts = self.keymap_overrides.remove(i).1;
+        }
+        self.keymap = name.to_string();
+    }
+
+    /// Whether preset `name` has shortcut changes.
+    pub fn keymap_modified(&self, name: &str) -> bool {
+        if name == self.keymap_name() {
+            !self.custom_shortcuts.is_empty()
+        } else {
+            self.keymap_overrides.iter().any(|(p, o)| p == name && !o.is_empty())
+        }
     }
 
     pub fn open_project_in(&self) -> OpenProjectIn {
@@ -636,6 +680,31 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_keymap_preset_keeps_its_own_changes() {
+        let mut s = Settings::default();
+        assert_eq!(s.keymap_name(), "Default");
+        s.custom_shortcuts = vec![("SaveDocument".into(), vec!["Ctrl+Alt+S".into()])];
+        s.switch_keymap("VS Code");
+        assert_eq!(s.keymap, "VS Code");
+        assert!(s.custom_shortcuts.is_empty(), "Default's change does not follow into VS Code");
+        assert!(s.keymap_modified("Default") && !s.keymap_modified("VS Code"));
+        s.custom_shortcuts = vec![("GotoFile".into(), vec!["Ctrl+E".into()])];
+        s.switch_keymap("Default");
+        assert_eq!(s.custom_shortcuts, vec![("SaveDocument".to_string(), vec!["Ctrl+Alt+S".to_string()])]);
+        s.switch_keymap("VS Code");
+        assert_eq!(s.custom_shortcuts, vec![("GotoFile".to_string(), vec!["Ctrl+E".to_string()])]);
+        // Selecting the current preset changes nothing; a preset without changes stores nothing.
+        s.switch_keymap("VS Code");
+        assert_eq!(s.custom_shortcuts.len(), 1);
+        s.custom_shortcuts.clear();
+        s.switch_keymap("Eclipse");
+        assert!(s.keymap_overrides.iter().all(|(p, _)| p != "VS Code"), "{:?}", s.keymap_overrides);
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.keymap_overrides, s.keymap_overrides);
+    }
 
     #[test]
     fn settings_roundtrip() {

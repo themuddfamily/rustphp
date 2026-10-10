@@ -29,6 +29,7 @@ pub(super) enum SettingsPage {
     WebBrowsers,
     AiAssistant,
     LiveTemplates,
+    FileTemplates,
     TextMateBundles,
     Interpreter,
     Terminal,
@@ -58,6 +59,7 @@ impl SettingsPage {
             SettingsPage::AiAssistant => "Tools › AI Assistant",
             SettingsPage::Inspections => "Editor › Inspections",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
+            SettingsPage::FileTemplates => "Editor › File and Code Templates",
             SettingsPage::TextMateBundles => "Editor › TextMate Bundles",
             SettingsPage::Interpreter => "Project › Python Interpreter",
             SettingsPage::Terminal => "Tools › Terminal",
@@ -71,7 +73,7 @@ impl SettingsPage {
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles)]),
+    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("File and Code Templates", SettingsPage::FileTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
@@ -100,9 +102,25 @@ pub(super) struct SettingsUi {
     pub keymap_conflict: Option<(Action, KeyChord, Action)>,
     /// "Find by shortcut": the next pressed chord becomes the filter.
     pub find_by_shortcut: bool,
+    /// The shortcut "Find by shortcut" looks for (only actions bound to it are listed).
+    pub find_chord: Option<KeyChord>,
+    /// Keymap › Export / Import file.
+    pub keymap_file: String,
+    /// The selected preset without the user's changes: `(preset, keymap)`.
+    pub keymap_base: Option<(String, Keymap)>,
+    /// Editor › File and Code Templates.
+    pub file_templates: super::file_templates_ui::FileTemplatesPage,
     /// State when the dialog opened (or was last applied): Cancel restores it.
     pub snapshot: Option<Box<SettingsSnapshot>>,
     pub trusted_location_input: String,
+}
+
+impl SettingsUi {
+    /// Whether the Keymap page is waiting for a shortcut: the IDE must then not
+    /// run the action the keys are bound to (nor close the dialog on Esc).
+    pub fn captures_keys(&self) -> bool {
+        self.page == SettingsPage::Keymap && (self.recording.is_some() || self.find_by_shortcut)
+    }
 }
 
 /// What the Settings dialog can change in place: restored on Cancel.
@@ -121,17 +139,12 @@ pub(super) fn scaled_text_styles(ui_font_size: f32) -> std::collections::BTreeMa
     egui::Style::default().text_styles.into_iter().map(|(k, f)| (k, FontId::new(f.size * scale, f.family))).collect()
 }
 
-/// Shortcut overrides of `keymap` relative to the defaults, as stored in settings.
-fn custom_shortcuts_of(keymap: &Keymap) -> Vec<(String, Vec<String>)> {
-    Action::ALL.iter().copied().filter(|a| !keymap.is_default(*a)).map(|a| (a.id().to_string(), keymap.shortcuts(a).iter().map(|c| c.to_string()).collect())).collect()
-}
-
 /// Whether `page` shows a value that differs between `old` and `new`.
 pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) -> bool {
     let (a, b) = (&old.editor, &new.editor);
     match page {
         SettingsPage::Appearance => old.appearance != new.appearance || old.reopen_last_project != new.reopen_last_project || old.confirm_exit != new.confirm_exit || old.show_tips_on_startup != new.show_tips_on_startup || old.open_project_in() != new.open_project_in(),
-        SettingsPage::Keymap => old.custom_shortcuts != new.custom_shortcuts || old.quick_list != new.quick_list,
+        SettingsPage::Keymap => old.keymap != new.keymap || old.custom_shortcuts != new.custom_shortcuts || old.keymap_overrides != new.keymap_overrides || old.quick_list != new.quick_list,
         SettingsPage::EditorGeneral => {
             let strip = |e: &rustpy_settings::EditorSettings| {
                 let mut e = e.clone();
@@ -164,7 +177,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::VersionControl => old.vcs != new.vcs,
         SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
-        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
+        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::FileTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
     }
 }
 
@@ -177,9 +190,13 @@ pub(super) struct QuickSwitchState {
 
 #[derive(Clone, Debug, PartialEq)]
 enum QuickItem {
-    Theme(bool),
+    /// A UI theme by name ("Dark", "Light", "High Contrast").
+    Theme(&'static str),
     Scheme(String),
 }
+
+/// UI themes: `(appearance.theme, label)`.
+const THEMES: &[(&str, &str)] = &[("Dark", "Dark (Darcula)"), ("Light", "IntelliJ Light"), ("High Contrast", "High Contrast")];
 
 /// The editor color scheme to use after switching to a dark (`dark`) or light theme:
 /// the current one when it already fits, else the one last used with that theme,
@@ -255,23 +272,29 @@ def main(name: str = "world") -> None:
 "#;
 
 impl IdeApp {
-    /// Applies `settings.custom_shortcuts` on top of the default keymap.
+    /// Applies `settings.custom_shortcuts` on top of the selected preset.
     pub(super) fn apply_custom_shortcuts(&mut self) {
-        for (id, chords) in &self.settings.custom_shortcuts {
-            if let Some(action) = Keymap::action_by_id(id) {
-                self.keymap.clear_action(action);
-                for c in chords {
-                    if let Some(chord) = KeyChord::parse(c) {
-                        self.keymap.bind(chord, action);
-                    }
-                }
+        self.keymap.apply_overrides(&self.settings.custom_shortcuts);
+    }
+
+    /// The selected keymap preset without the user's changes (cached).
+    fn keymap_base(&mut self) -> Keymap {
+        let name = self.settings.keymap_name().to_string();
+        match &self.settings_ui.keymap_base {
+            Some((n, km)) if *n == name => km.clone(),
+            _ => {
+                let km = Keymap::preset(&name);
+                self.settings_ui.keymap_base = Some((name, km.clone()));
+                km
             }
         }
     }
 
-    /// Mirrors the keymap's overrides into the settings (saved by Apply / OK).
+    /// Mirrors the keymap's changes relative to the selected preset into the
+    /// settings (saved by Apply / OK).
     fn store_custom_shortcuts(&mut self) {
-        self.settings.custom_shortcuts = custom_shortcuts_of(&self.keymap);
+        let base = self.keymap_base();
+        self.settings.custom_shortcuts = self.keymap.overrides_from(&base);
     }
 
     pub(super) fn apply_ui_font_size(&mut self, ctx: &egui::Context) {
@@ -310,7 +333,8 @@ impl IdeApp {
     /// custom one too), else Darcula / IntelliJ Light. Does not save.
     pub(super) fn switch_theme(&mut self, dark: bool, ctx: &egui::Context) {
         let current = self.scheme.name.clone();
-        if self.scheme.dark == self.theme.dark {
+        let leaving_high_contrast = self.theme.high_contrast;
+        if self.scheme.dark == self.theme.dark && !leaving_high_contrast {
             if self.theme.dark {
                 self.settings.appearance.dark_scheme = current.clone();
             } else {
@@ -320,7 +344,9 @@ impl IdeApp {
         self.theme = if dark { UiTheme::dark() } else { UiTheme::light() };
         self.settings.appearance.theme = if dark { "Dark" } else { "Light" }.into();
         let remembered = if dark { self.settings.appearance.dark_scheme.clone() } else { self.settings.appearance.light_scheme.clone() };
-        let name = scheme_for_theme(dark, &current, self.scheme.dark, &remembered, |n| scheme_by_name(n).map(|s| s.dark));
+        // The High Contrast scheme leaves with the High Contrast theme.
+        let current_fits = if leaving_high_contrast && current == "High Contrast" { !dark } else { self.scheme.dark };
+        let name = scheme_for_theme(dark, &current, current_fits, &remembered, |n| scheme_by_name(n).map(|s| s.dark));
         if name != current {
             if let Some(s) = scheme_by_name(&name) {
                 self.scheme = s;
@@ -349,7 +375,8 @@ impl IdeApp {
     /// Quick Switch Scheme: theme and editor color scheme in one popup (filter,
     /// arrows, Enter; Esc closes). The choice applies and is saved at once.
     pub(super) fn quick_switch_dialog(&mut self, ctx: &egui::Context, mut st: Box<QuickSwitchState>) {
-        let mut items: Vec<(&str, String, QuickItem, bool)> = vec![("Theme", "Dark (Darcula)".into(), QuickItem::Theme(true), self.theme.dark), ("Theme", "IntelliJ Light".into(), QuickItem::Theme(false), !self.theme.dark)];
+        let current_theme = self.theme.name();
+        let mut items: Vec<(&str, String, QuickItem, bool)> = THEMES.iter().map(|(name, label)| ("Theme", label.to_string(), QuickItem::Theme(name), current_theme == *name)).collect();
         let mut names: Vec<String> = ColorScheme::builtin_names().iter().map(|s| s.to_string()).collect();
         names.extend(user_scheme_names());
         for n in names {
@@ -396,11 +423,7 @@ impl IdeApp {
         match chosen {
             Some(i) if i < items.len() => {
                 match items[i].2.clone() {
-                    QuickItem::Theme(dark) => {
-                        if dark != self.theme.dark {
-                            self.switch_theme(dark, ctx);
-                        }
-                    }
+                    QuickItem::Theme(name) => self.set_ui_theme(name, ctx),
                     QuickItem::Scheme(name) => self.set_editor_scheme(&name, ctx),
                 }
                 let _ = self.settings.save();
@@ -567,9 +590,18 @@ impl IdeApp {
                     }
                     SettingsPage::ExternalTools => {
                         ui.heading("External Tools");
-                        ui.label(egui::RichText::new("Macros: $FilePath$ $FileDir$ $FileName$ $FileNameWithoutExtension$ $ProjectFileDir$ $LineNumber$ $PyInterpreterDirectory$").color(self.theme.text_dim).small());
+                        ui.label(egui::RichText::new("Arguments are split at spaces (\"…\" or '…' keep spaces) before macros expand, so paths with spaces need no quotes. The program runs directly, not through a shell. Tools appear in Tools › External Tools, in the editor and Project view context menus (by group) and in Find Action; a shortcut runs a tool from anywhere.").color(self.theme.text_dim).small());
+                        ui.collapsing("Macros", |ui| {
+                            egui::Grid::new("ext_tool_macros").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+                                for (name, what) in crate::external_tools::MACROS {
+                                    ui.label(egui::RichText::new(format!("${name}$")).monospace());
+                                    ui.label(egui::RichText::new(*what).color(self.theme.text_dim));
+                                    ui.end_row();
+                                }
+                            });
+                        });
                         if ui.button("+ Add tool").clicked() {
-                            self.settings.external_tools.push(rustpy_settings::ExternalTool { name: format!("Tool {}", self.settings.external_tools.len() + 1), group: "External Tools".into(), program: "echo".into(), arguments: "$FilePath$".into(), working_dir: "$ProjectFileDir$".into(), show_console: true });
+                            self.settings.external_tools.push(rustpy_settings::ExternalTool { name: format!("Tool {}", self.settings.external_tools.len() + 1), group: "External Tools".into(), program: "echo".into(), arguments: "$FilePath$".into(), working_dir: "$ProjectFileDir$".into(), show_console: true, shortcut: String::new() });
                         }
                         let mut remove: Option<usize> = None;
                         for (i, t) in self.settings.external_tools.iter_mut().enumerate() {
@@ -577,6 +609,9 @@ impl IdeApp {
                                 egui::Grid::new(("ext_tool", i)).num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                                     ui.label("Name");
                                     ui.text_edit_singleline(&mut t.name);
+                                    ui.end_row();
+                                    ui.label("Group");
+                                    ui.add(egui::TextEdit::singleline(&mut t.group).hint_text("none: listed directly"));
                                     ui.end_row();
                                     ui.label("Program");
                                     ui.text_edit_singleline(&mut t.program);
@@ -586,6 +621,14 @@ impl IdeApp {
                                     ui.end_row();
                                     ui.label("Working directory");
                                     ui.text_edit_singleline(&mut t.working_dir);
+                                    ui.end_row();
+                                    ui.label("Shortcut");
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::TextEdit::singleline(&mut t.shortcut).desired_width(140.0).hint_text("e.g. Ctrl+Alt+B"));
+                                        if let Some(problem) = crate::external_tools::shortcut_problem(&t.shortcut, &self.keymap) {
+                                            ui.label(egui::RichText::new(problem).color(self.theme.warning).small());
+                                        }
+                                    });
                                     ui.end_row();
                                 });
                                 ui.horizontal(|ui| {
@@ -709,6 +752,7 @@ impl IdeApp {
                     }
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
+                    SettingsPage::FileTemplates => self.page_file_templates(ui),
                     SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
@@ -798,12 +842,12 @@ impl IdeApp {
     fn page_appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("Theme");
         ui.horizontal(|ui| {
-            let dark = self.theme.dark;
-            if ui.selectable_label(dark, "Dark (Darcula)").clicked() && !dark {
-                self.switch_theme(true, ctx);
-            }
-            if ui.selectable_label(!dark, "IntelliJ Light").clicked() && dark {
-                self.switch_theme(false, ctx);
+            let current = self.theme.name();
+            for (name, label) in THEMES {
+                let hint = if *name == "High Contrast" { "White on black with strong borders and focus rings; uses the High Contrast editor scheme" } else { label };
+                if ui.selectable_label(current == *name, *label).on_hover_text(hint).clicked() && current != *name {
+                    self.set_ui_theme(name, ctx);
+                }
             }
         });
         ui.add_space(8.0);
@@ -816,6 +860,7 @@ impl IdeApp {
         if (before - self.settings.appearance.ui_font_size).abs() > 0.01 {
             self.apply_ui_font_size(ctx);
         }
+        self.ui_font_row(ui);
         let a = &mut self.settings.appearance;
         ui.checkbox(&mut a.show_tool_window_bars, "Show tool window bars");
         ui.checkbox(&mut a.show_status_bar, "Show status bar");
@@ -842,84 +887,98 @@ impl IdeApp {
 
     fn page_keymap(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
+        let base = self.keymap_base();
         ui.horizontal(|ui| {
             ui.label("Keymap:");
-            let current = if self.settings.keymap.is_empty() { "Default".to_string() } else { self.settings.keymap.clone() };
+            let current = self.settings.keymap_name().to_string();
+            let label = |n: &str| if self.settings.keymap_modified(n) { format!("{n} (modified)") } else { n.to_string() };
             let mut pick: Option<&'static str> = None;
-            egui::ComboBox::from_id_salt("keymap_preset").selected_text(&current).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("keymap_preset").selected_text(label(&current)).show_ui(ui, |ui| {
                 for n in Keymap::preset_names() {
-                    if ui.selectable_label(current == n, n).clicked() {
+                    if ui.selectable_label(current == n, label(n)).clicked() {
                         pick = Some(n);
                     }
                 }
             });
             if let Some(n) = pick {
-                self.settings.keymap = n.to_string();
+                // Each preset keeps its own changes (they come back when it is selected again).
+                self.settings.switch_keymap(n);
                 self.keymap = Keymap::preset(n);
                 self.apply_custom_shortcuts();
-                let _ = self.settings.save();
+                self.settings_ui.keymap_conflict = None;
             }
             ui.add(egui::TextEdit::singleline(&mut self.settings_ui.keymap_filter).hint_text("Filter actions").desired_width(200.0));
-            if ui.selectable_label(self.settings_ui.find_by_shortcut, "Find by shortcut").on_hover_text("Press a shortcut to list the actions bound to it").clicked() {
+            let find = ui.selectable_label(self.settings_ui.find_by_shortcut, "⌨ Find by shortcut").on_hover_text("Press a shortcut to list the action bound to it");
+            if find.clicked() {
                 self.settings_ui.find_by_shortcut = !self.settings_ui.find_by_shortcut;
+                self.settings_ui.recording = None;
+                // A focused button would also take Space / Enter as a click.
+                find.surrender_focus();
             }
-            if ui.button("Reset to preset").on_hover_text("Drop your own shortcut changes").clicked() {
-                self.keymap = Keymap::preset(&self.settings.keymap);
+            if ui.add_enabled(!self.settings.custom_shortcuts.is_empty(), egui::Button::new("Reset to preset")).on_hover_text("Drop your shortcut changes of this keymap").clicked() {
+                self.keymap = Keymap::preset(self.settings.keymap_name());
                 self.settings.custom_shortcuts.clear();
+                self.settings_ui.keymap_conflict = None;
             }
         });
         if self.settings_ui.find_by_shortcut {
-            ui.colored_label(theme.accent, "Press the shortcut to look up…");
+            ui.colored_label(theme.accent, "Press the shortcut to look up… (Esc cancels)");
             let pressed = ui.input(|i| i.events.iter().find_map(|e| match e {
-                egui::Event::Key { key, pressed: true, modifiers, .. } if !matches!(key, egui::Key::Escape) => Some(KeyChord::new(*key, *modifiers)),
+                egui::Event::Key { key, pressed: true, modifiers, .. } if !crate::actions::is_modifier_key(*key) => Some(KeyChord::new(*key, *modifiers)),
                 _ => None,
             }));
             if let Some(chord) = pressed {
-                self.settings_ui.keymap_filter = chord.to_string();
                 self.settings_ui.find_by_shortcut = false;
+                if chord != KeyChord::new(egui::Key::Escape, egui::Modifiers::NONE) {
+                    self.settings_ui.find_chord = Some(chord);
+                }
             }
+        }
+        if let Some(chord) = self.settings_ui.find_chord {
+            ui.horizontal(|ui| {
+                ui.label("Actions with the shortcut");
+                ui.label(egui::RichText::new(chord.to_string()).strong());
+                if ui.small_button("Show all").clicked() {
+                    self.settings_ui.find_chord = None;
+                }
+            });
         }
         if let Some((action, chord, owner)) = self.settings_ui.keymap_conflict {
             ui.horizontal(|ui| {
                 ui.colored_label(theme.warning, format!("{chord} is already assigned to \"{}\".", owner.text()));
-                if ui.button(format!("Move it to \"{}\"", action.text())).clicked() {
-                    self.keymap.bind(chord, action);
+                if ui.button(format!("Reassign to \"{}\"", action.text())).on_hover_text(format!("\"{}\" loses the shortcut", owner.text())).clicked() {
+                    self.keymap.set_shortcut(action, chord);
                     self.settings_ui.keymap_conflict = None;
                     self.store_custom_shortcuts();
                 }
-                if ui.button("Keep both (shortcut stays with the other action)").clicked() {
+                if ui.button("Cancel").on_hover_text("Leave the shortcut with the other action").clicked() {
                     self.settings_ui.keymap_conflict = None;
                 }
             });
         }
         if let Some(rec) = self.settings_ui.recording {
             ui.colored_label(theme.warning, format!("Press the new shortcut for \"{}\" (Esc cancels, Backspace removes)…", rec.text()));
-            let mut done = false;
-            ui.input(|i| {
-                for ev in &i.events {
-                    if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
-                        if matches!(key, egui::Key::Escape) {
-                            done = true;
-                        } else if matches!(key, egui::Key::Backspace) && modifiers.is_none() {
-                            self.keymap.clear_action(rec);
-                            done = true;
-                        } else {
-                            let chord = KeyChord::new(*key, *modifiers);
-                            match self.keymap.lookup(chord) {
-                                Some(owner) if owner != rec => self.settings_ui.keymap_conflict = Some((rec, chord, owner)),
-                                _ => {
-                                    self.keymap.clear_action(rec);
-                                    self.keymap.bind(chord, rec);
-                                }
-                            }
-                            done = true;
+            let pressed = ui.input(|i| i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } if !crate::actions::is_modifier_key(*key) => Some((*key, *modifiers)),
+                _ => None,
+            }));
+            if let Some((key, modifiers)) = pressed {
+                self.settings_ui.recording = None;
+                if key == egui::Key::Escape {
+                    // cancelled
+                } else if key == egui::Key::Backspace && modifiers.is_none() {
+                    self.keymap.clear_action(rec);
+                    self.store_custom_shortcuts();
+                } else {
+                    let chord = KeyChord::new(key, modifiers);
+                    match self.keymap.conflict(chord, rec) {
+                        Some(owner) => self.settings_ui.keymap_conflict = Some((rec, chord, owner)),
+                        None => {
+                            self.keymap.set_shortcut(rec, chord);
+                            self.store_custom_shortcuts();
                         }
                     }
                 }
-            });
-            if done {
-                self.settings_ui.recording = None;
-                self.store_custom_shortcuts();
             }
         }
         ui.horizontal(|ui| {
@@ -929,8 +988,44 @@ impl IdeApp {
                 self.settings.quick_list = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             }
         });
+        ui.horizontal(|ui| {
+            if self.settings_ui.keymap_file.is_empty() {
+                self.settings_ui.keymap_file = dirs::home_dir().unwrap_or_default().join("rustpy-keymap.json").display().to_string();
+            }
+            ui.label("File:");
+            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.keymap_file).desired_width(320.0));
+            if ui.button("Export").on_hover_text("Write the keymap's name and your changes to the file").clicked() {
+                let json = Keymap::export_json(self.settings.keymap_name(), &self.settings.custom_shortcuts);
+                let path = PathBuf::from(self.settings_ui.keymap_file.trim());
+                self.settings_ui.message = Some(match std::fs::write(&path, json) {
+                    Ok(()) => format!("Keymap exported to {}", path.display()),
+                    Err(e) => format!("Cannot write {}: {e}", path.display()),
+                });
+            }
+            if ui.button("Import").on_hover_text("Select the file's keymap and apply its changes (OK or Apply keeps them)").clicked() {
+                let path = PathBuf::from(self.settings_ui.keymap_file.trim());
+                let result = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| Keymap::import_json(&t));
+                self.settings_ui.message = Some(match result {
+                    Ok((preset, overrides, skipped)) => {
+                        self.settings.switch_keymap(&preset);
+                        self.settings.custom_shortcuts = overrides;
+                        self.keymap = Keymap::preset(&preset);
+                        self.apply_custom_shortcuts();
+                        self.store_custom_shortcuts();
+                        let note = match skipped.len() {
+                            0 => String::new(),
+                            1 => format!(" (skipped: {})", skipped[0]),
+                            n => format!(" ({n} entries skipped: {})", skipped.join("; ")),
+                        };
+                        format!("Imported {} over {preset}{note}", path.display())
+                    }
+                    Err(e) => format!("Cannot import {}: {e}", path.display()),
+                });
+            }
+        });
         ui.separator();
         let filter = self.settings_ui.keymap_filter.trim().to_lowercase();
+        let find_chord = self.settings_ui.find_chord;
         let mut change: Option<Action> = None;
         let mut reset: Option<Action> = None;
         egui::Grid::new("keymap_grid").num_columns(4).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -941,34 +1036,47 @@ impl IdeApp {
             ui.end_row();
             for &a in Action::ALL {
                 let text = a.text();
-                if !filter.is_empty() && !text.to_lowercase().contains(&filter) && !a.id().to_lowercase().contains(&filter) && !self.keymap.shortcut_text(a).to_lowercase().contains(&filter) {
+                let shortcuts = self.keymap.shortcuts(a);
+                if let Some(chord) = find_chord {
+                    if !shortcuts.contains(&chord) {
+                        continue;
+                    }
+                }
+                let shortcut_text = shortcuts.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
+                if !filter.is_empty() && !text.to_lowercase().contains(&filter) && !a.id().to_lowercase().contains(&filter) && !shortcut_text.to_lowercase().contains(&filter) {
                     continue;
                 }
                 ui.label(text);
-                let shortcuts = self.keymap.shortcuts(a).iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
-                let custom = !self.keymap.is_default(a);
-                ui.label(egui::RichText::new(shortcuts).color(if custom { theme.accent } else { theme.text }));
+                // Changed relative to the selected preset.
+                let custom = !self.keymap.same_shortcuts(&base, a);
+                ui.label(egui::RichText::new(shortcut_text).color(if custom { theme.accent } else { theme.text }));
                 ui.label(egui::RichText::new(a.id()).color(theme.text_dim).small());
                 ui.horizontal(|ui| {
-                    if ui.small_button("Change…").clicked() {
+                    let recording = self.settings_ui.recording == Some(a);
+                    let b = ui.selectable_label(recording, "Change…");
+                    if b.clicked() {
                         change = Some(a);
+                        b.surrender_focus();
                     }
-                    if custom && ui.small_button("Reset").clicked() {
+                    if custom && ui.small_button("Reset").on_hover_text("Back to the preset's shortcuts").clicked() {
                         reset = Some(a);
                     }
                 });
                 ui.end_row();
             }
         });
+        if find_chord.is_some_and(|c| self.keymap.lookup(c).is_none()) {
+            ui.label(egui::RichText::new("No action has this shortcut.").color(theme.text_dim));
+        }
         if let Some(a) = change {
             self.settings_ui.recording = Some(a);
+            self.settings_ui.find_by_shortcut = false;
+            self.settings_ui.keymap_conflict = None;
         }
         if let Some(a) = reset {
             self.keymap.clear_action(a);
-            for s in a.default_shortcuts() {
-                if let Some(c) = KeyChord::parse(s) {
-                    self.keymap.bind(c, a);
-                }
+            for c in base.shortcuts(a) {
+                self.keymap.bind(*c, a);
             }
             self.store_custom_shortcuts();
         }
@@ -1047,23 +1155,7 @@ impl IdeApp {
     }
 
     fn page_editor_font(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
-        let e = &mut self.settings.editor;
-        egui::Grid::new("font_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            ui.label("Font");
-            ui.add(egui::TextEdit::singleline(&mut e.font_family).desired_width(240.0));
-            ui.end_row();
-            ui.label("Size");
-            ui.add(egui::Slider::new(&mut e.font_size, 8.0..=32.0));
-            ui.end_row();
-            ui.label("Line height");
-            ui.add(egui::Slider::new(&mut e.line_spacing, 1.0..=2.0));
-            ui.end_row();
-            ui.label("Enable ligatures");
-            ui.add_enabled(false, egui::Checkbox::new(&mut e.enable_ligatures, "")).on_disabled_hover_text("Not supported yet: the editor draws characters one by one");
-            ui.end_row();
-        });
-        ui.label(egui::RichText::new("Bundled font: rustphp Mono (Regular, Bold, Italic, Bold Italic). Other families fall back to the bundled font.").color(self.theme.text_dim).small());
-        ui.add_space(8.0);
+        self.editor_font_page(ui);
         self.scheme_preview(ui);
     }
 

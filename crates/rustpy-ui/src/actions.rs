@@ -36,6 +36,7 @@ actions! {
     // ----- File ------------------------------------------------------------
     NewFile => ("NewFile", "New File…", ["Ctrl+Alt+Insert"]),
     NewScratchFile => ("NewScratchFile", "New Scratch File", ["Ctrl+Alt+Shift+Insert"]),
+    SaveFileAsTemplate => ("SaveFileAsTemplate", "Save File as Template…", []),
     OpenProject => ("OpenFile", "Open…", ["Ctrl+O"]),
     NewProject => ("NewProject", "New Project…", []),
     CloseProject => ("CloseProject", "Close Project", []),
@@ -372,6 +373,12 @@ impl fmt::Display for Action {
     }
 }
 
+/// Whether `key` is a modifier on its own (egui reports Shift, Ctrl, Alt and
+/// Super presses as keys too): a shortcut being recorded waits for the real key.
+pub fn is_modifier_key(key: Key) -> bool {
+    matches!(key, Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight)
+}
+
 /// A key with modifiers, e.g. `Ctrl+Shift+Z`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyChord {
@@ -442,6 +449,9 @@ pub struct Keymap {
     bindings: FxHashMap<KeyChord, Action>,
     by_action: FxHashMap<Action, Vec<KeyChord>>,
 }
+
+/// `format` of an exported keymap file.
+const KEYMAP_FORMAT: &str = "rustpy-keymap";
 
 /// Keymap presets layered over the Default keymap: `(name, json)` where the
 /// JSON's `bindings` map action ids to their shortcuts in that preset.
@@ -533,6 +543,84 @@ impl Keymap {
         cur == d
     }
 
+    /// Whether `action` has the same shortcuts here and in `base` (order ignored).
+    pub fn same_shortcuts(&self, base: &Keymap, action: Action) -> bool {
+        let sorted = |km: &Keymap| {
+            let mut v: Vec<String> = km.shortcuts(action).iter().map(|c| c.to_string()).collect();
+            v.sort();
+            v
+        };
+        sorted(self) == sorted(base)
+    }
+
+    /// The user's changes relative to `base` (the selected preset), as stored in
+    /// `Settings::custom_shortcuts`: `(action id, shortcuts)` for every action
+    /// whose shortcuts differ; an empty list unbinds the action.
+    pub fn overrides_from(&self, base: &Keymap) -> Vec<(String, Vec<String>)> {
+        Action::ALL.iter().copied().filter(|a| !self.same_shortcuts(base, *a)).map(|a| (a.id().to_string(), self.shortcuts(a).iter().map(|c| c.to_string()).collect())).collect()
+    }
+
+    /// Applies stored overrides (see [`Keymap::overrides_from`]) on top of this keymap.
+    pub fn apply_overrides(&mut self, overrides: &[(String, Vec<String>)]) {
+        for (id, chords) in overrides {
+            if let Some(action) = Self::action_by_id(id) {
+                self.clear_action(action);
+                for c in chords {
+                    if let Some(chord) = KeyChord::parse(c) {
+                        self.bind(chord, action);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The other action `chord` would be taken from if it were given to `action`.
+    pub fn conflict(&self, chord: KeyChord, action: Action) -> Option<Action> {
+        self.lookup(chord).filter(|owner| *owner != action)
+    }
+
+    /// Makes `chord` the only shortcut of `action` (Settings › Keymap › Change…),
+    /// removing it from the action that had it; returns that action.
+    pub fn set_shortcut(&mut self, action: Action, chord: KeyChord) -> Option<Action> {
+        let previous = self.conflict(chord, action);
+        self.clear_action(action);
+        self.bind(chord, action);
+        previous
+    }
+
+    /// Settings › Keymap › Export: the preset and the user's changes on top of it.
+    pub fn export_json(preset: &str, overrides: &[(String, Vec<String>)]) -> String {
+        let bindings: serde_json::Map<String, serde_json::Value> = overrides.iter().map(|(id, chords)| (id.clone(), serde_json::json!(chords))).collect();
+        let doc = serde_json::json!({ "format": KEYMAP_FORMAT, "version": 1, "parent": if preset.is_empty() { "Default" } else { preset }, "bindings": bindings });
+        serde_json::to_string_pretty(&doc).unwrap_or_default()
+    }
+
+    /// Settings › Keymap › Import: `(preset, overrides, skipped entries)` from an
+    /// exported keymap (a preset file's `bindings` map is accepted too).
+    pub fn import_json(text: &str) -> Result<(String, rustpy_settings::ShortcutOverrides, Vec<String>), String> {
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not a JSON keymap: {e}"))?;
+        let bindings = v["bindings"].as_object().ok_or("the file has no \"bindings\" object")?;
+        let parent = v["parent"].as_str().unwrap_or("Default");
+        let preset = if Self::preset_names().contains(&parent) { parent.to_string() } else { "Default".to_string() };
+        let mut overrides = Vec::new();
+        let mut skipped = Vec::new();
+        for (id, chords) in bindings {
+            if Self::action_by_id(id).is_none() {
+                skipped.push(format!("unknown action {id}"));
+                continue;
+            }
+            let mut list = Vec::new();
+            for c in chords.as_array().into_iter().flatten() {
+                match c.as_str().and_then(KeyChord::parse) {
+                    Some(chord) => list.push(chord.to_string()),
+                    None => skipped.push(format!("{id}: cannot read shortcut {c}")),
+                }
+            }
+            overrides.push((id.clone(), list));
+        }
+        Ok((preset, overrides, skipped))
+    }
+
     pub fn lookup(&self, chord: KeyChord) -> Option<Action> {
         self.bindings.get(&chord).copied()
     }
@@ -596,6 +684,79 @@ mod tests {
         assert_eq!(vs.lookup(KeyChord::parse("Ctrl+P").unwrap()), Some(Action::GoToFile));
         assert_eq!(vs.lookup(KeyChord::parse("F2").unwrap()), Some(Action::Rename));
         assert_eq!(Keymap::preset("").name, "Default");
+    }
+
+    #[test]
+    fn custom_shortcuts_are_stored_relative_to_the_preset() {
+        let base = Keymap::preset("VS Code");
+        let mut km = base.clone();
+        // Untouched preset: nothing to store (the preset's own bindings are not "custom";
+        // they used to be stored as overrides of the Default keymap).
+        assert!(km.overrides_from(&base).is_empty());
+        assert!(!km.overrides_from(&Keymap::default_keymap()).is_empty());
+        // Ctrl+P is Go to File in VS Code: giving it to Save takes it from there.
+        km.set_shortcut(Action::Save, KeyChord::parse("Ctrl+P").unwrap());
+        let overrides = km.overrides_from(&base);
+        let mut sorted = overrides.clone();
+        sorted.sort();
+        assert_eq!(sorted, vec![("GotoFile".to_string(), vec![]), ("SaveDocument".to_string(), vec!["Ctrl+P".to_string()])]);
+        let mut again = Keymap::preset("VS Code");
+        again.apply_overrides(&overrides);
+        for &a in Action::ALL {
+            assert!(again.same_shortcuts(&km, a), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn modifier_presses_are_not_shortcuts() {
+        for k in [Key::ControlLeft, Key::ShiftRight, Key::AltLeft, Key::SuperLeft] {
+            assert!(is_modifier_key(k), "{k:?}");
+        }
+        for k in [Key::F, Key::Escape, Key::F12, Key::Backspace] {
+            assert!(!is_modifier_key(k), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn assigning_a_used_shortcut_reports_and_removes_the_old_owner() {
+        let mut km = Keymap::default_keymap();
+        let chord = KeyChord::parse("Ctrl+Shift+F").unwrap();
+        let owner = km.lookup(chord).expect("Ctrl+Shift+F is bound by default");
+        assert_eq!(km.conflict(chord, Action::CloseProject), Some(owner));
+        assert_eq!(km.conflict(chord, owner), None, "re-assigning to the owner is no conflict");
+        assert_eq!(km.conflict(KeyChord::parse("Ctrl+Alt+Shift+F12").unwrap(), Action::CloseProject), None);
+        assert_eq!(km.set_shortcut(Action::CloseProject, chord), Some(owner));
+        assert_eq!(km.lookup(chord), Some(Action::CloseProject));
+        assert!(!km.shortcuts(owner).contains(&chord));
+        assert_eq!(km.shortcuts(Action::CloseProject), &[chord]);
+        // Change… replaces the action's shortcuts.
+        km.set_shortcut(Action::Copy, KeyChord::parse("Ctrl+Alt+C").unwrap());
+        assert_eq!(km.shortcuts(Action::Copy).len(), 1);
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+C").unwrap()), None);
+    }
+
+    #[test]
+    fn keymap_export_and_import_round_trip() {
+        let base = Keymap::preset("Eclipse");
+        let mut km = base.clone();
+        km.set_shortcut(Action::Save, KeyChord::parse("Alt+Shift+S").unwrap());
+        km.clear_action(Action::Exit);
+        let overrides = km.overrides_from(&base);
+        let json = Keymap::export_json("Eclipse", &overrides);
+        let (preset, imported, skipped) = Keymap::import_json(&json).unwrap();
+        assert_eq!(preset, "Eclipse");
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let mut again = Keymap::preset(&preset);
+        again.apply_overrides(&imported);
+        for &a in Action::ALL {
+            assert!(again.same_shortcuts(&km, a), "{a:?}");
+        }
+        // Unknown actions and shortcuts are reported, a missing parent means Default.
+        let (preset, imported, skipped) = Keymap::import_json(r#"{"bindings": {"Bogus": ["Ctrl+B"], "SaveAll": ["Ctrl+Nope", "Ctrl+Alt+A"]}}"#).unwrap();
+        assert_eq!(preset, "Default");
+        assert_eq!(imported, vec![("SaveAll".to_string(), vec!["Ctrl+Alt+A".to_string()])]);
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
+        assert!(Keymap::import_json("[1, 2]").is_err());
     }
 
     #[test]

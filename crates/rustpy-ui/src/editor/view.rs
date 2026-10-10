@@ -931,6 +931,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             run(ui, Action::LocalHistory);
             run(ui, Action::Annotate);
             run(ui, Action::CompareWithClipboard);
+            crate::external_tools::context_submenu(ui, state.path.as_deref());
         });
         // Drag-and-drop: a drag that starts inside the (single) selection moves it (Ctrl copies).
         if resp.drag_started_by(egui::PointerButton::Primary) && !view.sticky_consumed_click && !mods.shift && !mods.alt && !state.column_mode && state.carets.len() == 1 && state.primary().has_selection() {

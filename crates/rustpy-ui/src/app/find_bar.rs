@@ -4,6 +4,7 @@
 //! to select every match, and an occurrence counter.
 
 use super::*;
+use crate::a11y::Accessible as _;
 use crate::editor::find::{self, FindOptions};
 
 const HISTORY_LIMIT: usize = 20;
@@ -344,10 +345,10 @@ impl IdeApp {
                     in_selection = !in_selection;
                     self.find.scope = if in_selection { self.active.and_then(|i| self.tabs.get(i)).map(|t| FindScope { tab: t.view.id, range: t.state.primary().range(), version: t.state.doc.version() }) } else { None };
                 }
-                if arrow_button(ui, true, theme.text).on_hover_text("Previous Occurrence (Shift+F3)").clicked() {
+                if arrow_button(ui, true, theme.text).icon_hint("Previous Occurrence (Shift+F3)").clicked() {
                     do_find = Some(true);
                 }
-                if arrow_button(ui, false, theme.text).on_hover_text("Next Occurrence (F3)").clicked() {
+                if arrow_button(ui, false, theme.text).icon_hint("Next Occurrence (F3)").clicked() {
                     do_find = Some(false);
                 }
                 if ui.button("Select All").on_hover_text("Select all occurrences (Alt+Enter)").clicked() {
@@ -363,7 +364,7 @@ impl IdeApp {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("×").clicked() {
+                    if ui.button("×").icon_hint("Close (Escape)").clicked() {
                         close = true;
                     }
                     if ui.selectable_label(self.find.replace_mode, "Replace").clicked() {

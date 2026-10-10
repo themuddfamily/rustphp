@@ -1,5 +1,6 @@
 //! RustPy IDE — egui/eframe front-end (roadmap §0.3, §1, §5).
 
+pub mod a11y;
 pub mod actions;
 pub mod app;
 pub mod console_panel;
@@ -23,6 +24,8 @@ pub mod packages_panel;
 pub mod services_panel;
 pub mod test_panel;
 pub mod editor;
+pub mod external_tools;
+pub mod fonts;
 pub mod git_panel;
 pub mod history_store;
 pub mod project_tree;
@@ -88,7 +91,8 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         "RustPy",
         options,
         Box::new(move |cc| {
-            theme::install_fonts(&cc.egui_ctx);
+            // Bundled fonts at once, then the installed ones (editor and UI families, fallbacks).
+            fonts::start(&cc.egui_ctx, &fonts::FontChoice::from_settings(&settings));
             // Ctrl+Minus / Ctrl+Equals are folding shortcuts; the IDE zooms
             // through its own Increase/Decrease Font Size actions instead.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);

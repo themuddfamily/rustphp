@@ -10,23 +10,31 @@ pub const MONO_BOLD: &str = "rustphpMono-Bold";
 pub const MONO_ITALIC: &str = "rustphpMono-Italic";
 pub const MONO_BOLD_ITALIC: &str = "rustphpMono-BoldItalic";
 
-/// Registers the bundled rustphp Mono faces and makes the monospace family use them.
-pub fn install_fonts(ctx: &egui::Context) {
+/// The bundled rustphp Mono faces: `(font and family name, bold, italic, bytes)`.
+pub const BUNDLED_MONO_FACES: [(&str, bool, bool, &[u8]); 4] = [
+    (MONO_REGULAR, false, false, include_bytes!("../assets/fonts/rustphpMono-Regular.ttf")),
+    (MONO_BOLD, true, false, include_bytes!("../assets/fonts/rustphpMono-Bold.ttf")),
+    (MONO_ITALIC, false, true, include_bytes!("../assets/fonts/rustphpMono-Italic.ttf")),
+    (MONO_BOLD_ITALIC, true, true, include_bytes!("../assets/fonts/rustphpMono-BoldItalic.ttf")),
+];
+
+/// egui's default fonts plus the bundled rustphp Mono faces, which the
+/// monospace family and the editor families (see [`mono_family`]) use.
+pub fn bundled_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let faces: [(&str, &'static [u8]); 4] = [
-        (MONO_REGULAR, include_bytes!("../assets/fonts/rustphpMono-Regular.ttf")),
-        (MONO_BOLD, include_bytes!("../assets/fonts/rustphpMono-Bold.ttf")),
-        (MONO_ITALIC, include_bytes!("../assets/fonts/rustphpMono-Italic.ttf")),
-        (MONO_BOLD_ITALIC, include_bytes!("../assets/fonts/rustphpMono-BoldItalic.ttf")),
-    ];
-    for (name, bytes) in faces {
+    for (name, _, _, bytes) in BUNDLED_MONO_FACES {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
         fonts.families.insert(FontFamily::Name(name.into()), vec![name.to_owned(), "NotoEmoji-Regular".to_owned(), "emoji-icon-font".to_owned()]);
     }
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
         mono.insert(0, MONO_REGULAR.to_owned());
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// Registers the bundled fonts only (`crate::fonts` adds the installed ones).
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(bundled_font_definitions());
 }
 
 pub fn mono_family(bold: bool, italic: bool) -> FontFamily {
@@ -49,6 +57,8 @@ pub fn rgb(c: Rgb) -> Color32 {
 #[derive(Clone, Debug)]
 pub struct UiTheme {
     pub dark: bool,
+    /// The High Contrast theme: white on black, strong borders and focus rings.
+    pub high_contrast: bool,
     pub panel_bg: Color32,
     pub panel_bg_darker: Color32,
     pub header_bg: Color32,
@@ -74,6 +84,7 @@ impl UiTheme {
     pub fn dark() -> Self {
         Self {
             dark: true,
+            high_contrast: false,
             panel_bg: Color32::from_rgb(0x3C, 0x3F, 0x41),
             panel_bg_darker: Color32::from_rgb(0x2B, 0x2B, 0x2B),
             header_bg: Color32::from_rgb(0x3C, 0x3F, 0x41),
@@ -99,6 +110,7 @@ impl UiTheme {
     pub fn light() -> Self {
         Self {
             dark: false,
+            high_contrast: false,
             panel_bg: Color32::from_rgb(0xF2, 0xF2, 0xF2),
             panel_bg_darker: Color32::from_rgb(0xE8, 0xE8, 0xE8),
             header_bg: Color32::from_rgb(0xF2, 0xF2, 0xF2),
@@ -121,10 +133,52 @@ impl UiTheme {
         }
     }
 
+    /// High Contrast (paired with the High Contrast editor scheme): white text
+    /// on black, a bright cyan accent, white borders, thick focus rings. Text
+    /// colors keep a contrast ratio of at least 7:1 against the background.
+    pub fn high_contrast() -> Self {
+        Self {
+            dark: true,
+            high_contrast: true,
+            panel_bg: Color32::BLACK,
+            panel_bg_darker: Color32::BLACK,
+            header_bg: Color32::BLACK,
+            tab_bar_bg: Color32::BLACK,
+            tab_active_bg: Color32::from_rgb(0x1C, 0x3F, 0x9F),
+            tab_hover_bg: Color32::from_rgb(0x26, 0x26, 0x26),
+            tab_underline: Color32::from_rgb(0x1A, 0xEB, 0xFF),
+            border: Color32::WHITE,
+            text: Color32::WHITE,
+            text_dim: Color32::from_rgb(0xD0, 0xD0, 0xD0),
+            text_disabled: Color32::from_rgb(0xA6, 0xA6, 0xA6),
+            accent: Color32::from_rgb(0x1A, 0xEB, 0xFF),
+            selection_bg: Color32::from_rgb(0x1C, 0x3F, 0x9F),
+            selection_inactive_bg: Color32::from_rgb(0x4A, 0x4A, 0x4A),
+            hover_bg: Color32::from_rgb(0x26, 0x26, 0x26),
+            error: Color32::from_rgb(0xFF, 0x70, 0x70),
+            warning: Color32::from_rgb(0xFF, 0xD7, 0x00),
+            success: Color32::from_rgb(0x5B, 0xE3, 0x5B),
+            modified: Color32::from_rgb(0x6F, 0xB8, 0xFF),
+        }
+    }
+
+    /// `"Light"`, `"High Contrast"`, otherwise Darcula.
     pub fn for_name(name: &str) -> Self {
         match name {
             "Light" => Self::light(),
+            "High Contrast" => Self::high_contrast(),
             _ => Self::dark(),
+        }
+    }
+
+    /// The name `for_name` reads back (`appearance.theme`).
+    pub fn name(&self) -> &'static str {
+        if self.high_contrast {
+            "High Contrast"
+        } else if self.dark {
+            "Dark"
+        } else {
+            "Light"
         }
     }
 
@@ -150,6 +204,32 @@ impl UiTheme {
         v.widgets.hovered.corner_radius = 3.0.into();
         v.widgets.active.corner_radius = 3.0.into();
         v.popup_shadow = egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(96) };
+        if self.high_contrast {
+            // Every control has a visible outline; hover, focus (egui draws a focused
+            // widget in its active style) and open menus get a thick accent border.
+            let white = Color32::WHITE;
+            v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, white);
+            for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+                w.fg_stroke = Stroke::new(1.5, white);
+            }
+            // Buttons stay black (`weak_bg_fill`); slider rails and check boxes (`bg_fill`) must show on black.
+            v.widgets.inactive.bg_fill = Color32::from_rgb(0x40, 0x40, 0x40);
+            v.widgets.inactive.weak_bg_fill = Color32::BLACK;
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0xC0, 0xC0, 0xC0));
+            v.widgets.hovered.weak_bg_fill = self.hover_bg;
+            v.widgets.hovered.bg_stroke = Stroke::new(2.0, self.accent);
+            v.widgets.active.weak_bg_fill = self.selection_bg;
+            v.widgets.active.bg_stroke = Stroke::new(2.0, self.accent);
+            v.widgets.open.weak_bg_fill = self.selection_bg;
+            v.widgets.open.bg_stroke = Stroke::new(2.0, self.accent);
+            v.selection.stroke = Stroke::new(2.0, white);
+            v.window_stroke = Stroke::new(2.0, white);
+            v.text_cursor.stroke = Stroke::new(2.0, self.accent);
+            v.hyperlink_color = self.accent;
+            v.extreme_bg_color = Color32::BLACK;
+            v.faint_bg_color = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+            v.popup_shadow = egui::epaint::Shadow::NONE;
+        }
         ctx.set_visuals(v);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(6.0, 4.0);
@@ -166,5 +246,47 @@ pub fn select_all_text(ui: &egui::Ui, resp: &egui::Response, text: &str) {
         let n = text.chars().count();
         state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
         state.store(ui.ctx(), resp.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG relative luminance of an sRGB color.
+    fn luminance(c: Color32) -> f32 {
+        let lin = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn high_contrast_text_meets_wcag_aaa() {
+        let t = UiTheme::high_contrast();
+        assert!(t.high_contrast && t.dark);
+        for (name, fg) in [("text", t.text), ("text_dim", t.text_dim), ("text_disabled", t.text_disabled), ("accent", t.accent), ("error", t.error), ("warning", t.warning), ("success", t.success), ("modified", t.modified)] {
+            let c = contrast(fg, t.panel_bg);
+            assert!(c >= 7.0, "{name}: {c:.1}:1 on the panel");
+        }
+        for bg in [t.selection_bg, t.selection_inactive_bg, t.tab_active_bg, t.hover_bg] {
+            assert!(contrast(t.text, bg) >= 7.0, "white text on {bg:?}");
+        }
+        assert!(contrast(t.border, t.panel_bg) >= 7.0);
+    }
+
+    #[test]
+    fn theme_names_round_trip() {
+        for name in ["Dark", "Light", "High Contrast"] {
+            assert_eq!(UiTheme::for_name(name).name(), name);
+        }
+        assert_eq!(UiTheme::for_name("Darcula").name(), "Dark");
+        assert!(!UiTheme::dark().high_contrast && !UiTheme::light().high_contrast);
     }
 }

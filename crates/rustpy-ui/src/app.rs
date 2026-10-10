@@ -13,9 +13,12 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod a11y_ui;
 mod console_exec;
 mod editor_actions;
+mod file_templates_ui;
 mod find_bar;
+mod font_ui;
 mod indent_status;
 mod local_history;
 #[cfg(test)]
@@ -33,6 +36,7 @@ mod structural_ui;
 mod tab_strip;
 mod tasks_ui;
 mod textmate_bundles;
+mod tools_ui;
 
 use find_bar::FindBar;
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
@@ -63,6 +67,7 @@ use rustpy_text::Document;
 use crate::actions::{Action, KeyChord, Keymap};
 use crate::editor::view::{self, EditorView, ViewConfig, ViewEvent};
 use crate::editor::{EditOptions, EditorState, Language};
+use crate::a11y::Accessible as _;
 use crate::project_tree::{ProjectTree, TreeAction};
 use crate::theme::{rgb, UiTheme};
 
@@ -286,7 +291,6 @@ enum Dialog {
     InterpreterPicker,
     Branches,
     ConfirmClose { tab: usize, then_exit: bool },
-    NewFile(String),
     /// New file with a template kind in a directory.
     NewFileKind { dir: PathBuf, kind: &'static str, name: String },
     RenamePath { path: PathBuf, name: String },
@@ -331,6 +335,10 @@ enum Dialog {
     ResolveConflict { path: PathBuf, ours: String, theirs: String, base: String, diff: crate::diff_view::SideBySide },
     CompareBranch { branch: String, diffs: Vec<rustpy_vcs::FileDiff>, selected: usize },
     CompareFilePick(Box<FileBrowser>),
+    /// External Tools: the value of `$Prompt$` before the tool runs.
+    ToolPrompt(Box<tools_ui::ToolPromptState>),
+    /// New › <file template>: the name of the new file.
+    NewFromTemplate(Box<file_templates_ui::NewFromTemplateState>),
     /// New Scratch File language picker: (filter, selected row).
     NewScratch(String, usize),
 }
@@ -2441,56 +2449,6 @@ impl IdeApp {
         }
     }
 
-    /// Expands `$FilePath$`-style macros of External Tools / File Watchers.
-    fn expand_macros(&self, text: &str, file: Option<&Path>) -> String {
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let line = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.doc.line_of(t.state.primary().head()) + 1).unwrap_or(1);
-        let interp_dir = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).and_then(|i| i.path.parent().map(|d| d.display().to_string())).unwrap_or_default();
-        let f = file.map(|p| p.to_path_buf()).unwrap_or_default();
-        text.replace("$FilePath$", &f.display().to_string())
-            .replace("$FileDir$", &f.parent().map(|d| d.display().to_string()).unwrap_or_default())
-            .replace("$FileNameWithoutExtension$", &f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-            .replace("$FileName$", &f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-            .replace("$ProjectFileDir$", &root.display().to_string())
-            .replace("$LineNumber$", &line.to_string())
-            .replace("$PyInterpreterDirectory$", &interp_dir)
-    }
-
-    /// Runs an external tool (or file watcher command) in the Run tool window via a shell script.
-    fn run_external(&mut self, name: &str, program: &str, arguments: &str, working_dir: &str, file: Option<&Path>, show_console: bool) {
-        if self.safe_mode {
-            self.set_status("Safe mode: external tools are disabled until the project is trusted");
-            return;
-        }
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let program = self.expand_macros(program, file);
-        let args = self.expand_macros(arguments, file);
-        let cwd = self.expand_macros(working_dir, file);
-        let cwd = if cwd.trim().is_empty() { root.clone() } else { PathBuf::from(cwd.trim()) };
-        let dir = Settings::config_dir().join("tools");
-        let _ = std::fs::create_dir_all(&dir);
-        let safe: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-        let script = dir.join(format!("{safe}.sh"));
-        if std::fs::write(&script, format!("#!/bin/sh\nexec {program} {args}\n")).is_err() {
-            self.set_status("Cannot write the tool script");
-            return;
-        }
-        let cfg = RunConfig { name: name.to_string(), kind: rustpy_run::RunConfigKind::ShellScript { script }, working_dir: Some(cwd), temporary: true, ..Default::default() };
-        let prev = self.bottom;
-        self.run_config(cfg);
-        if !show_console {
-            self.bottom = prev;
-        }
-    }
-
-    fn run_file_watchers(&mut self, path: &Path) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let watchers: Vec<rustpy_settings::FileWatcher> = self.settings.file_watchers.iter().filter(|w| w.enabled && rustpy_settings::editorconfig::glob_match(&w.pattern, &name)).cloned().collect();
-        for w in watchers {
-            self.run_external(&format!("File watcher: {}", w.name), &w.program, &w.arguments, "", Some(path), false);
-        }
-    }
-
     /// Code → Code Cleanup: safe quick fixes, optimize imports, reformat.
     fn code_cleanup(&mut self) {
         let Some(i) = self.active else { return };
@@ -3943,7 +3901,8 @@ impl IdeApp {
                     self.open_file(&p);
                 }
             }
-            NewFile => self.dialog = Dialog::NewFile(String::new()),
+            NewFile => self.new_file_from_action(),
+            SaveFileAsTemplate => self.save_file_as_template(),
             NewScratchFile => self.dialog = Dialog::NewScratch(String::new(), 0),
             Exit => self.request_exit(),
             Settings => self.dialog = Dialog::Settings,
@@ -4784,15 +4743,7 @@ impl IdeApp {
                 self.settings.appearance.show_tool_window_bars = true;
                 self.left_tool = if self.left_tool == LeftTool::Structure { LeftTool::Project } else { LeftTool::Structure };
             }
-            ToggleProjectView => {
-                if self.left_tool != LeftTool::Project {
-                    self.left_tool = LeftTool::Project;
-                    self.settings.appearance.show_tool_window_bars = true;
-                } else {
-                    let v = &mut self.settings.appearance;
-                    v.show_tool_window_bars = !v.show_tool_window_bars;
-                }
-            }
+            ToggleProjectView => self.toggle_project_view(ctx),
             ToggleTerminal => {
                 if self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused {
                     self.bottom = None;
@@ -4846,6 +4797,7 @@ impl IdeApp {
                 if let Some(path) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
                     if let Some(p) = &mut self.project {
                         p.tree.reveal(&path);
+                        p.tree.request_focus();
                     }
                 }
             }
@@ -4889,6 +4841,9 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.dialog, Dialog::Settings) && self.settings_ui.captures_keys() {
+            return; // Settings › Keymap is recording a shortcut: the keys are not commands
+        }
         // Template stops must follow the edits of the last frame before keys use them.
         if self.template_session.is_some() {
             self.sync_template_session();
@@ -5039,8 +4994,18 @@ impl IdeApp {
         });
         let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
         let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
+        let tree_focused = matches!(self.dialog, Dialog::None) && self.project.as_ref().is_some_and(|p| p.tree.has_focus(ui.ctx()));
         for (key, physical_key, mods) in pressed {
             let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else { continue };
+            if tree_focused && ProjectTree::takes_action(action) {
+                // The Project view has the keyboard: Rename / Safe Delete / Copy Path act on its selection.
+                if ui.input_mut(|i| i.consume_key(mods, key)) {
+                    if let Some(p) = &mut self.project {
+                        p.tree.queue_action(action);
+                    }
+                }
+                continue;
+            }
             if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
                 continue; // the Run console has its own find bar
             }
@@ -5251,7 +5216,7 @@ impl IdeApp {
                     item(ui, &mut pending, a);
                 }
                 ui.separator();
-                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList] {
+                for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList, Action::SaveFileAsTemplate] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("Deployment", |ui| {
@@ -5268,14 +5233,11 @@ impl IdeApp {
                         item(ui, &mut pending, a);
                     }
                 });
-                let tools = self.settings.external_tools.clone();
-                if !tools.is_empty() {
+                let groups = crate::external_tools::grouped(&self.settings.external_tools);
+                if !groups.is_empty() {
                     ui.menu_button("External Tools", |ui| {
-                        for t in tools {
-                            if ui.button(&t.name).clicked() {
-                                self.pending_tool = Some(t.clone());
-                                ui.close();
-                            }
+                        if let Some(name) = crate::external_tools::tools_menu(ui, &groups) {
+                            self.pending_tool = self.settings.external_tools.iter().find(|t| t.name == name).cloned();
                         }
                     });
                 }
@@ -5358,14 +5320,14 @@ impl IdeApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let running = self.run_panel.has_running() || self.debug.as_ref().is_some_and(|d| d.is_active()) || self.test_panel.is_running();
-                if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■").color(if running { theme.error } else { theme.text_disabled }))).on_hover_text("Stop (Ctrl+F2)").clicked() {
+                if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■").color(if running { theme.error } else { theme.text_disabled }))).icon_hint("Stop (Ctrl+F2)").clicked() {
                     let ctx2 = ui.ctx().clone();
                     self.handle_action(Action::Stop, &ctx2);
                 }
-                if ui.button(egui::RichText::new("🐞").color(theme.success)).on_hover_text("Debug (Shift+F9)").clicked() {
+                if ui.button(egui::RichText::new("🐞").color(theme.success)).icon_hint("Debug (Shift+F9)").clicked() {
                     self.debug_action(false);
                 }
-                if ui.button(egui::RichText::new("▶").color(theme.success)).on_hover_text("Run (Shift+F10)").clicked() {
+                if ui.button(egui::RichText::new("▶").color(theme.success)).icon_hint("Run (Shift+F10)").clicked() {
                     self.run_action(false);
                 }
                 let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().map(|c| c.name.clone()));
@@ -6182,7 +6144,7 @@ impl IdeApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("—").on_hover_text("Hide (Shift+Escape)").clicked() {
+                if ui.button("—").icon_hint("Hide (Shift+Escape)").clicked() {
                     self.bottom = None;
                 }
                 if ui.selectable_label(self.floating_bottom, "⧉").on_hover_text(if self.floating_bottom { "Dock the tool window" } else { "Float the tool window in its own window" }).clicked() {
@@ -6200,13 +6162,7 @@ impl IdeApp {
                 let events = self.run_panel.ui(ui, &theme, mono);
                 for ev in events {
                     match ev {
-                        RunPanelEvent::Rerun(id) => {
-                            let name = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone());
-                            let cfg = name.and_then(|n| self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == n).cloned()));
-                            if let Some(cfg) = cfg {
-                                self.run_config(cfg);
-                            }
-                        }
+                        RunPanelEvent::Rerun(id) => self.rerun_session(id),
                         RunPanelEvent::Stop(id) => {
                             if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
                                 s.stop();
@@ -7047,6 +7003,14 @@ impl IdeApp {
                                         }
                                         ui.end_row();
                                     }
+                                    RunConfigKind::Program { program, args } => {
+                                        ui.label("Program:");
+                                        ui.label(program.display().to_string());
+                                        ui.end_row();
+                                        ui.label("Arguments:");
+                                        ui.label(args.iter().map(|a| if a.contains(char::is_whitespace) || a.is_empty() { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" "));
+                                        ui.end_row();
+                                    }
                                 }
                                 ui.label("Parameters:");
                                 changed |= ui.add(egui::TextEdit::singleline(&mut cfg.parameters).desired_width(360.0)).changed();
@@ -7294,48 +7258,6 @@ impl IdeApp {
                     None => self.dialog = Dialog::ConfirmClose { tab, then_exit },
                 }
             }
-            Dialog::NewFile(mut name) => {
-                let mut open = true;
-                let mut create = false;
-                let mut cancel = false;
-                egui::Window::new("New File").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("Name (relative to the selected directory):");
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(300.0).hint_text("main.py"));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        create = true;
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
-                            create = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                if cancel {
-                    open = false;
-                }
-                if create && !name.trim().is_empty() {
-                    let dir = self.project.as_ref().map(|p| p.tree.selected.clone().filter(|s| s.is_dir()).unwrap_or_else(|| p.root.clone())).unwrap_or_else(|| PathBuf::from("."));
-                    let path = dir.join(name.trim());
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if !path.exists() {
-                        if let Err(e) = std::fs::write(&path, "") {
-                            self.set_status(format!("Cannot create file: {e}"));
-                        }
-                    }
-                    if let Some(p) = &mut self.project {
-                        p.tree.invalidate_all();
-                    }
-                    self.open_file(&path);
-                } else if open && !create {
-                    self.dialog = Dialog::NewFile(name);
-                }
-            }
             Dialog::NewFileKind { dir, kind, mut name } => {
                 let mut open = true;
                 let mut create = false;
@@ -7393,12 +7315,12 @@ impl IdeApp {
                             std::fs::create_dir_all(&p).and_then(|_| std::fs::write(p.join("__init__.py"), "")).map(|_| Some(p.join("__init__.py")))
                         }
                         _ => {
-                            let file_name = ensure_extension(&name, kind);
-                            let path = dir.join(&file_name);
+                            // Files from templates go through `Dialog::NewFromTemplate`.
+                            let path = dir.join(&name);
                             if path.exists() {
                                 Ok(Some(path))
                             } else {
-                                std::fs::write(&path, file_template(kind, &file_name)).map(|_| Some(path))
+                                std::fs::write(&path, "").map(|_| Some(path))
                             }
                         }
                     };
@@ -7877,6 +7799,8 @@ impl IdeApp {
                 }
             }
             Dialog::OpenTask(st) => self.draw_open_task(ctx, st),
+            Dialog::ToolPrompt(st) => self.tool_prompt_dialog(ctx, st),
+            Dialog::NewFromTemplate(st) => self.new_from_template_dialog(ctx, st),
             Dialog::ManageSettings { mode, mut path, mut result } => {
                 let theme = self.theme.clone();
                 let title = ["Export Settings", "Import Settings", "Restore Default Settings"][mode.min(2) as usize];
@@ -8431,6 +8355,7 @@ impl eframe::App for IdeApp {
         if !THEME_APPLIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.theme.apply(&ctx);
         }
+        crate::fonts::update(&ctx, &crate::fonts::FontChoice::from_settings(&self.settings));
         // Dropped files open as tabs.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for p in dropped {
@@ -8486,10 +8411,7 @@ impl eframe::App for IdeApp {
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);
         }
-        if let Some(t) = self.pending_tool.take() {
-            let file = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
-            self.run_external(&t.name, &t.program, &t.arguments, &t.working_dir, file.as_deref(), t.show_console);
-        }
+        self.external_tools_tick(&ctx);
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.tasks_tick(&ctx);
@@ -8711,16 +8633,16 @@ impl eframe::App for IdeApp {
                 if self.left_tool == LeftTool::Project {
                     ui.horizontal(|ui| {
                         ui.add_space(4.0);
-                        if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
+                        if ui.small_button("⟳").icon_hint("Refresh").clicked() {
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
                         }
-                        if ui.small_button("⊙").on_hover_text("Select Opened File").clicked() {
+                        if ui.small_button("⊙").icon_hint("Select Opened File (Alt+F1)").clicked() {
                             let ctx2 = ui.ctx().clone();
                             self.handle_action(Action::SelectInProjectView, &ctx2);
                         }
-                        if ui.small_button("⊟").on_hover_text("Collapse All").clicked() {
+                        if ui.small_button("⊟").icon_hint("Collapse All").clicked() {
                             if let Some(p) = &mut self.project {
                                 let root = p.root.clone();
                                 p.tree.expanded.clear();
@@ -8740,6 +8662,7 @@ impl eframe::App for IdeApp {
                 }
                 let mut action = None;
                 if let Some(p) = &mut self.project {
+                    p.tree.set_dialog_open(!matches!(self.dialog, Dialog::None));
                     action = p.tree.ui(ui, &theme);
                 }
                 match action {
@@ -8756,7 +8679,7 @@ impl eframe::App for IdeApp {
                             t.preview = false;
                         }
                     }
-                    Some(TreeAction::NewFile(dir, kind)) => self.dialog = Dialog::NewFileKind { dir, kind, name: default_name_for(kind).into() },
+                    Some(TreeAction::NewFile(dir, template)) => self.open_new_file_dialog(dir, template),
                     Some(TreeAction::NewDirectory(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "directory", name: "new_dir".into() },
                     Some(TreeAction::NewPackage(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "package", name: "new_package".into() },
                     Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
@@ -8821,6 +8744,7 @@ impl eframe::App for IdeApp {
                             Err(e) => self.set_status(format!("Cannot open file manager: {e}")),
                         }
                     }
+                    Some(TreeAction::FocusEditor) => self.focus_editor = true,
                     Some(TreeAction::FindInDirectory(dir, replace)) => {
                         let seed = self.selected_text_seed();
                         self.find_in_files.open_in_directory(dir, replace, seed);
@@ -8906,6 +8830,7 @@ impl eframe::App for IdeApp {
                     "font" => settings_ui::SettingsPage::EditorFont,
                     "scheme" => settings_ui::SettingsPage::ColorScheme,
                     "templates" => settings_ui::SettingsPage::LiveTemplates,
+                    "filetemplates" => settings_ui::SettingsPage::FileTemplates,
                     "interpreter" => settings_ui::SettingsPage::Interpreter,
                     "inspections" => settings_ui::SettingsPage::Inspections,
                     _ => settings_ui::SettingsPage::Appearance,
@@ -9100,51 +9025,6 @@ fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
     }
     out.sort();
     out
-}
-
-fn default_name_for(kind: &str) -> &'static str {
-    match kind {
-        "python" => "script.py",
-        "unittest" => "test_something.py",
-        "pytest" => "test_something.py",
-        "stub" => "module.pyi",
-        "markdown" => "README.md",
-        "json" => "data.json",
-        "requirements" => "requirements.txt",
-        _ => "file.txt",
-    }
-}
-
-fn ensure_extension(name: &str, kind: &str) -> String {
-    let ext = match kind {
-        "python" | "unittest" | "pytest" => ".py",
-        "stub" => ".pyi",
-        "markdown" => ".md",
-        "json" => ".json",
-        _ => "",
-    };
-    if ext.is_empty() || name.contains('.') {
-        name.to_string()
-    } else {
-        format!("{name}{ext}")
-    }
-}
-
-/// File and Code Templates (Settings › Editor › File and Code Templates equivalent).
-fn file_template(kind: &str, file_name: &str) -> String {
-    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let class_name: String = stem.split(['_', '-']).map(|p| { let mut c = p.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() }).collect();
-    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
-    match kind {
-        "python" => format!("\"\"\"{stem}.\n\nCreated on {date}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n"),
-        "unittest" => format!("import unittest\n\n\nclass {class_name}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"),
-        "pytest" => "import pytest\n\n\ndef test_something() -> None:\n    assert True\n".to_string(),
-        "stub" => "from typing import Any\n\ndef function(arg: Any) -> Any: ...\n".to_string(),
-        "markdown" => format!("# {stem}\n\n"),
-        "json" => "{\n}\n".to_string(),
-        "requirements" => "# Project dependencies (pip install -r requirements.txt)\n".to_string(),
-        _ => String::new(),
-    }
 }
 
 const HELP_TEXT: &str = r#"# RustPy Help
