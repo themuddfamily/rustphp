@@ -110,8 +110,15 @@ impl EditorState {
         // Only before whitespace / closing delimiters / end of line.
         let next_ok = matches!(next, None | Some(' ' | '\t' | '\n' | ')' | ']' | '}' | ',' | ';' | ':'));
         if c == '"' || c == '\'' {
-            // Not right after a word character or the same quote (end of a string).
-            let prev_ok = !prev.is_some_and(|p| rustpy_core::is_ident_continue(p) || p == c);
+            // Not right after a word character or the same quote (end of a string),
+            // except a string prefix such as f, r, b, rb or fr.
+            let prefix_ok = self.language.is_pythonic() && {
+                let before = self.doc.slice(TextRange::new(self.doc.clamp(at - TextSize::new(u32::from(at).min(3))), at));
+                let word: String = before.chars().rev().take_while(|ch| rustpy_core::is_ident_continue(*ch)).collect::<Vec<_>>().into_iter().rev().collect();
+                let start = at - TextSize::of(word.as_str());
+                ["r", "u", "b", "f", "t", "rb", "br", "fr", "rf", "tr", "rt"].contains(&word.to_ascii_lowercase().as_str()) && !self.doc.char_before(start).is_some_and(rustpy_core::is_ident_continue)
+            };
+            let prev_ok = prefix_ok || !prev.is_some_and(|p| rustpy_core::is_ident_continue(p) || p == c);
             // Typing the third quote of a triple-quoted string: auto-close the triple.
             return next_ok && prev_ok;
         }
@@ -349,7 +356,8 @@ impl EditorState {
             return;
         }
         let group = self.group_for(LastOp::Deleting);
-        let edits: Vec<Edit> = self.carets.iter().filter(|k| k.head() < self.doc.len()).map(|k| Edit::delete(TextRange::new(k.head(), self.doc.next_boundary(k.head())))).collect();
+        // Sorted: carets are not in document order (the primary one comes first).
+        let edits = sorted(self.carets.iter().filter(|k| k.head() < self.doc.len()).map(|k| Edit::delete(TextRange::new(k.head(), self.doc.next_boundary(k.head())))).collect());
         let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), false))).collect();
         self.apply(edits, carets, group, None);
     }
@@ -435,14 +443,16 @@ impl EditorState {
     pub fn duplicate(&mut self) {
         let group = self.group_for(LastOp::Other);
         let mut edits = Vec::new();
-        let mut carets = Vec::new();
+        // (insertion point, anchor and head relative to it in the new text)
+        let mut targets = Vec::new();
         for k in &self.carets {
             if k.has_selection() {
                 let text = self.doc.slice(k.range());
                 let at = k.range().end();
                 let len = ts(text.len());
                 edits.push(Edit::insert(at, text));
-                carets.push((k.sel.anchor + len, k.sel.head + len));
+                // The copy follows the original: select it.
+                targets.push((at, k.sel.anchor + len, k.sel.head + len));
             } else {
                 let line = self.doc.line_of(k.head());
                 let lr = self.doc.line_range(line);
@@ -450,11 +460,18 @@ impl EditorState {
                 edits.push(Edit::insert(lr.end(), format!("\n{text}")));
                 let col = k.head() - lr.start();
                 let new_head = lr.end() + ts(1) + col;
-                carets.push((new_head, new_head));
+                targets.push((lr.end(), new_head, new_head));
             }
         }
         let edits = sorted(edits);
-        let carets = carets.into_iter().map(|(a, h)| Caret::new(a, h)).collect();
+        // Text inserted for carets earlier in the document shifts the later ones.
+        let carets = targets
+            .into_iter()
+            .map(|(at, a, h)| {
+                let shift = map_offset(&edits, at, false) - at;
+                Caret::new(a + shift, h + shift)
+            })
+            .collect();
         self.apply(edits, carets, group, Some("Duplicate"));
     }
 

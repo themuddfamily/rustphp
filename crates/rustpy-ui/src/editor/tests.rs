@@ -564,3 +564,37 @@ fn other_languages_fold_too() {
     e.toggle_fold_at_line(0);
     assert_eq!(folded_lines(&mut e), vec![(1, 3)]);
 }
+
+#[test]
+fn multi_caret_delete_and_duplicate_keep_every_caret_in_place() {
+    let o = opts();
+    // The primary caret (first in the list) is the bottom one.
+    let mut e = ed("alpha = 1\nbeta = 2\ngamma = 3\n");
+    e.set_carets(vec![Caret::at(ts(19)), Caret::at(ts(10)), Caret::at(ts(0))]);
+    e.delete_forward();
+    e.insert_text("X", &o);
+    assert_eq!(e.doc.text(), "Xlpha = 1\nXeta = 2\nXamma = 3\n");
+    // Duplicate Line with two carets: each lands on its own copy.
+    let mut e = ed("def foo(a, b):\n    x = a + b\n    return x\nclass Bar:\n    def method(self):\n        pass\n");
+    e.set_carets(vec![Caret::at(ts(19)), Caret::at(ts(57))]);
+    e.duplicate();
+    e.insert_text("Q", &o);
+    assert_eq!(e.doc.text(), "def foo(a, b):\n    x = a + b\n    Qx = a + b\n    return x\nclass Bar:\n    def method(self):\n    Qdef method(self):\n        pass\n");
+}
+
+#[test]
+fn quotes_pair_after_string_prefixes() {
+    let o = opts();
+    for prefix in ["f", "r", "b", "rb", "Fr"] {
+        let mut e = ed("x = ");
+        e.move_doc_end(false);
+        e.insert_text(prefix, &o);
+        e.insert_text("\"", &o);
+        assert_eq!(e.doc.text(), format!("x = {prefix}\"\""), "{prefix}");
+    }
+    // Not after an ordinary name.
+    let mut e = ed("x = name");
+    e.move_doc_end(false);
+    e.insert_text("\"", &o);
+    assert_eq!(e.doc.text(), "x = name\"");
+}

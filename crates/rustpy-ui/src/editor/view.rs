@@ -21,6 +21,8 @@ pub struct EditorView {
     drag_anchor: Option<TextSize>,
     pub zoom_delta: f32,
     last_click_time: f64,
+    /// Where the last click was (a double-click needs both clicks close together).
+    last_click_pos: egui::Pos2,
     click_count: u32,
     /// Screen rectangle of the primary caret after the last frame.
     pub caret_screen_rect: Option<Rect>,
@@ -44,7 +46,7 @@ pub struct EditorView {
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, last_click_pos: egui::Pos2::ZERO, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
     }
 }
 
@@ -903,7 +905,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
         if !view.sticky_consumed_click && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
-            if let Some(pointer) = resp.interact_pointer_pos() {
+            // A drag selection starts where the button went down, not where egui
+            // recognised the drag (a few pixels later).
+            let pointer = if resp.drag_started_by(egui::PointerButton::Primary) { ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) } else { resp.interact_pointer_pos() };
+            if let Some(pointer) = pointer {
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);
                 view.blink_anchor = time;
@@ -919,12 +924,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     view.ctrl_click = Some(off);
                     view.click_count = 0;
                 } else if resp.clicked() {
-                    if time - view.last_click_time < 0.4 {
+                    if time - view.last_click_time < 0.4 && pointer.distance(view.last_click_pos) < 6.0 {
                         view.click_count += 1;
                     } else {
                         view.click_count = 1;
                     }
                     view.last_click_time = time;
+                    view.last_click_pos = pointer;
                 } else {
                     view.click_count = 1;
                 }
