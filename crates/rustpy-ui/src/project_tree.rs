@@ -329,7 +329,8 @@ impl ProjectTree {
         let id = Self::focus_id();
         let focused = ui.memory(|m| m.has_focus(id));
         let mut key_action = None;
-        if focused && self.dialog_open {
+        // A dialog or a menu (the tree's context menu) gets the keys first.
+        if focused && (self.dialog_open || egui::Popup::is_any_open(ui.ctx())) {
             self.queued.clear();
         } else if focused {
             // The tree uses the arrows and Escape itself; Tab still leaves it.

@@ -351,7 +351,8 @@ fn save_cache(fonts: &SystemFonts) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(text) = serde_json::to_string(fonts) {
-        let tmp = path.with_extension("json.tmp");
+        // Several RustPy windows may write it at once: each through its own file.
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         if std::fs::write(&tmp, text).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
