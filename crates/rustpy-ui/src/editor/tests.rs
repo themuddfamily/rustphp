@@ -598,3 +598,45 @@ fn quotes_pair_after_string_prefixes() {
     e.insert_text("\"", &o);
     assert_eq!(e.doc.text(), "x = name\"");
 }
+
+#[test]
+fn occurrences_from_the_caret_are_whole_words_in_order() {
+    let o = opts();
+    // From the word at the caret: whole words only.
+    let mut e = ed("val = 1\ninterval = 2\nval2 = 3\nval = 4\n");
+    caret_at(&mut e, 0, 1);
+    e.select_all_occurrences();
+    e.insert_text("X", &o);
+    assert_eq!(e.doc.text(), "X = 1\ninterval = 2\nval2 = 3\nX = 4\n");
+    // Alt+J wraps to the top and keeps going; Alt+Shift+J removes the newest.
+    let mut e = ed("a = x\nb = x\nc = x\n");
+    caret_at(&mut e, 1, 4);
+    e.add_selection_for_next_occurrence(); // word at caret (line 2)
+    e.add_selection_for_next_occurrence(); // line 3
+    e.add_selection_for_next_occurrence(); // wraps to line 1
+    assert_eq!(e.carets.len(), 3);
+    e.unselect_occurrence(); // removes line 1 (added last)
+    e.insert_text("Y", &o);
+    assert_eq!(e.doc.text(), "a = x\nb = Y\nc = Y\n");
+}
+
+#[test]
+fn join_lines_handles_blank_lines_and_continuations() {
+    // A whitespace-only line inside the selection.
+    let mut e = ed("a = 1\n    \nb = 2\n");
+    e.set_carets(vec![Caret::new(ts(0), ts(12))]);
+    e.join_lines();
+    assert_eq!(e.doc.text(), "a = 1 b = 2\n");
+    // A backslash continuation goes away; adjacent literals merge.
+    let mut e = ed("x = 1 + \\\n    2\n");
+    e.join_lines();
+    assert_eq!(e.doc.text(), "x = 1 + 2\n");
+    let mut e = ed("s = \"abc\" \\\n    \"def\"\n");
+    e.join_lines();
+    assert_eq!(e.doc.text(), "s = \"abcdef\"\n");
+    // Plain join keeps the caret at the join point.
+    let mut e = ed("foo(\n    a)\n");
+    e.join_lines();
+    assert_eq!(e.doc.text(), "foo(a)\n");
+    assert_eq!(e.primary().head(), ts(4));
+}

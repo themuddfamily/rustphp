@@ -521,33 +521,68 @@ impl EditorState {
     pub fn join_lines(&mut self) {
         let group = self.group_for(LastOp::Other);
         let mut edits = Vec::new();
+        // Caret for each block: the first join point (absolute, pre-edit start + offset).
+        let mut joins: Vec<(TextSize, TextSize, usize)> = Vec::new();
         let comment = self.language.line_comment();
+        let python = self.language.is_pythonic();
+        let line_count = self.doc.line_count();
         for &(a, b) in &self.selected_line_blocks() {
             let last = if a == b { a } else { b - 1 };
-            for l in a..=last {
-                if l + 1 >= self.doc.line_count() {
-                    break;
-                }
-                let cur = self.doc.line_text(l);
-                let next = self.doc.line_text(l + 1);
-                let cur_trim_len = cur.trim_end().len();
+            let end_line = (last + 1).min(line_count.saturating_sub(1));
+            if end_line <= a {
+                continue;
+            }
+            // One edit per block: joining pairwise produced overlapping edits
+            // around whitespace-only lines, and the whole batch was rejected.
+            let mut joined = self.doc.line_text(a).to_string();
+            let mut first_join = None;
+            for l in a + 1..=end_line {
+                let next = self.doc.line_text(l);
+                let mut cur = joined.trim_end().to_string();
                 let mut next_trimmed = next.trim_start();
+                // A backslash continuation is no longer needed on one line.
+                let continued = python && cur.ends_with('\\') && !cur.trim_start().starts_with('#');
+                if continued {
+                    cur.pop();
+                    cur = cur.trim_end().to_string();
+                }
                 if let Some(c) = comment {
                     if cur.trim_start().starts_with(c) && next_trimmed.starts_with(c) {
                         next_trimmed = next_trimmed[c.len()..].trim_start();
                     }
                 }
-                let sep = if cur_trim_len == 0 || next_trimmed.is_empty() || cur.trim_end().ends_with(['(', '[', '{']) || next_trimmed.starts_with([')', ']', '}', ',']) { "" } else { " " };
-                let start = self.doc.line_range(l).start() + ts(cur_trim_len);
-                let end = self.doc.line_range(l + 1).start() + ts(next.len() - next_trimmed.len());
-                edits.push(Edit::replace(TextRange::new(start, end), sep.to_string()));
+                // `"abc" \` + `"def"`: one literal (implicit concatenation).
+                let quote = cur.chars().last().filter(|q| *q == '"' || *q == '\'');
+                if continued && quote.is_some_and(|q| next_trimmed.starts_with(q) && !next_trimmed.starts_with(&format!("{q}{q}")) && !cur.ends_with(&format!("{q}{q}{q}"))) {
+                    cur.pop();
+                    next_trimmed = &next_trimmed[1..];
+                    first_join.get_or_insert(cur.len());
+                    joined = format!("{cur}{next_trimmed}");
+                    continue;
+                }
+                let sep = if cur.trim().is_empty() || next_trimmed.is_empty() || cur.ends_with(['(', '[', '{']) || next_trimmed.starts_with([')', ']', '}', ',']) { "" } else { " " };
+                first_join.get_or_insert(cur.len());
+                joined = format!("{cur}{sep}{next_trimmed}");
             }
+            let range = TextRange::new(self.doc.line_range(a).start(), self.doc.line_range(end_line).end());
+            joins.push((range.start(), range.end(), first_join.unwrap_or(0)));
+            edits.push(Edit::replace(range, joined));
         }
         if edits.is_empty() {
             return;
         }
         let edits = sorted(edits);
-        let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.range().start(), true))).collect();
+        let carets = self
+            .carets
+            .iter()
+            .map(|k| {
+                let off = k.range().start();
+                match joins.iter().find(|(s, e, _)| *s <= off && off <= *e) {
+                    Some((s, _, j)) => Caret::at(map_offset(&edits, *s, false) + ts(*j)),
+                    None => Caret::at(map_offset(&edits, off, true)),
+                }
+            })
+            .collect();
         self.apply(edits, carets, group, Some("Join Lines"));
     }
 
@@ -931,32 +966,61 @@ impl EditorState {
     }
 
     /// Alt+J: select word at caret, or add a caret at the next occurrence of the selection.
+    /// The occurrence session if it still matches the carets (else a new one
+    /// that continues from the selections as they are).
+    fn occurrence_session(&self) -> (Vec<TextRange>, bool) {
+        match &self.occurrences {
+            Some((added, words)) if !added.is_empty() && added.iter().all(|r| self.carets.iter().any(|k| k.range() == *r)) && added.len() == self.carets.len() => (added.clone(), *words),
+            _ => {
+                let mut ranges: Vec<TextRange> = self.carets.iter().map(|k| k.range()).collect();
+                // The primary caret is the newest when nothing else is known.
+                let n = ranges.len().min(1);
+                ranges.rotate_left(n);
+                (ranges, false)
+            }
+        }
+    }
+
+    /// Offsets of `needle` in `text` from `from` on, wrapping around; with
+    /// `words`, only matches that stand as whole identifiers.
+    fn occurrence_after(text: &str, needle: &str, from: usize, words: bool) -> Vec<usize> {
+        let is_word = |i: usize| {
+            let before = text[..i].chars().next_back();
+            let after = text[i + needle.len()..].chars().next();
+            !before.is_some_and(rustpy_core::is_ident_continue) && !after.is_some_and(rustpy_core::is_ident_continue)
+        };
+        let all: Vec<usize> = text.match_indices(needle).map(|(i, _)| i).filter(|&i| !words || is_word(i)).collect();
+        let split = all.partition_point(|&i| i < from);
+        all[split..].iter().chain(&all[..split]).copied().collect()
+    }
+
     pub fn add_selection_for_next_occurrence(&mut self) {
         if !self.has_selection() {
             self.select_word_at_carets();
+            self.occurrences = Some((self.carets.iter().map(|k| k.range()).collect(), true));
             return;
         }
-        let last = *self.carets.iter().max_by_key(|k| k.range().end()).unwrap();
-        let needle = self.doc.slice(last.range());
+        let (mut added, words) = self.occurrence_session();
+        let Some(&last) = added.last() else { return };
+        let needle = self.doc.slice(last);
         if needle.is_empty() {
             return;
         }
         let text = self.doc.text();
-        let from = usize::from(last.range().end());
-        let found = text[from..].find(&needle).map(|i| i + from).or_else(|| text[..from].find(&needle));
-        if let Some(start) = found {
-            let r = TextRange::at(ts(start), ts(needle.len()));
-            if self.carets.iter().any(|k| k.range() == r) {
-                return;
-            }
+        // Search on from the occurrence added last; wrap to the top once.
+        let next = Self::occurrence_after(&text, &needle, usize::from(last.end()), words).into_iter().map(|i| TextRange::at(ts(i), ts(needle.len()))).find(|r| !self.carets.iter().any(|k| k.range() == *r));
+        if let Some(r) = next {
             let mut carets = self.carets.clone();
             carets.push(Caret::new(r.start(), r.end()));
             self.set_carets(carets);
+            added.push(r);
+            self.occurrences = Some((added, words));
         }
     }
 
     pub fn select_all_occurrences(&mut self) {
-        if !self.has_selection() {
+        let words = !self.has_selection();
+        if words {
             self.select_word_at_carets();
         }
         let needle = self.doc.slice(self.primary().range());
@@ -965,18 +1029,27 @@ impl EditorState {
         }
         let text = self.doc.text();
         let mut carets = vec![self.primary()];
-        for (i, _) in text.match_indices(&needle) {
+        for i in Self::occurrence_after(&text, &needle, 0, words) {
             let r = TextRange::at(ts(i), ts(needle.len()));
             if r != self.primary().range() {
                 carets.push(Caret::new(r.start(), r.end()));
             }
         }
         self.set_carets(carets);
+        self.occurrences = None;
     }
 
+    /// Alt+Shift+J: removes the occurrence added last.
     pub fn unselect_occurrence(&mut self) {
-        if self.carets.len() > 1 {
-            self.carets.pop();
+        if self.carets.len() <= 1 {
+            return;
+        }
+        let (mut added, words) = self.occurrence_session();
+        let Some(last) = added.pop() else { return };
+        let carets: Vec<Caret> = self.carets.iter().copied().filter(|k| k.range() != last).collect();
+        if carets.len() < self.carets.len() && !carets.is_empty() {
+            self.set_carets(carets);
+            self.occurrences = Some((added, words));
         }
     }
 

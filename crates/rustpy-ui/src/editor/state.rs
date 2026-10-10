@@ -268,6 +268,9 @@ pub struct EditorState {
     pub synced_version: Option<u64>,
     /// Stack of previous selection sets for *Shrink Selection*.
     pub selection_history: Vec<Vec<Caret>>,
+    /// Alt+J session: occurrences in the order they were added, and whether
+    /// it started from the word at the caret (then whole words only).
+    pub occurrences: Option<(Vec<TextRange>, bool)>,
     /// Navigation: caret offsets before jumps (for Back/Forward).
     pub last_edit_offset: Option<TextSize>,
 }
@@ -275,7 +278,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), occurrences: None, last_edit_offset: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
