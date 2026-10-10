@@ -5,6 +5,7 @@
 //! reorder (also into the other split group), closing tabs and Reopen Closed Tab.
 
 use super::*;
+use crate::a11y::Accessible as _;
 
 /// Drag-and-drop payload: the dragged tab's editor id.
 #[derive(Clone, Copy)]
@@ -390,6 +391,9 @@ impl IdeApp {
                     let after = ui.input(|inp| inp.pointer.interact_pos()).is_some_and(|p| p.x > rect.center().x);
                     events.push(TabEvent::Move { id: drag.0, target: Some(i), after, group });
                 }
+                // Screen readers: a tab (selected when active) and its close button.
+                crate::a11y::tab(&resp, &titles[i], active, modified);
+                crate::a11y::button(&close_resp, &format!("Close {}", titles[i]));
                 if close_resp.clicked() || resp.middle_clicked() {
                     events.push(TabEvent::Close(i));
                 } else if resp.clicked() {
@@ -455,7 +459,7 @@ impl IdeApp {
                 }
             })
             .response
-            .on_hover_text("Show hidden tabs");
+            .icon_hint("Show hidden tabs");
         }
         let ctx = ui.ctx().clone();
         // Indices refer to the tabs as drawn: apply index-changing events last.

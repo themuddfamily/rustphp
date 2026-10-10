@@ -1,5 +1,6 @@
 //! RustPy IDE — egui/eframe front-end (roadmap §0.3, §1, §5).
 
+pub mod a11y;
 pub mod actions;
 pub mod app;
 pub mod console_panel;
@@ -35,6 +36,8 @@ pub mod test_panel;
 pub mod editor;
 pub mod freeze;
 pub mod git_jobs;
+pub mod external_tools;
+pub mod fonts;
 pub mod git_panel;
 pub mod history_store;
 pub mod i18n;

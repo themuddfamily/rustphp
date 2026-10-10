@@ -47,7 +47,7 @@ pub struct PythonCommand {
 impl PythonCommand {
     /// Splits the configuration's command; errors for non-Python configurations.
     pub fn for_config(cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, feature: &str) -> anyhow::Result<PythonCommand> {
-        if matches!(cfg.kind, RunConfigKind::ShellScript { .. }) {
+        if matches!(cfg.kind, RunConfigKind::ShellScript { .. } | RunConfigKind::Program { .. }) {
             anyhow::bail!("{feature} is only available for Python run configurations");
         }
         let (program, args, cwd, env) = RunSession::command_for(cfg, interpreter, project_root);

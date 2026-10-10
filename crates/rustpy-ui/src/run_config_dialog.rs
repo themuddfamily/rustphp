@@ -303,6 +303,15 @@ fn form(ui: &mut egui::Ui, theme: &UiTheme, cfg: &mut RunConfig, st: &mut EditSt
                 changed |= path_field(ui, script, "script.sh");
                 ui.end_row();
             }
+            // An External Tool's command line (run once from Tools › External Tools).
+            RunConfigKind::Program { program, args } => {
+                ui.label("Program:");
+                ui.label(program.display().to_string());
+                ui.end_row();
+                ui.label("Arguments:");
+                ui.label(args.iter().map(|a| if a.contains(char::is_whitespace) || a.is_empty() { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" "));
+                ui.end_row();
+            }
         }
         ui.label(if is_test { "Additional arguments:" } else { "Parameters:" });
         changed |= ui.add(egui::TextEdit::singleline(&mut cfg.parameters).desired_width(FIELD_WIDTH).hint_text("$FilePath$, $FileDir$, $ProjectFileDir$ and $Prompt$ are expanded")).changed();

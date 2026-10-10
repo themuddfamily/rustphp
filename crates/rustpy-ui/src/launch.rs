@@ -146,7 +146,9 @@ pub fn run_ide(args: OpenArgs, global: &GlobalOptions) -> anyhow::Result<i32> {
         "RustPy",
         options,
         Box::new(move |cc| {
-            crate::theme::install_fonts(&cc.egui_ctx);
+            // Bundled fonts at once, then the installed ones (editor and UI families,
+            // fallbacks); the i18n plugin adds CJK fonts for the UI language on top.
+            crate::fonts::start(&cc.egui_ctx, &crate::fonts::FontChoice::from_settings(&settings));
             crate::i18n::init(&cc.egui_ctx, &settings.appearance.language);
             // Ctrl+Minus / Ctrl+Equals are folding shortcuts; the IDE zooms
             // through its own Increase/Decrease Font Size actions instead.

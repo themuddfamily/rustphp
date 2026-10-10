@@ -1064,6 +1064,8 @@ fn resolve_tool(
         arguments: shell::substitute(decl.arguments.trim(), PLUGIN_DIR_MACRO, &dir_text),
         working_dir: decl.working_dir.trim().replace(PLUGIN_DIR_MACRO, &dir_text),
         show_console: decl.show_console,
+        // Plugin tools have no shortcut of their own (the keymap can bind one).
+        shortcut: String::new(),
     };
     Ok((tool, program_file))
 }

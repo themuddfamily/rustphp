@@ -469,6 +469,11 @@ impl IdeApp {
     /// resolved first: a running session is stopped and replaced only when
     /// its replacement can start.
     pub(super) fn rerun_session(&mut self, id: u64) {
+        // An External Tool's session repeats its command line (tools_ui.rs).
+        if let Some(cfg) = self.run_panel.sessions.iter().find(|s| s.id == id).and_then(|s| s.config.clone()).filter(|c| matches!(c.kind, RunConfigKind::Program { .. })) {
+            self.start_program_session(cfg, true);
+            return;
+        }
         let Some(name) = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()) else { return };
         let configs = self.project.as_ref().map(|p| p.run_configs.configs.as_slice()).unwrap_or_default();
         let Some(plan) = self.run_panel.rerun_plan(id, configs) else {

@@ -62,6 +62,8 @@ rustc-hash.workspace = true
 ignore.workspace = true
 notify.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
+# Installed fonts (Settings › Editor › Font, fallbacks for CJK and other scripts).
+fontdb = "0.24"
 # Validates a system CJK font with the parser egui uses (egui panics on fonts it cannot read).
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 
