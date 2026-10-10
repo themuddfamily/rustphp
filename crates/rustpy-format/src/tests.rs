@@ -311,9 +311,10 @@ fn syntax_errors_are_rejected() {
 #[test]
 fn format_range_returns_minimal_edit() {
     let src = "x=1\ny = 2\nz=3\n";
+    // The whole file: one edit from the first to the last change.
     let edits = format_range(
         src,
-        TextRange::new(TextSize::new(0), TextSize::new(3)),
+        TextRange::new(TextSize::new(0), TextSize::new(src.len() as u32)),
         &FormatOptions::black(),
     )
     .unwrap();

@@ -56,6 +56,20 @@ fn is_module_name(name: &str) -> bool {
     chars.next().is_some_and(rustpy_core::is_ident_start) && chars.all(rustpy_core::is_ident_continue) && !features::PYTHON_KEYWORDS.contains(&name)
 }
 
+/// The new name of a module renamed as a plain file (its name cannot be
+/// imported): what was typed, plus `.py` unless it carries an extension
+/// already (`a.b.py`, `notes.txt`). A package directory takes the name
+/// without `.py`.
+fn plain_rename_name(typed: &str, is_dir: bool) -> String {
+    if is_dir {
+        typed.strip_suffix(".py").unwrap_or(typed).to_string()
+    } else if typed.contains('.') {
+        typed.to_string()
+    } else {
+        format!("{typed}.py")
+    }
+}
+
 impl IdeApp {
     fn analysis_handle(&self) -> Option<Arc<Analysis>> {
         self.project.as_ref().map(|p| p.analysis.clone())
@@ -79,19 +93,20 @@ impl IdeApp {
     }
 
     /// Tells the analysis that `paths` (files or directories) changed on
-    /// disk. Python files open in an editor keep their editor text.
+    /// disk, in one batch (a watcher burst can hold thousands of events).
+    /// Python files open in an editor keep their editor text.
     pub(super) fn invalidate_analysis_paths(&mut self, paths: &[PathBuf]) {
         let Some(analysis) = self.analysis_handle() else { return };
-        let mut any = false;
-        for p in paths {
-            let other_file = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e != "py" && e != "pyi") && !p.is_dir();
-            let in_editor = self.tabs.iter().any(|t| t.state.language == Language::Python && t.state.path.as_deref() == Some(p.as_path()));
-            if !other_file && !in_editor {
-                analysis.invalidate_path(p);
-                any = true;
-            }
-        }
-        if any {
+        let in_editor: std::collections::HashSet<&Path> = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.as_deref()).collect();
+        let mut seen: std::collections::HashSet<&Path> = std::collections::HashSet::new();
+        let batch: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| seen.insert(p.as_path()) && !in_editor.contains(p.as_path()))
+            .filter(|p| !(p.extension().and_then(|e| e.to_str()).is_some_and(|e| e != "py" && e != "pyi") && !p.is_dir()))
+            .cloned()
+            .collect();
+        if !batch.is_empty() {
+            analysis.invalidate_paths(&batch);
             self.reinspect_open_tabs();
         }
     }
@@ -254,7 +269,8 @@ impl IdeApp {
         if replace_all.is_none() && matches!(kind, ExtractKind::Variable | ExtractKind::Constant) {
             let occurrences = refactor::extract_occurrences(&file, range, kind == ExtractKind::Constant);
             if occurrences.len() > 1 {
-                let all_by_default = !refactor::is_trivial_literal(&file, range);
+                // "All" is preselected unless merging the occurrences may change behaviour.
+                let all_by_default = refactor::replace_all_by_default(&file, range);
                 let n = occurrences.len();
                 self.sticky_highlights = occurrences;
                 let items = vec![("This one".to_string(), "Replace this occurrence only".to_string()), (format!("All {n}"), format!("Replace all {n} occurrences"))];
@@ -339,7 +355,7 @@ impl IdeApp {
             Some(dir) if path.file_name().and_then(|n| n.to_str()) == Some("__init__.py") => dir.to_path_buf(),
             _ => path.to_path_buf(),
         };
-        let file_name = if target.is_dir() || name.contains('.') { name.to_string() } else { format!("{name}.py") };
+        let file_name = plain_rename_name(typed, target.is_dir());
         let new_path = target.with_file_name(&file_name);
         if new_path.exists() {
             return Err(format!("{} already exists", new_path.display()));
@@ -439,6 +455,17 @@ mod tests {
         assert!(edit_closed_file(&path, &[edit(1, 2, "z")]).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "é = 1\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plain_renames_keep_the_extension() {
+        // `a.b.py` cannot be imported, and stays a Python file.
+        assert_eq!(plain_rename_name("a.b.py", false), "a.b.py");
+        assert_eq!(plain_rename_name("my-script", false), "my-script.py");
+        assert_eq!(plain_rename_name("my-script.py", false), "my-script.py");
+        assert_eq!(plain_rename_name("notes.txt", false), "notes.txt");
+        assert_eq!(plain_rename_name("my-pkg", true), "my-pkg");
+        assert_eq!(plain_rename_name("my-pkg.py", true), "my-pkg");
     }
 
     #[test]

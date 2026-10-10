@@ -30,6 +30,7 @@ pub(super) enum SettingsPage {
     WebBrowsers,
     AiAssistant,
     LiveTemplates,
+    TextMateBundles,
     Interpreter,
     Terminal,
     VersionControl,
@@ -59,6 +60,7 @@ impl SettingsPage {
             SettingsPage::AiAssistant => "Tools › AI Assistant",
             SettingsPage::Inspections => "Editor › Inspections",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
+            SettingsPage::TextMateBundles => "Editor › TextMate Bundles",
             SettingsPage::Interpreter => "Project › Python Interpreter",
             SettingsPage::Terminal => "Tools › Terminal",
             SettingsPage::VersionControl => "Version Control › Git",
@@ -71,7 +73,7 @@ impl SettingsPage {
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
+    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
@@ -94,6 +96,8 @@ pub(super) struct SettingsUi {
     pub venv_status: Option<String>,
     pub venv_rx: Option<crossbeam_channel::Receiver<Result<(), String>>>,
     pub message: Option<String>,
+    /// Grammars of the TextMate bundles (Editor › TextMate Bundles).
+    pub textmate: super::textmate_bundles::TextMateBundles,
     /// A recorded shortcut already used by another action: (action, chord, current owner).
     pub keymap_conflict: Option<(Action, KeyChord, Action)>,
     /// "Find by shortcut": the next pressed chord becomes the filter.
@@ -161,6 +165,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs,
         SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
+        SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
         SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
     }
 }
@@ -707,6 +712,7 @@ impl IdeApp {
                     }
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
+                    SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
                     SettingsPage::VersionControl => self.page_vcs(ui),
