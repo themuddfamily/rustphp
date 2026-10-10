@@ -102,8 +102,8 @@ impl IdeApp {
             ui.horizontal(|ui| {
                 ui.label("Add:");
                 ui.add(egui::TextEdit::singleline(&mut st.new_name).hint_text("name").desired_width(110.0));
-                ui.add(egui::TextEdit::singleline(&mut st.new_default).hint_text("default (optional)").desired_width(120.0));
-                ui.add(egui::TextEdit::singleline(&mut st.new_value).hint_text("value at call sites").desired_width(130.0));
+                ui.add(egui::TextEdit::singleline(&mut st.new_default).hint_text("default (optional)").desired_width(120.0)).on_hover_text("Default value in the signature: used by calls that do not pass the parameter");
+                ui.add(egui::TextEdit::singleline(&mut st.new_value).hint_text("value at call sites").desired_width(130.0)).on_hover_text("Passed by every existing call, also when the parameter has a default");
                 if ui.add_enabled(!st.new_name.trim().is_empty(), egui::Button::new("Add")).clicked() {
                     add = true;
                 }
@@ -112,6 +112,10 @@ impl IdeApp {
             ui.label(egui::RichText::new(format!("def {}({})", st.model.func_name, st.model.render())).monospace().color(theme.text));
             let (calls, files, untyped) = st.calls;
             let mut summary = format!("{calls} call site(s) in {files} file(s) will be updated.");
+            let passed: Vec<String> = st.model.params.iter().filter(|p| p.origin.is_none()).filter_map(|p| p.call_value.as_ref().map(|v| format!("{}={v}", p.name))).collect();
+            if !passed.is_empty() {
+                summary.push_str(&format!(" Existing calls pass {}.", passed.join(", ")));
+            }
             if untyped > 0 {
                 summary.push_str(&format!(" {untyped} call(s) through untyped receivers are left alone."));
             }
