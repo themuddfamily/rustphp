@@ -83,7 +83,7 @@ fn source_roots_name_modules_for_auto_import() {
     let main = db.set_file_text(&root.join("main.py"), "User()\n");
     let main = db.file(main).unwrap();
     let symbols = vec![("User".to_string(), db.resolver.module_name_of(&src_root.join("app/models.py")).unwrap())];
-    let problems = crate::inspections::inspect(&db, &main, &crate::inspections::InspectionOptions { project_symbols: symbols, ..Default::default() });
+    let problems = crate::inspections::inspect(&db, &main, &crate::inspections::InspectionOptions { project_symbols: symbols.into(), ..Default::default() });
     let titles: Vec<String> = problems.iter().flat_map(|p| p.fixes.iter().map(|f| f.title.clone())).collect();
     assert!(titles.iter().any(|t| t.contains("from app.models import User")), "{titles:?}");
     assert!(!titles.iter().any(|t| t.contains("src.app")), "{titles:?}");
