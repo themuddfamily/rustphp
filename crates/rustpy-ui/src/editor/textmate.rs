@@ -167,11 +167,19 @@ impl TextMateHighlight {
         let flag = done.clone();
         let shared = grammar.clone();
         let spawned = std::thread::Builder::new().name("textmate-warm-up".into()).spawn(move || {
+            // Set the flag even if tokenizing panics, or the editor would wait
+            // (and repaint) forever.
+            struct Done(Arc<AtomicBool>);
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let _done = Done(flag);
             let mut state = StackState::default();
             for line in &lines {
                 rustpy_textmate::tokenize_line(&shared, line, &mut state);
             }
-            flag.store(true, Ordering::Release);
         });
         let mut tm = Self::new(grammar, name, base_language);
         tm.warm = spawned.is_ok().then_some(done);
