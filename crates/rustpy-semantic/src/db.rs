@@ -565,9 +565,14 @@ impl Analysis {
     }
 
     fn insert_virtual(&self, path: PathBuf, module_name: Option<String>, text: String, is_stub: bool) -> Option<Arc<FileInfo>> {
-        if let Some(id) = self.files.read().by_path.get(&path) {
-            return self.file(*id);
+        // Copy the id out before `file()` locks again: holding the read
+        // guard across it deadlocks once a writer queues in between
+        // (parking_lot makes new readers wait behind a waiting writer).
+        let known = self.files.read().by_path.get(&path).copied();
+        if let Some(f) = known.and_then(|id| self.file(id)) {
+            return Some(f);
         }
+        // Unknown, or dropped since: insert it.
         let id = self.ids.alloc();
         let info = Arc::new(FileInfo::new(id, path.clone(), module_name, text, is_stub, false, &self.resolver.static_env()));
         let mut files = self.files.write();
@@ -894,6 +899,81 @@ mod tests {
         for (path, id) in &ids {
             assert_eq!(db.file_for_path(path).map(|f| f.id).or_else(|| db.file(*id).map(|f| f.id)), Some(*id));
         }
+    }
+
+    /// Runs each of `workers` in a loop on its own thread (passing the round
+    /// number) until `run_for` has passed, then stops them; panics when they
+    /// do not all finish their round soon after (a deadlock).
+    fn hammer(db: &Arc<Analysis>, run_for: std::time::Duration, workers: Vec<Box<dyn Fn(&Analysis, usize) + Send>>) {
+        use std::sync::atomic::AtomicBool;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let count = workers.len();
+        for work in workers {
+            let (db, stop, done_tx) = (db.clone(), stop.clone(), done_tx.clone());
+            std::thread::spawn(move || {
+                let mut round = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    work(&db, round);
+                    round += 1;
+                }
+                let _ = done_tx.send(round);
+            });
+        }
+        std::thread::sleep(run_for);
+        stop.store(true, Ordering::Relaxed);
+        let grace = std::time::Duration::from_secs(30);
+        for k in 0..count {
+            let rounds = done_rx.recv_timeout(grace).unwrap_or_else(|_| panic!("deadlock: {} of {count} workers still blocked after {grace:?}", count - k));
+            assert!(rounds > 0, "a worker never finished a round");
+        }
+    }
+
+    /// Namespace-package and stub lookups take the database lock twice
+    /// (a cached virtual file is found by path, then fetched by id). Doing
+    /// that while still holding the first read guard deadlocked as soon as
+    /// a writer queued in between (parking_lot blocks new readers behind
+    /// it): background inspection and usage searches hung the whole IDE.
+    #[test]
+    fn virtual_file_lookups_racing_writers_never_deadlock() {
+        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        // `pkg` has no `__init__.py`: a namespace package of modules importing each other.
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        const N: usize = 40;
+        for k in 0..N {
+            std::fs::write(pkg.join(format!("m{k}.py")), format!("from . import m{}\nfrom .m{} import VALUE\nimport os\nVALUE = {k}\n", (k + 1) % N, (k + 2) % N)).unwrap();
+        }
+        let db = Arc::new(Analysis::for_project(dir.path()));
+        // A small cache: evicted modules are re-read by `file()` under the same id.
+        db.set_cache_limits(CacheLimits { max_files: 8, max_bytes: 1 << 20 });
+        let reader = |db: &Analysis, round: usize| {
+            assert!(db.module("pkg").is_some(), "namespace package");
+            assert!(db.module("os").is_some(), "stub");
+            let m = db.module(&format!("pkg.m{}", round % N)).expect("module of the namespace package");
+            assert!(db.module_relative(&m, 1, "").is_some(), "from . import");
+            assert!(db.module_relative(&m, 1, &format!("m{}", (round + 2) % N)).is_some(), "from .m import");
+        };
+        let editor = dir.path().join("editor.py");
+        let unrelated = dir.path().join("not_there.py");
+        let writer = move |db: &Analysis, round: usize| {
+            // Typing in an editor, and file-system events that drop the
+            // module lookups (a file the analysis never read: structural).
+            db.set_file_text(&editor, &format!("X = {round}\n"));
+            if round % 4 == 0 {
+                db.invalidate_path(&unrelated);
+            }
+        };
+        let mut workers: Vec<Box<dyn Fn(&Analysis, usize) + Send>> = Vec::new();
+        for _ in 0..6 {
+            workers.push(Box::new(reader));
+        }
+        for _ in 0..2 {
+            workers.push(Box::new(writer.clone()));
+        }
+        hammer(&db, std::time::Duration::from_secs(3), workers);
+        let (count, bytes) = db.cached_disk_files();
+        assert_eq!((count, bytes), recount(&db));
     }
 
     #[test]

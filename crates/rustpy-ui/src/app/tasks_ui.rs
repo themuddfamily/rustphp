@@ -145,7 +145,11 @@ impl IdeApp {
         if create_branch && branch.is_none() {
             branch = Some(tasks::branch_name_for(&task_id, &summary));
         }
-        if let Some(b) = branch.clone() {
+        let mut note = String::new();
+        if let Some(running) = branch.as_ref().and(self.git_busy()) {
+            // One Git operation at a time (a background push, fetch or pull runs).
+            note = format!(" (branch not switched: {})", running.trim_end_matches('…').to_lowercase());
+        } else if let Some(b) = branch.clone() {
             let result = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))).map(|(g, root)| {
                 crate::git_panel::snapshot_working_tree(g, root, "Before checkout", false);
                 if g.branches().iter().any(|x| x.name == b && !x.is_remote) {
@@ -169,7 +173,7 @@ impl IdeApp {
             self.restore_context(target, clear_context);
         }
         self.save_tasks();
-        self.set_status(format!("Switched to task: {summary}"));
+        self.set_status(format!("Switched to task: {summary}{note}"));
     }
 
     pub(super) fn open_switch_task_popup(&mut self) {

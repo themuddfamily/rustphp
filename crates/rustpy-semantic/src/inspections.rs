@@ -251,12 +251,17 @@ pub fn inspect_cancellable(db: &Analysis, file: &Arc<FileInfo>, opts: &Inspectio
     Ok(out)
 }
 
-/// Inspects `paths` in parallel across the cores (Problems › Project
-/// Errors, batch inspection): `(path, problems)` for the files with
+/// Inspects `paths` in parallel across the cores of the background scan
+/// pool (Problems › Project Errors, batch inspection; see
+/// [`rustpy_core::parallel`]): `(path, problems)` for the files with
 /// problems, in the order of `paths`. Reports the files done to `progress`
 /// and stops with `Err(Cancelled)` once it is cancelled (the token is also
 /// checked between the inspection passes of each file).
 pub fn inspect_files(db: &Analysis, paths: &[PathBuf], opts: &InspectionOptions, progress: &ProgressReporter) -> Result<Vec<(PathBuf, Vec<Problem>)>, Cancelled> {
+    rustpy_core::parallel::in_background_pool(|| inspect_files_here(db, paths, opts, progress))
+}
+
+fn inspect_files_here(db: &Analysis, paths: &[PathBuf], opts: &InspectionOptions, progress: &ProgressReporter) -> Result<Vec<(PathBuf, Vec<Problem>)>, Cancelled> {
     let total = paths.len();
     let done = AtomicUsize::new(0);
     let per_file: Vec<Option<(PathBuf, Vec<Problem>)>> = paths

@@ -10,9 +10,11 @@
 //! - project indexing: the symbol index behind Go to Symbol and the project
 //!   symbols of "Add import" quick fixes ("Indexing" in the status bar);
 //! - Find Usages, and the usage search of Rename;
-//! - `git push`, `fetch` and `pull`;
+//! - `git push`, `fetch` and `pull`, one at a time per repository (the Git
+//!   tool window and the Branches popup wait for them too);
 //! - loading a file too large to open directly (large-file mode: a banner
-//!   offers "Open in Large-File Mode", very large files open read-only).
+//!   offers "Open in Large-File Mode", very large files open read-only),
+//!   and reloading such a file when it changes on disk.
 //!
 //! It also holds Power Save Mode's gating of background features and shows
 //! the UI freeze detector's notice.
@@ -108,6 +110,8 @@ impl GitOp {
 
 struct GitJob {
     op: GitOp,
+    /// The repository it runs in.
+    root: PathBuf,
     handle: TaskHandle<String>,
 }
 
@@ -158,6 +162,25 @@ pub(super) struct LargeFile {
     load: Option<TaskHandle<Document>>,
 }
 
+/// A loaded large file being read again after it changed on disk.
+struct Reload {
+    /// The editor's document version when the reload started: an edit
+    /// since then wins over the disk.
+    version: u64,
+    handle: TaskHandle<Document>,
+}
+
+/// What [`IdeApp::reload_large_file`] does when the editor has unsaved changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IfModified {
+    /// Ask (the File Changed on Disk dialog).
+    Ask,
+    /// Keep the editor's text.
+    Keep,
+    /// Reload anyway: the user chose to lose the changes.
+    Discard,
+}
+
 /// Background state of the application (one field of `IdeApp`).
 pub(super) struct BackgroundState {
     /// The active editor's code analysis.
@@ -175,6 +198,12 @@ pub(super) struct BackgroundState {
     git: Vec<GitJob>,
     /// Tabs of files opened in large-file mode that are not loaded yet.
     pub large_files: HashMap<PathBuf, LargeFile>,
+    /// Large files being reloaded after they changed on disk.
+    reloads: HashMap<PathBuf, Reload>,
+    /// Alt+Enter pressed while the editor's analysis was running: the
+    /// context actions open once it finishes, if the editor (view, document
+    /// version, caret) is still where it was.
+    pub intentions_after_analysis: Option<(egui::Id, u64, TextSize)>,
     /// Problems › Project Errors.
     pub problems: ProjectProblems,
     pub freeze: FreezeDetector,
@@ -196,6 +225,8 @@ impl Default for BackgroundState {
             rename: None,
             git: Vec::new(),
             large_files: HashMap::new(),
+            reloads: HashMap::new(),
+            intentions_after_analysis: None,
             problems: ProjectProblems::default(),
             freeze: FreezeDetector::new(FreezeDetector::DEFAULT_THRESHOLD, FreezeDetector::STARTUP_GRACE),
             freeze_notice: None,
@@ -290,6 +321,7 @@ impl IdeApp {
         if self.poll_analysis() {
             ctx.request_repaint();
         }
+        self.poll_deferred_intentions();
         if self.poll_index() {
             // An open Search Everywhere popup grows to the new list next frame.
             ctx.request_repaint();
@@ -298,9 +330,11 @@ impl IdeApp {
         self.poll_rename();
         self.poll_git();
         self.poll_large_files();
+        self.poll_reloads();
         self.poll_project_problems();
         self.everywhere.indexing = self.bg.index.is_some();
-        if self.bg.index.is_some() || self.bg.usages.is_some() || self.bg.rename.is_some() || !self.bg.git.is_empty() || self.bg.analysis.has_job() {
+        self.git_panel.busy = self.git_busy();
+        if self.bg.index.is_some() || self.bg.usages.is_some() || self.bg.rename.is_some() || !self.bg.git.is_empty() || self.bg.analysis.has_job() || !self.bg.reloads.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
@@ -366,9 +400,14 @@ impl IdeApp {
         self.settings.power_save_mode = on;
         let _ = self.settings.save();
         self.bg.analysis.cancel();
+        self.bg.intentions_after_analysis = None;
         for t in &mut self.tabs {
             // Diagnostics fall back to syntax errors; turning the mode off re-analyses.
+            // Quick fixes go too: nothing recomputes them while the mode is
+            // on, and their ranges would not follow later edits.
             t.state.semantic_version = None;
+            t.state.quick_fixes.clear();
+            t.state.extra_diagnostics.clear();
             t.state.inlay_hints.clear();
             t.state.usage_highlights.clear();
             t.state.usage_highlight_caret = None;
@@ -481,6 +520,10 @@ impl IdeApp {
                 h.cancel();
             }
         }
+        for (_, r) in self.bg.reloads.drain() {
+            r.handle.cancel();
+        }
+        self.bg.intentions_after_analysis = None;
         self.bg.problems.clear();
         self.bg.project_symbols = Arc::default();
         self.bg.symbols_db = Weak::new();
@@ -667,15 +710,24 @@ impl IdeApp {
 
     // ----- Git -------------------------------------------------------------
 
+    /// The running background Git operation ("Pulling…"), if any: one runs
+    /// at a time, and the Git tool window and the Branches popup wait for it.
+    pub(super) fn git_busy(&self) -> Option<&'static str> {
+        self.bg.git.first().map(|j| j.op.running_text())
+    }
+
     /// `git push` (setting the upstream on a first push), `fetch` or `pull`
-    /// as a cancellable background task; cancelling kills the process.
+    /// as a cancellable background task; cancelling kills the process. One
+    /// Git operation runs at a time per repository: two would race for its
+    /// lock files (`index.lock`, "cannot lock ref"), and a pull rewrites the
+    /// working tree other operations read.
     pub(super) fn git_in_background(&mut self, op: GitOp) {
         let Some((git_root, push_args)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), g.push_args()))) else {
             self.set_status("Not a Git repository");
             return;
         };
-        if self.bg.git.iter().any(|j| j.op == op) {
-            self.set_status(format!("{} is already running", op.title()));
+        if let Some(running) = self.bg.git.iter().find(|j| j.root == git_root).map(|j| j.op) {
+            self.set_status(git_refusal(op, running));
             return;
         }
         if op == GitOp::Pull {
@@ -690,11 +742,12 @@ impl IdeApp {
             GitOp::Fetch => ["fetch", "--all", "--prune"].map(String::from).to_vec(),
             GitOp::Pull => ["pull", "--ff-only"].map(String::from).to_vec(),
         };
+        let root = git_root.clone();
         let handle = TaskManager::global().task(op.title()).spawn(move |progress| {
             progress.set_text(format!("git {}", args.join(" ")));
             rustpy_vcs::GitRepo::run_git_cancellable(&git_root, &args, progress.token())
         });
-        self.bg.git.push(GitJob { op, handle });
+        self.bg.git.push(GitJob { op, root, handle });
         self.set_status(op.running_text());
     }
 
@@ -835,6 +888,8 @@ impl IdeApp {
                     let read_only = size > READ_ONLY_FILE_BYTES;
                     state.doc.set_read_only(read_only);
                     self.tabs[i].state = state;
+                    // Later changes on disk are told apart from this version.
+                    self.record_mtime(&path);
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.set_status(format!("{name} ({}) opened in large-file mode{}", format_size(size), if read_only { ", read-only" } else { "" }));
                 }
@@ -842,6 +897,115 @@ impl IdeApp {
                 Err(TaskError::Failed(e)) => self.set_status(format!("Cannot open {}: {e}", path.display())),
             }
         }
+    }
+
+    /// Whether tab `i` shows a large-file placeholder (the banner; nothing loaded).
+    pub(super) fn is_large_file_placeholder(&self, i: usize) -> bool {
+        self.tabs.get(i).and_then(|t| t.state.path.as_ref()).is_some_and(|p| self.bg.large_files.contains_key(p))
+    }
+
+    /// Reloading tab `i` after its file changed on disk, when the tab is in
+    /// large-file mode: true then (false for other tabs, which the callers
+    /// reload themselves). The UI thread never reads or decodes such a file.
+    /// A placeholder has nothing loaded to reload (opening it reads the
+    /// current file). A loaded file is read by a background task and swapped
+    /// in when it ends, unless the editor changed meanwhile; with unsaved
+    /// changes, `if_modified` decides.
+    pub(super) fn reload_large_file(&mut self, i: usize, if_modified: IfModified) -> bool {
+        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return false };
+        if self.bg.large_files.contains_key(&path) {
+            return true;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else { return false };
+        let doc = &self.tabs[i].state.doc;
+        if meta.len().max(u64::from(u32::from(doc.len()))) <= LARGE_FILE_GATE_BYTES {
+            return false;
+        }
+        if doc.is_modified() {
+            match if_modified {
+                IfModified::Keep => return true,
+                IfModified::Ask => {
+                    if matches!(self.dialog, Dialog::None) {
+                        self.dialog = Dialog::ExternalChange(path);
+                    } else if !self.external_changes.contains(&path) {
+                        self.external_changes.push(path);
+                    }
+                    return true;
+                }
+                IfModified::Discard => {}
+            }
+        } else if if_modified != IfModified::Discard && meta.modified().ok().is_some_and(|m| self.disk_mtimes.get(&path) == Some(&m)) {
+            // Unchanged since it was loaded.
+            return true;
+        }
+        let version = doc.version();
+        let file = path.clone();
+        let title = format!("Reloading {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let handle = TaskManager::global().task(title).spawn(move |progress| {
+            let size = std::fs::metadata(&file)?.len();
+            progress.set_text(format!("Reading {}", format_size(size)));
+            let bytes = read_with_progress(&file, size, progress)?;
+            progress.set_indeterminate();
+            progress.set_details("Decoding…");
+            Ok(Document::from_bytes(&bytes))
+        });
+        // The file changed again: the newer read replaces the older one.
+        if let Some(old) = self.bg.reloads.insert(path, Reload { version, handle }) {
+            old.handle.cancel();
+        }
+        true
+    }
+
+    /// Swaps in the large files reloaded in the background.
+    fn poll_reloads(&mut self) {
+        if self.bg.reloads.is_empty() {
+            return;
+        }
+        let tabs: std::collections::HashSet<PathBuf> = self.tabs.iter().filter_map(|t| t.state.path.clone()).collect();
+        let mut done = Vec::new();
+        self.bg.reloads.retain(|path, r| {
+            if !tabs.contains(path) {
+                // The tab was closed.
+                r.handle.cancel();
+                return false;
+            }
+            match r.handle.try_result() {
+                Some(result) => {
+                    done.push((path.clone(), r.version, result));
+                    false
+                }
+                None => true,
+            }
+        });
+        for (path, version, result) in done {
+            let Some(i) = self.tab_of(&path) else { continue };
+            match result {
+                Ok(doc) if self.tabs[i].state.doc.version() == version => {
+                    self.tabs[i].state.reload_from_document(doc);
+                    self.record_mtime(&path);
+                    self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
+                }
+                // Edited while it was read: the editor's text and the disk differ, ask.
+                Ok(_) => {
+                    if matches!(self.dialog, Dialog::None) {
+                        self.dialog = Dialog::ExternalChange(path);
+                    } else if !self.external_changes.contains(&path) {
+                        self.external_changes.push(path);
+                    }
+                }
+                Err(TaskError::Cancelled) => {}
+                Err(TaskError::Failed(e)) => self.set_status(format!("Cannot reload {}: {e}", path.display())),
+            }
+        }
+    }
+}
+
+/// Why `op` does not start while `running` runs in the same repository.
+fn git_refusal(op: GitOp, running: GitOp) -> String {
+    if op == running {
+        format!("{} is already running", op.title())
+    } else {
+        format!("{} is running: wait for it to finish before {}", running.title(), op.running_text().trim_end_matches('…').to_lowercase())
     }
 }
 
@@ -890,6 +1054,13 @@ mod tests {
         let auth = Err(TaskError::Failed("git push failed:\nfatal: could not read Username for 'https://x': terminal prompts disabled\n".into()));
         assert!(GitOp::Push.message(&auth).starts_with("Push failed: authentication required"), "{}", GitOp::Push.message(&auth));
         assert_eq!(GitOp::Fetch.message(&Err(TaskError::Failed("git fetch failed:\nfatal: no remote\n".into()))), "Fetch failed: fatal: no remote");
+    }
+
+    #[test]
+    fn git_operations_wait_for_the_running_one() {
+        assert_eq!(git_refusal(GitOp::Push, GitOp::Push), "Push is already running");
+        assert_eq!(git_refusal(GitOp::Pull, GitOp::Fetch), "Fetch is running: wait for it to finish before pulling");
+        assert_eq!(git_refusal(GitOp::Fetch, GitOp::Pull), "Pull is running: wait for it to finish before fetching");
     }
 
     #[test]

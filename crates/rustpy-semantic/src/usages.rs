@@ -534,16 +534,28 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
 
 /// Find Usages across the project: the symbol's file plus every project
 /// file whose text mentions the name (then verified semantically).
+///
+/// For callers that wait for the answer (the UI thread: Show Usages, Go to
+/// Declaration on a definition, Call Hierarchy, Safe Delete, Change
+/// Signature): the files are scanned in parallel in the caller's rayon pool
+/// (the global one), never behind the background scans of
+/// [`rustpy_core::parallel`].
 pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<Usage> {
-    find_usages_with_progress(db, file, offset, project_files, &ProgressReporter::new()).unwrap_or_default()
+    search_usages(db, file, offset, project_files, &ProgressReporter::new()).unwrap_or_default()
 }
 
 /// [`find_usages`] as a background task: project files are scanned in
-/// parallel (results keep the order of a sequential scan), the scan is
-/// reported to `progress`, and it stops with `Err(Cancelled)` once
-/// `progress` is cancelled. Only files whose text mentions the name are
-/// parsed.
+/// parallel in the background scan pool (results keep the order of a
+/// sequential scan), the scan is reported to `progress`, and it stops with
+/// `Err(Cancelled)` once `progress` is cancelled. Only files whose text
+/// mentions the name are parsed.
 pub fn find_usages_with_progress(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], progress: &ProgressReporter) -> Result<Vec<Usage>, Cancelled> {
+    rustpy_core::parallel::in_background_pool(|| search_usages(db, file, offset, project_files, progress))
+}
+
+/// The search behind [`find_usages`] and [`find_usages_with_progress`], in
+/// the current rayon pool.
+fn search_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], progress: &ProgressReporter) -> Result<Vec<Usage>, Cancelled> {
     progress.check()?;
     let offset = crate::clamp_offset(file, offset);
     let Some(sym) = symbol_at(db, file, offset) else { return Ok(Vec::new()) };
@@ -698,12 +710,24 @@ pub fn check_rename_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) ->
     }
 }
 
+/// The edits renaming the symbol at `offset` to `new_name`, for callers
+/// that wait for them (the usage search runs in the caller's rayon pool,
+/// like [`find_usages`]).
 pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf]) -> Result<RenameEdits, String> {
-    rename_with_progress(db, file, offset, new_name, project_files, &ProgressReporter::new())
+    rename_using(db, file, offset, new_name, project_files, &ProgressReporter::new(), search_usages)
 }
 
-/// [`rename`] with the usage search reported to (and cancelled through) `progress`.
+/// [`rename`] as a background task: the usage search runs in the background
+/// scan pool (like [`find_usages_with_progress`]), reported to (and
+/// cancelled through) `progress`.
 pub fn rename_with_progress(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf], progress: &ProgressReporter) -> Result<RenameEdits, String> {
+    rename_using(db, file, offset, new_name, project_files, progress, find_usages_with_progress)
+}
+
+/// Signature of [`search_usages`] and [`find_usages_with_progress`].
+type UsageSearch = fn(&Analysis, &Arc<FileInfo>, TextSize, &[PathBuf], &ProgressReporter) -> Result<Vec<Usage>, Cancelled>;
+
+fn rename_using(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf], progress: &ProgressReporter, search: UsageSearch) -> Result<RenameEdits, String> {
     let offset = crate::clamp_offset(file, offset);
     if !rustpy_core::is_ident_start(new_name.chars().next().unwrap_or(' ')) || !new_name.chars().all(rustpy_core::is_ident_continue) {
         return Err(format!("'{new_name}' is not a valid Python identifier"));
@@ -721,7 +745,7 @@ pub fn rename_with_progress(db: &Analysis, file: &Arc<FileInfo>, offset: TextSiz
             }
         }
     }
-    let usages = find_usages_with_progress(db, file, offset, project_files, progress).map_err(|_| "Rename was cancelled".to_string())?;
+    let usages = search(db, file, offset, project_files, progress).map_err(|_| "Rename was cancelled".to_string())?;
     if usages.is_empty() {
         return Err("Cannot find a symbol to rename".into());
     }

@@ -129,6 +129,17 @@ pub(super) fn analyze_file(analysis: &Analysis, file: &Arc<FileInfo>, inputs: &A
     Ok(FileAnalysis { diagnostics, quick_fixes, inlay_hints })
 }
 
+/// The quick fixes of `state` when they were computed for its current text.
+/// After an edit their ranges point at other text (applying one would
+/// corrupt the file); in Power Save Mode nothing recomputes them at all.
+pub(super) fn current_quick_fixes(state: &crate::editor::EditorState) -> &[(TextRange, Vec<inspections::QuickFix>)] {
+    if state.semantic_version == Some(state.doc.version()) {
+        &state.quick_fixes
+    } else {
+        &[]
+    }
+}
+
 fn content_hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
@@ -341,12 +352,18 @@ impl IdeApp {
         AnalysisInputs { inspections, grammar: s.inspections.grammar, dictionary: s.inspections.spelling.then(spell_dictionary), parameter_hints: s.editor.inlay_parameter_hints, type_hints: s.editor.inlay_type_hints }
     }
 
+    /// Whether editor `i` gets the background analysis: a Python file, not
+    /// in large-file mode or read-only, and not in Power Save Mode.
+    fn analyzed_in_background(&self, i: usize) -> bool {
+        self.background_features().code_analysis && self.tabs.get(i).is_some_and(|t| t.state.language == Language::Python && t.state.path.as_ref().is_some_and(|p| !p.starts_with("<typeshed>")) && !t.state.is_large_file() && !t.state.doc.is_read_only())
+    }
+
     /// Analysis of the active Python editor `i` (called by `sync_analysis`
     /// every frame): a cached result when the file is in an analysed state,
     /// else a background run once the typing pauses. Nothing runs in Power
     /// Save Mode or for a file in large-file mode.
     pub(super) fn schedule_analysis(&mut self, i: usize, analysis: &Arc<Analysis>, now: f64) {
-        if !self.background_features().code_analysis || self.tabs.get(i).is_none_or(|t| t.state.is_large_file() || t.state.doc.is_read_only()) {
+        if !self.analyzed_in_background(i) {
             return;
         }
         let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return };
@@ -365,6 +382,49 @@ impl IdeApp {
             Request::Cached(r) => self.apply_analysis(i, v, &r),
             Request::Running => self.tabs[i].state.semantic_version = Some(PENDING),
             Request::Failed => {}
+        }
+    }
+
+    /// Alt+Enter in editor `i`: its quick fixes come from the analysis of
+    /// the current text. When that is not there yet (the run is in flight,
+    /// or the typing pause is not over), it starts at once and the context
+    /// actions open when it finishes: true then. False when they can open
+    /// now (analysed, cached, or no background analysis for this editor).
+    pub(super) fn defer_intentions_until_analyzed(&mut self, i: usize) -> bool {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return false };
+        if !self.analyzed_in_background(i) || self.tabs[i].state.semantic_version == Some(self.tabs[i].state.doc.version()) {
+            return false;
+        }
+        let Some((_, file)) = self.analysis_file(i) else { return false };
+        let v = self.tabs[i].state.doc.version();
+        match self.bg.analysis.request(&analysis, file, v, self.analysis_inputs()) {
+            Request::Cached(r) => {
+                self.apply_analysis(i, v, &r);
+                false
+            }
+            Request::Running => {
+                let tab = &mut self.tabs[i];
+                tab.state.semantic_version = Some(PENDING);
+                self.bg.intentions_after_analysis = Some((tab.view.id, v, tab.state.primary().head()));
+                self.set_status("Analyzing the file: context actions open when it finishes");
+                true
+            }
+            Request::Failed => false,
+        }
+    }
+
+    /// Opens the context actions deferred by
+    /// [`IdeApp::defer_intentions_until_analyzed`] once the analysis is in,
+    /// or forgets them when the editor moved on (another editor, an edit or
+    /// a caret move).
+    pub(super) fn poll_deferred_intentions(&mut self) {
+        let Some(at) = self.bg.intentions_after_analysis else { return };
+        let active = self.active.and_then(|i| self.tabs.get(i));
+        if active.map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head())) != Some(at) {
+            self.bg.intentions_after_analysis = None;
+        } else if active.is_some_and(|t| t.state.semantic_version == Some(at.1)) {
+            self.bg.intentions_after_analysis = None;
+            self.open_intentions();
         }
     }
 
@@ -421,6 +481,41 @@ mod tests {
             assert!(Instant::now() < deadline, "analysis did not finish");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    /// The review's case: `import os` is unused, a line is typed above it and
+    /// Alt+Enter offers the old "Remove unused import" fix, whose range now
+    /// covers part of the new line ("value = compute_total(1)" became
+    /// "mpute_total(1)" and the import stayed).
+    #[test]
+    fn quick_fixes_apply_only_to_the_text_they_were_computed_for() {
+        use crate::editor::{Caret, EditOptions, EditorState, Language};
+        let src = "import os\nimport sys\nprint(sys.argv)\n";
+        let (db, files) = db_with(&[("fixes.py", src)]);
+        let result = analyze_file(&db, &files[0], &inputs(), &CancellationToken::new()).unwrap();
+        let mut state = EditorState::from_text(src, Language::Python);
+        state.quick_fixes = result.quick_fixes.clone();
+        state.extra_diagnostics = result.diagnostics.clone();
+        state.semantic_version = Some(state.doc.version());
+        let unused_os = |fixes: &[(TextRange, Vec<inspections::QuickFix>)]| fixes.iter().flat_map(|(_, f)| f.iter()).find(|q| q.title == "Remove unused import 'os'").cloned();
+        let fix = unused_os(current_quick_fixes(&state)).expect("the fix is offered for the analysed text");
+        // Applied to the text it was computed for, it removes the import.
+        let mut fresh = EditorState::from_text(src, Language::Python);
+        fresh.apply_text_edits(fix.edits.clone(), &fix.title);
+        assert_eq!(fresh.doc.text(), "import sys\nprint(sys.argv)\n");
+        // A line typed above the import (as in Power Save Mode, or while the
+        // analysis of the new text is still running): the fix is withheld.
+        state.set_carets(vec![Caret::at(TextSize::new(0))]);
+        state.insert_text("value = compute_total(1)\n", &EditOptions::default());
+        assert!(unused_os(&state.quick_fixes).is_some(), "the old fixes are still stored");
+        assert!(current_quick_fixes(&state).is_empty(), "but none is offered for the new text");
+        // What applying it would have done.
+        let mut stale = EditorState::from_text(&state.doc.text(), Language::Python);
+        stale.apply_text_edits(fix.edits, &fix.title);
+        assert!(!stale.doc.text().starts_with("value = compute_total(1)\n") && stale.doc.text().contains("import os"), "{:?}", stale.doc.text());
+        // Analysed again: offered again.
+        state.semantic_version = Some(state.doc.version());
+        assert!(!current_quick_fixes(&state).is_empty());
     }
 
     const SRC: &str = "import os\nimport re\n\n\ndef total(items, factor):\n    unused = 1\n    return sum(items) * factor + missing_name\n\n\npattern = re.compile(r\"(unclosed\")\nprint(total([1, 2], factor=2), os.sep)\n";

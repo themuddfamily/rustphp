@@ -323,8 +323,14 @@ impl EditorState {
     /// Reload from disk: replaces the text (keeping the file's line separators
     /// and encoding) and detects the indentation again.
     pub fn reload_from_bytes(&mut self, bytes: &[u8]) {
+        self.reload_from_document(Document::from_bytes(bytes));
+    }
+
+    /// [`EditorState::reload_from_bytes`] with a document decoded elsewhere
+    /// (a background reload of a large file): the carets stay where they were.
+    pub fn reload_from_document(&mut self, loaded: Document) {
         let carets = self.carets.clone();
-        self.doc.reload_from_bytes(bytes);
+        self.doc.reload_from(loaded);
         self.set_carets(carets);
         self.redetect_indent();
     }

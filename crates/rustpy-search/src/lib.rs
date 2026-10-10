@@ -223,7 +223,13 @@ pub fn find_in_files_with(root: &Path, query: &str, opts: &SearchOptions, source
     search_impl(root, query, opts, sources, control, None, sink)
 }
 
+/// Searches in the background scan pool ([`rustpy_core::parallel`]): a
+/// long search never holds up parallel work the UI thread waits for.
 fn search_impl(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, extra_cancel: Option<&AtomicBool>, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
+    rustpy_core::parallel::in_background_pool(|| search_here(root, query, opts, sources, control, extra_cancel, sink))
+}
+
+fn search_here(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, extra_cancel: Option<&AtomicBool>, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
     if query.is_empty() {
         return Ok(SearchSummary::default());
     }

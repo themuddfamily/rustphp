@@ -2,8 +2,9 @@
 //!
 //! This crate deliberately stays small: identifiers, text offsets, and the
 //! shared infrastructure of long operations — cancellation tokens
-//! ([`cancel`]), background tasks with progress ([`tasks`]), cancellable
-//! external commands ([`process`]) and a typed event bus ([`events`]).
+//! ([`cancel`]), background tasks with progress ([`tasks`]), the thread pool
+//! of background scans ([`parallel`]), cancellable external commands
+//! ([`process`]) and a typed event bus ([`events`]).
 //! Anything heavier lives in a dedicated crate.
 
 use std::fmt;
@@ -13,6 +14,7 @@ pub use text_size::{TextLen, TextRange, TextSize};
 
 pub mod cancel;
 pub mod events;
+pub mod parallel;
 pub mod process;
 pub mod tasks;
 

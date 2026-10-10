@@ -151,11 +151,14 @@ pub struct GitPanel {
     confirm_note: Option<(String, Option<&'static str>)>,
     /// Project root (Local History is kept per project).
     root: PathBuf,
+    /// The background Git operation running ("Pulling…"): one runs at a
+    /// time, so the panel's operations wait for it (set by the app).
+    pub busy: Option<&'static str>,
 }
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, confirm: None, confirm_note: None, root: PathBuf::new() }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, confirm: None, confirm_note: None, root: PathBuf::new(), busy: None }
     }
 }
 
@@ -233,6 +236,12 @@ impl GitPanel {
         if now - self.last_refresh > 2.0 {
             self.refresh(repo, now);
         }
+        // One Git operation at a time: while a background push, fetch or
+        // pull runs, the panel's operations (commit, stash, rollback, …) wait.
+        if let Some(running) = self.busy {
+            ui.label(egui::RichText::new(format!("{running} Other Git operations are unavailable until it finishes.")).color(theme.warning));
+            ui.disable();
+        }
         ui.horizontal(|ui| {
             if ui.selectable_label(self.tab == GitTab::LocalChanges, format!("Local Changes ({})", self.entries.len())).clicked() {
                 self.tab = GitTab::LocalChanges;
@@ -280,8 +289,11 @@ impl GitPanel {
             if let Some((_, Some(note))) = &self.confirm_note {
                 ui.label(egui::RichText::new(*note).color(theme.text_dim).small());
             }
+            if let Some(running) = self.busy {
+                ui.label(egui::RichText::new(format!("{running} Wait until it finishes.")).color(theme.warning));
+            }
             ui.horizontal(|ui| {
-                if ui.button(egui::RichText::new(c.button()).color(theme.error)).clicked() {
+                if ui.add_enabled(self.busy.is_none(), egui::Button::new(egui::RichText::new(c.button()).color(theme.error))).clicked() {
                     decided = Some(true);
                 }
                 if ui.button("Cancel").clicked() {

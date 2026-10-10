@@ -97,7 +97,8 @@ impl IdeApp {
     /// Python files open in an editor keep their editor text.
     pub(super) fn invalidate_analysis_paths(&mut self, paths: &[PathBuf]) {
         let Some(analysis) = self.analysis_handle() else { return };
-        let in_editor: std::collections::HashSet<&Path> = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.as_deref()).collect();
+        // (A large-file placeholder holds no editor text: the disk copy counts.)
+        let in_editor: std::collections::HashSet<&Path> = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.as_deref()).filter(|p| !self.bg.large_files.contains_key(*p)).collect();
         let mut seen: std::collections::HashSet<&Path> = std::collections::HashSet::new();
         let batch: Vec<PathBuf> = paths
             .iter()
@@ -133,7 +134,8 @@ impl IdeApp {
         let Some(analysis) = self.analysis_handle() else { return };
         for tab in &mut self.tabs {
             let Some(path) = tab.state.path.clone() else { continue };
-            if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
+            // A large-file placeholder is empty (not loaded): the analysis keeps reading the disk.
+            if tab.state.language != Language::Python || path.starts_with("<typeshed>") || self.bg.large_files.contains_key(&path) {
                 continue;
             }
             let v = tab.state.doc.version();

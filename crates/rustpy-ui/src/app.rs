@@ -750,7 +750,12 @@ impl IdeApp {
 
     /// Reloads editors whose files changed on disk (after rollback/pull/checkout).
     fn reload_changed_files(&mut self) {
-        for tab in &mut self.tabs {
+        for i in 0..self.tabs.len() {
+            // Large-file mode: read in the background (a placeholder: not at all).
+            if self.reload_large_file(i, background::IfModified::Keep) {
+                continue;
+            }
+            let tab = &mut self.tabs[i];
             let Some(path) = &tab.state.path else { continue };
             if path.starts_with("<typeshed>") {
                 continue;
@@ -1263,6 +1268,10 @@ impl IdeApp {
             if mtime.is_some() && mtime == self.disk_mtimes.get(&path).copied() {
                 continue; // our own save
             }
+            // Large-file mode: read in the background (a placeholder: not at all).
+            if self.reload_large_file(i, background::IfModified::Ask) {
+                continue;
+            }
             let (bytes, on_disk) = match std::fs::read(&path) {
                 Ok(b) => {
                     let text = Document::from_bytes(&b).text();
@@ -1292,6 +1301,9 @@ impl IdeApp {
     }
 
     fn reload_tab_from_disk(&mut self, i: usize) {
+        if self.reload_large_file(i, background::IfModified::Discard) {
+            return;
+        }
         let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return };
         if let Ok(b) = std::fs::read(&path) {
             self.tabs[i].state.reload_from_bytes(&b);
@@ -1709,6 +1721,9 @@ impl IdeApp {
     /// Pushes the active document's text into the analysis immediately (for chained refactorings).
     fn sync_analysis_now(&mut self) {
         let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return };
+        if self.active.is_some_and(|i| self.is_large_file_placeholder(i)) {
+            return;
+        }
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
         let Some(path) = tab.state.path.clone() else { return };
         if tab.state.language == Language::Python && !path.starts_with("<typeshed>") {
@@ -1719,6 +1734,10 @@ impl IdeApp {
 
     fn analysis_file(&self, i: usize) -> Option<(Arc<Analysis>, Arc<rustpy_semantic::FileInfo>)> {
         let analysis = self.project.as_ref()?.analysis.clone();
+        // A large-file placeholder holds no text (not loaded): nothing to analyse.
+        if self.is_large_file_placeholder(i) {
+            return None;
+        }
         let tab = self.tabs.get(i)?;
         let path = tab.state.path.clone()?;
         // The editor can be a keystroke ahead of the analysis copy (it is synced
@@ -3394,13 +3413,18 @@ impl IdeApp {
     /// Alt+Enter: collect quick fixes for problems at the caret (or on its line).
     fn open_intentions(&mut self) {
         let Some(i) = self.active else { return };
+        // Quick fixes need the analysis of this very text: it may still be running.
+        if self.defer_intentions_until_analyzed(i) {
+            return;
+        }
         let tab = &self.tabs[i];
         let caret = tab.state.primary().head();
         let line = tab.state.doc.line_of(caret);
         let mut fixes: Vec<QuickFix> = Vec::new();
         // Problems under the caret win; otherwise offer the ones on the caret's line.
-        let at_caret = tab.state.quick_fixes.iter().any(|(range, _)| range.contains_inclusive(caret));
-        for (range, fx) in &tab.state.quick_fixes {
+        let quick_fixes = analysis_jobs::current_quick_fixes(&tab.state);
+        let at_caret = quick_fixes.iter().any(|(range, _)| range.contains_inclusive(caret));
+        for (range, fx) in quick_fixes {
             let same_line = tab.state.doc.line_of(range.start()) == line;
             if range.contains_inclusive(caret) || (!at_caret && same_line) {
                 for f in fx {
@@ -3999,6 +4023,9 @@ impl IdeApp {
             }
             Synchronize => {
                 for i in 0..self.tabs.len() {
+                    if self.reload_large_file(i, background::IfModified::Ask) {
+                        continue;
+                    }
                     if let Some(p) = self.tabs[i].state.path.clone() {
                         if !self.tabs[i].state.doc.is_modified() {
                             if let Ok(b) = std::fs::read(&p) {
@@ -7009,6 +7036,11 @@ impl IdeApp {
                         ui.label("Not a Git repository");
                         return;
                     };
+                    // One Git operation at a time (a background push, fetch or pull runs).
+                    if let Some(running) = self.git_panel.busy {
+                        ui.label(egui::RichText::new(format!("{running} Branch operations wait until it finishes.")).color(theme.warning));
+                        ui.disable();
+                    }
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.git_panel.new_branch_name).hint_text("New branch name").desired_width(220.0));
                         if ui.add_enabled(!self.git_panel.new_branch_name.trim().is_empty(), egui::Button::new("Create & Checkout")).clicked() {

@@ -7,6 +7,9 @@
 //! Linux the processes it started (an `ssh` transport, a credential helper)
 //! are stopped with it; they stay in the IDE's process group, so an `ssh`
 //! passphrase prompt in the terminal the IDE was started from still works.
+//! They are found through `/proc` and recognised by their start time as
+//! well as their pid, so a helper that has exited meanwhile is never
+//! confused with an unrelated process that got its pid.
 
 use std::io::Read;
 use std::process::{Child, Command, Output, Stdio};
@@ -82,19 +85,23 @@ pub fn output_cancellable(cmd: &mut Command, token: &CancellationToken) -> Resul
 fn terminate(child: &mut Child, grace: Duration) {
     #[cfg(unix)]
     {
-        let tree = process_tree(child.id());
-        signal(&tree, sys::SIGTERM);
+        // `child` itself cannot be confused with another process until it is
+        // reaped (`try_wait`); its helpers are checked before every signal.
+        let (main, helpers) = (Proc { pid: child.id(), start: None }, helper_processes(child.id()));
+        signal(std::slice::from_ref(&main), sys::SIGTERM);
+        signal(&helpers, sys::SIGTERM);
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 // Helpers that ignored the request (or were waiting on the
                 // parent) must not outlive it.
-                signal(&tree[1..], sys::SIGKILL);
+                signal(&helpers, sys::SIGKILL);
                 return;
             }
             std::thread::sleep(POLL);
         }
-        signal(&tree, sys::SIGKILL);
+        signal(std::slice::from_ref(&main), sys::SIGKILL);
+        signal(&helpers, sys::SIGKILL);
     }
     #[cfg(not(unix))]
     let _ = grace;
@@ -102,43 +109,80 @@ fn terminate(child: &mut Child, grace: Duration) {
     let _ = child.wait();
 }
 
-/// `pid` followed by its descendants (Linux: from `/proc`; elsewhere just `pid`).
+/// A process to signal. `start` identifies it beyond its pid (a pid is
+/// reused once its process exits and is reaped): it is signalled only while
+/// `/proc` still shows a process with that pid and start time.
 #[cfg(unix)]
-fn process_tree(pid: u32) -> Vec<u32> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Proc {
+    pid: u32,
+    /// Start time (clock ticks after boot, `/proc/<pid>/stat` field 22);
+    /// `None` for our own child, which stays ours until reaped.
+    start: Option<u64>,
+}
+
+/// `pid`'s descendants with their start times (Linux: from `/proc`; none elsewhere).
+#[cfg(unix)]
+fn helper_processes(pid: u32) -> Vec<Proc> {
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let mut out = vec![pid];
+    let mut out: Vec<Proc> = Vec::new();
     #[cfg(target_os = "linux")]
     {
-        // Parent of every process: `/proc/<pid>/stat` is `pid (comm) state ppid ...`.
-        let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+        // Parent and start time of every process.
+        let mut children: std::collections::HashMap<u32, Vec<Proc>> = std::collections::HashMap::new();
         for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
             let Some(p) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
             let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-            let ppid = stat.rfind(')').and_then(|i| stat[i + 1..].split_whitespace().nth(1)).and_then(|s| s.parse::<u32>().ok());
-            if let Some(ppid) = ppid {
-                children.entry(ppid).or_default().push(p);
+            if let Some((ppid, start)) = parse_stat(&stat) {
+                children.entry(ppid).or_default().push(Proc { pid: p, start: Some(start) });
             }
         }
+        let mut parents = vec![pid];
         let mut i = 0;
-        while i < out.len() {
-            if let Some(kids) = children.get(&out[i]) {
-                let new: Vec<u32> = kids.iter().copied().filter(|k| !out.contains(k)).collect();
-                out.extend(new);
+        while i < parents.len() {
+            for kid in children.get(&parents[i]).into_iter().flatten() {
+                if kid.pid != pid && !out.iter().any(|o| o.pid == kid.pid) {
+                    out.push(*kid);
+                    parents.push(kid.pid);
+                }
             }
             i += 1;
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid;
     out
 }
 
+/// `(ppid, start time)` from the text of `/proc/<pid>/stat`:
+/// `pid (comm) state ppid ... starttime ...` (the name may hold spaces and parentheses).
 #[cfg(unix)]
-fn signal(pids: &[u32], sig: i32) {
-    for &pid in pids {
-        if let Ok(pid) = i32::try_from(pid) {
-            // SAFETY: kill(2) takes plain integers and has no memory-safety preconditions.
-            unsafe {
-                sys::kill(pid, sig);
-            }
+fn parse_stat(stat: &str) -> Option<(u32, u64)> {
+    let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+    // After the name: state (field 3), ppid (4), ..., starttime (22).
+    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+}
+
+/// Whether `p` still names the process it was found as: a helper that
+/// exited may have had its pid reused by an unrelated process since.
+#[cfg(unix)]
+fn still_running(p: &Proc) -> bool {
+    match p.start {
+        None => true,
+        Some(start) => std::fs::read_to_string(format!("/proc/{}/stat", p.pid)).ok().and_then(|s| parse_stat(&s)).is_some_and(|(_, now)| now == start),
+    }
+}
+
+#[cfg(unix)]
+fn signal(procs: &[Proc], sig: i32) {
+    for p in procs {
+        let Ok(pid) = i32::try_from(p.pid) else { continue };
+        if pid <= 0 || !still_running(p) {
+            continue;
+        }
+        // SAFETY: kill(2) takes plain integers and has no memory-safety preconditions.
+        unsafe {
+            sys::kill(pid, sig);
         }
     }
 }
@@ -228,6 +272,43 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stat_lines_parse_with_odd_process_names() {
+        let stat = "4242 (my (odd) name) S 17 4242 4242 0 -1 4194560 120 0 0 0 1 2 0 0 20 0 1 0 987654 1000 200";
+        assert_eq!(parse_stat(stat), Some((17, 987654)));
+        assert_eq!(parse_stat("1 (init) S"), None);
+        assert_eq!(parse_stat("no parenthesis"), None);
+    }
+
+    /// A helper's pid may belong to another process by the time it is
+    /// signalled (it exited and was reaped, and the pid was reused): the
+    /// start time recorded when it was found no longer matches, so it is
+    /// left alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reused_pids_are_not_signalled() {
+        let mut bystander = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = bystander.id();
+        let start = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| parse_stat(&s)).map(|(_, start)| start).unwrap();
+        // Recorded with another start time: a different process that had this pid.
+        let stale = Proc { pid, start: Some(start + 1) };
+        assert!(!still_running(&stale));
+        signal(&[stale], sys::SIGKILL);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(matches!(bystander.try_wait(), Ok(None)), "an unrelated process was killed");
+        // The process it was found as is signalled.
+        let same = Proc { pid, start: Some(start) };
+        assert!(still_running(&same));
+        signal(&[same], sys::SIGKILL);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(bystander.try_wait(), Ok(Some(_))) {
+            assert!(Instant::now() < deadline, "the process survived SIGKILL");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // A pid nobody has any more is skipped too.
+        assert!(!still_running(&Proc { pid, start: Some(start) }));
     }
 
     #[test]

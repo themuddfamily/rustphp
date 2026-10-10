@@ -16,3 +16,4 @@ crossbeam-channel.workspace = true
 rustc-hash.workspace = true
 smol_str.workspace = true
 text-size = { version = "1", features = ["serde"] }
+rayon = "1"
