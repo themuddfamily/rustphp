@@ -132,6 +132,8 @@ impl DbPanel {
                                     self.selected_table = Some(t.name.clone());
                                     self.grid_offset = 0;
                                     self.grid_order = None;
+                                    // Browsing a table replaces an old console result or error.
+                                    self.console_result = None;
                                     self.load_grid();
                                 }
                             });
@@ -162,14 +164,15 @@ impl DbPanel {
                     if ui.button("▶ Run").clicked() {
                         if let Some(src) = self.selected_source.clone() {
                             if let Some(conn) = self.connections.get(&src) {
-                                self.console_result = Some(conn.query(&self.sql, 500).map_err(|e| e.to_string()));
+                                // `{:#}` keeps SQLite's reason ("no such column: nme") after the statement context.
+                                self.console_result = Some(conn.query(&self.sql, 500).map_err(|e| format!("{e:#}")));
                                 self.tables.insert(src.clone(), conn.tables().unwrap_or_default());
                             }
                         }
                     }
                     if ui.button("Explain").clicked() {
                         if let Some(conn) = self.selected_source.clone().and_then(|s| self.connections.get(&s)) {
-                            let lines = conn.explain(&self.sql).unwrap_or_else(|e| vec![e.to_string()]);
+                            let lines = conn.explain(&self.sql).unwrap_or_else(|e| vec![format!("{e:#}")]);
                             events.push(DbEvent::Status(lines.join(" | ")));
                         }
                     }
@@ -185,7 +188,8 @@ impl DbPanel {
         }
         egui::ScrollArea::both().id_salt("db_grid").auto_shrink([false, false]).show(ui, |ui| {
             let result = match (&self.console_result, &self.grid) {
-                (Some(Err(e)), _) => {
+                // A console error only while the console is open.
+                (Some(Err(e)), _) if self.show_console => {
                     ui.colored_label(theme.error, e);
                     None
                 }
