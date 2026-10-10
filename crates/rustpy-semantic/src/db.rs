@@ -66,6 +66,12 @@ pub struct FileInfo {
 impl FileInfo {
     fn new(id: FileId, path: PathBuf, module_name: Option<String>, text: String, is_stub: bool, is_open: bool, env: &crate::static_cond::StaticEnv) -> Self {
         let parse = rustpy_syntax::parse(&text);
+        Self::with_parse(id, path, module_name, text, parse, is_stub, is_open, env)
+    }
+
+    /// Like [`FileInfo::new`] with an existing parse of `text`.
+    #[allow(clippy::too_many_arguments)]
+    fn with_parse(id: FileId, path: PathBuf, module_name: Option<String>, text: String, parse: Parse, is_stub: bool, is_open: bool, env: &crate::static_cond::StaticEnv) -> Self {
         let static_env = is_stub.then(|| env.clone());
         let scopes = scope::build_with(&parse, static_env.as_ref());
         Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env, disk_stamp: None, checked_ms: AtomicU64::new(0) }
@@ -133,6 +139,16 @@ impl Analysis {
     /// Registers or updates the text of a file (open editor content).
     pub fn set_file_text(&self, path: &Path, text: &str) -> FileId {
         let path = path.to_path_buf();
+        // Reparse incrementally from the previous version, outside the lock.
+        let previous = {
+            let files = self.files.read();
+            files.by_path.get(&path).and_then(|id| files.by_id.get(id)).cloned()
+        };
+        let parse = match &previous {
+            Some(old) if &*old.text == text => old.parse.clone(),
+            Some(old) => rustpy_syntax::reparse::reparse_text(&old.parse, &old.text, text).0,
+            None => rustpy_syntax::parse(text),
+        };
         let mut files = self.files.write();
         let id = match files.by_path.get(&path) {
             Some(id) => *id,
@@ -144,7 +160,7 @@ impl Analysis {
         };
         let module_name = self.resolver.module_name_of(&path);
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
-        let info = Arc::new(FileInfo::new(id, path, module_name.clone(), text.to_string(), is_stub, true, &self.resolver.static_env()));
+        let info = Arc::new(FileInfo::with_parse(id, path, module_name.clone(), text.to_string(), parse, is_stub, true, &self.resolver.static_env()));
         files.by_id.insert(id, info);
         if let Some(m) = module_name {
             files.by_module.insert(m, Some(id));

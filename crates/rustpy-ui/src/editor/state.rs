@@ -445,7 +445,7 @@ impl EditorState {
                     let text = self.doc.text();
                     let mut spans = rustpy_highlight::highlight_python(&text);
                     // Language injections: regex patterns inside `re.*` calls.
-                    let parse = rustpy_syntax::parse(&text);
+                    let parse = self.syntax().clone();
                     if self.semantic_highlighting {
                         spans = apply_overlay(spans, Self::rainbow_spans(&parse));
                     }
@@ -582,7 +582,18 @@ impl EditorState {
         let stale = self.syntax.as_ref().map(|(v, _, _)| *v != version).unwrap_or(true);
         if stale {
             let text = if self.language == Language::Python && !self.is_large_file() { self.doc.text() } else { String::new() };
-            let parse = rustpy_syntax::parse(&text);
+            // Incremental: reuse the subtrees of the previous parse the edits cannot affect.
+            let parse = match self.syntax.take() {
+                Some((_, old, _)) => {
+                    let old_text = old.syntax_node().text().to_string();
+                    if old_text == text {
+                        old
+                    } else {
+                        rustpy_syntax::reparse::reparse_text(&old, &old_text, &text).0
+                    }
+                }
+                None => rustpy_syntax::parse(&text),
+            };
             let doc = &self.doc;
             let folds = if self.language == Language::Python {
                 syntax_support::fold_regions(&parse, &|off| doc.line_of(off))
