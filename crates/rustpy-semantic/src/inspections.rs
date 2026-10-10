@@ -158,19 +158,54 @@ pub(crate) fn body_insert_point(text: &str, block: &ast::Block) -> Option<(usize
 pub(crate) struct Sink<'a> {
     text: &'a str,
     pub out: Vec<Problem>,
+    /// Lines silenced by `# noinspection` comments of their own (see [`suppressions`]).
+    suppressed: Vec<Suppression>,
 }
+
+/// Lines `first..=last` where the listed inspection codes are silenced.
+type Suppression = (usize, usize, Vec<String>);
 
 impl<'a> Sink<'a> {
     pub(crate) fn new(text: &'a str) -> Self {
-        Self { text, out: Vec::new() }
+        Self { text, out: Vec::new(), suppressed: Vec::new() }
     }
     pub(crate) fn push(&mut self, range: TextRange, severity: Severity, code: &str, message: impl Into<String>, fixes: Vec<QuickFix>) {
         let line = line_of(self.text, range.start());
-        if has_noqa(self.text, line, code) {
+        if has_noqa(self.text, line, code) || self.suppressed.iter().any(|(first, last, codes)| (*first..=*last).contains(&line) && codes.iter().any(|c| c == code || c == "All")) {
             return;
         }
         self.out.push(Problem { diagnostic: Diagnostic::new(range, severity, code, message), fixes });
     }
+}
+
+/// PyCharm's suppression comments: `# noinspection PyShadowingNames[,PyXxx]`
+/// on a line of its own silences those inspections in the statement that
+/// follows, which for a `def` or `class` (decorators included) is the whole
+/// function or class.
+fn suppressions(file: &FileInfo) -> Vec<Suppression> {
+    let text: &str = &file.text;
+    let root = file.parse.syntax_node();
+    let mut out = Vec::new();
+    for tok in root.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::COMMENT) {
+        let Some(rest) = tok.text().strip_prefix('#').map(str::trim_start).and_then(|r| r.strip_prefix("noinspection")) else { continue };
+        let codes: Vec<String> = rest.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        let start = usize::from(tok.text_range().start());
+        if codes.is_empty() || !text[line_start(text, start)..start].trim().is_empty() {
+            // A trailing comment applies to its own line (`has_noqa`).
+            continue;
+        }
+        let mut next = tok.next_token();
+        while let Some(t) = next.as_ref().filter(|t| t.kind().is_trivia() || matches!(t.kind(), SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT)) {
+            next = t.next_token();
+        }
+        let Some(first) = next else { continue };
+        let Some(stmt) = first.parent_ancestors().take_while(|n| n.text_range().start() == first.text_range().start()).filter(|n| n.kind().is_statement()).last() else { continue };
+        // The statement's last character (its range ends after the newline).
+        let range = stmt.text_range();
+        let last = line_of(text, if range.is_empty() { range.end() } else { range.end() - TextSize::new(1) });
+        out.push((line_of(text, tok.text_range().start()), last, codes));
+    }
+    out
 }
 
 fn has_noqa(text: &str, line: usize, code: &str) -> bool {
@@ -205,6 +240,7 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
         return out;
     }
     let mut sink = Sink::new(text);
+    sink.suppressed = suppressions(file);
     // One inferer for every inspection: class, MRO and signature caches are shared.
     let inf = crate::infer::Inferer::new(db);
     if opts.type_checker {

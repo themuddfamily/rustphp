@@ -1424,6 +1424,16 @@ mod tests {
     }
 
     #[test]
+    fn noinspection_comments_silence_statements_and_definitions() {
+        let src = "import json\ndata = 1\n\n\ndef deco(f):\n    return f\n\n\n# noinspection PyShadowingNames\n@deco\ndef load(json):\n    data = 2\n    return json, data\n\n\ndef keep(json):\n    # noinspection PyShadowingNames,PyUnusedLocal\n    data = 3\n    return json, data\n\n\ndef other_code(json):\n    # noinspection PyProtectedMember\n    data = 4\n    return json, data\n\n\ndef same_line(data):  # noinspection\n    return data\n";
+        let p = run(src);
+        let names: Vec<String> = found(src, &p, "PyShadowingNames").into_iter().map(|(n, _)| n).collect();
+        // The whole decorated function, one statement, and a comment for
+        // another inspection that silences nothing here.
+        assert_eq!(names, vec!["json", "json", "data"]);
+    }
+
+    #[test]
     fn option_disables_the_group() {
         let src = "def f(x):\n    if x:\n        y = 1\n    return y\n";
         let db = Analysis::for_project(Path::new("/proj"));
