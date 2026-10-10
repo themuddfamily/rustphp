@@ -216,6 +216,7 @@ actions! {
     ReplaceStructurally => ("StructuralSearchPlugin.StructuralReplaceAction", "Replace Structurally…", []),
     ReplaceInFiles => ("ReplaceInPath", "Replace in Files…", ["Ctrl+Shift+R"]),
     FindUsages => ("FindUsages", "Find Usages", ["Alt+F7"]),
+    ShowUsages => ("ShowUsages", "Show Usages", ["Ctrl+Alt+F7"]),
     HighlightUsagesInFile => ("HighlightUsagesInFile", "Highlight Usages in File", ["Ctrl+Shift+F7"]),
     // ----- Navigate --------------------------------------------------------
     SearchEverywhere => ("SearchEverywhere", "Search Everywhere", ["Shift+Shift"]),
@@ -285,7 +286,7 @@ actions! {
     ExpandRegion => ("ExpandRegion", "Expand", ["Ctrl+Equals"]),
     CollapseRegion => ("CollapseRegionAlt", "Collapse", ["Ctrl+Minus"]),
     ExpandAll => ("ExpandAllRegions", "Expand All", ["Ctrl+Shift+Equals"]),
-    CollapseAll => ("CollapseAllRegions", "Collapse All", ["Ctrl+Shift+Alt+Minus"]),
+    CollapseAll => ("CollapseAllRegions", "Collapse All", ["Ctrl+Shift+Minus"]),
     // ----- View --------------------------------------------------------------
     ToggleProjectView => ("ActivateProjectToolWindow", "Project", ["Alt+Num1"]),
     ToggleCommitView => ("ActivateCommitToolWindow", "Commit", ["Alt+Num0"]),
@@ -314,8 +315,8 @@ actions! {
     MoveTabToOppositeGroup => ("MoveEditorToOppositeTabGroup", "Move Tab to Opposite Group", []),
     NextSplitter => ("NextSplitter", "Goto Next Splitter", ["Alt+Tab"]),
     PrevSplitter => ("PrevSplitter", "Goto Previous Splitter", ["Alt+Shift+Tab"]),
-    ZoomIn => ("EditorIncreaseFontSize", "Increase Font Size", ["Ctrl+Plus"]),
-    ZoomOut => ("EditorDecreaseFontSize", "Decrease Font Size", ["Ctrl+Shift+Minus"]),
+    ZoomIn => ("EditorIncreaseFontSize", "Increase Font Size", ["Ctrl+Plus", "Ctrl+Shift+Period"]),
+    ZoomOut => ("EditorDecreaseFontSize", "Decrease Font Size", ["Ctrl+Shift+Comma"]),
     ZoomReset => ("EditorResetFontSize", "Reset Font Size", ["Ctrl+Num0"]),
     ToggleLineNumbers => ("EditorToggleShowLineNumbers", "Show Line Numbers", []),
     ToggleWhitespaces => ("EditorToggleShowWhitespaces", "Show Whitespaces", []),
@@ -336,6 +337,10 @@ actions! {
     ChooseRunConfiguration => ("ChooseRunConfiguration", "Run…", ["Alt+Shift+F10"]),
     ChooseDebugConfiguration => ("ChooseDebugConfiguration", "Debug…", ["Alt+Shift+F9"]),
     EditRunConfigurations => ("editRunConfigurations", "Edit Configurations…", []),
+    ExecuteInConsole => ("ExecuteInPyConsoleAction", "Execute Selection in Python Console", ["Alt+Shift+E"]),
+    RunFileInConsole => ("RunFileInPythonConsole", "Run File in Python Console", []),
+    RunCell => ("PyRunCellAction", "Run Cell", []),
+    RunCellAndAdvance => ("PyRunCellAndSelectBelowAction", "Run Cell and Select Below", []),
     ToggleLineBreakpoint => ("ToggleLineBreakpoint", "Toggle Line Breakpoint", ["Ctrl+F8"]),
     ViewBreakpoints => ("ViewBreakpoints", "View Breakpoints…", ["Ctrl+Shift+F8"]),
     StepOver => ("StepOver", "Step Over", ["F8"]),
@@ -608,6 +613,10 @@ mod tests {
         }
         assert!(km.shortcuts(Action::Copy).len() >= 2);
         assert_eq!(km.lookup(KeyChord::parse("Alt+Num1").unwrap()), Some(Action::ToggleProjectView));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Alt+F7").unwrap()), Some(Action::ShowUsages));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+T").unwrap()), Some(Action::GoToTest));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+B").unwrap()), Some(Action::GoToTypeDeclaration));
+        assert_eq!(km.lookup(KeyChord::parse("Alt+Shift+E").unwrap()), Some(Action::ExecuteInConsole));
         // Every action id must be unique.
         let mut ids: Vec<_> = Action::ALL.iter().map(|a| a.id()).collect();
         ids.sort();

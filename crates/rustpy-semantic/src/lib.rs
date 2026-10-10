@@ -28,6 +28,8 @@ pub mod usages;
 
 #[cfg(test)]
 mod insight_tests;
+#[cfg(test)]
+mod refactor_tests;
 
 pub use db::{Analysis, FileInfo};
 pub use infer::{Definition, Inferer};

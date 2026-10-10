@@ -35,6 +35,8 @@ pub enum TreeAction {
     Unmark(PathBuf),
     /// Local History › Show History (a folder lists deleted files too).
     LocalHistory(PathBuf),
+    /// Find (false) / Replace (true) in Files scoped to a directory.
+    FindInDirectory(PathBuf, bool),
 }
 
 pub struct ProjectTree {
@@ -201,6 +203,17 @@ impl ProjectTree {
             if ui.button("Open in Terminal").clicked() {
                 *action = Some(TreeAction::OpenInTerminal(dir_for_new.clone()));
                 ui.close();
+            }
+            if entry.is_dir {
+                ui.separator();
+                if ui.button("Find in Files…").clicked() {
+                    *action = Some(TreeAction::FindInDirectory(entry.path.clone(), false));
+                    ui.close();
+                }
+                if ui.button("Replace in Files…").clicked() {
+                    *action = Some(TreeAction::FindInDirectory(entry.path.clone(), true));
+                    ui.close();
+                }
             }
             ui.separator();
             if !is_root {

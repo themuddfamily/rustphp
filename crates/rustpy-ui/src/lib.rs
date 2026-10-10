@@ -30,6 +30,8 @@ pub mod history_store;
 pub mod project_tree;
 pub mod run_panel;
 pub mod search_ui;
+pub mod nav_history;
+pub mod switcher;
 pub mod terminal_panel;
 pub mod text_selection;
 pub mod theme;

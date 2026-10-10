@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rustpy_run::coverage::{coverage_available, load_json, run_with_coverage, LineCoverage};
+use rustpy_run::coverage::{coverage_available, html_report, import_report, kept_data_file, load_json, run_with_coverage, run_with_coverage_opts, CoverageOptions, LineCoverage};
 use rustpy_run::profile::{load_json_lines, run_with_profiler, PROFILE_PREFIX};
 use rustpy_run::{Interpreter, RunConfig, RunConfigKind};
 
@@ -189,4 +189,125 @@ fn coverage_runs_script_when_coverage_is_installed() {
     // Temp data files are cleaned up.
     let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("rustpy-coverage-{}-4", std::process::id()))).collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// Runs to the end and returns the report (panics with the output on failure).
+fn finish(mut run: rustpy_run::CoverageRun) -> rustpy_run::CoverageReport {
+    let mut output: Vec<(String, bool)> = Vec::new();
+    assert!(wait_until(
+        || {
+            output.extend(run.poll());
+            !run.is_running()
+        },
+        Duration::from_secs(90)
+    ), "coverage run did not finish: {output:?}");
+    output.extend(run.poll());
+    run.report().cloned().unwrap_or_else(|| panic!("no report: {:?} / {output:?}", run.error()))
+}
+
+fn file_of<'a>(report: &'a rustpy_run::CoverageReport, script: &Path) -> &'a rustpy_run::FileCoverage {
+    let canonical = script.canonicalize().unwrap_or(script.to_path_buf());
+    report.files.iter().find(|f| f.path == script || f.path == canonical).unwrap_or_else(|| panic!("{} missing from report: {:?}", script.display(), report.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()))
+}
+
+#[test]
+fn coverage_partial_lines_kept_data_import_and_html_report() {
+    let Some(py) = python() else {
+        eprintln!("python3 not found; skipping");
+        return;
+    };
+    if !coverage_available(&py) {
+        eprintln!("coverage not installed for {}; skipping", py.display());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("prog.py");
+    std::fs::write(&script, SCRIPT).unwrap();
+    let interp = interpreter(&py);
+    let cfg = RunConfig::for_script(&script);
+    let run = run_with_coverage(5, &cfg, Some(&interp), dir.path()).expect("coverage starts");
+    assert!(run.command_line.contains("--branch"), "{}", run.command_line);
+    let report = finish(run);
+    assert!(report.branch);
+    let f = file_of(&report, &script);
+    // `if len(sys.argv) > 5:` only ever took one branch: partially covered.
+    assert_eq!(f.line_state(19), Some(LineCoverage::Partial));
+    assert_eq!(f.line_state(18), Some(LineCoverage::Covered));
+    assert_eq!(f.line_state(20), Some(LineCoverage::Missed));
+    // The `for` loop ran its body and left: fully covered.
+    assert_eq!(f.line_state(6), Some(LineCoverage::Covered));
+    assert!(f.num_branches > f.covered_branches && f.covered_branches > 0, "{} / {}", f.covered_branches, f.num_branches);
+    assert!(f.branch_percent().unwrap() < 100.0);
+
+    // The data file is kept in the project for the HTML report and re-import.
+    let data = report.data_file.clone().expect("data file kept");
+    assert_eq!(data, kept_data_file(dir.path(), "prog"));
+    assert!(data.is_file());
+    let imported = import_report(&data, dir.path(), &py).expect("import .coverage");
+    let g = file_of(&imported, &script);
+    assert_eq!((&g.executed, &g.missing, &g.partial), (&f.executed, &f.missing, &f.partial));
+    assert_eq!(imported.data_file.as_deref(), Some(data.as_path()));
+    let index = html_report(&py, &data, None, &dir.path().join("htmlcov"), dir.path()).expect("html report");
+    assert!(index.ends_with("index.html") && index.is_file());
+    assert!(std::fs::read_to_string(&index).unwrap().contains("prog.py"));
+
+    // coverage.json written by coverage.py itself imports too.
+    let json = dir.path().join("coverage.json");
+    let status = std::process::Command::new(&py).args(["-m", "coverage", "json", "-q", "-o"]).arg(&json).arg(format!("--data-file={}", data.display())).current_dir(dir.path()).status().unwrap();
+    assert!(status.success());
+    let from_json = import_report(&json, dir.path(), &py).expect("import json");
+    assert_eq!(file_of(&from_json, &script).partial, f.partial);
+    // Bad input is an error, not a crash.
+    assert!(import_report(&dir.path().join("missing.coverage"), dir.path(), &py).is_err());
+    std::fs::write(dir.path().join("junk.coverage"), "not a database").unwrap();
+    assert!(import_report(&dir.path().join("junk.coverage"), dir.path(), &py).is_err());
+
+    // Line coverage only.
+    let run = run_with_coverage_opts(6, &cfg, Some(&interp), dir.path(), &CoverageOptions { branch: false }).expect("coverage starts");
+    assert!(!run.command_line.contains("--branch"), "{}", run.command_line);
+    let report = finish(run);
+    let f = file_of(&report, &script);
+    assert!(!report.branch && f.partial.is_empty() && f.num_branches == 0);
+    assert_eq!(f.line_state(19), Some(LineCoverage::Covered));
+}
+
+#[test]
+fn coverage_honours_the_project_configuration() {
+    let Some(py) = python() else {
+        eprintln!("python3 not found; skipping");
+        return;
+    };
+    if !coverage_available(&py) {
+        eprintln!("coverage not installed for {}; skipping", py.display());
+        return;
+    }
+    let interp = interpreter(&py);
+    // A configuration in the working directory that selects the source: no --source.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("prog.py");
+    std::fs::write(&script, SCRIPT).unwrap();
+    std::fs::write(dir.path().join("pyproject.toml"), "[tool.coverage.run]\nsource = [\".\"]\n\n[tool.coverage.report]\nexclude_lines = [\"never called\"]\n").unwrap();
+    let run = run_with_coverage(7, &RunConfig::for_script(&script), Some(&interp), dir.path()).expect("coverage starts");
+    assert!(!run.command_line.contains("--source="), "{}", run.command_line);
+    assert!(!run.command_line.contains("--rcfile="), "{}", run.command_line);
+    let report = finish(run);
+    // exclude_lines from the configuration applied.
+    assert_eq!(file_of(&report, &script).line_state(12), Some(LineCoverage::Excluded));
+
+    // A script run from a subdirectory: the root's .coveragerc is passed explicitly
+    // and the project is still measured as a whole.
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let script = app.join("prog.py");
+    std::fs::write(&script, SCRIPT).unwrap();
+    std::fs::write(dir.path().join(".coveragerc"), "[run]\nsource = app\n\n[report]\nexclude_lines =\n    never called\n").unwrap();
+    let cfg = RunConfig::for_script(&script);
+    assert_eq!(cfg.working_dir.as_deref(), Some(app.as_path()));
+    let run = run_with_coverage(8, &cfg, Some(&interp), dir.path()).expect("coverage starts");
+    assert!(run.command_line.contains(&format!("--rcfile={}", dir.path().join(".coveragerc").display())), "{}", run.command_line);
+    assert!(run.command_line.contains(&format!("--source={}", dir.path().display())), "{}", run.command_line);
+    let report = finish(run);
+    assert_eq!(file_of(&report, &script).line_state(12), Some(LineCoverage::Excluded));
+    assert_eq!(report.rcfile.as_deref(), Some(dir.path().join(".coveragerc").as_path()));
 }

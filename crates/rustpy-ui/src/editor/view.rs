@@ -21,6 +21,8 @@ pub struct EditorView {
     drag_anchor: Option<TextSize>,
     pub zoom_delta: f32,
     last_click_time: f64,
+    /// Where the last click was (a double-click needs both clicks close together).
+    last_click_pos: egui::Pos2,
     click_count: u32,
     /// Screen rectangle of the primary caret after the last frame.
     pub caret_screen_rect: Option<Rect>,
@@ -44,7 +46,7 @@ pub struct EditorView {
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, last_click_pos: egui::Pos2::ZERO, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
     }
 }
 
@@ -71,8 +73,12 @@ pub struct ViewConfig<'a> {
     pub bookmarks: &'a [(usize, Option<char>)],
     /// Git blame annotations per line (0-based): `(text, color band, tooltip)`.
     pub annotations: Option<&'a [(String, u8, String)]>,
-    /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded.
+    /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded,
+    /// 3 = partially covered (a branch never ran).
     pub coverage: &'a [(usize, u8)],
+    /// False while a dialog or popup owns the keyboard: the editor gives up
+    /// focus so typing cannot change the document behind it.
+    pub keyboard: bool,
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -269,10 +275,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         if resp.hovered() {
             ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
         }
-        if cfg.request_focus || resp.clicked() || resp.drag_started() {
+        if cfg.keyboard && (cfg.request_focus || resp.clicked() || resp.drag_started()) {
             resp.request_focus();
         }
-        let focused = resp.has_focus();
+        if !cfg.keyboard && resp.has_focus() {
+            ui.memory_mut(|m| m.surrender_focus(view.id));
+        }
+        let focused = resp.has_focus() && cfg.keyboard;
         view.focused = focused;
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
@@ -296,9 +305,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
+        // `#%%` code cells: a separator above each marker line, as PyCharm draws them.
+        if state.language == super::Language::Python {
+            for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
+                if row_sub[row] == 0 && state.doc.line_slice(line).chars().next() == Some('#') && super::console_code::is_cell_marker(&state.doc.line_text(line)) {
+                    let y = row_y(row);
+                    painter.line_segment([Pos2::new(clip.left(), y), Pos2::new(clip.right(), y)], Stroke::new(1.0, rgb(cfg.scheme.editor.indent_guide_active)));
+                }
+            }
+        }
+
         // ---- layout visible lines ---------------------------------------
-        let spans = state.highlight_spans().to_vec();
         let first_line = rows.get(first_row).copied().unwrap_or(0);
+        let last_line = rows.get(last_row.saturating_sub(1)).copied().unwrap_or(first_line);
+        let (spans, highlighting) = state.view_highlight_spans(first_line, last_line);
+        if highlighting {
+            ui.ctx().request_repaint();
+        }
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
@@ -318,7 +341,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             // Inlay hints of this line as (byte offset in line, label).
             let hs = all_hints.partition_point(|h| h.offset < lr.start());
             let he = all_hints.partition_point(|h| h.offset <= lr.end());
-            let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (usize::from(h.offset - lr.start()).min(text.len()), h.label.as_str())).collect();
+            // Hints come from the last analysis: after an edit their offsets may be
+            // stale until it reruns, so keep them on character boundaries.
+            let line_hints: Vec<(usize, &str)> = all_hints[hs..he].iter().map(|h| (rustpy_core::floor_char_boundary(&text, usize::from(h.offset - lr.start())), h.label.as_str())).collect();
             let (map, hint_layout) = if line_hints.is_empty() { (map, Vec::new()) } else { display_map_with_hints(&text, tab_size, &line_hints) };
             let mut job = LayoutJob::default();
             job.wrap.max_width = wrap_px;
@@ -330,8 +355,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let mut local_spans = Vec::new();
             while span_idx < spans.len() && (u32::from(spans[span_idx].range.start()) as usize) < line_start + line_len {
                 let s = spans[span_idx];
-                let s_start = (u32::from(s.range.start()) as usize).max(line_start) - line_start;
-                let s_end = (u32::from(s.range.end()) as usize).min(line_start + line_len) - line_start;
+                let s_start = rustpy_core::floor_char_boundary(&text, (u32::from(s.range.start()) as usize).max(line_start) - line_start);
+                let s_end = rustpy_core::floor_char_boundary(&text, (u32::from(s.range.end()) as usize).min(line_start + line_len) - line_start);
                 if s_start < s_end {
                     local_spans.push((s_start, s_end, s.tag));
                 }
@@ -673,6 +698,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let color = match cfg.coverage[idx].1 {
                     0 => Color32::from_rgb(0x4C, 0xA6, 0x4C),
                     1 => Color32::from_rgb(0xD0, 0x50, 0x50),
+                    3 => Color32::from_rgb(0xD8, 0xB4, 0x3C),
                     _ => Color32::from_rgb(0x80, 0x80, 0x80),
                 };
                 let y = row_y(row);
@@ -759,7 +785,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 if r.hovered() {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
-                r.clone().on_hover_text("Run (Ctrl+Shift+F10)");
+                let tip = if super::console_code::is_cell_marker(&state.doc.line_text(line)) { "Run Cell in Python Console" } else { "Run (Ctrl+Shift+F10)" };
+                r.clone().on_hover_text(tip);
                 if r.clicked() {
                     events.push(ViewEvent::GutterRun(line));
                 }
@@ -807,7 +834,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let probe_text = state.doc.line_text(probe_line);
             let indent = probe_text.len() - probe_text.trim_start().len();
             // One char into the first word so the token belongs to the statement, not the indent.
-            let probe = state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32);
+            // Clamped: on an empty last line `start + 1` lies past the end of the text.
+            let probe = (state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32)).min(state.doc.len());
             let crumbs = super::syntax_support::breadcrumbs(state.syntax(), probe);
             let mut header_lines: Vec<usize> = crumbs
                 .iter()
@@ -939,7 +967,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
             }
         }
+        let is_python = state.language == super::Language::Python;
         resp.context_menu(|ui| {
+            let has_cells = is_python && state.doc.rope().lines().any(|l| l.chars().next() == Some('#') && super::console_code::is_cell_marker(&l.to_string()));
             let mut run = |ui: &mut egui::Ui, a: Action| {
                 if ui.add(egui::Button::new(a.text()).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
                     if is_editor_action(a) && handle_editor_action(a, state, cfg.opts) {
@@ -983,6 +1013,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             ui.separator();
             run(ui, Action::RunContext);
             run(ui, Action::DebugContext);
+            if is_python {
+                run(ui, Action::ExecuteInConsole);
+                run(ui, Action::RunFileInConsole);
+            }
+            if has_cells {
+                run(ui, Action::RunCell);
+            }
             ui.separator();
             run(ui, Action::LocalHistory);
             run(ui, Action::Annotate);
@@ -1002,7 +1039,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
         if !view.sticky_consumed_click && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
-            if let Some(pointer) = resp.interact_pointer_pos() {
+            // A drag selection starts where the button went down, not where egui
+            // recognised the drag (a few pixels later).
+            let pointer = if resp.drag_started_by(egui::PointerButton::Primary) { ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) } else { resp.interact_pointer_pos() };
+            if let Some(pointer) = pointer {
                 let pos = pos_from_pointer(pointer);
                 let off = state.doc.position_to_offset(pos);
                 view.blink_anchor = time;
@@ -1018,12 +1058,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     view.ctrl_click = Some(off);
                     view.click_count = 0;
                 } else if resp.clicked() {
-                    if time - view.last_click_time < 0.4 {
+                    if time - view.last_click_time < 0.4 && pointer.distance(view.last_click_pos) < 6.0 {
                         view.click_count += 1;
                     } else {
                         view.click_count = 1;
                     }
                     view.last_click_time = time;
+                    view.last_click_pos = pointer;
                 } else {
                     view.click_count = 1;
                 }
@@ -1220,6 +1261,11 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         CaretRight => state.move_right(false),
         CaretUp => state.move_vertical(-1, false),
         CaretDown => state.move_vertical(1, false),
+        // Column selection mode: Shift+arrows grow a block, not a stream selection.
+        SelectLeft if state.column_mode => state.extend_block_selection(0, -1),
+        SelectRight if state.column_mode => state.extend_block_selection(0, 1),
+        SelectUp if state.column_mode => state.extend_block_selection(-1, 0),
+        SelectDown if state.column_mode => state.extend_block_selection(1, 0),
         SelectLeft => state.move_left(true),
         SelectRight => state.move_right(true),
         SelectUp => state.move_vertical(-1, true),
