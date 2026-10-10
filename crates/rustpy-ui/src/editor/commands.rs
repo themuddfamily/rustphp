@@ -1024,84 +1024,39 @@ impl EditorState {
 
     // ===== search ============================================================
 
+    // Plain-text shorthands for `super::find` (find bar options: see `FindOptions`).
+
     /// Finds the next (or previous) occurrence of `needle` from the primary
     /// caret and selects it. Returns false when not found.
     pub fn find_next(&mut self, needle: &str, case_sensitive: bool, backwards: bool) -> bool {
-        self.find_impl(needle, case_sensitive, backwards, false)
+        let opts = super::find::FindOptions { case_sensitive, ..Default::default() };
+        matches!(self.find_with(needle, &opts, backwards, false), Ok(Some(_)))
     }
 
     /// Incremental search while typing: keeps (and extends) a match that starts
     /// at the current selection instead of jumping past it.
     pub fn find_incremental(&mut self, needle: &str, case_sensitive: bool) -> bool {
-        self.find_impl(needle, case_sensitive, false, true)
-    }
-
-    fn find_impl(&mut self, needle: &str, case_sensitive: bool, backwards: bool, from_start: bool) -> bool {
-        if needle.is_empty() {
-            return false;
-        }
-        let text = self.doc.text();
-        let (hay, pat) = if case_sensitive { (text.clone(), needle.to_string()) } else { (text.to_lowercase(), needle.to_lowercase()) };
-        if hay.len() != text.len() {
-            // Case folding changed byte lengths; fall back to case-sensitive search.
-            return self.find_impl(needle, true, backwards, from_start);
-        }
-        let k = self.primary();
-        let found = if backwards {
-            let from = usize::from(k.range().start());
-            hay[..from].rfind(&pat).or_else(|| hay.rfind(&pat))
-        } else {
-            let from = usize::from(if from_start { k.range().start() } else { k.range().end() }).min(hay.len());
-            hay[from..].find(&pat).map(|i| i + from).or_else(|| hay.find(&pat))
-        };
-        match found {
-            Some(i) => {
-                self.set_carets(vec![Caret::new(ts(i), ts(i + pat.len()))]);
-                self.last_op = LastOp::Other;
-                true
-            }
-            None => false,
-        }
+        let opts = super::find::FindOptions { case_sensitive, ..Default::default() };
+        matches!(self.find_with(needle, &opts, false, true), Ok(Some(_)))
     }
 
     /// All match ranges of `needle` (for highlighting).
     pub fn find_all(&self, needle: &str, case_sensitive: bool) -> Vec<TextRange> {
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let text = self.doc.text();
-        let (hay, pat) = if case_sensitive { (text.clone(), needle.to_string()) } else { (text.to_lowercase(), needle.to_lowercase()) };
-        if hay.len() != text.len() {
-            return text.match_indices(needle).map(|(i, m)| TextRange::at(ts(i), ts(m.len()))).collect();
-        }
-        hay.match_indices(&pat).map(|(i, m)| TextRange::at(ts(i), ts(m.len()))).collect()
+        let opts = super::find::FindOptions { case_sensitive, ..Default::default() };
+        self.find_matches(needle, &opts).unwrap_or_default()
     }
 
-    /// Replaces the current selection if it equals `needle`, then finds the next.
+    /// Replaces the current selection if it is a match, then finds the next;
+    /// returns whether a next match was found.
     pub fn replace_current(&mut self, needle: &str, replacement: &str, case_sensitive: bool) -> bool {
-        let k = self.primary();
-        let sel = self.doc.slice(k.range());
-        let matches = if case_sensitive { sel == needle } else { sel.to_lowercase() == needle.to_lowercase() };
-        if k.has_selection() && matches {
-            let group = self.group_for(LastOp::Other);
-            let edits = vec![Edit::replace(k.range(), replacement.to_string())];
-            let end = k.range().start() + ts(replacement.len());
-            self.apply(edits, vec![Caret::at(end)], group, Some("Replace"));
-        }
-        self.find_next(needle, case_sensitive, false)
+        let opts = super::find::FindOptions { case_sensitive, ..Default::default() };
+        let _ = self.replace_current_with(needle, replacement, &opts);
+        self.find_all(needle, case_sensitive).contains(&self.primary().range())
     }
 
     pub fn replace_all(&mut self, needle: &str, replacement: &str, case_sensitive: bool) -> usize {
-        let ranges = self.find_all(needle, case_sensitive);
-        if ranges.is_empty() {
-            return 0;
-        }
-        let group = self.group_for(LastOp::Other);
-        let n = ranges.len();
-        let edits: Vec<Edit> = ranges.into_iter().map(|r| Edit::replace(r, replacement.to_string())).collect();
-        let carets = self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), true))).collect();
-        self.apply(edits, carets, group, Some("Replace All"));
-        n
+        let opts = super::find::FindOptions { case_sensitive, ..Default::default() };
+        self.replace_all_with(needle, replacement, &opts, &[]).unwrap_or(0)
     }
 }
 

@@ -40,6 +40,7 @@ dirs.workspace = true
 chrono.workspace = true
 pulldown-cmark.workspace = true
 similar.workspace = true
+regex.workspace = true
 egui.workspace = true
 eframe.workspace = true
 anyhow.workspace = true

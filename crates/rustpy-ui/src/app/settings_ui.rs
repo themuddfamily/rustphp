@@ -136,7 +136,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 e.line_spacing = 0.0;
                 e.enable_ligatures = false;
                 e.color_scheme.clear();
-                (e.tab_size, e.indent_size, e.use_tab_character, e.right_margin) = (0, 0, false, 0);
+                (e.tab_size, e.indent_size, e.use_tab_character, e.right_margin, e.detect_indents) = (0, 0, false, 0, false);
                 e.visual_guides.clear();
                 (e.inlay_parameter_hints, e.inlay_type_hints, e.rainbow_brackets) = (false, false, false);
                 e
@@ -145,7 +145,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         }
         SettingsPage::EditorFont => (&a.font_family, a.font_size, a.line_spacing, a.enable_ligatures) != (&b.font_family, b.font_size, b.line_spacing, b.enable_ligatures),
         SettingsPage::ColorScheme => a.color_scheme != b.color_scheme || a.rainbow_brackets != b.rainbow_brackets || old.semantic_highlighting != new.semantic_highlighting,
-        SettingsPage::CodeStyle => old.code_style != new.code_style || old.copyright != new.copyright || (a.tab_size, a.indent_size, a.use_tab_character, a.right_margin, &a.visual_guides) != (b.tab_size, b.indent_size, b.use_tab_character, b.right_margin, &b.visual_guides),
+        SettingsPage::CodeStyle => old.code_style != new.code_style || old.copyright != new.copyright || (a.tab_size, a.indent_size, a.use_tab_character, a.right_margin, &a.visual_guides, a.detect_indents) != (b.tab_size, b.indent_size, b.use_tab_character, b.right_margin, &b.visual_guides, b.detect_indents),
         SettingsPage::InlayHints => (a.inlay_parameter_hints, a.inlay_type_hints) != (b.inlay_parameter_hints, b.inlay_type_hints),
         SettingsPage::Inspections => old.inspections != new.inspections,
         SettingsPage::CodeCompletion => old.completion != new.completion,
@@ -1216,6 +1216,7 @@ impl IdeApp {
             ui.label("Indent");
             ui.add(egui::Slider::new(&mut e.indent_size, 1..=8));
         });
+        ui.checkbox(&mut e.detect_indents, "Detect and use existing file indents for editing").on_hover_text("A file that is consistently indented with tabs or another number of spaces keeps its indentation (an .editorconfig or the status-bar Indent widget still wins).");
         ui.heading("Wrapping and Braces");
         ui.horizontal(|ui| {
             ui.label("Hard wrap at (columns)");
