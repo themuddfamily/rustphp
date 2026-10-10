@@ -491,7 +491,7 @@ mod tests {
     fn keyword_arguments_only_where_the_call_takes_an_argument() {
         let keywords = |src: &str| -> Vec<String> {
             let (db, f) = setup(src);
-            features::complete(&db, &f, TextSize::new(src.trim_end().len() as u32)).into_iter().filter(|i| crate::features::is_keyword_argument(i)).map(|i| i.label.to_string()).collect()
+            features::complete(&db, &f, TextSize::new(src.trim_end().len() as u32)).into_iter().filter(crate::features::is_keyword_argument).map(|i| i.label.to_string()).collect()
         };
         // Inside a list, tuple, subscript or dict nested in the arguments.
         for src in ["xs = [1]\na = 1\nsorted([a, k\n", "s = 1\nprint(1, (2, s\n", "x = [1]\ns = 1\nprint(x[1, s\n", "k = 1\nmax({1: 2, k\n", "s = 1\nprint(1, [s\n", "s = 1\nprint(1, {s\n"] {

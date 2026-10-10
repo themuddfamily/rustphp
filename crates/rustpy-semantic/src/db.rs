@@ -943,7 +943,10 @@ mod tests {
     /// Runs each of `workers` in a loop on its own thread (passing the round
     /// number) until `run_for` has passed, then stops them; panics when they
     /// do not all finish their round soon after (a deadlock).
-    fn hammer(db: &Arc<Analysis>, run_for: std::time::Duration, workers: Vec<Box<dyn Fn(&Analysis, usize) + Send>>) {
+    /// A worker of [`hammer`]: called with the round number.
+    type Worker = Box<dyn Fn(&Analysis, usize) + Send>;
+
+    fn hammer(db: &Arc<Analysis>, run_for: std::time::Duration, workers: Vec<Worker>) {
         use std::sync::atomic::AtomicBool;
         let stop = Arc::new(AtomicBool::new(false));
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -1003,7 +1006,7 @@ mod tests {
                 db.invalidate_path(&unrelated);
             }
         };
-        let mut workers: Vec<Box<dyn Fn(&Analysis, usize) + Send>> = Vec::new();
+        let mut workers: Vec<Worker> = Vec::new();
         for _ in 0..6 {
             workers.push(Box::new(reader));
         }

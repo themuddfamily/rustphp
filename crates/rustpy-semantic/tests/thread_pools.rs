@@ -59,7 +59,7 @@ impl Saturated {
     }
 
     fn global_pool() -> Self {
-        Self::new(rayon::current_num_threads(), |job| rayon::spawn(job))
+        Self::new(rayon::current_num_threads(), rayon::spawn)
     }
 }
 

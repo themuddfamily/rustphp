@@ -114,7 +114,7 @@ mod tests {
         }
         // And a busy global pool does not hold up background scans.
         {
-            let _busy = Saturated::new(rayon::current_num_threads(), |job| rayon::spawn(job));
+            let _busy = Saturated::new(rayon::current_num_threads(), rayon::spawn);
             assert_eq!(finishes_within(Duration::from_secs(20), move || in_background_pool(|| sum(10_000))), Some(49_995_000), "a background scan waited for the global pool");
         }
     }

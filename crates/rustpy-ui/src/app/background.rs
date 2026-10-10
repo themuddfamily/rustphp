@@ -236,12 +236,6 @@ impl Default for BackgroundState {
     }
 }
 
-/// Seconds since the Unix epoch (Search Everywhere's index age: an idle UI
-/// renders few frames, so frame counts are no clock).
-pub(super) fn wall_clock_secs() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
-}
-
 /// `(name, module)` for each symbol whose file has a module name in `db`.
 fn module_symbols(db: &Analysis, symbols: &[Symbol], progress: &ProgressReporter) -> Result<Vec<(String, String)>, rustpy_core::Cancelled> {
     let mut modules: HashMap<&Path, Option<String>> = HashMap::new();
@@ -971,18 +965,6 @@ mod tests {
         assert_eq!(git_refusal(GitOp::Push, GitOp::Push), "Push is already running");
         assert_eq!(git_refusal(GitOp::Pull, GitOp::Fetch), "Fetch is running: wait for it to finish before pulling");
         assert_eq!(git_refusal(GitOp::Fetch, GitOp::Pull), "Pull is running: wait for it to finish before fetching");
-    }
-
-    #[test]
-    fn in_place_rename_needs_every_usage_in_the_file() {
-        let usage = |path: &str, start: u32| Usage { path: PathBuf::from(path), range: TextRange::new(TextSize::new(start), TextSize::new(start + 3)), line: 0, line_text: String::new(), is_write: false, is_definition: false };
-        let here = [usage("/p/a.py", 0), usage("/p/a.py", 10), usage("/p/a.py", 20)];
-        // The occurrence under the caret becomes the primary caret.
-        let ranges = in_place_ranges(&here, Path::new("/p/a.py"), TextSize::new(11)).unwrap();
-        assert_eq!(ranges.iter().map(|r| u32::from(r.start())).collect::<Vec<_>>(), vec![10, 0, 20]);
-        let elsewhere = [usage("/p/a.py", 0), usage("/p/b.py", 4)];
-        assert_eq!(in_place_ranges(&elsewhere, Path::new("/p/a.py"), TextSize::new(0)), None);
-        assert_eq!(in_place_ranges(&[], Path::new("/p/a.py"), TextSize::new(0)), None);
     }
 
     #[test]

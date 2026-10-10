@@ -158,7 +158,9 @@ pub fn format_file(path: &Path, charset: Option<Charset>, resolver: &mut StyleRe
     };
     let (ending, _) = LineEnding::detect(&text);
     let formatted = match rustpy_format::format_source(&text, &opts) {
-        Ok(f) => ending.apply(&f).into_owned(),
+        // The formatter keeps the first line's separator (like Black); the
+        // file's own line ending applies to every line.
+        Ok(f) => ending.apply(&f.replace("\r\n", "\n").replace('\r', "\n")).into_owned(),
         Err(e) => return Outcome::Failed(e.to_string()),
     };
     if formatted == text {

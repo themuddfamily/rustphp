@@ -4523,7 +4523,8 @@ impl IdeApp {
                     }
                 }
             }
-            Push => self.push_in_background(),
+            // A cancellable background task with progress (background.rs).
+            Push => self.git_in_background(background::GitOp::Push),
             UpdateProject => self.update_project(),
             ShowDiff => self.show_diff_with_head(),
             VcsShowNextChangeMarker => self.goto_change(true),
@@ -5991,7 +5992,7 @@ impl IdeApp {
                             self.reload_analysis_from_disk();
                             refresh = true;
                         }
-                        GitEvent::Push => self.push_in_background(),
+                        GitEvent::Push => self.git_in_background(background::GitOp::Push),
                         GitEvent::ForcePush => self.force_push_in_background(),
                         GitEvent::Commit { push } => self.commit_from_git_panel(push, now),
                         GitEvent::Update => self.update_project(),

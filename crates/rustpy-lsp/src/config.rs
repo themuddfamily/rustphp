@@ -97,7 +97,7 @@ impl Config {
             pep8: i.pep8,
             unused_imports: i.unused_imports,
             unused_variables: i.unused_variables,
-            project_symbols,
+            project_symbols: project_symbols.into(),
             type_checker: i.type_checker,
             security: i.security,
             compatibility: i.compatibility,

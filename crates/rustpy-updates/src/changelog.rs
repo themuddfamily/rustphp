@@ -104,7 +104,7 @@ mod tests {
     fn falls_back_to_the_release_and_to_unreleased() {
         assert_eq!(notes_for(LOG, "0.2.0").map(|(l, _)| l), Some("0.2.0".into()));
         assert_eq!(notes_for(LOG, "0.2.0-eap.1").map(|(l, _)| l), Some("0.2.0".into()));
-        assert_eq!(notes_for(LOG, "0.4.0").map(|(l, s)| (l, s)), Some(("Unreleased".into(), "### Added\n- Updates page".into())));
+        assert_eq!(notes_for(LOG, "0.4.0"), Some(("Unreleased".into(), "### Added\n- Updates page".into())));
         assert_eq!(notes_for("# Changelog\n", "0.1.0"), None);
     }
 

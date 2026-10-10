@@ -375,7 +375,7 @@ actions! {
     QuickEvaluateExpression => ("QuickEvaluateExpression", "Quick Evaluate Expression", ["Ctrl+Alt+F8"]),
     ToggleTemporaryLineBreakpoint => ("ToggleTemporaryLineBreakpoint", "Toggle Temporary Line Breakpoint", ["Ctrl+Alt+Shift+F8"]),
     MuteBreakpoints => ("XDebugger.MuteBreakpoints", "Mute Breakpoints", []),
-    RestartDebug => ("Rerun", "Rerun / Restart Debugger", ["Ctrl+F5"]),
+    RestartDebug => ("RestartDebugger", "Restart Debugger", []),
     // ----- Git ---------------------------------------------------------------
     Commit => ("CheckinProject", "Commit…", ["Ctrl+K"]),
     Push => ("Vcs.Push", "Push…", ["Ctrl+Shift+K"]),
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(km.lookup(KeyChord::parse("Alt+Shift+F9").unwrap()), Some(Action::ChooseDebugConfiguration));
         assert!(km.shortcuts(Action::RunAnything).is_empty(), "double Ctrl is detected by the app, not bound as a chord");
         // PyCharm's debugger chords.
-        for (chord, action) in [("Shift+F7", Action::SmartStepInto), ("Alt+F10", Action::ShowExecutionPoint), ("Ctrl+Alt+F8", Action::QuickEvaluateExpression), ("Ctrl+Alt+Shift+F8", Action::ToggleTemporaryLineBreakpoint), ("Ctrl+F5", Action::RestartDebug), ("Alt+F9", Action::RunToCursor)] {
+        for (chord, action) in [("Shift+F7", Action::SmartStepInto), ("Alt+F10", Action::ShowExecutionPoint), ("Ctrl+Alt+F8", Action::QuickEvaluateExpression), ("Ctrl+Alt+Shift+F8", Action::ToggleTemporaryLineBreakpoint), ("Alt+F9", Action::RunToCursor)] {
             assert_eq!(km.lookup(KeyChord::parse(chord).unwrap()), Some(action), "{chord}");
         }
         assert!(km.shortcuts(Action::Copy).len() >= 2);

@@ -1780,8 +1780,8 @@ mod tests {
                     assert_eq!(scan.md_link(i), expected, "link at {i} of {text:?}");
                     assert_eq!(scan.citation_ref(i), citation.find(rest).map(|m| m.len()), "citation at {i} of {text:?}");
                 }
-                if rest.starts_with('{') {
-                    assert_eq!(scan.brace_close(i), naive_brace_close(&rest[1..]).map(|c| i + 1 + c), "brace at {i} of {text:?}");
+                if let Some(after) = rest.strip_prefix('{') {
+                    assert_eq!(scan.brace_close(i), naive_brace_close(after).map(|c| i + 1 + c), "brace at {i} of {text:?}");
                 }
             }
         }
