@@ -130,16 +130,17 @@ impl IdeApp {
     /// Once per frame: offers the tools to the context menus, runs a tool
     /// chosen in a menu.
     pub(super) fn external_tools_tick(&mut self, ctx: &egui::Context) {
-        external_tools::publish(ctx, &self.settings.external_tools);
+        external_tools::publish(ctx, &self.settings.external_tools, &self.keymap);
         if let Some(t) = self.pending_tool.take() {
             self.run_tool(t, None, None);
         }
         if let Some(req) = external_tools::take_request(ctx) {
             self.run_tool_named(&req.name, req.file);
         }
-        // A tool's own shortcut; a key the keymap uses already ran its action.
+        // A tool's own shortcut, never a key the keymap binds: those ran their
+        // action already, or are editor actions the editor runs later this frame.
         if matches!(self.dialog, Dialog::None) {
-            if let Some(name) = external_tools::take_shortcut(ctx, &self.settings.external_tools) {
+            if let Some(name) = external_tools::take_shortcut(ctx, &self.settings.external_tools, &self.keymap) {
                 self.run_tool_named(&name, None);
             }
         }

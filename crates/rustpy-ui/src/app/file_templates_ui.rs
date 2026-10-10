@@ -43,20 +43,89 @@ pub(super) struct FileTemplatesPage {
     /// The template being edited and the name it had when loaded (`None`: a new one).
     pub draft: Option<(FileTemplate, Option<String>)>,
     pub message: Option<String>,
-    /// Merged templates, with the store generation and project they were loaded for.
-    cache: Option<(u64, Option<PathBuf>, TemplateSet)>,
+    /// The IDE-level and the project's stores, with the store generation and
+    /// project they were loaded for.
+    cache: Option<(u64, Option<PathBuf>, TemplateStore, Option<TemplateStore>)>,
+}
+
+/// The templates the settings page shows.
+struct Schemes {
+    /// Those of the scheme being edited (see [`scheme_set`]).
+    shown: TemplateSet,
+    /// The Default scheme's: what removing a project template brings back.
+    default: TemplateSet,
+    /// What this project gets (the project's templates win).
+    effective: TemplateSet,
 }
 
 impl FileTemplatesPage {
-    fn set(&mut self, project: Option<&Path>) -> &TemplateSet {
+    fn schemes(&mut self, project: Option<&Path>) -> Schemes {
         let generation = ft::generation();
-        let stale = !matches!(&self.cache, Some((g, p, _)) if *g == generation && p.as_deref() == project);
+        let stale = !matches!(&self.cache, Some((g, p, _, _)) if *g == generation && p.as_deref() == project);
         if stale {
-            self.cache = Some((generation, project.map(Path::to_path_buf), ft::load(&Settings::config_dir(), project)));
+            let ide = ft::load_store(&ft::ide_store_path(&Settings::config_dir()));
+            let proj = project.map(|r| ft::load_store(&ft::project_store_path(r)));
+            self.cache = Some((generation, project.map(Path::to_path_buf), ide, proj));
         }
-        &self.cache.as_ref().expect("loaded above").2
+        let (_, _, ide, proj) = self.cache.as_ref().expect("loaded above");
+        Schemes { shown: scheme_set(self.scope, ide, proj.as_ref()), default: scheme_set(Scope::Ide, ide, None), effective: TemplateSet::merged(ide, proj.as_ref()) }
     }
 }
+
+/// The templates the page lists for `scope`. The Default scheme holds the
+/// builtins and the IDE-level store only: showing the project's version there
+/// would let Save copy a project template into every project, over the
+/// user's own. The Project scheme is what this project gets.
+fn scheme_set(scope: Scope, ide: &TemplateStore, project: Option<&TemplateStore>) -> TemplateSet {
+    match scope {
+        Scope::Ide => TemplateSet::merged(ide, None),
+        Scope::Project => TemplateSet::merged(ide, project),
+    }
+}
+
+/// What Reset / Delete does to a template of `origin` in `scope`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Removal {
+    /// The scheme does not store it: nothing to remove.
+    None,
+    /// Removing it brings back the builtin (Default scheme) or the Default
+    /// scheme's version (Project scheme).
+    Reset,
+    Delete,
+}
+
+fn removal(scope: Scope, name: &str, origin: Origin, default: &TemplateSet, includes: bool) -> Removal {
+    match (scope, origin) {
+        (Scope::Ide, Origin::Modified) => Removal::Reset,
+        (Scope::Ide, Origin::Custom) => Removal::Delete,
+        (Scope::Project, Origin::Project) => {
+            let list = if includes { &default.includes } else { &default.templates };
+            if list.iter().any(|(t, _)| t.name == name) {
+                Removal::Reset
+            } else {
+                Removal::Delete
+            }
+        }
+        _ => Removal::None,
+    }
+}
+
+/// Saves `t`, loaded as `original` (`None`: a new template), into the store at
+/// `path`; a renamed template replaces its old entry (a builtin's name stays
+/// builtin). Returns the saved name.
+fn save_template(path: &Path, includes: bool, original: Option<&str>, t: FileTemplate) -> std::io::Result<String> {
+    let mut store = ft::load_store(path);
+    if let Some(old) = original.filter(|o| *o != t.name) {
+        store.remove(includes, old);
+    }
+    let name = t.name.trim().to_string();
+    store.upsert(includes, FileTemplate { name: name.clone(), ..t });
+    ft::save_store(path, &store)?;
+    Ok(name)
+}
+
+/// The Preview shows at most this many characters.
+const PREVIEW_CHARS: usize = 20_000;
 
 fn is_python(file_name: &str) -> bool {
     file_name.ends_with(".py") || file_name.ends_with(".pyw")
@@ -85,9 +154,11 @@ fn file_vars(path: &Path, root: Option<&Path>, copyright: &rustpy_settings::Copy
 }
 
 /// Creates `typed` in `dir` from template `template` of `set` (empty: an empty
-/// file): the template's extension is added when `typed` has none, an existing
-/// file is never overwritten, and Python templates marked *Reformat according
-/// to style* go through the formatter.
+/// file): the template's extension is added when `typed` has none, a name with
+/// another extension is refused (no Python boilerplate in `notes.txt`), an
+/// existing file is never overwritten, a template that runs away is refused,
+/// and Python templates marked *Reformat according to style* go through the
+/// formatter.
 fn create_file(set: &TemplateSet, dir: &Path, template: &str, typed: &str, vars: impl Fn(&Path) -> BTreeMap<String, String>, format: &rustpy_format::FormatOptions) -> Result<PathBuf, String> {
     let t = if template.is_empty() { None } else { Some(set.template(template).cloned().ok_or_else(|| format!("No file template named \"{template}\""))?) };
     let file_name = match &t {
@@ -97,12 +168,15 @@ fn create_file(set: &TemplateSet, dir: &Path, template: &str, typed: &str, vars:
     if file_name.is_empty() {
         return Err("Enter a file name".into());
     }
+    if let Some(t) = t.as_ref().filter(|t| !t.accepts(&file_name)) {
+        return Err(format!("{file_name} is not a .{} file: choose \"File (empty)\" or another template", t.extension.trim().trim_start_matches('.')));
+    }
     let path = dir.join(&file_name);
     if path.exists() {
         return Err(format!("{file_name} already exists"));
     }
     let mut text = match &t {
-        Some(t) => set.render(t, &vars(&path)),
+        Some(t) => set.try_render(t, &vars(&path)).map_err(|e| format!("Cannot use \"{}\": {e}", t.name))?,
         None => String::new(),
     };
     if t.as_ref().is_some_and(|t| t.reformat) && is_python(&file_name) {
@@ -130,8 +204,9 @@ impl IdeApp {
     }
 
     /// File › New File… (Ctrl+Alt+Insert): in the Project view's selected
-    /// folder (a selected file's folder, else the project root), from a
-    /// template picked in the dialog (first: the Python File template).
+    /// folder (a selected file's folder, else the project root). The typed
+    /// name is created as it is, empty ("File (empty)"), unless a template is
+    /// picked in the dialog.
     pub(super) fn new_file_from_action(&mut self) {
         let dir = match &self.project {
             Some(p) => match &p.tree.selected {
@@ -141,8 +216,7 @@ impl IdeApp {
             },
             None => PathBuf::from("."),
         };
-        let first = self.template_set().new_menu().into_iter().next().unwrap_or_default();
-        self.open_new_file_dialog(dir, first);
+        self.open_new_file_dialog(dir, String::new());
     }
 
     /// Template variables for a new file at `path`.
@@ -297,10 +371,16 @@ impl IdeApp {
         }
         ui.horizontal(|ui| {
             ui.label("Scheme:");
+            let scope = page.scope;
             ui.selectable_value(&mut page.scope, Scope::Ide, "Default").on_hover_text("Templates for every project (stored with the IDE settings)");
             ui.add_enabled_ui(root.is_some(), |ui| {
                 ui.selectable_value(&mut page.scope, Scope::Project, "Project").on_hover_text("Templates of this project (.rustpy/fileTemplates.json); they win over the default ones");
             });
+            if scope != page.scope {
+                // The draft came from the other scheme: never save it into this one.
+                page.draft = None;
+                page.message = None;
+            }
             ui.separator();
             let before = page.includes;
             ui.selectable_value(&mut page.includes, false, "Files");
@@ -317,9 +397,13 @@ impl IdeApp {
         ui.label(egui::RichText::new(format!("Saved to {}", store_path.display())).color(theme.text_dim).small());
         ui.separator();
         let includes = page.includes;
-        let set = page.set(root.as_deref()).clone();
+        let Schemes { shown: set, default, effective } = page.schemes(root.as_deref());
         let list: Vec<(FileTemplate, Origin)> = if includes { set.includes.clone() } else { set.templates.clone() };
-        let builtin_names: Vec<String> = if includes { ft::builtin_includes() } else { ft::builtin_templates() }.into_iter().map(|t| t.name).collect();
+        // In the Default scheme: the templates this project replaces with its own.
+        let project_owned: Vec<String> = match page.scope {
+            Scope::Ide => if includes { &effective.includes } else { &effective.templates }.iter().filter(|(_, o)| *o == Origin::Project).map(|(t, _)| t.name.clone()).collect(),
+            Scope::Project => Vec::new(),
+        };
         let mut save: Option<FileTemplate> = None;
         let mut remove: Option<String> = None;
         ui.horizontal_top(|ui| {
@@ -339,14 +423,16 @@ impl IdeApp {
                             page.draft = Some((t, None));
                         }
                     }
-                    // Only what this scheme stores can be removed: a builtin comes back.
-                    let stored = selected.as_ref().is_some_and(|(t, origin)| match page.scope {
-                        Scope::Ide => matches!(origin, Origin::Modified | Origin::Custom),
-                        Scope::Project => *origin == Origin::Project,
-                    } && !t.name.is_empty());
-                    let is_builtin = selected.as_ref().is_some_and(|(t, _)| builtin_names.contains(&t.name));
-                    let label = if is_builtin { "Reset" } else { "Delete" };
-                    if ui.add_enabled(stored, egui::Button::new(label)).on_hover_text(if is_builtin { "Back to the builtin template" } else { "Delete this template" }).clicked() {
+                    // Only what this scheme stores can be removed: a builtin (or, for a
+                    // project template, the Default scheme's version) comes back.
+                    let what = selected.as_ref().filter(|(t, _)| !t.name.is_empty()).map_or(Removal::None, |(t, origin)| removal(page.scope, &t.name, *origin, &default, includes));
+                    let (label, hint) = match (what, page.scope) {
+                        (Removal::Reset, Scope::Ide) => ("Reset", "Back to the builtin template"),
+                        (Removal::Reset, Scope::Project) => ("Reset", "Back to the Default scheme's template"),
+                        (Removal::None, _) if selected.as_ref().is_some_and(|(_, o)| *o != Origin::Custom && *o != Origin::Project) => ("Reset", "Not changed in this scheme"),
+                        _ => ("Delete", "Delete this template"),
+                    };
+                    if ui.add_enabled(what != Removal::None, egui::Button::new(label)).on_hover_text(hint).clicked() {
                         remove = selected.map(|(t, _)| t.name);
                     }
                 });
@@ -412,6 +498,9 @@ impl IdeApp {
                     });
                 }
                 ui.add(egui::TextEdit::multiline(&mut draft.body).font(egui::TextStyle::Monospace).code_editor().desired_rows(14).desired_width(f32::INFINITY));
+                if original.as_ref().is_some_and(|o| project_owned.contains(o)) {
+                    ui.label(egui::RichText::new("This project has its own version (Project scheme), which it uses instead of this one.").color(theme.text_dim).small());
+                }
                 let stored = original.as_ref().and_then(|o| list.iter().find(|(t, _)| t.name == *o)).map(|(t, _)| t.clone());
                 let dirty = stored.as_ref() != Some(&*draft);
                 let mut discard = false;
@@ -462,39 +551,49 @@ impl IdeApp {
                     Some(x) => x.0 = t.clone(),
                     None => slot.push((t.clone(), Origin::Custom)),
                 }
-                let text = with_draft.render(&t, &vars);
                 ui.label(egui::RichText::new(format!("{file_name}:")).color(theme.text_dim).small());
-                ui.add(egui::Label::new(egui::RichText::new(if text.is_empty() { "(empty)".to_string() } else { text }).monospace()).wrap());
+                match with_draft.try_render(&t, &vars) {
+                    Ok(text) => {
+                        let mut shown: String = text.chars().take(PREVIEW_CHARS).collect();
+                        if shown.len() < text.len() {
+                            shown.push_str("\n…");
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new(if text.is_empty() { "(empty)".to_string() } else { shown }).monospace()).wrap());
+                    }
+                    Err(e) => {
+                        ui.colored_label(theme.error, format!("Cannot render: {e}"));
+                    }
+                }
             });
         }
         let page = &mut self.settings_ui.file_templates;
         if let Some(name) = remove {
+            let what = list.iter().find(|(t, _)| t.name == name).map_or(Removal::None, |(_, origin)| removal(page.scope, &name, *origin, &default, includes));
             let mut store: TemplateStore = ft::load_store(&store_path);
             store.remove(includes, &name);
             page.message = Some(match ft::save_store(&store_path, &store) {
-                Ok(()) => format!("{name}: {}", if builtin_names.contains(&name) { "back to the builtin" } else { "deleted" }),
+                Ok(()) => match (what, page.scope) {
+                    (Removal::Reset, Scope::Ide) => format!("{name}: back to the builtin"),
+                    (Removal::Reset, Scope::Project) => format!("{name}: back to the Default scheme's template"),
+                    _ => format!("{name}: deleted"),
+                },
                 Err(e) => format!("Cannot save {}: {e}", store_path.display()),
             });
             page.draft = None;
-            if !builtin_names.contains(&name) {
+            if what != Removal::Reset {
                 page.selected = None;
             }
         }
         if let Some(t) = save {
-            let mut store: TemplateStore = ft::load_store(&store_path);
             let original = page.draft.as_ref().and_then(|(_, o)| o.clone());
-            // A renamed template replaces its old entry (a builtin's name stays builtin).
-            if let Some(old) = original.filter(|o| *o != t.name) {
-                store.remove(includes, &old);
+            match save_template(&store_path, includes, original.as_deref(), t) {
+                Ok(name) => {
+                    page.message = Some(format!("Saved \"{name}\" to {}", store_path.display()));
+                    page.selected = Some(name);
+                    page.draft = None;
+                }
+                Err(e) => page.message = Some(format!("Cannot save {}: {e}", store_path.display())),
             }
-            let name = t.name.trim().to_string();
-            store.upsert(includes, FileTemplate { name: name.clone(), ..t });
-            page.message = Some(match ft::save_store(&store_path, &store) {
-                Ok(()) => format!("Saved \"{name}\" to {}", store_path.display()),
-                Err(e) => format!("Cannot save {}: {e}", store_path.display()),
-            });
-            page.selected = Some(name.clone());
-            page.draft = None;
         }
     }
 }
@@ -583,5 +682,90 @@ mod tests {
         assert_eq!(raw, "x=[1,2 ,3]\n");
         let formatted = std::fs::read_to_string(create_file(&set, dir.path(), "Messy Formatted", "b", vars, &opts).unwrap()).unwrap();
         assert_eq!(formatted, "x = [1, 2, 3]\n");
+    }
+
+    fn store_with(name: &str, body: &str) -> TemplateStore {
+        let mut store = TemplateStore::default();
+        store.upsert(false, FileTemplate::new(name, "py", "script", body, ""));
+        store
+    }
+
+    #[test]
+    fn the_default_scheme_edits_the_ide_template_not_the_projects() {
+        let dir = TempDir::new("schemes");
+        let ide_path = ft::ide_store_path(&dir.path().join("config"));
+        let project_path = ft::project_store_path(&dir.path().join("proj"));
+        ft::save_store(&ide_path, &store_with("Python File", "# MY IDE-LEVEL BODY\n")).unwrap();
+        ft::save_store(&project_path, &store_with("Python File", "# PROJECT-ONLY BODY (company X)\n")).unwrap();
+        let (ide, project) = (ft::load_store(&ide_path), ft::load_store(&project_path));
+        let default = scheme_set(Scope::Ide, &ide, None);
+        // The Default scheme lists the user's own version, which Reset can remove.
+        let shown = scheme_set(Scope::Ide, &ide, Some(&project));
+        let (t, origin) = shown.templates.iter().find(|(t, _)| t.name == "Python File").cloned().unwrap();
+        assert_eq!((t.body.as_str(), origin), ("# MY IDE-LEVEL BODY\n", Origin::Modified));
+        assert_eq!(removal(Scope::Ide, &t.name, origin, &default, false), Removal::Reset);
+        assert!(shown.templates.iter().all(|(_, o)| *o != Origin::Project), "no project template in the Default scheme");
+        // Editing it there and saving keeps the user's body and leaves the project's alone.
+        let mut draft = t.clone();
+        draft.body = "# MY IDE-LEVEL BODY!\n".into();
+        assert_eq!(save_template(&ide_path, false, Some("Python File"), draft).unwrap(), "Python File");
+        assert_eq!(ft::load_store(&ide_path), store_with("Python File", "# MY IDE-LEVEL BODY!\n"));
+        assert_eq!(ft::load_store(&project_path), project);
+        // The Project scheme shows (and saves to) the project's version; its Reset
+        // goes back to the Default scheme's template.
+        let ide = ft::load_store(&ide_path);
+        let shown = scheme_set(Scope::Project, &ide, Some(&project));
+        let (t, origin) = shown.templates.iter().find(|(t, _)| t.name == "Python File").cloned().unwrap();
+        assert_eq!((t.body.as_str(), origin), ("# PROJECT-ONLY BODY (company X)\n", Origin::Project));
+        assert_eq!(removal(Scope::Project, &t.name, origin, &scheme_set(Scope::Ide, &ide, None), false), Removal::Reset);
+        let mut project_only = project.clone();
+        project_only.upsert(false, FileTemplate::new("Fixture", "json", "fixture", "[]\n", ""));
+        let shown = scheme_set(Scope::Project, &ide, Some(&project_only));
+        let (f, origin) = shown.templates.iter().find(|(t, _)| t.name == "Fixture").cloned().unwrap();
+        assert_eq!(removal(Scope::Project, &f.name, origin, &default, false), Removal::Delete);
+        // Templates a scheme does not store cannot be removed there.
+        let pytest = shown.templates.iter().find(|(t, _)| t.name == "Python pytest").unwrap();
+        assert_eq!(removal(Scope::Project, &pytest.0.name, pytest.1, &default, false), Removal::None);
+        assert_eq!(removal(Scope::Ide, &pytest.0.name, pytest.1, &default, false), Removal::None);
+    }
+
+    #[test]
+    fn file_new_file_creates_the_typed_name_and_templates_keep_their_extension() {
+        let dir = TempDir::new("names");
+        let set = TemplateSet::merged(&TemplateStore::default(), None);
+        let opts = rustpy_format::FormatOptions::pep8();
+        let copyright = rustpy_settings::CopyrightSettings::default();
+        let vars = |p: &Path| file_vars(p, Some(dir.path()), &copyright, "jane", now());
+        // File › New File… starts on "File (empty)": the name as typed, empty.
+        for name in ["notes.txt", "Makefile"] {
+            let path = create_file(&set, dir.path(), "", name, vars, &opts).unwrap();
+            assert_eq!((path.clone(), std::fs::read_to_string(&path).unwrap()), (dir.path().join(name), String::new()));
+        }
+        // A template does not write its text into a file of another type.
+        let err = create_file(&set, dir.path(), "Python File", "todo.txt", vars, &opts).unwrap_err();
+        assert!(err.starts_with("todo.txt is not a .py file"), "{err}");
+        assert!(!dir.path().join("todo.txt").exists());
+        assert!(create_file(&set, dir.path(), "Markdown File", "notes.rst", vars, &opts).is_err());
+        // A bare name gets the extension, and .pyw is a Python script too.
+        assert_eq!(create_file(&set, dir.path(), "Python File", "build", vars, &opts).unwrap(), dir.path().join("build.py"));
+        assert!(std::fs::read_to_string(create_file(&set, dir.path(), "Python File", "gui.pyw", vars, &opts).unwrap()).unwrap().contains("def main()"));
+        // Templates without an extension take any name.
+        assert!(create_file(&set, dir.path(), "Dockerfile", "Dockerfile.dev", vars, &opts).is_ok());
+    }
+
+    #[test]
+    fn a_runaway_template_is_refused_and_creates_no_file() {
+        let dir = TempDir::new("runaway");
+        let mut store = TemplateStore::default();
+        store.upsert(false, FileTemplate::new("Bomb", "py", "bomb", "#parse(\"A\")\n", ""));
+        store.upsert(true, FileTemplate::new("A", "", "", &format!("{}x", "#parse(\"A\")".repeat(10)), ""));
+        let set = TemplateSet::merged(&TemplateStore::default(), Some(&store));
+        let opts = rustpy_format::FormatOptions::pep8();
+        let copyright = rustpy_settings::CopyrightSettings::default();
+        let start = std::time::Instant::now();
+        let err = create_file(&set, dir.path(), "Bomb", "boom", |p| file_vars(p, Some(dir.path()), &copyright, "jane", now()), &opts).unwrap_err();
+        assert!(err.contains("too much work"), "{err}");
+        assert!(!dir.path().join("boom.py").exists());
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "took {:?}", start.elapsed());
     }
 }

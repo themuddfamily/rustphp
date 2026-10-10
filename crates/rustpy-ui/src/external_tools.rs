@@ -16,6 +16,8 @@ use std::sync::Arc;
 
 use rustpy_settings::ExternalTool;
 
+use crate::actions::{KeyChord, Keymap};
+
 /// Values the `$Macro$`s expand to, gathered by the application when a tool runs.
 #[derive(Clone, Debug, Default)]
 pub struct MacroContext {
@@ -297,19 +299,21 @@ fn entries_id() -> egui::Id {
 pub struct ToolEntry {
     pub name: String,
     pub group: String,
-    /// The tool's shortcut as typed in the settings (may be empty).
+    /// The tool's working shortcut ("Ctrl+Alt+Shift+B"; empty when it has none
+    /// or the keymap takes the key, see [`tool_chord`]).
     pub shortcut: String,
 }
 
 /// Makes the configured tools available to the context menus and Find Action
 /// (cheap when unchanged).
-pub fn publish(ctx: &egui::Context, tools: &[ExternalTool]) {
+pub fn publish(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keymap) {
     let groups = grouped(tools);
     let same = ctx.data(|d| d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id()).is_some_and(|g| *g == groups));
     if !same {
         ctx.data_mut(|d| d.insert_temp(menu_id(), Arc::new(groups)));
     }
-    let entries: Vec<ToolEntry> = tools.iter().filter(|t| !t.name.trim().is_empty()).map(|t| ToolEntry { name: t.name.clone(), group: t.group.trim().to_string(), shortcut: t.shortcut.trim().to_string() }).collect();
+    let shortcut = |t: &ExternalTool| tool_chord(&t.shortcut, keymap).ok().flatten().map(|c| c.to_string()).unwrap_or_default();
+    let entries: Vec<ToolEntry> = tools.iter().filter(|t| !t.name.trim().is_empty()).map(|t| ToolEntry { name: t.name.clone(), group: t.group.trim().to_string(), shortcut: shortcut(t) }).collect();
     let same = ctx.data(|d| d.get_temp::<Arc<Vec<ToolEntry>>>(entries_id()).is_some_and(|e| *e == entries));
     if !same {
         ctx.data_mut(|d| d.insert_temp(entries_id(), Arc::new(entries)));
@@ -321,32 +325,59 @@ pub fn published_tools(ctx: &egui::Context) -> Arc<Vec<ToolEntry>> {
     ctx.data(|d| d.get_temp::<Arc<Vec<ToolEntry>>>(entries_id())).unwrap_or_default()
 }
 
-/// The tools' shortcuts: `(shortcut, tool name)` for every tool with a valid one.
-pub fn tool_shortcuts(tools: &[ExternalTool]) -> Vec<(crate::actions::KeyChord, String)> {
-    tools.iter().filter(|t| !t.name.trim().is_empty()).filter_map(|t| Some((crate::actions::KeyChord::parse(t.shortcut.trim()).filter(|_| !t.shortcut.trim().is_empty())?, t.name.clone()))).collect()
+/// A key that types or edits text when pressed without Ctrl or Alt: only the
+/// function keys are left for tools.
+fn types_text(chord: KeyChord) -> bool {
+    let name = chord.key.name();
+    let function_key = name.len() > 1 && name.starts_with('F') && name[1..].chars().all(|c| c.is_ascii_digit());
+    !chord.ctrl && !chord.alt && !function_key
 }
 
-/// What is wrong with a tool's `shortcut`, for the settings page: not a
-/// shortcut, or a key the keymap gives to an action (the action wins).
-pub fn shortcut_problem(shortcut: &str, keymap: &crate::actions::Keymap) -> Option<String> {
+/// The key a tool's `shortcut` gives it (`None`: no shortcut), or why it gets
+/// none: not a shortcut, a key the keymap gives to an action (the keymap wins,
+/// also for editor actions such as Ctrl+D while the editor has no focus), or
+/// a typing key.
+pub fn tool_chord(shortcut: &str, keymap: &Keymap) -> Result<Option<KeyChord>, String> {
     let s = shortcut.trim();
     if s.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let Some(chord) = crate::actions::KeyChord::parse(s) else { return Some("not a shortcut (e.g. Ctrl+Alt+B)".into()) };
-    keymap.lookup(chord).map(|a| format!("{chord} is {} in the keymap, which wins", a.text().trim_end_matches('…')))
+    let Some(chord) = KeyChord::parse(s) else { return Err("not a shortcut (e.g. Ctrl+Alt+Shift+B)".into()) };
+    if let Some(a) = keymap.lookup(chord) {
+        return Err(format!("{chord} is {} in the keymap, which wins", a.text().trim_end_matches('…')));
+    }
+    if types_text(chord) {
+        return Err(format!("{chord} types or edits text: add Ctrl or Alt"));
+    }
+    Ok(Some(chord))
+}
+
+/// The tools' working shortcuts: `(shortcut, tool name)` (see [`tool_chord`]).
+pub fn tool_shortcuts(tools: &[ExternalTool], keymap: &Keymap) -> Vec<(KeyChord, String)> {
+    tools.iter().filter(|t| !t.name.trim().is_empty()).filter_map(|t| Some((tool_chord(&t.shortcut, keymap).ok()??, t.name.clone()))).collect()
+}
+
+/// What is wrong with a tool's `shortcut`, for the settings page (see [`tool_chord`]).
+pub fn shortcut_problem(shortcut: &str, keymap: &Keymap) -> Option<String> {
+    tool_chord(shortcut, keymap).err()
 }
 
 /// The tool whose shortcut was pressed this frame (the key press is consumed).
-pub fn take_shortcut(ctx: &egui::Context, tools: &[ExternalTool]) -> Option<String> {
-    let shortcuts = tool_shortcuts(tools);
+/// A key the keymap binds is never taken, even when its action did not run
+/// (an editor action is left to the editor, which runs later in the frame).
+pub fn take_shortcut(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keymap) -> Option<String> {
+    let shortcuts = tool_shortcuts(tools, keymap);
     if shortcuts.is_empty() {
         return None;
     }
     ctx.input_mut(|i| {
         let (pos, name) = i.events.iter().enumerate().find_map(|(pos, e)| match e {
-            egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                let chord = crate::actions::KeyChord::new(*key, *modifiers);
+            // Holding the keys does not start the tool again and again.
+            egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers, .. } => {
+                if keymap.lookup_key(*key, *physical_key, *modifiers).is_some() {
+                    return None;
+                }
+                let chord = KeyChord::new(*key, *modifiers);
                 shortcuts.iter().find(|(c, _)| *c == chord).map(|(_, name)| (pos, name.clone()))
             }
             _ => None,
@@ -492,32 +523,91 @@ mod tests {
     #[test]
     fn tool_shortcuts_are_parsed_and_checked_against_the_keymap() {
         let tool = |name: &str, shortcut: &str| ExternalTool { name: name.into(), shortcut: shortcut.into(), ..Default::default() };
-        let tools = vec![tool("Black", "Ctrl+Alt+B"), tool("Ruff", ""), tool("Bad", "Ctrl+Nope"), tool("", "Ctrl+Alt+X")];
-        let parsed = tool_shortcuts(&tools);
-        assert_eq!(parsed.len(), 1);
-        assert_eq!((parsed[0].0.to_string(), parsed[0].1.as_str()), ("Ctrl+Alt+B".to_string(), "Black"));
-        let km = crate::actions::Keymap::default_keymap();
+        let km = Keymap::default_keymap();
+        let tools = vec![tool("Black", "Ctrl+Alt+Shift+B"), tool("Ruff", ""), tool("Bad", "Ctrl+Nope"), tool("", "Ctrl+Alt+Shift+K"), tool("Dup", "Ctrl+D"), tool("Impl", "Ctrl+Alt+B"), tool("Letter", "K"), tool("Fn", "F24")];
+        let parsed: Vec<(String, String)> = tool_shortcuts(&tools, &km).into_iter().map(|(c, n)| (c.to_string(), n)).collect();
+        assert_eq!(parsed, vec![("Ctrl+Alt+Shift+B".to_string(), "Black".to_string()), ("F24".to_string(), "Fn".to_string())]);
         assert_eq!(shortcut_problem("", &km), None);
         assert_eq!(shortcut_problem("Ctrl+Alt+Shift+F11", &km), None);
         assert!(shortcut_problem("Ctrl+Nope", &km).unwrap().starts_with("not a shortcut"));
         assert_eq!(shortcut_problem("Ctrl+S", &km).as_deref(), Some("Ctrl+S is Save in the keymap, which wins"));
+        // Editor actions too: the keymap wins whatever has the focus.
+        assert_eq!(shortcut_problem("Ctrl+D", &km).as_deref(), Some("Ctrl+D is Duplicate Line or Selection in the keymap, which wins"));
+        assert!(shortcut_problem("Tab", &km).unwrap().ends_with("in the keymap, which wins"));
+        assert_eq!(shortcut_problem("Shift+K", &km).as_deref(), Some("Shift+K types or edits text: add Ctrl or Alt"));
+        // The selected keymap decides: a key the user unbound is free again.
+        let mut custom = km.clone();
+        custom.clear_action(crate::actions::Action::DuplicateLine);
+        assert_eq!(shortcut_problem("Ctrl+D", &custom), None);
+    }
+
+    /// One frame with the key presses `events`: what [`take_shortcut`] took, and
+    /// how many key presses it left for the rest of the frame (the editor). The
+    /// keys are released in the next frame, as a keyboard does (egui marks a
+    /// press of a key that is still down as a repeat).
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, tools: &[ExternalTool], km: &Keymap) -> (Option<String>, usize) {
+        let releases: Vec<egui::Event> = events.iter().filter_map(|e| match e {
+            egui::Event::Key { key, physical_key, modifiers, repeat: false, .. } => Some(egui::Event::Key { key: *key, physical_key: *physical_key, pressed: false, repeat: false, modifiers: *modifiers }),
+            _ => None,
+        }).collect();
+        let mut result = (None, 0);
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let taken = take_shortcut(ui.ctx(), tools, km);
+            result = (taken, ui.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { pressed: true, .. })).count()));
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { events: releases, ..Default::default() }, |_| {});
+        out.textures_delta.clear();
+        result
     }
 
     #[test]
     fn a_tool_shortcut_press_is_taken_once() {
         let ctx = egui::Context::default();
-        let tools = vec![ExternalTool { name: "Black".into(), shortcut: "Ctrl+Alt+B".into(), ..Default::default() }];
+        let km = Keymap::default_keymap();
+        let tools = vec![ExternalTool { name: "Black".into(), shortcut: "Ctrl+Alt+Shift+B".into(), ..Default::default() }];
         let press = |mods: egui::Modifiers| egui::Event::Key { key: egui::Key::B, physical_key: None, pressed: true, repeat: false, modifiers: mods };
         let ctrl_alt = egui::Modifiers { alt: true, ..egui::Modifiers::COMMAND };
+        // The exact chord only (Ctrl+Alt+B is Go to Implementation); a taken press is consumed.
+        let taken: Vec<(Option<String>, usize)> = [egui::Modifiers { shift: true, ..ctrl_alt }, ctrl_alt, egui::Modifiers::COMMAND].into_iter().map(|m| frame(&ctx, vec![press(m)], &tools, &km)).collect();
+        assert_eq!(taken, vec![(Some("Black".to_string()), 0), (None, 1), (None, 1)]);
+    }
+
+    #[test]
+    fn keys_the_keymap_binds_stay_with_the_keymap() {
+        // Editor actions are left unconsumed by the global shortcuts so that the
+        // editor, which runs after the tools, handles them: a tool on the same
+        // key used to take Ctrl+D instead of Duplicate Line.
+        let ctx = egui::Context::default();
+        let km = Keymap::default_keymap();
+        let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let ctrl = egui::Modifiers::COMMAND;
+        for (shortcut, k, mods) in [("Ctrl+D", egui::Key::D, ctrl), ("Ctrl+Y", egui::Key::Y, ctrl), ("Ctrl+Slash", egui::Key::Slash, ctrl), ("Ctrl+Z", egui::Key::Z, ctrl), ("Tab", egui::Key::Tab, egui::Modifiers::NONE)] {
+            let tools = vec![ExternalTool { name: "EchoTool".into(), shortcut: shortcut.into(), ..Default::default() }];
+            assert_eq!(frame(&ctx, vec![key(k, mods)], &tools, &km), (None, 1), "{shortcut}");
+        }
+        // A key the keymap does not bind (here: unbound by the user) is the tool's,
+        // once per press.
+        let mut custom = km.clone();
+        custom.clear_action(crate::actions::Action::DuplicateLine);
+        let tools = vec![ExternalTool { name: "EchoTool".into(), shortcut: "Ctrl+D".into(), ..Default::default() }];
+        assert_eq!(frame(&ctx, vec![key(egui::Key::D, ctrl)], &tools, &custom), (Some("EchoTool".into()), 0));
+        // Holding the keys (a press while the key is still down) does not start it again.
         let mut taken = Vec::new();
-        for events in [vec![press(ctrl_alt)], vec![press(egui::Modifiers { shift: true, ..ctrl_alt })], vec![press(egui::Modifiers::COMMAND)]] {
-            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                taken.push(take_shortcut(ui.ctx(), &tools));
-                assert!(take_shortcut(ui.ctx(), &tools).is_none(), "the key press was consumed");
-            });
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { events: vec![key(egui::Key::D, ctrl)], ..Default::default() }, |ui| taken.push(take_shortcut(ui.ctx(), &tools, &custom)));
             out.textures_delta.clear();
         }
-        assert_eq!(taken, vec![Some("Black".to_string()), None, None], "only the exact chord");
+        assert_eq!(taken, vec![Some("EchoTool".to_string()), None]);
+        // A typing key is never a tool's.
+        let typing = vec![ExternalTool { name: "Typing".into(), shortcut: "K".into(), ..Default::default() }];
+        assert_eq!(frame(&ctx, vec![key(egui::Key::K, egui::Modifiers::NONE)], &typing, &km), (None, 1));
+        // Find Action shows only shortcuts that work.
+        let listed = vec![ExternalTool { name: "Echo".into(), shortcut: "Ctrl+D".into(), ..Default::default() }, ExternalTool { name: "Black".into(), shortcut: "ctrl+alt+shift+b".into(), ..Default::default() }];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| publish(ui.ctx(), &listed, &km));
+        out.textures_delta.clear();
+        let shown: Vec<(String, String)> = published_tools(&ctx).iter().map(|t| (t.name.clone(), t.shortcut.clone())).collect();
+        assert_eq!(shown, vec![("Echo".to_string(), String::new()), ("Black".to_string(), "Ctrl+Alt+Shift+B".to_string())]);
     }
 
     #[test]

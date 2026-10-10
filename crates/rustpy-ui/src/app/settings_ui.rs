@@ -624,7 +624,7 @@ impl IdeApp {
                                     ui.end_row();
                                     ui.label("Shortcut");
                                     ui.horizontal(|ui| {
-                                        ui.add(egui::TextEdit::singleline(&mut t.shortcut).desired_width(140.0).hint_text("e.g. Ctrl+Alt+B"));
+                                        ui.add(egui::TextEdit::singleline(&mut t.shortcut).desired_width(140.0).hint_text("e.g. Ctrl+Alt+Shift+B"));
                                         if let Some(problem) = crate::external_tools::shortcut_problem(&t.shortcut, &self.keymap) {
                                             ui.label(egui::RichText::new(problem).color(self.theme.warning).small());
                                         }

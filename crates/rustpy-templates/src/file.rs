@@ -18,6 +18,12 @@
 //! A directive alone on its line removes the whole line, so `#if` blocks and
 //! an empty `#parse` leave no blank lines. Other `#` text (Python comments,
 //! `#!/usr/bin/env python`) is kept as it is.
+//!
+//! Project templates come from the repository, so rendering is bounded: an
+//! include that parses itself, a `#set` that doubles a value or a deeply
+//! nested condition stops at [`MAX_RENDER_BYTES`] of work or [`MAX_INCLUDES`]
+//! includes ([`try_render`] then fails with [`TooLarge`]) instead of freezing
+//! the IDE.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -79,6 +85,20 @@ impl FileTemplate {
         } else {
             format!("{typed}.{}", self.extension)
         }
+    }
+
+    /// Whether a file called `file_name` is one this template makes: any name
+    /// when the template has no extension, else a name with its extension
+    /// (a `py` template also makes `.pyw` scripts). Python boilerplate must
+    /// not end up in `notes.txt`.
+    pub fn accepts(&self, file_name: &str) -> bool {
+        let ext = self.extension.trim().trim_start_matches('.').to_ascii_lowercase();
+        if ext.is_empty() {
+            return true;
+        }
+        let name = file_name.trim();
+        let last = name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
+        last.ends_with(&format!(".{ext}")) || (ext == "py" && last.ends_with(".pyw"))
     }
 }
 
@@ -177,9 +197,15 @@ impl TemplateSet {
         self.templates.iter().filter(|(t, _)| t.enabled && !t.name.trim().is_empty()).map(|(t, _)| t.name.clone()).collect()
     }
 
-    /// Renders `template` with `vars`, resolving `#parse` against the includes.
+    /// Renders `template` with `vars`, resolving `#parse` against the includes
+    /// (cut short at the limits, see [`try_render`]).
     pub fn render(&self, template: &FileTemplate, vars: &BTreeMap<String, String>) -> String {
         render(&template.body, vars, &|name| self.include(name).map(|t| t.body.clone()))
+    }
+
+    /// [`TemplateSet::render`], or [`TooLarge`] when the template runs away.
+    pub fn try_render(&self, template: &FileTemplate, vars: &BTreeMap<String, String>) -> Result<String, TooLarge> {
+        try_render(&template.body, vars, &|name| self.include(name).map(|t| t.body.clone()))
     }
 }
 
@@ -228,6 +254,12 @@ pub const FILE_HEADER: &str = "File Header";
 
 const HEADER_LINE: &str = "#parse(\"File Header.py\")\n";
 
+/// The *.gitignore* template's lines for the project's `.rustpy/` directory:
+/// personal state (`workspace.json`, histories, coverage data) stays out of
+/// Git, while the files a team can share (run configurations, data sources,
+/// file templates) can be committed.
+pub const GITIGNORE_RUSTPY: &str = "# RustPy: personal state only; run configurations, data sources and file templates can be shared\n.rustpy/*\n!.rustpy/runConfigurations.json\n!.rustpy/dataSources.json\n!.rustpy/fileTemplates.json\n";
+
 /// The builtin templates, in *New* menu order.
 pub fn builtin_templates() -> Vec<FileTemplate> {
     let py = |name: &str, file: &str, body: &str, desc: &str| FileTemplate::new(name, "py", file, &format!("{HEADER_LINE}{body}"), desc);
@@ -246,7 +278,7 @@ pub fn builtin_templates() -> Vec<FileTemplate> {
         FileTemplate::new("YAML File", "yaml", "config", "#parse(\"File Header.py\")\n", "A YAML document"),
         FileTemplate::new("HTML File", "html", "index", "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <title>${NAME}</title>\n</head>\n<body>\n\n</body>\n</html>\n", "An HTML5 page"),
         FileTemplate::new("Dockerfile", "", "Dockerfile", "#parse(\"File Header.py\")\nFROM python:3.12-slim\n\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\n\nCMD [\"python\", \"main.py\"]\n", "A Docker image for the project"),
-        FileTemplate::new(".gitignore", "", ".gitignore", "__pycache__/\n*.py[cod]\n.venv/\nvenv/\n.env\nbuild/\ndist/\n*.egg-info/\n.pytest_cache/\n.mypy_cache/\n.coverage\nhtmlcov/\n.idea/\n.rustpy/\n", "Files Git should not track"),
+        FileTemplate::new(".gitignore", "", ".gitignore", &format!("__pycache__/\n*.py[cod]\n.venv/\nvenv/\n.env\nbuild/\ndist/\n*.egg-info/\n.pytest_cache/\n.mypy_cache/\n.coverage\nhtmlcov/\n.idea/\n{GITIGNORE_RUSTPY}"), "Files Git should not track"),
         FileTemplate::new(".editorconfig", "", ".editorconfig", "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\n[*.py]\nindent_style = space\nindent_size = 4\nmax_line_length = 88\n", "EditorConfig code style"),
     ]
 }
@@ -373,12 +405,14 @@ pub fn copyright_comment(notice: &str, file_name: &str) -> Option<String> {
 
 /// Escapes text so that it renders back unchanged (Tools › Save File as Template).
 pub fn escape_literal(text: &str) -> String {
-    // A backslash stays as it is: before an escaped `$` or `#` it reads as itself.
+    // A backslash stays as it is: before an escaped `$` or `#` it reads as
+    // itself. A `#` right after a backslash is therefore escaped too, even when
+    // it starts nothing: `\#` alone would render as `#` (`r"\#"` in a regex).
     let mut out = String::with_capacity(text.len());
     for (i, c) in text.char_indices() {
         match c {
             '$' => out.push_str("\\$"),
-            '#' if directive_at(&text[i..]).is_some() || text[i + 1..].starts_with('#') || text[i + 1..].starts_with('*') => out.push_str("\\#"),
+            '#' if text[..i].ends_with('\\') || directive_at(&text[i..]).is_some() || text[i + 1..].starts_with('#') || text[i + 1..].starts_with('*') => out.push_str("\\#"),
             _ => out.push(c),
         }
     }
@@ -413,6 +447,11 @@ fn is_ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// Longest directive argument (`#if (…)`, `#set (…)`): the closing parenthesis
+/// is looked for this far only, so text full of unclosed `#if(` is not scanned
+/// to its end again and again.
+const MAX_ARGUMENT_BYTES: usize = 1024;
+
 /// The parenthesized argument at the start of `s` (after optional spaces):
 /// `(inner, bytes consumed)`.
 fn paren_arg(s: &str) -> Option<(String, usize)> {
@@ -424,6 +463,9 @@ fn paren_arg(s: &str) -> Option<(String, usize)> {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     for (i, c) in rest.char_indices() {
+        if i > MAX_ARGUMENT_BYTES {
+            return None;
+        }
         match quote {
             Some(q) if c == q => quote = None,
             Some(_) => {}
@@ -447,7 +489,11 @@ fn paren_arg(s: &str) -> Option<(String, usize)> {
 fn directive_at(s: &str) -> Option<(Directive, usize)> {
     let body = s.strip_prefix('#')?;
     let (word, used) = if let Some(rest) = body.strip_prefix('{') {
-        let end = rest.find('}')?;
+        // `#{else}`: only letters up to the brace (no scan for a far-away `}`).
+        let end = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
+        if !rest[end..].starts_with('}') {
+            return None;
+        }
         (&rest[..end], end + 2)
     } else {
         let end = body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len());
@@ -489,9 +535,10 @@ fn reference_at(s: &str) -> Option<(String, bool, usize)> {
         used += 1;
     }
     if let Some(inner) = rest.strip_prefix('{') {
-        let end = inner.find('}')?;
+        // `${NAME}`: only name characters up to the brace (no scan for a far-away `}`).
+        let end = inner.find(|c: char| !is_ident(c)).unwrap_or(inner.len());
         let name = &inner[..end];
-        if name.chars().next().is_some_and(is_ident_start) && name.chars().all(is_ident) {
+        if inner[end..].starts_with('}') && name.chars().next().is_some_and(is_ident_start) {
             return Some((name.to_string(), quiet, used + end + 2));
         }
         return None;
@@ -681,15 +728,76 @@ fn split_top(expr: &str, op: &str) -> Vec<String> {
     parts
 }
 
+/// Work one render may do, in bytes: the output, the values `#set` and
+/// conditions compute, the includes it reads and the conditions it scans
+/// (real templates need a few kilobytes).
+pub const MAX_RENDER_BYTES: usize = 8 << 20;
+/// `#parse` includes one render may expand, nested ones included.
+pub const MAX_INCLUDES: usize = 64;
+/// How deep includes may include others; deeper `#parse`s are skipped (an
+/// include that parses itself once stops here quietly).
+const MAX_PARSE_DEPTH: usize = 8;
+/// How deep `!`, parentheses, `&&` and `||` may nest in a condition.
+const MAX_CONDITION_DEPTH: usize = 64;
+
+/// A template stopped at a limit of [`try_render`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLarge;
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the template does too much work (over {} MB, {MAX_INCLUDES} #parse includes or {MAX_CONDITION_DEPTH} nested conditions); does an include parse itself?", MAX_RENDER_BYTES >> 20)
+    }
+}
+
+impl std::error::Error for TooLarge {}
+
 struct Ctx<'a> {
     vars: BTreeMap<String, String>,
     includes: &'a dyn Fn(&str) -> Option<String>,
     depth: usize,
+    /// Bytes of work left (see [`MAX_RENDER_BYTES`]).
+    budget: usize,
+    /// `#parse` expansions left (see [`MAX_INCLUDES`]).
+    includes_left: usize,
+    /// A limit was reached: evaluation stops, the result is [`TooLarge`].
+    stopped: bool,
 }
 
 impl Ctx<'_> {
+    /// Spends `n` bytes of work; false, and rendering stops, when the budget is used up.
+    fn charge(&mut self, n: usize) -> bool {
+        if self.stopped || n > self.budget {
+            self.stopped = true;
+            return false;
+        }
+        self.budget -= n;
+        true
+    }
+
+    fn emit(&mut self, out: &mut String, s: &str) {
+        if self.charge(s.len()) {
+            out.push_str(s);
+        }
+    }
+
+    /// Appends a reference's value (its source text when it is unknown and not quiet).
+    fn emit_ref(&mut self, out: &mut String, name: &str, quiet: bool, raw: &str) {
+        let text = match self.vars.get(name) {
+            Some(v) => v.as_str(),
+            None if quiet => "",
+            None => raw,
+        };
+        if self.stopped || text.len() > self.budget {
+            self.stopped = true;
+        } else {
+            self.budget -= text.len();
+            out.push_str(text);
+        }
+    }
+
     /// The value of an operand: a reference, a string literal, `true`/`false` or a number.
-    fn operand(&self, s: &str) -> Option<String> {
+    fn operand(&mut self, s: &str) -> Option<String> {
         let s = s.trim();
         if let Some(inner) = s.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
             return Some(self.interpolate(inner));
@@ -698,7 +806,13 @@ impl Ctx<'_> {
             return Some(inner.to_string());
         }
         if s.starts_with('$') {
-            return reference_at(s).filter(|(_, _, n)| *n == s.len()).and_then(|(name, _, _)| self.vars.get(&name).cloned());
+            let (name, _, _) = reference_at(s).filter(|(_, _, n)| *n == s.len())?;
+            // Copying a value is work too (`#set ($A = $B)` on a long value, many times).
+            let len = self.vars.get(&name)?.len();
+            if !self.charge(len) {
+                return None;
+            }
+            return self.vars.get(&name).cloned();
         }
         if s == "true" || s == "false" || s.parse::<f64>().is_ok() {
             return Some(s.to_string());
@@ -706,23 +820,40 @@ impl Ctx<'_> {
         None
     }
 
-    fn condition(&self, expr: &str) -> bool {
+    fn condition(&mut self, expr: &str, depth: usize) -> bool {
+        // Every level scans the expression again: that is work, and the nesting is bounded.
+        if depth > MAX_CONDITION_DEPTH {
+            self.stopped = true;
+        }
+        if !self.charge(expr.len()) {
+            return false;
+        }
         let ors = split_top(expr, "||");
         if ors.len() > 1 {
-            return ors.iter().any(|e| self.condition(e));
+            for e in &ors {
+                if self.condition(e, depth + 1) {
+                    return true;
+                }
+            }
+            return false;
         }
         let ands = split_top(expr, "&&");
         if ands.len() > 1 {
-            return ands.iter().all(|e| self.condition(e));
+            for e in &ands {
+                if !self.condition(e, depth + 1) {
+                    return false;
+                }
+            }
+            return true;
         }
         let e = expr.trim();
         if let Some(inner) = e.strip_prefix('!') {
             if !inner.starts_with('=') {
-                return !self.condition(inner);
+                return !self.condition(inner, depth + 1);
             }
         }
         if e.starts_with('(') && e.ends_with(')') && paren_arg(e).is_some_and(|(_, n)| n == e.len()) {
-            return self.condition(&e[1..e.len() - 1]);
+            return self.condition(&e[1..e.len() - 1], depth + 1);
         }
         for (op, eq) in [("==", true), ("!=", false)] {
             let parts = split_top(e, op);
@@ -736,35 +867,33 @@ impl Ctx<'_> {
     }
 
     /// `"text with ${VAR}"` inside a `#set` or a condition.
-    fn interpolate(&self, s: &str) -> String {
+    fn interpolate(&mut self, s: &str) -> String {
         let nodes = build(tokenize(s));
         let mut out = String::new();
         for n in &nodes {
             match n {
-                Node::Text(t) => out.push_str(t),
-                Node::Ref(name, quiet, raw) => out.push_str(&self.reference(name, *quiet, raw)),
+                Node::Text(t) => self.emit(&mut out, t),
+                Node::Ref(name, quiet, raw) => self.emit_ref(&mut out, name, *quiet, raw),
                 _ => {}
             }
         }
         out
     }
 
-    fn reference(&self, name: &str, quiet: bool, raw: &str) -> String {
-        match self.vars.get(name) {
-            Some(v) => v.clone(),
-            None if quiet => String::new(),
-            None => raw.to_string(),
-        }
-    }
-
     fn eval(&mut self, nodes: &[Node], out: &mut String) {
         for n in nodes {
+            if self.stopped {
+                return;
+            }
             match n {
-                Node::Text(t) => out.push_str(t),
-                Node::Ref(name, quiet, raw) => out.push_str(&self.reference(name, *quiet, raw)),
+                Node::Text(t) => self.emit(out, t),
+                Node::Ref(name, quiet, raw) => self.emit_ref(out, name, *quiet, raw),
                 Node::If(branches) => {
-                    if let Some((_, body)) = branches.iter().find(|(cond, _)| cond.as_ref().is_none_or(|c| self.condition(c))) {
-                        self.eval(body, out);
+                    for (cond, body) in branches {
+                        if cond.as_ref().is_none_or(|c| self.condition(c, 0)) {
+                            self.eval(body, out);
+                            break;
+                        }
                     }
                 }
                 Node::Set(expr) => {
@@ -778,11 +907,17 @@ impl Ctx<'_> {
                 }
                 Node::Parse(expr) => {
                     // Includes may include others, but not forever.
-                    if self.depth >= 8 {
+                    if self.depth >= MAX_PARSE_DEPTH {
                         continue;
                     }
                     let Some(name) = self.operand(expr) else { continue };
                     if let Some(body) = (self.includes)(&name) {
+                        // Reading an include is work too, and their number is bounded.
+                        if self.includes_left == 0 || !self.charge(body.len()) {
+                            self.stopped = true;
+                            return;
+                        }
+                        self.includes_left -= 1;
                         let nodes = build(tokenize(&body));
                         self.depth += 1;
                         self.eval(&nodes, out);
@@ -794,14 +929,30 @@ impl Ctx<'_> {
     }
 }
 
-/// Renders a template body. `includes` returns an include's body by the name
-/// `#parse` gives.
-pub fn render(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn(&str) -> Option<String>) -> String {
+/// Renders `body` with `vars`: `(text, whether a limit stopped it early)`.
+fn render_bounded(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn(&str) -> Option<String>) -> (String, bool) {
     let nodes = build(tokenize(body));
-    let mut ctx = Ctx { vars: vars.clone(), includes, depth: 0 };
+    let mut ctx = Ctx { vars: vars.clone(), includes, depth: 0, budget: MAX_RENDER_BYTES, includes_left: MAX_INCLUDES, stopped: false };
     let mut out = String::new();
     ctx.eval(&nodes, &mut out);
-    out
+    (out, ctx.stopped)
+}
+
+/// Renders a template body. `includes` returns an include's body by the name
+/// `#parse` gives. A template that reaches a limit of [`try_render`] is cut
+/// short there.
+pub fn render(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn(&str) -> Option<String>) -> String {
+    render_bounded(body, vars, includes).0
+}
+
+/// [`render`], or [`TooLarge`] when the template does too much work: more than
+/// [`MAX_RENDER_BYTES`] of output, `#set` values, includes and conditions,
+/// more than [`MAX_INCLUDES`] includes, or conditions nested too deeply.
+pub fn try_render(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn(&str) -> Option<String>) -> Result<String, TooLarge> {
+    match render_bounded(body, vars, includes) {
+        (out, false) => Ok(out),
+        (_, true) => Err(TooLarge),
+    }
 }
 
 #[cfg(test)]
@@ -978,5 +1129,91 @@ mod tests {
         let text = "#!/usr/bin/env python\n## Section\nprice = \"$5 ${x} $$\"  # cost\n#if(x) #end \\$ #* not a comment *#\nend\n";
         let escaped = escape_literal(text);
         assert_eq!(render(&escaped, &vars(&[("x", "X")]), &|_| None), text);
+    }
+
+    #[test]
+    fn a_backslash_before_a_plain_hash_survives_save_as_template() {
+        // `\#` reads as an escaped `#`, so the backslash used to be lost.
+        for text in ["pattern = re.compile(r\"\\#\")\n", "echo \\# x\n", "x = '\\#'\n", "a\\\\#b \\#if(x) \\\\$y \\$z\n", "\\#\n#\\#\\\n"] {
+            let escaped = escape_literal(text);
+            assert_eq!(try_render(&escaped, &vars(&[("x", "X"), ("y", "Y"), ("z", "Z")]), &|_| Some("INCLUDED".into())).as_deref(), Ok(text), "escaped as {escaped:?}");
+        }
+    }
+
+    #[test]
+    fn any_text_survives_save_as_template() {
+        // Random text made of the renderer's special characters and words.
+        const PIECES: &[&str] = &["#", "$", "\\", "!", "{", "}", "*", "(", ")", "\"", "'", "=", "==", "&&", "||", "if", "elseif", "else", "end", "set", "parse", "X", "NAME", "_", "1", " ", "\t", "\n", "##", "#*", "*#", "$!", "${", "#{", "\\#", "\\$", "$$", "é"];
+        let vars = vars(&[("X", "1"), ("NAME", "api"), ("if", "IF"), ("set", "SET")]);
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            let len = 1 + next(30);
+            let text: String = (0..len).map(|_| PIECES[next(PIECES.len())]).collect();
+            let escaped = escape_literal(&text);
+            assert_eq!(try_render(&escaped, &vars, &|_| Some("INCLUDED".into())).as_deref(), Ok(text.as_str()), "escaped as {escaped:?}");
+        }
+    }
+
+    #[test]
+    fn runaway_templates_stop_at_a_limit() {
+        let start = std::time::Instant::now();
+        let none = BTreeMap::new();
+        // An include that parses itself ten times would write 10^8 copies of itself.
+        let bomb = format!("{}x", "#parse(\"A\")".repeat(10));
+        let includes = |name: &str| (name == "A").then(|| bomb.clone());
+        assert_eq!(try_render("#parse(\"A\")", &none, &includes), Err(TooLarge));
+        assert!(render("#parse(\"A\")", &none, &includes).len() <= MAX_RENDER_BYTES);
+        let set = TemplateSet { templates: vec![(FileTemplate::new("Bomb", "py", "bomb", "#parse(\"A\")", ""), Origin::Project)], includes: vec![(FileTemplate::new("A", "", "", &bomb, ""), Origin::Project)] };
+        assert_eq!(set.try_render(set.template("Bomb").unwrap(), &none), Err(TooLarge));
+        // A #set that doubles its value, and copies of a long value.
+        let doubling = format!("#set ($A = \"ab\")\n{}${{A}}\n", "#set ($A = \"$A$A\")\n".repeat(64));
+        assert_eq!(try_render(&doubling, &none, &|_| None), Err(TooLarge));
+        let long = vars(&[("B", &"b".repeat(1 << 20))]);
+        assert_eq!(try_render(&"#set ($A = $B)\n".repeat(100), &long, &|_| None), Err(TooLarge));
+        assert_eq!(try_render(&"#if ($B == $B)y#end".repeat(100), &long, &|_| None), Err(TooLarge));
+        // Conditions nested too deeply (they used to recurse once per level).
+        let x = vars(&[("X", "1")]);
+        assert_eq!(try_render(&format!("#if ({}$X{})y#end", "(".repeat(200), ")".repeat(200)), &x, &|_| None), Err(TooLarge));
+        assert_eq!(try_render(&format!("#if ({}$X)y#end", "!".repeat(500)), &x, &|_| None), Err(TooLarge));
+        // Openers that never close are not scanned to the end of the text once each.
+        for src in ["#if(".repeat(50_000), "#set (\"".repeat(50_000), "${".repeat(300_000), "$!{".repeat(200_000), "#{".repeat(300_000)] {
+            assert_eq!(try_render(&src, &none, &|_| None).as_deref(), Ok(src.as_str()));
+        }
+        // Normal templates are not affected, nor is an include parsed once per level.
+        assert_eq!(try_render("#if (((($X))) && !(!$X))yes#end", &x, &|_| None).as_deref(), Ok("yes"));
+        let loop_once = |name: &str| (name == "Loop").then(|| "#parse(\"Loop\")x".to_string());
+        assert_eq!(try_render("#parse(\"Loop\")", &none, &loop_once).as_deref(), Ok("xxxxxxxx"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn the_gitignore_template_keeps_the_shareable_project_files() {
+        let set = TemplateSet::merged(&TemplateStore::default(), None);
+        let text = set.render(set.template(".gitignore").unwrap(), &BTreeMap::new());
+        let lines: Vec<&str> = text.lines().collect();
+        // Personal state is ignored, but not the whole directory: a negated pattern
+        // only works when the directory itself is not excluded.
+        assert!(lines.contains(&".rustpy/*") && !lines.contains(&".rustpy/") && !lines.contains(&".rustpy"), "{text}");
+        for shared in ["runConfigurations.json", "dataSources.json", "fileTemplates.json"] {
+            assert!(lines.contains(&format!("!.rustpy/{shared}").as_str()), "{shared}: {text}");
+        }
+        assert!(lines.contains(&"__pycache__/") && lines.contains(&".venv/"), "{text}");
+    }
+
+    #[test]
+    fn templates_accept_only_names_with_their_extension() {
+        let py = FileTemplate::new("Python File", "py", "script", "", "");
+        assert!(py.accepts("tool.py") && py.accepts("pkg/Tool.PY") && py.accepts("gui.pyw"));
+        assert!(!py.accepts("notes.txt") && !py.accepts("Makefile") && !py.accepts("archive.py.bak"));
+        assert!(py.accepts(&py.file_name_for("Makefile")), "the extension is added to a bare name");
+        let docker = FileTemplate::new("Dockerfile", "", "Dockerfile", "", "");
+        assert!(docker.accepts("Dockerfile") && docker.accepts("Dockerfile.dev"));
+        assert!(FileTemplate::new("Stub", "pyi", "m", "", "").accepts("m.pyi") && !FileTemplate::new("Stub", "pyi", "m", "", "").accepts("m.py"));
     }
 }

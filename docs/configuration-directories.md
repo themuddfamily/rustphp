@@ -90,7 +90,9 @@ Top-level keys:
 - `code_style`, `copyright`, `completion`, `refactoring`, `docstring_format` and
   `semantic_highlighting`;
 - `external_tools` (`name`, `group`, `program`, `arguments`, `working_dir`, `show_console`
-  and an optional `shortcut` such as `Ctrl+Alt+B`), `file_watchers` and `browser`;
+  and an optional `shortcut` such as `Ctrl+Alt+Shift+B`; a key the keymap binds stays with
+  its action, editor actions included, and a key without Ctrl or Alt other than F1–F35 is
+  ignored), `file_watchers` and `browser`;
 - `recent_projects` (newest first, at most 25), `reopen_last_project`, `confirm_exit`,
   `show_tips_on_startup`, and `open_project_in` (`ask`, `current` or `new`: where File ›
   Open, Recent Projects, Get from VCS and a dropped folder open a project while another one
@@ -116,14 +118,22 @@ the *New* dialog proposes), `body`, `enabled` (listed in the Project view's *New
 `reformat` and `description`. The builtin templates and the *File Header* include are
 compiled into `rustpy-templates`; an entry with a builtin's name replaces it, and *Reset*
 removes the entry again. A project can have its own `.rustpy/fileTemplates.json` (the
-*Project* scheme), whose entries win over these.
+*Project* scheme), whose entries win over these. The *Default* scheme on the settings page
+lists only the builtins and this file, so editing a template there never copies a
+project's version into it; the *Project* scheme shows what the project uses, and its
+*Reset* goes back to the *Default* scheme's template.
 
 Template bodies use a subset of Velocity: `${NAME}`, `${FILE_NAME}`, `${CLASS_NAME}`,
 `${PACKAGE_NAME}`, `${DIR_PATH}`, `${PROJECT_NAME}`, `${USER}`, `${DATE}`, `${TIME}`,
 `${YEAR}`, `${MONTH}`, `${DAY}` and more (listed on the settings page), `#parse("File
 Header.py")`, `#if (${VAR})` … `#else` … `#end`, `#set ($VAR = "…")` and `## comments`.
-`${DS}`, `$$` or `\$` write a `$`. The *File Header* include writes the copyright notice
-(*Code Style › Copyright*) as a comment when *Add to new files* is on.
+`${DS}`, `$$` or `\$` write a `$`, `\#` a `#`. The *File Header* include writes the
+copyright notice (*Code Style › Copyright*) as a comment when *Add to new files* is on.
+Rendering stops at 8 MB of work or 64 `#parse` includes (a template that parses itself
+would otherwise never finish): the *New* dialog then reports the template instead of
+creating the file. *File › New File…* creates the typed name as it is and empty unless a
+template is picked; a template creates only files with its extension (a `py` template also
+`.pyw`), and adds the extension to a name that has none.
 
 ### `font_cache.json`
 
@@ -225,8 +235,10 @@ Notes:
   discovery, and ignored by the file watcher.
 - For version control, `workspace.json`, `http-history.log`, `console_history.txt` and
   `coverage/` are personal state, while `runConfigurations.json`, `dataSources.json` and
-  `fileTemplates.json` can be shared with a team. This repository ignores `/.rustpy/workspace.json`. When the New Project wizard runs
-  `git init`, the `.gitignore` it writes ignores all of `.rustpy/`.
+  `fileTemplates.json` can be shared with a team. This repository ignores `/.rustpy/workspace.json`. The builtin
+  *.gitignore* file template (*New › .gitignore*) ignores `.rustpy/*` except those three
+  shareable files. When the New Project wizard runs `git init`, the `.gitignore` it writes
+  ignores all of `.rustpy/`.
 - A missing or unreadable file means defaults. An unreadable file is overwritten the next
   time RustPy saves that file (`workspace.json` every 30 seconds, the others when they change).
 
