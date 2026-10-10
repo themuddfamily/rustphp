@@ -6,7 +6,10 @@ pub struct GraphCommit {
     pub id: String,
     pub short_id: String,
     pub summary: String,
+    /// The full commit message.
+    pub message: String,
     pub author: String,
+    pub email: String,
     /// Seconds since the epoch.
     pub time: i64,
     /// Full ids of the parents (first parent first).
@@ -19,6 +22,13 @@ pub struct GraphCommit {
     pub lanes_in: Vec<(usize, usize)>,
     /// Number of lanes needed to draw this row (dot plus pass-through lines).
     pub lane_count: usize,
+}
+
+impl GraphCommit {
+    /// The row's commit as a [`crate::CommitInfo`] (Log list, details pane).
+    pub fn to_info(&self) -> crate::CommitInfo {
+        crate::CommitInfo { id: self.id.clone(), short_id: self.short_id.clone(), summary: self.summary.clone(), message: self.message.clone(), author: self.author.clone(), email: self.email.clone(), time: self.time, parents: self.parents.clone(), refs: self.refs.clone() }
+    }
 }
 
 /// Assigns lanes and edges to `commits`, which must be in topological order
@@ -124,7 +134,7 @@ mod tests {
     use super::*;
 
     fn c(id: &str, parents: &[&str]) -> GraphCommit {
-        GraphCommit { id: id.into(), short_id: id.into(), summary: id.into(), author: String::new(), time: 0, parents: parents.iter().map(|p| p.to_string()).collect(), refs: Vec::new(), lane: 0, lanes_in: Vec::new(), lane_count: 0 }
+        GraphCommit { id: id.into(), short_id: id.into(), summary: id.into(), message: id.into(), author: String::new(), email: String::new(), time: 0, parents: parents.iter().map(|p| p.to_string()).collect(), refs: Vec::new(), lane: 0, lanes_in: Vec::new(), lane_count: 0 }
     }
 
     #[test]

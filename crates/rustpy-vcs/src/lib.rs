@@ -3,14 +3,17 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use git2::{BranchType, Repository, StatusOptions};
+use anyhow::{anyhow, bail};
+use git2::{BranchType, Repository, RepositoryState, StatusOptions};
 use serde::{Deserialize, Serialize};
 
 mod graph;
 mod ops;
+mod workflow;
 
 pub use graph::GraphCommit;
 pub use ops::{add_to_gitignore, BlameLine, FileDiff, MergeOutcome, ResetMode, StashEntry};
+pub use workflow::{CheckoutOutcome, SyncOutcome, UpdateMethod};
 
 /// Working-tree status of a file (PyCharm "file status colors").
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -42,9 +45,12 @@ impl FileStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusEntry {
+    /// The file's current path (the new path of a rename).
     pub path: PathBuf,
     pub status: FileStatus,
     pub staged: bool,
+    /// The previous path of a renamed or moved file.
+    pub old_path: Option<PathBuf>,
 }
 
 /// A changed region relative to HEAD, in current-document line numbers (0-based).
@@ -159,7 +165,21 @@ impl GitRepo {
             } else {
                 continue;
             };
-            out.push(StatusEntry { path, status, staged });
+            // `StatusEntry::path` is the *old* side of a rename; report the file
+            // under its new name and remember where it came from.
+            let (path, old_path) = match status {
+                FileStatus::Renamed => {
+                    let (h2i, i2w) = (e.head_to_index(), e.index_to_workdir());
+                    let new = i2w.as_ref().and_then(|d| d.new_file().path()).or_else(|| h2i.as_ref().and_then(|d| d.new_file().path()));
+                    let old = h2i.as_ref().and_then(|d| d.old_file().path()).or_else(|| i2w.as_ref().and_then(|d| d.old_file().path()));
+                    match (new, old) {
+                        (Some(n), Some(o)) if n != o => (self.root.join(n), Some(self.root.join(o))),
+                        _ => (path, None),
+                    }
+                }
+                _ => (path, None),
+            };
+            out.push(StatusEntry { path, status, staged, old_path });
         }
         Ok(out)
     }
@@ -239,13 +259,9 @@ impl GitRepo {
         out
     }
 
+    /// Creates a branch at HEAD (see [`GitRepo::create_branch_from`]).
     pub fn create_branch(&self, name: &str, checkout: bool) -> anyhow::Result<()> {
-        let head = self.repo.head()?.peel_to_commit()?;
-        self.repo.branch(name, &head, false)?;
-        if checkout {
-            self.checkout_branch(name)?;
-        }
-        Ok(())
+        self.create_branch_from(name, "HEAD", checkout)
     }
 
     pub fn checkout_branch(&self, name: &str) -> anyhow::Result<()> {
@@ -346,31 +362,130 @@ impl GitRepo {
         Ok(text)
     }
 
-    /// Stages the given paths (adds/removes) and commits with `message`.
+    /// Commits the working-tree state of `paths` with `message` (`git commit --only`).
+    ///
+    /// The new tree is HEAD's tree plus the selected paths, so changes staged
+    /// outside the IDE stay out of the commit unless selected; the selected paths
+    /// are staged in the real index as well. A rename is one change: selecting
+    /// either its old or its new path commits the deletion and the addition.
+    ///
+    /// While a merge, cherry-pick, revert or rebase is in progress the whole
+    /// index is committed (git refuses partial commits there) and an empty
+    /// `message` falls back to the prepared `MERGE_MSG`. A merge commit gets HEAD
+    /// plus every `MERGE_HEAD` as parents, a cherry-pick keeps the picked
+    /// commit's author, and the merge/cherry-pick/revert state is cleared.
     pub fn commit(&self, paths: &[PathBuf], message: &str, amend: bool) -> anyhow::Result<String> {
+        let state = self.repo.state();
+        let in_operation = !matches!(state, RepositoryState::Clean | RepositoryState::Bisect);
+        if amend && in_operation {
+            bail!("cannot amend while a {} is in progress", self.current_operation().unwrap_or_default());
+        }
+        let mut rels: Vec<PathBuf> = paths.iter().filter_map(|p| self.rel(p)).collect();
+        for e in self.status().unwrap_or_default() {
+            let (Some(new), Some(old)) = (self.rel(&e.path), e.old_path.as_deref().and_then(|o| self.rel(o))) else { continue };
+            if rels.contains(&new) || rels.contains(&old) {
+                for r in [old, new] {
+                    if !rels.contains(&r) {
+                        rels.push(r);
+                    }
+                }
+            }
+        }
         let mut index = self.repo.index()?;
-        for p in paths {
-            let Some(rel) = self.rel(p) else { continue };
-            if p.exists() {
-                index.add_path(&rel)?;
-            } else {
-                let _ = index.remove_path(&rel);
+        // Pick up index changes made by the git CLI.
+        index.read(false)?;
+        if index.has_conflicts() {
+            bail!("resolve the merge conflicts before committing");
+        }
+        for rel in &rels {
+            match std::fs::symlink_metadata(self.root.join(rel)) {
+                Ok(m) if m.is_dir() => {}
+                Ok(_) => index.add_path(rel)?,
+                Err(_) => {
+                    let _ = index.remove_path(rel);
+                }
             }
         }
         index.write()?;
-        let tree_oid = index.write_tree()?;
+        let head = self.repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let tree_oid = if in_operation {
+            index.write_tree()?
+        } else {
+            let mut partial = git2::Index::new()?;
+            if let Some(tree) = head.as_ref().and_then(|c| c.tree().ok()) {
+                partial.read_tree(&tree)?;
+            }
+            for rel in &rels {
+                match index.get_path(rel, 0) {
+                    Some(entry) => partial.add(&entry)?,
+                    None => {
+                        let _ = partial.remove_path(rel);
+                    }
+                }
+            }
+            partial.write_tree_to(&self.repo)?
+        };
         let tree = self.repo.find_tree(tree_oid)?;
         let sig = self.signature()?;
-        let head = self.repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let message = if message.trim().is_empty() && in_operation { self.merge_message().unwrap_or_default() } else { message.to_string() };
         let oid = if amend {
-            let head = head.ok_or_else(|| anyhow::anyhow!("nothing to amend"))?;
-            head.amend(Some("HEAD"), Some(&sig), Some(&sig), None, Some(message), Some(&tree))?
+            let head = head.ok_or_else(|| anyhow!("nothing to amend"))?;
+            // An empty message keeps the amended commit's message.
+            let message = Some(message.as_str()).filter(|m| !m.trim().is_empty());
+            head.amend(Some("HEAD"), Some(&sig), Some(&sig), None, message, Some(&tree))?
         } else {
-            let parents: Vec<git2::Commit> = head.into_iter().collect();
+            if message.trim().is_empty() {
+                bail!("the commit message is empty");
+            }
+            let mut parents: Vec<git2::Commit> = head.into_iter().collect();
+            let mut author = sig.clone();
+            match state {
+                RepositoryState::Merge => {
+                    for oid in self.merge_heads()? {
+                        parents.push(self.repo.find_commit(oid)?);
+                    }
+                }
+                RepositoryState::CherryPick | RepositoryState::CherryPickSequence => {
+                    if let Some(picked) = self.repo.find_reference("CHERRY_PICK_HEAD").ok().and_then(|r| r.peel_to_commit().ok()) {
+                        author = picked.author().to_owned();
+                    }
+                }
+                _ => {}
+            }
             let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
-            self.repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parent_refs)?
+            self.repo.commit(Some("HEAD"), &author, &sig, &message, &tree, &parent_refs)?
         };
+        // A rebase or a multi-commit sequence continues through the git CLI.
+        if matches!(state, RepositoryState::Merge | RepositoryState::CherryPick | RepositoryState::Revert) {
+            self.repo.cleanup_state()?;
+        }
+        if state == RepositoryState::Merge {
+            self.restore_merge_autostash();
+        }
         Ok(oid.to_string())
+    }
+
+    /// The commits being merged in (`MERGE_HEAD`).
+    pub(crate) fn merge_heads(&self) -> anyhow::Result<Vec<git2::Oid>> {
+        let mut heads = Vec::new();
+        let mut handle = Repository::open(&self.root)?;
+        match handle.mergehead_foreach(|oid| {
+            heads.push(*oid);
+            true
+        }) {
+            Ok(()) => Ok(heads),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The prepared message of an interrupted merge, cherry-pick or revert
+    /// (`.git/MERGE_MSG`) without its `#` comment lines.
+    pub fn merge_message(&self) -> Option<String> {
+        let raw = self.repo.message().ok()?;
+        let text = raw.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n");
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
     }
 
     fn signature(&self) -> anyhow::Result<git2::Signature<'static>> {
@@ -495,6 +610,55 @@ pub fn line_changes(old: &str, new: &str) -> Vec<LineChange> {
     out
 }
 
+impl LineChange {
+    /// The document line whose gutter shows this change's marker (a deletion is
+    /// marked on the line after the removed lines, clamped to the last line).
+    pub fn marker_line(&self, line_count: usize) -> usize {
+        match self.kind {
+            ChangeKind::Deleted => self.start.min(line_count.saturating_sub(1)),
+            _ => self.start,
+        }
+    }
+
+    /// Whether `line`'s gutter marker belongs to this change.
+    pub fn covers_line(&self, line: usize, line_count: usize) -> bool {
+        match self.kind {
+            ChangeKind::Deleted => line == self.marker_line(line_count),
+            _ => line >= self.start && line < self.start + self.count,
+        }
+    }
+}
+
+/// Index of the change whose gutter marker is on `line`.
+pub fn change_at_line(changes: &[LineChange], line: usize, line_count: usize) -> Option<usize> {
+    changes.iter().position(|c| c.covers_line(line, line_count))
+}
+
+/// Index of the first change starting after `line` (`forward`) or the last one
+/// before it, as for Next/Previous Change; `None` at either end.
+pub fn adjacent_change(changes: &[LineChange], line: usize, forward: bool, line_count: usize) -> Option<usize> {
+    if forward {
+        changes.iter().position(|c| c.marker_line(line_count) > line)
+    } else {
+        changes.iter().rposition(|c| c.marker_line(line_count) < line && !c.covers_line(line, line_count))
+    }
+}
+
+/// Rollback Lines: the byte range of `current` (LF line endings) that `change`
+/// covers and the HEAD text that replaces it.
+pub fn rollback_range(current: &str, change: &LineChange) -> (std::ops::Range<usize>, String) {
+    // Start of document line `n` (lines as in an editor: a trailing newline opens an empty last line).
+    let line_start = |n: usize| -> usize {
+        if n == 0 {
+            return 0;
+        }
+        current.match_indices('\n').nth(n - 1).map(|(i, _)| i + 1).unwrap_or(current.len())
+    };
+    let start = line_start(change.start);
+    let end = if change.count == 0 { start } else { line_start(change.start + change.count) };
+    (start..end, change.old_text.replace("\r\n", "\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,6 +715,201 @@ mod tests {
     fn pure_deletion_change() {
         let c = line_changes("a\nb\nc\n", "a\nc\n");
         assert_eq!(c, vec![LineChange { kind: ChangeKind::Deleted, start: 1, count: 0, removed: 1, old_text: "b\n".into() }]);
+    }
+
+    fn head_paths(r: &GitRepo) -> Vec<String> {
+        let tree = r.repo.head().unwrap().peel_to_tree().unwrap();
+        let mut out = Vec::new();
+        tree.walk(git2::TreeWalkMode::PreOrder, |dir, e| {
+            if e.kind() == Some(git2::ObjectType::Blob) {
+                out.push(format!("{dir}{}", e.name().unwrap_or("")));
+            }
+            git2::TreeWalkResult::Ok
+        })
+        .unwrap();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn working_tree_rename_commits_both_paths() {
+        let (dir, r) = repo();
+        std::fs::write(dir.path().join("b.py"), "b\n").unwrap();
+        r.commit(&[dir.path().join("b.py")], "add b", false).unwrap();
+        // Project-view rename and a Move refactoring into a package.
+        std::fs::rename(dir.path().join("a.py"), dir.path().join("c.py")).unwrap();
+        std::fs::create_dir_all(dir.path().join("pkg")).unwrap();
+        std::fs::rename(dir.path().join("b.py"), dir.path().join("pkg/b.py")).unwrap();
+        let st = r.status().unwrap();
+        assert_eq!(st.len(), 2, "{st:?}");
+        let c = st.iter().find(|e| e.path == dir.path().join("c.py")).expect("listed under the new name");
+        assert_eq!((c.status, c.old_path.clone()), (FileStatus::Renamed, Some(dir.path().join("a.py"))));
+        let b = st.iter().find(|e| e.path == dir.path().join("pkg/b.py")).unwrap();
+        assert_eq!(b.old_path, Some(dir.path().join("b.py")));
+        // Selecting the entries (their new paths) commits deletion and addition.
+        r.commit(&[dir.path().join("c.py"), dir.path().join("pkg/b.py")], "rename", false).unwrap();
+        assert_eq!(head_paths(&r), vec!["c.py", "pkg/b.py"]);
+        assert!(r.status().unwrap().is_empty(), "nothing left unversioned: {:?}", r.status().unwrap());
+        // Selecting only the old path of a rename works too.
+        std::fs::rename(dir.path().join("c.py"), dir.path().join("d.py")).unwrap();
+        r.commit(&[dir.path().join("c.py")], "rename again", false).unwrap();
+        assert_eq!(head_paths(&r), vec!["d.py", "pkg/b.py"]);
+        assert!(r.status().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unchecked_staged_files_stay_out_of_the_commit() {
+        let (dir, r) = repo();
+        // `git add` outside the IDE.
+        std::fs::write(dir.path().join("staged.py"), "s\n").unwrap();
+        let mut index = r.repo.index().unwrap();
+        index.add_path(Path::new("staged.py")).unwrap();
+        index.write().unwrap();
+        std::fs::write(dir.path().join("a.py"), "line1\nchanged\nline3\n").unwrap();
+        r.commit(&[dir.path().join("a.py")], "only a", false).unwrap();
+        assert_eq!(head_paths(&r), vec!["a.py"]);
+        assert_eq!(r.head_text(&dir.path().join("a.py")).unwrap(), "line1\nchanged\nline3\n");
+        let st = r.status().unwrap();
+        assert_eq!(st.len(), 1);
+        assert_eq!((st[0].status, st[0].staged), (FileStatus::Added, true), "still staged for a later commit");
+        // Amending without a message keeps the message.
+        r.commit(&[dir.path().join("staged.py")], "", true).unwrap();
+        assert_eq!(r.head_message().unwrap(), "only a");
+        assert_eq!(head_paths(&r), vec!["a.py", "staged.py"]);
+    }
+
+    #[test]
+    fn commit_during_a_merge_creates_the_merge_commit() {
+        let (dir, r) = repo();
+        let main = r.current_branch().unwrap();
+        std::fs::write(dir.path().join("b.py"), "b\n").unwrap();
+        r.commit(&[dir.path().join("b.py")], "add b", false).unwrap();
+        r.create_branch("feature", true).unwrap();
+        std::fs::write(dir.path().join("a.py"), "line1\ntheirs\nline3\n").unwrap();
+        r.commit(&[dir.path().join("a.py")], "theirs", false).unwrap();
+        r.checkout_branch(&main).unwrap();
+        std::fs::write(dir.path().join("a.py"), "line1\nours\nline3\n").unwrap();
+        r.commit(&[dir.path().join("a.py")], "ours", false).unwrap();
+        let out = r.merge_branch("feature").unwrap();
+        assert_eq!(out.conflicts.len(), 1);
+        assert!(r.commit(&[dir.path().join("a.py")], "too early", false).is_err(), "conflicts must be resolved first");
+        assert!(r.merge_message().unwrap().starts_with("Merge"), "{:?}", r.merge_message());
+        r.resolve_conflict(&dir.path().join("a.py"), "line1\nboth\nline3\n").unwrap();
+        // An unrelated, unselected edit stays in the working tree.
+        std::fs::write(dir.path().join("b.py"), "b changed\n").unwrap();
+        assert!(r.commit(&[], "x", true).is_err(), "no amend during a merge");
+        let id = r.commit(&[dir.path().join("a.py")], "Merge feature", false).unwrap();
+        let head = r.log(1).unwrap().remove(0);
+        assert_eq!(head.id, id);
+        assert_eq!(head.parents.len(), 2, "the merged branch stays a parent");
+        assert_eq!(r.current_operation(), None, "MERGE_HEAD is cleared");
+        assert_eq!(r.head_text(&dir.path().join("b.py")).unwrap(), "b\n");
+        assert_eq!(r.status().unwrap().len(), 1);
+    }
+
+    fn commit_as(r: &GitRepo, path: &Path, text: &str, message: &str, author: &str) -> String {
+        std::fs::write(path, text).unwrap();
+        let mut index = r.repo.index().unwrap();
+        index.add_path(path.strip_prefix(&r.root).unwrap()).unwrap();
+        index.write().unwrap();
+        let tree = r.repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let sig = git2::Signature::now(author, &format!("{}@example.com", author.to_lowercase())).unwrap();
+        let head = r.repo.head().unwrap().peel_to_commit().unwrap();
+        r.repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &[&head]).unwrap().to_string()
+    }
+
+    #[test]
+    fn continuing_a_cherry_pick_or_revert_keeps_author_and_message() {
+        let (dir, r) = repo();
+        let a = dir.path().join("a.py");
+        let main = r.current_branch().unwrap();
+        r.create_branch("feature", true).unwrap();
+        let picked = commit_as(&r, &a, "line1\nbob\nline3\n", "Bob's fix\n\nDetails.\n", "Bob");
+        r.checkout_branch(&main).unwrap();
+        std::fs::write(&a, "line1\nours\nline3\n").unwrap();
+        r.commit(std::slice::from_ref(&a), "ours", false).unwrap();
+        assert_eq!(r.cherry_pick(&picked).unwrap(), vec![a.clone()]);
+        assert_eq!(r.current_operation().as_deref(), Some("cherry-pick"));
+        assert_eq!(r.merge_message().as_deref(), Some("Bob's fix\n\nDetails."));
+        r.resolve_conflict(&a, "line1\nbob and ours\nline3\n").unwrap();
+        // The Commit button with an empty message box (Continue).
+        r.commit(std::slice::from_ref(&a), "", false).unwrap();
+        let head = r.log(1).unwrap().remove(0);
+        assert_eq!((head.author.as_str(), head.summary.as_str()), ("Bob", "Bob's fix"));
+        assert_eq!(head.parents.len(), 1);
+        assert_eq!(r.current_operation(), None);
+        // Revert an older commit whose line changed again since.
+        let x = commit_as(&r, &a, "line1\nx\nline3\n", "x", "Test");
+        commit_as(&r, &a, "line1\ny\nline3\n", "y", "Test");
+        assert_eq!(r.revert_commit(&x).unwrap().len(), 1);
+        assert_eq!(r.current_operation().as_deref(), Some("revert"));
+        r.resolve_conflict(&a, "line1\nreverted\nline3\n").unwrap();
+        let out = r.continue_operation("").unwrap();
+        assert!(out.conflicts.is_empty());
+        let head = r.log(1).unwrap().remove(0);
+        assert!(head.summary.starts_with("Revert \"x\""), "{}", head.summary);
+        assert_eq!(r.current_operation(), None);
+    }
+
+    #[test]
+    fn gutter_change_helpers() {
+        let old = "a\nb\nc\nd\ne\n";
+        let new = "a\nB\nc\nnew\nd\n";
+        let ch = line_changes(old, new);
+        // b→B (line 1), +new (line 3), -e (deletion at the end, marked on the last line).
+        assert_eq!(ch.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![ChangeKind::Modified, ChangeKind::Added, ChangeKind::Deleted]);
+        let lines = new.split('\n').count();
+        assert_eq!(change_at_line(&ch, 1, lines), Some(0));
+        assert_eq!(change_at_line(&ch, 2, lines), None);
+        assert_eq!(change_at_line(&ch, 3, lines), Some(1));
+        assert_eq!(change_at_line(&ch, 5, lines), Some(2));
+        assert_eq!(adjacent_change(&ch, 0, true, lines), Some(0));
+        assert_eq!(adjacent_change(&ch, 1, true, lines), Some(1));
+        assert_eq!(adjacent_change(&ch, 3, true, lines), Some(2));
+        assert_eq!(adjacent_change(&ch, 5, true, lines), None);
+        assert_eq!(adjacent_change(&ch, 5, false, lines), Some(1));
+        assert_eq!(adjacent_change(&ch, 3, false, lines), Some(0));
+        assert_eq!(adjacent_change(&ch, 1, false, lines), None);
+    }
+
+    fn apply_rollback(text: &str, change: &LineChange) -> String {
+        let (range, replacement) = rollback_range(text, change);
+        format!("{}{replacement}{}", &text[..range.start], &text[range.end..])
+    }
+
+    #[test]
+    fn rollback_lines_restores_head_text() {
+        let cases = [
+            ("a\nb\nc\n", "a\nX\nc\n"),
+            ("a\nb\nc\n", "a\nc\n"),
+            ("a\nb\nc\n", "a\nb\nc\nd\n"),
+            ("a\nb\nc\n", "new\na\nb\nc\n"),
+            ("a\nb\n", "a\nc"),
+            ("a\nb", "a\nb\nc\n"),
+            ("a\nb\n", "a\n"),
+            ("a\nb\nc\nd\ne\nf\n", "a\nB\nc\nd\nE1\nE2\n"),
+            ("x\n", ""),
+            ("", "x\ny\n"),
+        ];
+        for (old, new) in cases {
+            let changes = line_changes(old, new);
+            assert!(!changes.is_empty(), "{old:?} → {new:?}");
+            // Each hunk alone: exactly that change disappears.
+            for (i, c) in changes.iter().enumerate() {
+                let rolled = apply_rollback(new, c);
+                let left = line_changes(old, &rolled);
+                assert_eq!(left.len(), changes.len() - 1, "{old:?} → {new:?}, rolling back #{i}: {rolled:?}");
+            }
+            // All hunks, bottom-up: back to HEAD.
+            let mut text = new.to_string();
+            for c in changes.iter().rev() {
+                text = apply_rollback(&text, c);
+            }
+            assert_eq!(text, old, "{old:?} → {new:?}");
+        }
+        // The editor buffer is LF-only; CRLF from HEAD is normalised.
+        let c = LineChange { kind: ChangeKind::Modified, start: 1, count: 1, removed: 1, old_text: "two\r\n".into() };
+        assert_eq!(apply_rollback("one\nTWO\n", &c), "one\ntwo\n");
     }
 }
 

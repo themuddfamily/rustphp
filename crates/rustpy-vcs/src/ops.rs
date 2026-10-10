@@ -258,7 +258,9 @@ impl GitRepo {
                 id: oid.to_string(),
                 short_id: short(&oid),
                 summary: c.summary().ok().flatten().unwrap_or("").to_string(),
+                message: c.message().unwrap_or("").to_string(),
                 author: c.author().name().unwrap_or("").to_string(),
+                email: c.author().email().unwrap_or("").to_string(),
                 time: c.time().seconds(),
                 parents: c.parent_ids().map(|p| p.to_string()).collect(),
                 refs: refs.get(&oid).cloned().unwrap_or_default(),
@@ -443,7 +445,8 @@ impl GitRepo {
                 return Ok(());
             }
         }
-        // Fallback: hard reset to HEAD and clear the state files.
+        // Fallback: hard reset to HEAD and clear the state files (keeping any autostash).
+        self.keep_autostash();
         let head = self.repo.head()?.peel(git2::ObjectType::Commit)?;
         self.repo.reset(&head, git2::ResetType::Hard, None)?;
         self.repo.cleanup_state()?;
@@ -459,24 +462,10 @@ impl GitRepo {
         if !self.conflicts()?.is_empty() {
             bail!("unresolved conflicts remain");
         }
-        let mut merge_heads: Vec<Oid> = Vec::new();
-        let mut handle = self.mutable_handle()?;
-        handle.mergehead_foreach(|oid| {
-            merge_heads.push(*oid);
-            true
-        })?;
-        drop(handle);
-        let mut index = self.repo.index()?;
-        let tree_oid = index.write_tree()?;
-        let tree = self.repo.find_tree(tree_oid)?;
-        let head = self.repo.head()?.peel_to_commit()?;
-        let others: Vec<git2::Commit<'_>> = merge_heads.iter().filter_map(|o| self.repo.find_commit(*o).ok()).collect();
-        let mut parents: Vec<&git2::Commit<'_>> = vec![&head];
-        parents.extend(others.iter());
-        let sig = self.signature()?;
-        let oid = self.repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)?;
-        self.repo.cleanup_state()?;
-        Ok(oid.to_string())
+        if self.repo.state() != RepositoryState::Merge {
+            bail!("no merge in progress");
+        }
+        self.commit(&[], message, false)
     }
 
     // ---- branches & tags ---------------------------------------------------
@@ -494,7 +483,20 @@ impl GitRepo {
 
     /// Creates a lightweight tag (no message) or an annotated one at HEAD.
     pub fn create_tag(&self, name: &str, message: Option<&str>) -> anyhow::Result<()> {
-        let target = self.repo.head()?.peel(git2::ObjectType::Commit)?;
+        self.create_tag_at(name, "HEAD", message)
+    }
+
+    /// Creates a lightweight tag (no message) or an annotated one at `target`
+    /// (a commit id or any revision).
+    pub fn create_tag_at(&self, name: &str, target: &str, message: Option<&str>) -> anyhow::Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("the tag name is empty");
+        }
+        if !git2::Reference::is_valid_name(&format!("refs/tags/{name}")) {
+            bail!("'{name}' is not a valid tag name");
+        }
+        let target = self.repo.revparse_single(target).with_context(|| format!("unknown revision {target}"))?.peel(git2::ObjectType::Commit)?;
         match message.map(str::trim).filter(|m| !m.is_empty()) {
             Some(msg) => {
                 let sig = self.signature()?;
@@ -809,10 +811,19 @@ mod tests {
         // Branch + merge.
         r.create_branch("feature", true).unwrap();
         write(dir.path(), "c.py", "c\n");
-        r.commit(&[dir.path().join("c.py")], "feature work", false).unwrap();
+        r.commit(&[dir.path().join("c.py")], "feature work\n\nWith a body.", false).unwrap();
         r.checkout_branch(&main).unwrap();
         write(dir.path(), "d.py", "d\n");
         r.commit(&[dir.path().join("d.py")], "main work", false).unwrap();
+        // Before the merge the feature-only commit is listed with all branches,
+        // with its full message, and the rows come straight from the graph.
+        let only_head = r.log_graph(10, false).unwrap();
+        assert!(!only_head.iter().any(|c| c.summary == "feature work"));
+        let all = r.log_graph(10, true).unwrap();
+        let feature = all.iter().find(|c| c.summary == "feature work").expect("feature-only commit listed");
+        assert_eq!(feature.to_info().message, "feature work\n\nWith a body.");
+        assert_eq!(feature.email, "t@example.com");
+        assert_eq!(all.len(), 4);
         let out = r.merge_branch("feature").unwrap();
         assert!(!out.fast_forward && out.conflicts.is_empty() && out.merge_commit.is_some());
         let g = r.log_graph(10, true).unwrap();
@@ -902,6 +913,19 @@ mod tests {
         assert!(r.log(1).unwrap()[0].refs.iter().any(|x| x == "v1"));
         r.delete_tag("v1").unwrap();
         assert!(!r.tags().unwrap().iter().any(|(n, _)| n == "v1"));
+        // Tags at a selected (older) commit, lightweight and annotated.
+        let first = r.log(1).unwrap()[0].id.clone();
+        write(dir.path(), "n.py", "n\n");
+        r.commit(&[dir.path().join("n.py")], "newer", false).unwrap();
+        r.create_tag_at("v0.9", &first, None).unwrap();
+        r.create_tag_at("v0.9.1", &first[..10], Some("annotated")).unwrap();
+        let tags = r.tags().unwrap();
+        assert!(tags.contains(&("v0.9".to_string(), head.clone())), "{tags:?}");
+        assert!(tags.contains(&("v0.9.1".to_string(), head.clone())), "{tags:?}");
+        assert!(!r.log(1).unwrap()[0].refs.iter().any(|x| x.starts_with("v0.9")), "HEAD is not tagged");
+        assert!(r.create_tag_at("bad tag", &first, None).is_err());
+        assert!(r.create_tag_at("", &first, None).is_err());
+        assert!(r.create_tag_at("v0.9", &first, None).is_err(), "exists");
         let main = r.current_branch().unwrap();
         r.create_branch("topic", true).unwrap();
         write(dir.path(), "t.py", "t\n");
