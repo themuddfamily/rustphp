@@ -128,7 +128,7 @@ impl RunPanel {
                 SessionStatus::Failed(_) => format!("{name}: failed to start"),
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(status_text).color(theme.text_dim));
+                ui.add(egui::Label::new(egui::RichText::new(status_text).color(theme.text_dim)).truncate());
             });
         });
         ui.separator();

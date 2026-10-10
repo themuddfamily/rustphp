@@ -34,7 +34,6 @@ pub struct PythonConsole {
     /// sent. Only these answers move the prompt (`...`) and add history entries.
     typed: VecDeque<(u64, String)>,
     completions: Vec<Completion>,
-    completion_prefix: String,
     completion_selected: usize,
     completion_visible: bool,
     pub show_variables: bool,
@@ -56,7 +55,7 @@ pub struct PythonConsole {
 
 impl Default for PythonConsole {
     fn default() -> Self {
-        Self { session: None, lines: Vec::new(), input: String::new(), buffer: String::new(), continuation: false, history: History::in_memory(), vars: Vec::new(), children: HashMap::new(), expanded: HashSet::new(), pending_exec: None, typed: VecDeque::new(), completions: Vec::new(), completion_prefix: String::new(), completion_selected: 0, completion_visible: false, show_variables: true, focused: false, want_focus: false, ready: None, error: None, history_dir: None, start_attempted: false, start_requested: false, table_json: None, table_request: None }
+        Self { session: None, lines: Vec::new(), input: String::new(), buffer: String::new(), continuation: false, history: History::in_memory(), vars: Vec::new(), children: HashMap::new(), expanded: HashSet::new(), pending_exec: None, typed: VecDeque::new(), completions: Vec::new(), completion_selected: 0, completion_visible: false, show_variables: true, focused: false, want_focus: false, ready: None, error: None, history_dir: None, start_attempted: false, start_requested: false, table_json: None, table_request: None }
     }
 }
 
@@ -277,8 +276,7 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                     }
                 }
                 ConsoleEvent::Completions { items, prefix, .. } => {
-                    self.completions = items;
-                    self.completion_prefix = prefix;
+                    self.completions = applicable_completions(&self.input, &prefix, items);
                     self.completion_selected = 0;
                     self.completion_visible = !self.completions.is_empty();
                 }
@@ -330,13 +328,10 @@ print("##rustpy-table##" + __rustpy_table({expr}))
 
     fn accept_completion(&mut self) {
         if let Some(c) = self.completions.get(self.completion_selected) {
-            let name = c.name.clone();
-            let plen = self.completion_prefix.len();
-            if self.input.ends_with(&self.completion_prefix) {
-                let cut = self.input.len() - plen;
-                self.input.truncate(cut);
-            }
-            self.input.push_str(&name);
+            // The name being typed is replaced: it may have grown since the list came.
+            let start = name_start(&self.input);
+            self.input.truncate(start);
+            self.input.push_str(&c.name);
         }
         self.completion_visible = false;
     }
@@ -367,7 +362,8 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                     (_, _, true) => ("Starting…".to_string(), theme.text_dim),
                     _ => ("Not running".to_string(), theme.text_dim),
                 };
-                ui.label(egui::RichText::new(status.0).color(status.1).small());
+                // Elided to the room left: a long error or interpreter path must not cover the buttons.
+                ui.add(egui::Label::new(egui::RichText::new(status.0).color(status.1).small()).truncate());
             });
         });
         ui.separator();
@@ -412,50 +408,44 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 }
             }
         });
-        // Completion popup.
-        if self.completion_visible && !self.completions.is_empty() {
-            let mut pick: Option<usize> = None;
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
-                ui.set_max_height(160.0);
-                egui::ScrollArea::vertical().id_salt("console_completion").show(ui, |ui| {
-                    for (i, c) in self.completions.iter().enumerate().take(50) {
-                        let text = format!("{}  {}", c.name, c.kind);
-                        if ui.selectable_label(i == self.completion_selected, egui::RichText::new(text).font(mono.clone())).clicked() {
-                            pick = Some(i);
-                        }
-                    }
-                });
-            });
-            if let Some(i) = pick {
-                self.completion_selected = i;
-                self.accept_completion();
-            }
-        }
-        ui.horizontal(|ui| {
+        // While the completion list shows, it takes the keys that move in it,
+        // accept and close it before the prompt sees them.
+        let popup = self.completion_visible && !self.completions.is_empty();
+        let keys = if popup && self.focused { ui.input_mut(CompletionKeys::take) } else { CompletionKeys::default() };
+        let input_id = ui.make_persistent_id("console_input");
+        let mut pick: Option<usize> = None;
+        let prompt_rect = ui.horizontal(|ui| {
             let prompt = if self.continuation { "... " } else { ">>> " };
             ui.label(egui::RichText::new(prompt).font(mono.clone()).color(theme.accent));
-            let resp = ui.add_enabled(running, egui::TextEdit::multiline(&mut self.input).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(f32::INFINITY).lock_focus(true).hint_text(if running { "Enter runs, Shift+Enter inserts a newline, Up/Down history, Ctrl+Space completes" } else { "Console is not running" }));
+            // Escape closes the list and leaves the caret in the prompt.
+            let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: popup };
+            let resp = ui.add_enabled(running, egui::TextEdit::multiline(&mut self.input).id(input_id).font(egui::TextStyle::Monospace).desired_rows(1).desired_width(f32::INFINITY).event_filter(filter).hint_text(if running { "Enter runs, Shift+Enter inserts a newline, Up/Down history, Ctrl+Space completes" } else { "Console is not running" }));
             if self.want_focus {
                 resp.request_focus();
                 self.want_focus = false;
             }
             self.focused = resp.has_focus();
-            if resp.has_focus() {
-                let (enter, shift, up, down, esc, ctrl_space, tab) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Escape), i.modifiers.ctrl && i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Tab)));
-                if self.completion_visible {
-                    if down {
-                        self.completion_selected = (self.completion_selected + 1).min(self.completions.len().saturating_sub(1));
-                    } else if up {
-                        self.completion_selected = self.completion_selected.saturating_sub(1);
-                    } else if enter || tab {
-                        self.accept_completion();
-                        if self.input.ends_with('\n') {
-                            self.input.pop();
+            if popup {
+                if keys.down {
+                    self.completion_selected = (self.completion_selected + 1).min(self.completions.len().min(MAX_COMPLETIONS_SHOWN).saturating_sub(1));
+                } else if keys.up {
+                    self.completion_selected = self.completion_selected.saturating_sub(1);
+                } else if keys.accept {
+                    pick = Some(self.completion_selected);
+                } else if keys.escape {
+                    self.completion_visible = false;
+                } else if resp.changed() {
+                    // Typing goes on: complete the longer name, or close the list once it ends.
+                    match &mut self.session {
+                        Some(s) if completing_name(&self.input) => {
+                            s.complete(&self.input, self.input.len());
                         }
-                    } else if esc {
-                        self.completion_visible = false;
+                        _ => self.completion_visible = false,
                     }
-                } else if enter && !shift {
+                }
+            } else if resp.has_focus() {
+                let (enter, shift, up, down, ctrl_space) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.modifiers.ctrl && i.key_pressed(egui::Key::Space)));
+                if enter && !shift {
                     // The TextEdit already inserted the newline: remove it and run.
                     if self.input.ends_with('\n') {
                         self.input.pop();
@@ -482,7 +472,49 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                     }
                 }
             }
+            resp.rect
         });
+        // The list floats over the output above the prompt: laid out in the
+        // tool window it would grow the window and push the prompt out of view.
+        let popup_id = input_id.with("completion_popup");
+        if self.completion_visible && !self.completions.is_empty() {
+            // A click anywhere else closes it.
+            let list_rect = ui.ctx().memory(|m| m.area_rect(popup_id));
+            let clicked_elsewhere = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !prompt_rect.inner.contains(p) && !list_rect.is_some_and(|r| r.contains(p))));
+            if clicked_elsewhere {
+                self.completion_visible = false;
+            }
+        }
+        if self.completion_visible && !self.completions.is_empty() {
+            egui::Area::new(popup_id).order(egui::Order::Foreground).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(prompt_rect.inner.left_top() - Vec2::new(0.0, 2.0)).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
+                    ui.set_min_width(220.0);
+                    egui::ScrollArea::vertical().id_salt("console_completion").max_height(160.0).show(ui, |ui| {
+                        for (i, c) in self.completions.iter().enumerate().take(MAX_COMPLETIONS_SHOWN) {
+                            let text = format!("{}  {}", c.name, c.kind);
+                            let r = ui.selectable_label(i == self.completion_selected, egui::RichText::new(text).font(mono.clone()));
+                            if i == self.completion_selected && (keys.up || keys.down) {
+                                r.scroll_to_me(None);
+                            }
+                            if r.clicked() {
+                                pick = Some(i);
+                            }
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(i) = pick {
+            self.completion_selected = i;
+            self.accept_completion();
+            // The caret goes after the inserted name, and stays in the prompt.
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+                let end = egui::text::CCursor::new(self.input.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ui.ctx(), input_id);
+            }
+            self.want_focus = true;
+        }
         if running || self.pending_exec.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
         }
@@ -549,9 +581,223 @@ print("##rustpy-table##" + __rustpy_table({expr}))
     }
 }
 
+/// Completions the list shows (typing more of the name narrows it).
+const MAX_COMPLETIONS_SHOWN: usize = 50;
+
+/// Keys the completion list takes from the prompt while it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CompletionKeys {
+    up: bool,
+    down: bool,
+    /// Enter or Tab.
+    accept: bool,
+    escape: bool,
+}
+
+impl CompletionKeys {
+    fn take(input: &mut egui::InputState) -> CompletionKeys {
+        use egui::{Key, Modifiers};
+        let enter = input.consume_key(Modifiers::NONE, Key::Enter);
+        let tab = input.consume_key(Modifiers::NONE, Key::Tab);
+        CompletionKeys { up: input.consume_key(Modifiers::NONE, Key::ArrowUp), down: input.consume_key(Modifiers::NONE, Key::ArrowDown), accept: enter || tab, escape: input.consume_key(Modifiers::NONE, Key::Escape) }
+    }
+}
+
+/// Byte offset where the name at the end of `input` starts (the part a
+/// completion replaces: `jo` in `", ".jo`).
+fn name_start(input: &str) -> usize {
+    input.trim_end_matches(|c: char| c == '_' || c.is_alphanumeric()).len()
+}
+
+/// Whether `input` still ends in a name, or the `.` before one, that the
+/// completion list can go on with.
+fn completing_name(input: &str) -> bool {
+    input.chars().next_back().is_some_and(|c| c == '.' || c == '_' || c.is_alphanumeric())
+}
+
+/// The completions answered for the name `prefix` that fit what the prompt
+/// holds now: typing goes on while the answer comes.
+fn applicable_completions(input: &str, prefix: &str, items: Vec<Completion>) -> Vec<Completion> {
+    let typed = &input[name_start(input)..];
+    if !completing_name(input) || !typed.starts_with(prefix) {
+        return Vec::new();
+    }
+    items.into_iter().filter(|c| c.name.starts_with(typed)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn completion(name: &str) -> Completion {
+        Completion { name: name.into(), kind: "function".into() }
+    }
+
+    #[test]
+    fn completions_follow_the_name_being_typed() {
+        assert_eq!(name_start("os."), 3);
+        assert_eq!(name_start("x = os.getc"), 7);
+        assert_eq!(name_start("größe"), 0);
+        assert!(completing_name("os.") && completing_name("os.ge") && !completing_name("os.getcwd(") && !completing_name(""));
+        let items = || vec![completion("getcwd"), completion("getenv"), completion("abc")];
+        let names = |v: Vec<Completion>| v.into_iter().map(|c| c.name).collect::<Vec<_>>();
+        // The answer for `os.` while `os.getc` is typed: only what still fits.
+        assert_eq!(names(applicable_completions("os.getc", "", items())), vec!["getcwd"]);
+        assert_eq!(names(applicable_completions("os.", "", items())), vec!["getcwd", "getenv", "abc"]);
+        // The name ended, or was deleted back past the answer's prefix: nothing.
+        assert!(applicable_completions("os.getcwd(", "getc", items()).is_empty());
+        assert!(applicable_completions("os.g", "getc", items()).is_empty());
+    }
+
+    /// Accepting replaces the name typed so far, even when it grew after the
+    /// list came.
+    #[test]
+    fn accepting_a_completion_replaces_the_typed_name() {
+        let mut c = PythonConsole { input: "print(os.get".into(), completions: vec![completion("getcwd"), completion("getenv")], completion_selected: 1, completion_visible: true, ..Default::default() };
+        c.accept_completion();
+        assert_eq!(c.input, "print(os.getenv");
+        assert!(!c.completion_visible);
+    }
+
+    /// One frame of the console in a resizable bottom tool window: the
+    /// window's rect and the completion list's (a foreground area), if shown.
+    fn console_frame(ctx: &egui::Context, console: &mut PythonConsole, events: Vec<egui::Event>) -> (egui::Rect, Option<egui::Rect>) {
+        let theme = UiTheme::dark();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 400.0))), events, ..Default::default() };
+        let mut window = egui::Rect::NOTHING;
+        ctx.run_ui(input, |ui| {
+            window = egui::Panel::bottom("console_test_window").resizable(true).default_size(200.0).show(ui, |ui| console.ui(ui, &theme, egui::FontId::monospace(13.0))).response.rect;
+        })
+        .drop_without_applying_deltas();
+        (window, ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Foreground && m.areas().is_visible(l)).find_map(|l| m.area_rect(l.id))))
+    }
+
+    /// The completion list floats over the output: the tool window keeps its
+    /// size and the prompt its place. The list takes the keys that move in it,
+    /// Escape closes it with the caret still in the prompt, and Enter accepts
+    /// the selected name instead of starting a new line.
+    #[test]
+    fn the_completion_list_floats_over_the_console() {
+        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-popup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut console = PythonConsole::default();
+        console.start(Path::new("python3"), &dir, &[], &dir);
+        if !console.is_running() {
+            eprintln!("python3 not available; skipping");
+            return;
+        }
+        let ctx = egui::Context::default();
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        console.input = "os.".into();
+        console.want_focus = true;
+        console_frame(&ctx, &mut console, Vec::new());
+        let (window, no_list) = console_frame(&ctx, &mut console, Vec::new());
+        assert!(no_list.is_none() && console.focused);
+        console.completions = (0..30).map(|i| completion(&format!("name{i}"))).collect();
+        console.completion_visible = true;
+        for _ in 0..3 {
+            let (with_list, list) = console_frame(&ctx, &mut console, Vec::new());
+            assert_eq!(with_list, window, "the list must not grow the tool window");
+            let list = list.expect("the list shows");
+            assert!(list.height() > 100.0 && list.bottom() <= window.bottom(), "{list:?} in {window:?}");
+        }
+        console_frame(&ctx, &mut console, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(console.completion_selected, 1);
+        console_frame(&ctx, &mut console, vec![key(egui::Key::Escape)]);
+        assert!(!console.completion_visible, "Escape closes the list");
+        console_frame(&ctx, &mut console, Vec::new());
+        assert!(console.focused, "the caret stays in the prompt");
+        assert_eq!(console.input, "os.", "the keys went to the list, not into the text");
+        console.completion_visible = true;
+        console_frame(&ctx, &mut console, Vec::new());
+        console_frame(&ctx, &mut console, vec![key(egui::Key::Enter)]);
+        assert_eq!(console.input, "os.name1");
+        let (_, list) = console_frame(&ctx, &mut console, Vec::new());
+        assert!(list.is_none() && console.focused);
+        console.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Painted texts and where they are, from one frame's shapes.
+    fn painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for s in shapes {
+            walk(&s.shape, &mut out);
+        }
+        out
+    }
+
+    /// A long status (here an error) is elided to the room right of the
+    /// toolbar's buttons instead of being painted over them, where it would
+    /// also take their clicks.
+    #[test]
+    fn a_long_status_leaves_the_toolbar_buttons_alone() {
+        let ctx = egui::Context::default();
+        let theme = UiTheme::dark();
+        let reason = format!("Cannot start the console: {}", "the interpreter at /home/user/projects/example/.venv/bin/python is gone ".repeat(4));
+        let mut console = PythonConsole { error: Some(reason), ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 300.0))), ..Default::default() };
+        let output = ctx.run_ui(input, |ui| {
+            egui::Panel::bottom("console_status_window").default_size(200.0).show(ui, |ui| console.ui(ui, &theme, egui::FontId::monospace(13.0)));
+        });
+        let texts = painted_texts(&output.shapes);
+        output.drop_without_applying_deltas();
+        let toggle = texts.iter().filter(|(t, _)| t == "Variables").map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Variables toggle");
+        let status = texts.iter().find(|(t, _)| t.starts_with("Cannot start")).map(|(_, r)| *r).expect("status");
+        assert!(status.left() >= toggle.right() && status.right() <= 800.0, "status {status:?} over the toggle {toggle:?}");
+    }
+
+    /// Typing `os.` at the prompt opens the list with the module's names, and
+    /// typing on narrows it.
+    #[test]
+    fn typing_a_dot_lists_the_attributes() {
+        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-dot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut console = PythonConsole::default();
+        console.start(Path::new("python3"), &dir, &[], &dir);
+        if !console.is_running() {
+            eprintln!("python3 not available; skipping");
+            return;
+        }
+        console.execute("import os");
+        settle(&mut console);
+        let ctx = egui::Context::default();
+        console.want_focus = true;
+        console_frame(&ctx, &mut console, Vec::new());
+        // Polls and draws until `done` holds.
+        let wait = |console: &mut PythonConsole, done: &dyn Fn(&PythonConsole) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !done(console) && std::time::Instant::now() < deadline {
+                console.poll();
+                console_frame(&ctx, console, Vec::new());
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(done(console), "input {:?}, visible {}, focused {}, list {:?}", console.input, console.completion_visible, console.focused, console.completions.iter().map(|c| &c.name).take(5).collect::<Vec<_>>());
+        };
+        for c in ["o", "s", "."] {
+            console_frame(&ctx, &mut console, vec![egui::Event::Text(c.into())]);
+        }
+        assert_eq!(console.input, "os.");
+        // No-argument callables come with their parentheses (`getcwd()`).
+        wait(&mut console, &|c| c.completion_visible && c.completions.iter().any(|i| i.name.starts_with("getcwd")));
+        let (_, list) = console_frame(&ctx, &mut console, Vec::new());
+        assert!(list.is_some(), "the list shows");
+        for c in ["g", "e", "t", "c"] {
+            console_frame(&ctx, &mut console, vec![egui::Event::Text(c.into())]);
+        }
+        wait(&mut console, &|c| c.completion_visible && !c.completions.is_empty() && c.completions.iter().all(|i| i.name.starts_with("getc")));
+        console_frame(&ctx, &mut console, vec![egui::Event::Text("(".into())]);
+        assert!(!console.completion_visible, "the name ended");
+        console.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Polls until no request is outstanding.
     fn settle(c: &mut PythonConsole) {

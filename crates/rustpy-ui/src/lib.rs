@@ -4,6 +4,7 @@ pub mod actions;
 pub mod app;
 pub mod console_panel;
 pub mod console_view;
+pub mod debug_console;
 pub mod input_script;
 pub mod learn_panel;
 pub mod endpoints_panel;

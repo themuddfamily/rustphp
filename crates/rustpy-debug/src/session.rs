@@ -190,8 +190,16 @@ impl DebugSession {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok(chunk) = self.stdio_rx.try_recv() {
-            self.output.push(chunk);
+            push_chunk(&mut self.output, chunk);
             changed = true;
+        }
+        // debugpy ended before the debugger could connect (an option it does not
+        // accept, debugpy not installed…): say why now, not when connecting times out.
+        if self.state == DebugState::Starting && self.client.as_ref().is_some_and(|c| !c.is_connected()) {
+            if let Some(status) = self.child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
+                self.fail_before_connecting(status.code());
+                changed = true;
+            }
         }
         let messages: Vec<Message> = match &self.client {
             Some(c) => c.incoming.try_iter().collect(),
@@ -247,6 +255,16 @@ impl DebugSession {
                 // Reverse requests we don't support.
                 if let Some(c) = &mut self.client {
                     let _ = c.respond(seq, &command, false, json!({}));
+                }
+            }
+            Message::ConnectFailed(e) => {
+                if self.is_active() {
+                    // A debuggee waiting for its debugger would never go on.
+                    if let Some(child) = &mut self.child {
+                        let _ = child.kill();
+                    }
+                    self.state = DebugState::Failed(e.clone());
+                    self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{e}\nIs debugpy installed for this interpreter? (pip install debugpy)\n") });
                 }
             }
         }
@@ -581,8 +599,13 @@ impl DebugSession {
 
     /// Terminates the debuggee.
     pub fn stop(&mut self) {
-        self.request("disconnect", json!({ "terminateDebuggee": true }), Pending::Disconnect);
-        std::thread::sleep(Duration::from_millis(100));
+        if self.client.as_ref().is_some_and(|c| !c.is_connected()) {
+            // The adapter is not up yet: nothing to tell it, and stop connecting.
+            self.client = None;
+        } else {
+            self.request("disconnect", json!({ "terminateDebuggee": true }), Pending::Disconnect);
+            std::thread::sleep(Duration::from_millis(100));
+        }
         if let Some(child) = &mut self.child {
             let _ = child.kill();
         }
@@ -591,6 +614,8 @@ impl DebugSession {
         }
     }
 
+    /// Sends `text` to the program's standard input and shows it in the
+    /// console, as the Run console does.
     pub fn write_stdin(&mut self, text: &str) {
         use std::io::Write;
         if let Some(child) = &mut self.child {
@@ -599,6 +624,23 @@ impl DebugSession {
                 let _ = stdin.flush();
             }
         }
+        push_chunk(&mut self.output, OutputChunk { kind: OutputKind::System, text: text.to_string() });
+    }
+
+    /// The debuggee exited before the debugger connected: the session failed.
+    fn fail_before_connecting(&mut self, code: Option<i32>) {
+        // Its last output (the reason) is in the pipes, which close at the exit.
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while let Ok(chunk) = self.stdio_rx.recv_deadline(deadline) {
+            push_chunk(&mut self.output, chunk);
+        }
+        let (message, hint) = startup_failure(code, &self.output);
+        if let Some(hint) = hint {
+            self.output.push(OutputChunk { kind: OutputKind::System, text: format!("{hint}\n") });
+        }
+        self.state = DebugState::Failed(message);
+        // No adapter is coming: stop connecting.
+        self.client = None;
     }
 }
 
@@ -617,19 +659,136 @@ fn parse_variable(v: &Value) -> Variable {
 fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, kind: OutputKind, tx: Sender<OutputChunk>) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
-        let mut buf = Vec::new();
+        // Forward what arrives, not whole lines: a prompt such as
+        // `input("Name: ")` has no line break and must show while the program
+        // waits for the answer.
+        let mut pending: Vec<u8> = Vec::new();
         loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if tx.send(OutputChunk { kind, text: String::from_utf8_lossy(&buf).into_owned() }).is_err() {
-                        break;
-                    }
+            let read = match reader.fill_buf() {
+                Ok([]) => break,
+                Ok(bytes) => {
+                    pending.extend_from_slice(bytes);
+                    bytes.len()
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            reader.consume(read);
+            let text = rustpy_run::process::take_utf8_prefix(&mut pending);
+            if !text.is_empty() && tx.send(OutputChunk { kind, text }).is_err() {
+                return;
             }
         }
+        if !pending.is_empty() {
+            let _ = tx.send(OutputChunk { kind, text: String::from_utf8_lossy(&pending).into_owned() });
+        }
     });
+}
+
+/// Appends program output. Text that continues an unfinished line of the same
+/// stream joins it, so a line written in pieces (`print` writes the text and
+/// the `\n` separately) stays one chunk.
+fn push_chunk(output: &mut Vec<OutputChunk>, chunk: OutputChunk) {
+    match output.last_mut() {
+        Some(last) if last.kind == chunk.kind && !last.text.ends_with('\n') => last.text.push_str(&chunk.text),
+        _ => output.push(chunk),
+    }
+}
+
+/// Why a debuggee that exited before the debugger connected failed (`code`:
+/// its exit code), from the last line it wrote to stderr; and, when debugpy is
+/// missing, how to install it.
+fn startup_failure(code: Option<i32>, output: &[OutputChunk]) -> (String, Option<&'static str>) {
+    let stderr: String = output.iter().filter(|c| c.kind == OutputKind::Stderr).map(|c| c.text.as_str()).collect();
+    let mut message = match code {
+        Some(code) => format!("debugpy exited with code {code} before the debugger connected"),
+        None => "debugpy was terminated before the debugger connected".to_string(),
+    };
+    if let Some(reason) = stderr.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        message = format!("{message}: {reason}");
+    }
+    let hint = stderr.contains("No module named debugpy").then_some("Is debugpy installed for this interpreter? (pip install debugpy)");
+    (message, hint)
+}
+
+#[cfg(test)]
+mod console_io_tests {
+    use super::*;
+
+    fn chunk(kind: OutputKind, text: &str) -> OutputChunk {
+        OutputChunk { kind, text: text.into() }
+    }
+
+    #[test]
+    fn pieces_of_a_line_join_per_stream() {
+        let mut out = vec![chunk(OutputKind::System, "python -m debugpy …\n")];
+        for c in [chunk(OutputKind::Stdout, "hello"), chunk(OutputKind::Stdout, "\n"), chunk(OutputKind::Stdout, "Name: "), chunk(OutputKind::System, "Bob\n"), chunk(OutputKind::Stdout, "Hi Bob\n"), chunk(OutputKind::Stderr, "warn"), chunk(OutputKind::Stdout, "x\n")] {
+            push_chunk(&mut out, c);
+        }
+        let texts: Vec<(OutputKind, &str)> = out.iter().map(|c| (c.kind, c.text.as_str())).collect();
+        assert_eq!(texts, vec![(OutputKind::System, "python -m debugpy …\n"), (OutputKind::Stdout, "hello\n"), (OutputKind::Stdout, "Name: "), (OutputKind::System, "Bob\n"), (OutputKind::Stdout, "Hi Bob\n"), (OutputKind::Stderr, "warn"), (OutputKind::Stdout, "x\n")]);
+    }
+
+    /// A prompt without a line break reaches the console while the program
+    /// waits for input, and the answer written to stdin reaches the program.
+    #[test]
+    fn prompts_arrive_before_the_line_ends() {
+        let Ok(py) = which::which("python3") else { return };
+        let mut child = Command::new(py)
+            .args(["-c", "import sys\nsys.stdout.write('Enter your name: ')\nsys.stdout.flush()\nname = sys.stdin.readline().strip()\nprint(f'Hello, {name}!')\n"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = unbounded();
+        spawn_reader(child.stdout.take().unwrap(), OutputKind::Stdout, tx);
+        let mut out = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !out.iter().any(|c: &OutputChunk| c.text.contains("Enter your name: ")) && Instant::now() < deadline {
+            if let Ok(c) = rx.recv_timeout(Duration::from_millis(100)) {
+                push_chunk(&mut out, c);
+            }
+        }
+        assert_eq!(out.iter().map(|c| c.text.as_str()).collect::<String>(), "Enter your name: ", "the prompt arrives while the program waits");
+        assert!(child.try_wait().unwrap().is_none(), "still waiting for input");
+        {
+            use std::io::Write;
+            let stdin = child.stdin.as_mut().unwrap();
+            stdin.write_all(b"Bob\n").unwrap();
+            stdin.flush().unwrap();
+        }
+        while let Ok(c) = rx.recv_timeout(Duration::from_secs(20)) {
+            push_chunk(&mut out, c);
+        }
+        assert_eq!(out.iter().map(|c| c.text.as_str()).collect::<String>(), "Enter your name: Hello, Bob!\n");
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn utf8_split_between_reads_is_kept_whole() {
+        let Ok(py) = which::which("python3") else { return };
+        // `é` is written one byte at a time.
+        let mut child = Command::new(py).args(["-c", "import os, time\nfor b in 'é!\\n'.encode():\n    os.write(1, bytes([b]))\n    time.sleep(0.05)\n"]).stdout(Stdio::piped()).spawn().unwrap();
+        let (tx, rx) = unbounded();
+        spawn_reader(child.stdout.take().unwrap(), OutputKind::Stdout, tx);
+        let mut out = Vec::new();
+        while let Ok(c) = rx.recv_timeout(Duration::from_secs(20)) {
+            push_chunk(&mut out, c);
+        }
+        assert_eq!(out, vec![chunk(OutputKind::Stdout, "é!\n")]);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn startup_failures_name_the_reason() {
+        let out = [chunk(OutputKind::System, "python3 -m debugpy …\n"), chunk(OutputKind::Stderr, "usage: debugpy …\n"), chunk(OutputKind::Stderr, "Error: unrecognized switch -u\n\n")];
+        assert_eq!(startup_failure(Some(2), &out), ("debugpy exited with code 2 before the debugger connected: Error: unrecognized switch -u".to_string(), None));
+        let missing = [chunk(OutputKind::Stderr, "/usr/bin/python3: No module named debugpy\n")];
+        let (message, hint) = startup_failure(Some(1), &missing);
+        assert_eq!(message, "debugpy exited with code 1 before the debugger connected: /usr/bin/python3: No module named debugpy");
+        assert!(hint.is_some_and(|h| h.contains("pip install debugpy")));
+        assert_eq!(startup_failure(None, &[]).0, "debugpy was terminated before the debugger connected");
+    }
 }
 
 #[cfg(test)]

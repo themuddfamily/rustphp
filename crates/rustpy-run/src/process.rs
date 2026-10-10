@@ -314,8 +314,9 @@ fn spawn_reader<R: Read + Send + 'static>(mut reader: R, kind: OutputKind, tx: S
 }
 
 /// Decodes `bytes` up to an incomplete UTF-8 sequence at the end, which stays
-/// in `bytes` for the next read; invalid bytes become U+FFFD.
-fn take_utf8_prefix(bytes: &mut Vec<u8>) -> String {
+/// in `bytes` for the next read; invalid bytes become U+FFFD. For readers that
+/// forward output as it arrives (here and in the debugger).
+pub fn take_utf8_prefix(bytes: &mut Vec<u8>) -> String {
     let keep = incomplete_utf8_tail(bytes);
     let rest = bytes.split_off(bytes.len() - keep);
     let text = String::from_utf8_lossy(bytes).into_owned();

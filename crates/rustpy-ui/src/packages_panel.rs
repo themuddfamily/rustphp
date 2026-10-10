@@ -275,11 +275,12 @@ impl PackagesPanel {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let via = rustpy_packages::package_manager_cached(&interp).map(|m| format!(" · via {}", m.label())).unwrap_or_default();
-                ui.label(egui::RichText::new(format!("{}{via}", interp.display())).color(theme.text_dim).small());
                 if self.externally_managed {
                     ui.checkbox(&mut self.allow_break_system, "Allow --break-system-packages").on_hover_text("This interpreter is externally managed (PEP 668). Prefer a virtual environment.");
                 }
+                let via = rustpy_packages::package_manager_cached(&interp).map(|m| format!(" · via {}", m.label())).unwrap_or_default();
+                // Elided to the room left: a long interpreter path must not cover the buttons.
+                ui.add(egui::Label::new(egui::RichText::new(format!("{}{via}", interp.display())).color(theme.text_dim).small()).truncate());
             });
         });
         if let Some(s) = &self.vulns_status {
