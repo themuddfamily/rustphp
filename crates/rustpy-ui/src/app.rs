@@ -13,6 +13,8 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod analysis_jobs;
+mod background;
 mod console_exec;
 mod editor_actions;
 mod find_bar;
@@ -23,6 +25,7 @@ mod menu_tests;
 mod navigation;
 mod project_dialogs;
 mod project_open;
+mod project_problems;
 mod project_setup;
 mod refactor_ui;
 mod save_ui;
@@ -503,6 +506,8 @@ pub struct IdeApp {
     last_smoke_action: f64,
     screenshot_requested: bool,
     frame_count: u64,
+    /// Background tasks, code analysis scheduling, Power Save Mode, freeze detector.
+    bg: background::BackgroundState,
 }
 
 impl IdeApp {
@@ -510,7 +515,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), bg: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -544,6 +549,7 @@ impl IdeApp {
         self.save_workspace();
         self.tabs.clear();
         self.active = None;
+        self.cancel_project_tasks();
         let analysis = Arc::new(Analysis::for_project(&root));
         let run_configs = RunConfigStore::load(&root);
         // Trust lives in the IDE settings only and is decided before anything runs:
@@ -598,6 +604,7 @@ impl IdeApp {
                 self.active = Some(i);
             }
         }
+        self.start_indexing();
     }
 
     fn record_recent(&mut self, path: &Path) {
@@ -671,7 +678,11 @@ impl IdeApp {
                 None => self.set_status(format!("Cannot decode image {}", path.display())),
             }
         }
-        if let Ok(bytes) = std::fs::read(path) {
+        if self.open_large_file(path) {
+            return;
+        }
+        // The binary probe and the hex view read only the part they show.
+        if let Some((bytes, size)) = background::read_head(path, 4096 * 16) {
             let probe = &bytes[..bytes.len().min(8192)];
             if probe.contains(&0u8) && !matches!(ext.as_str(), "py" | "txt" | "md") {
                 // Binary file: hex dump viewer (read-only).
@@ -681,8 +692,8 @@ impl IdeApp {
                     let ascii: String = chunk.iter().map(|b| if b.is_ascii_graphic() || *b == b' ' { *b as char } else { '.' }).collect();
                     out.push_str(&format!("{:08x}  {:<47}  |{}|\n", i * 16, hex.join(" "), ascii));
                 }
-                if bytes.len() > 4096 * 16 {
-                    out.push_str(&format!("… {} more bytes\n", bytes.len() - 4096 * 16));
+                if size > 4096 * 16 {
+                    out.push_str(&format!("… {} more bytes\n", size - 4096 * 16));
                 }
                 let mut state = EditorState::from_text(&out, Language::PlainText);
                 state.path = Some(path.to_path_buf());
@@ -1107,7 +1118,8 @@ impl IdeApp {
         self.release_closed_editors(&analysis);
         for tab in &mut self.tabs {
             let Some(path) = tab.state.path.clone() else { continue };
-            if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
+            // Large-file mode: nothing is analysed (code insight syncs on demand).
+            if tab.state.language != Language::Python || path.starts_with("<typeshed>") || tab.state.is_large_file() || tab.state.doc.is_read_only() {
                 continue;
             }
             let v = tab.state.doc.version();
@@ -1115,7 +1127,13 @@ impl IdeApp {
                 analysis.set_file_text(&path, &tab.state.doc.text());
                 tab.state.synced_version = Some(v);
                 self.last_edit_time = now;
+                // A background run for the previous text is obsolete.
+                self.bg.analysis.cancel_obsolete(&path, v);
             }
+        }
+        // Power Save Mode: no background analysis at all.
+        if !self.background_features().code_analysis {
+            return;
         }
         let Some(i) = self.active else { return };
         let grammar_on = self.settings.inspections.grammar;
@@ -1151,43 +1169,12 @@ impl IdeApp {
         if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
             return;
         }
+        // Inspections, grammar, spelling and inlay hints run in the background.
+        self.schedule_analysis(i, &analysis, now);
+        let tab = &mut self.tabs[i];
         let v = tab.state.doc.version();
-        if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
-            if let Some(file) = analysis.file_for_path(&path) {
-                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect() };
-                let problems = inspections::inspect(&analysis, &file, &opts);
-                tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
-                tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
-                if grammar_on {
-                    let (diags, fixes) = grammar_diagnostics(&rustpy_grammar::check_python(&tab.state.doc.text()));
-                    tab.state.extra_diagnostics.extend(diags);
-                    tab.state.quick_fixes.extend(fixes);
-                }
-                if spelling_on {
-                    let typos = rustpy_spell::check_text(&tab.state.doc.text(), &spell_dictionary(), rustpy_spell::CheckOptions::default());
-                    let (diags, fixes) = spelling_diagnostics(&typos);
-                    tab.state.extra_diagnostics.extend(diags);
-                    tab.state.quick_fixes.extend(fixes);
-                }
-                // Docstring / signature mismatches (weak warnings).
-                for (range, message) in rustpy_semantic::docstrings::docstring_problems(&analysis, &file) {
-                    tab.state.extra_diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
-                }
-                // Regex injection errors.
-                let text = tab.state.doc.text();
-                for inj in rustpy_regex::injections(&text, &file.parse) {
-                    for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
-                        let range = if text[usize::from(inj.string_range.start())..].starts_with(['r', 'R']) { TextRange::new(inj.value_range.start() + e.range.start(), (inj.value_range.start() + e.range.end()).min(inj.value_range.end())) } else { inj.value_range };
-                        tab.state.extra_diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Error, message: format!("Regular expression: {}", e.message), code: "PyRegex".into() });
-                    }
-                }
-                let (ph, th) = (self.settings.editor.inlay_parameter_hints, self.settings.editor.inlay_type_hints);
-                tab.state.inlay_hints = if ph || th { features::inlay_hints(&analysis, &file, ph, th) } else { Vec::new() };
-                tab.state.semantic_version = Some(v);
-            }
-        }
         // Highlight usages of the identifier under the caret (debounced by caret change).
-        if self.settings.editor.highlight_usages_on_caret_move {
+        if self.settings.editor.highlight_usages_on_caret_move && !tab.state.is_large_file() {
             let caret = tab.state.primary().head();
             let key = (v, caret);
             if tab.state.usage_highlight_caret != Some(key) && now - self.last_edit_time > 0.2 {
@@ -1615,31 +1602,6 @@ impl IdeApp {
         }
     }
 
-    /// `git push` (setting the upstream on a first push) on a worker thread.
-    fn push_in_background(&mut self) {
-        let Some((root, args)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), g.push_args()))) else {
-            self.set_status("Not a Git repository");
-            return;
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let msg = match rustpy_vcs::GitRepo::run_git_in(&root, &args) {
-                Ok(o) => format!("Pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
-                Err(e) => {
-                    let text = e.to_string();
-                    if text.contains("could not read Username") || text.contains("Permission denied") || text.contains("Authentication failed") {
-                        format!("Push failed: authentication required (configure an SSH key or a credential helper): {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
-                    } else {
-                        format!("Push failed: {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
-                    }
-                }
-            };
-            let _ = tx.send(msg);
-        });
-        self.background_status.push(rx);
-        self.set_status("Pushing…");
-    }
-
     /// Re-scans the project's Python files for HTTP routes.
     fn scan_endpoints(&mut self) {
         let files: Vec<PathBuf> = self.project_files().into_iter().filter(|p| p.extension().is_some_and(|e| e == "py")).take(5000).collect();
@@ -1853,7 +1815,7 @@ impl IdeApp {
     /// code (not in a comment, string, number or a name being defined).
     fn completion_auto_popup_allowed(&self, i: usize) -> bool {
         let Some(tab) = self.tabs.get(i) else { return false };
-        self.settings.completion.show_as_you_type && features::completion_context(&tab.state.doc.text(), tab.state.primary().head()).allows_auto_popup()
+        self.background_features().completion_popup && features::completion_context(&tab.state.doc.text(), tab.state.primary().head()).allows_auto_popup()
     }
 
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
@@ -3529,30 +3491,6 @@ impl IdeApp {
         }
     }
 
-    /// Alt+F7: Find Usages into the Find tool window.
-    fn find_usages(&mut self) {
-        self.sync_open_tabs_now();
-        let Some(i) = self.active else { return };
-        let Some((analysis, file)) = self.analysis_file(i) else { return };
-        let caret = self.tabs[i].state.primary().head();
-        let name = self.tabs[i].state.doc.word_range_at(caret).map(|r| self.tabs[i].state.doc.slice(r)).unwrap_or_default();
-        let files = self.project_files();
-        let found = usages::find_usages(&analysis, &file, caret, &files);
-        if found.is_empty() {
-            self.set_status(format!("No usages found for '{name}'"));
-            return;
-        }
-        self.usages_title = format!("Usages of '{name}' ({})", found.len());
-        self.usages = found;
-        self.bottom = Some(BottomTool::Find);
-    }
-
-    /// Applies rename edits across open tabs and files on disk (closed files
-    /// only when they still match what was analysed).
-    fn apply_rename(&mut self, new_name: &str) -> Result<usize, String> {
-        self.rename_everywhere(new_name)
-    }
-
     fn selected_text_seed(&self) -> Option<String> {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
         let k = tab.state.primary();
@@ -3565,23 +3503,14 @@ impl IdeApp {
 
     fn open_everywhere(&mut self, tab: EverywhereTab) {
         // Wall-clock seconds (an idle UI renders few frames).
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-        if let Some(p) = &self.project {
-            if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) {
-                if now - self.everywhere.symbols_scanned_at > 5.0 {
-                    self.everywhere.symbols = crate::search_ui::scan_symbols(&p.root);
-                    self.everywhere.symbols_scanned_at = now;
-                }
-                // Open editors' current text wins: unsaved functions are found too.
-                let root = p.root.clone();
-                for t in &self.tabs {
-                    let Some(path) = t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)) else { continue };
-                    if t.state.doc.is_modified() {
-                        self.everywhere.symbols.retain(|(_, _, sp, _)| sp != path);
-                        self.everywhere.symbols.extend(crate::search_ui::symbols_in_text(path, &t.state.doc.text()));
-                    }
-                }
+        let now = background::wall_clock_secs();
+        if self.project.is_some() && matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) {
+            if now - self.everywhere.symbols_scanned_at > 5.0 {
+                // Refreshed in the background; the popup lists the new symbols when ready.
+                self.start_indexing();
             }
+            // Open editors' current text wins: unsaved functions are found too.
+            self.overlay_editor_symbols();
         }
         self.everywhere.open(tab);
     }
@@ -3734,11 +3663,12 @@ impl IdeApp {
         }
         let Some(tab) = self.tabs.get_mut(i) else { return false };
         let Some(path) = tab.state.path.clone() else { return false };
-        // Read-only views (image tabs, the hex view of binary files, library
-        // sources) are never written: saving them would replace the file with
-        // their display text (or nothing).
+        // Read-only views (image tabs, the hex view of binary files, large-file
+        // mode, library sources) are never written: saving them would replace
+        // the file with their display text (or nothing).
         if tab.image.is_some() || tab.state.doc.is_read_only() {
             tab.state.doc.mark_saved();
+            self.set_status(format!("{} is read-only: nothing to save", path.display()));
             return true;
         }
         if self.settings.code_style.format_on_save && self.tabs[i].state.language == Language::Python && self.active == Some(i) {
@@ -3895,6 +3825,7 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        self.bg.freeze.note_action(action.text());
         self.learn_observe(action);
         self.macro_record_action(action);
         use Action::*;
@@ -4007,46 +3938,7 @@ impl IdeApp {
             ParameterInfo => self.update_param_info(true),
             FindUsages => self.find_usages(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
-            Rename => {
-                self.sync_open_tabs_now();
-                let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.doc.word_range_at(t.state.primary().head()).map(|r| t.state.doc.slice(r)));
-                match current {
-                    Some(name) => {
-                        // In-place rename when every usage is in this file: multi-caret editing of all occurrences.
-                        // Symbols that cannot be renamed go to the dialog, which explains why.
-                        let in_place: Option<Vec<TextRange>> = if self.settings.refactoring.rename_in_place {
-                            self.active.and_then(|i| self.analysis_file(i).map(|(a, f)| (a, f, self.tabs[i].state.primary().head()))).filter(|(a, f, caret)| usages::check_rename_at(a, f, *caret).is_ok()).and_then(|(a, f, caret)| {
-                                let files = self.project_files();
-                                let all = usages::find_usages(&a, &f, caret, &files);
-                                let local: Vec<TextRange> = all.iter().filter(|u| u.path == f.path).map(|u| u.range).collect();
-                                if !all.is_empty() && local.len() == all.len() { Some(local) } else { None }
-                            })
-                        } else {
-                            None
-                        };
-                        match in_place {
-                            Some(ranges) if !ranges.is_empty() => {
-                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                    // Primary caret on the occurrence under the caret.
-                                    let head = tab.state.primary().head();
-                                    let mut ranges = ranges.clone();
-                                    if let Some(k) = ranges.iter().position(|r| r.contains_inclusive(head)) {
-                                        let r = ranges.remove(k);
-                                        ranges.insert(0, r);
-                                    }
-                                    let carets: Vec<crate::editor::Caret> = ranges.iter().map(|r| crate::editor::Caret::new(r.start(), r.end())).collect();
-                                    tab.state.set_carets(carets);
-                                    tab.state.last_op = crate::editor::state::LastOp::Other;
-                                    self.inplace_rename = Some((tab.view.id, name.clone()));
-                                }
-                                self.set_status(format!("Rename in place: type the new name for `{name}` ({} occurrence(s)), Enter or Esc to finish", ranges.len()));
-                            }
-                            _ => self.dialog = Dialog::Rename { name, error: None },
-                        }
-                    }
-                    None => self.set_status("Place the caret on a symbol to rename"),
-                }
-            }
+            Rename => self.rename_at_caret(),
             OptimizeImports => {
                 if let Some(i) = self.active {
                     if let Some((_, file)) = self.analysis_file(i) {
@@ -4139,6 +4031,7 @@ impl IdeApp {
                         t.state.synced_version = None;
                     }
                     self.apply_interpreter_paths();
+                    self.reindex();
                     self.set_status("Caches invalidated: analysis rebuilt");
                 }
             }
@@ -4765,20 +4658,10 @@ impl IdeApp {
                     }
                 }
             }
-            Push => self.push_in_background(),
-            UpdateProject => {
-                let msg = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))).map(|(g, root)| {
-                    crate::git_panel::snapshot_working_tree(g, root, "Before update", false);
-                    match g.run_git(&["pull", "--ff-only"]) {
-                        Ok(o) => format!("Updated: {}", o.lines().last().unwrap_or("done")),
-                        Err(e) => e.to_string(),
-                    }
-                });
-                if let Some(m) = msg {
-                    self.set_status(m);
-                    self.reload_changed_files();
-                }
-            }
+            Push => self.git_in_background(background::GitOp::Push),
+            TogglePowerSaveMode => self.set_power_save_mode(!self.settings.power_save_mode),
+            ShowBackgroundTasks => self.bg.tasks_popup = !self.bg.tasks_popup,
+            UpdateProject => self.git_in_background(background::GitOp::Pull),
             ToggleRunView => self.toggle_bottom(BottomTool::Run),
             ToggleStructureView => {
                 self.settings.appearance.show_tool_window_bars = true;
@@ -5094,6 +4977,11 @@ impl IdeApp {
                 item(ui, &mut pending, Action::TrustProject);
                 item(ui, &mut pending, Action::CloseProject);
                 item(ui, &mut pending, Action::InvalidateCaches);
+                let mut power_save = self.settings.power_save_mode;
+                if ui.checkbox(&mut power_save, Action::TogglePowerSaveMode.text()).on_hover_text("No background code analysis, completion popups while typing or semantic highlighting").clicked() {
+                    pending.push(Action::TogglePowerSaveMode);
+                    ui.close();
+                }
                 ui.menu_button("Manage IDE Settings", |ui| {
                     for a in [Action::ExportSettings, Action::ImportSettings, Action::RestoreDefaultSettings] {
                         item(ui, &mut pending, a);
@@ -5286,7 +5174,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Window", |ui| {
-                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab] {
+                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab, Action::ShowBackgroundTasks] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5437,7 +5325,7 @@ impl IdeApp {
                     }).response.on_hover_text("File encoding");
                     self.indent_status_widget(ui);
                     if read_only {
-                        ui.label(egui::RichText::new("read-only").color(theme.warning)).on_hover_text("This file is read-only (library/stub). Copy it into the project to edit.");
+                        ui.label(egui::RichText::new("read-only").color(theme.warning)).on_hover_text("This view is read-only: a library or stub file, a binary file, or a file too large to edit (large-file mode). Copy a library file into the project to edit it.");
                     }
                     ui.label(egui::RichText::new(lang_name).color(theme.text_dim));
                     if overwrite {
@@ -5454,6 +5342,7 @@ impl IdeApp {
                 if ui.add(egui::Label::new(egui::RichText::new(label).color(theme.text)).sense(Sense::click())).on_hover_text("Python interpreter — click to change").clicked() {
                     self.dialog = Dialog::InterpreterPicker;
                 }
+                self.status_bar_tasks(ui);
             });
         });
     }
@@ -5594,6 +5483,9 @@ impl IdeApp {
         }
         if self.tabs[i].image.is_some() {
             self.image_viewer(ui, i);
+            return;
+        }
+        if self.large_file_banner(ui, i) {
             return;
         }
         if self.tabs[i].notebook.is_some() {
@@ -6087,6 +5979,10 @@ impl IdeApp {
 
     /// Problems tool window: diagnostics of the current file.
     fn problems_view(&mut self, ui: &mut egui::Ui) {
+        // "Current File" / "Project Errors" tabs; the latter draws its own list.
+        if self.problems_scope(ui) {
+            return;
+        }
         let theme = self.theme.clone();
         let Some(i) = self.active else {
             ui.label(egui::RichText::new("No file open").color(theme.text_dim));
@@ -6268,7 +6164,9 @@ impl IdeApp {
                             self.reload_analysis_from_disk();
                             refresh = true;
                         }
-                        GitEvent::Push => self.push_in_background(),
+                        GitEvent::Push => self.git_in_background(background::GitOp::Push),
+                        GitEvent::Fetch => self.git_in_background(background::GitOp::Fetch),
+                        GitEvent::Pull => self.git_in_background(background::GitOp::Pull),
                         GitEvent::GenerateCommitMessage => {
                             let (diff, recent) = {
                                 let git = self.project.as_ref().and_then(|p| p.git.as_ref());
@@ -6939,11 +6837,9 @@ impl IdeApp {
                     });
                 });
                 if do_rename {
-                    match self.apply_rename(name.trim()) {
-                        Ok(n) => {
-                            self.set_status(format!("Renamed {n} occurrence(s) to '{}'", name.trim()));
-                            self.focus_editor = true;
-                        }
+                    // The usages are searched in the background; the edits apply when it ends.
+                    match self.start_rename(name.trim()) {
+                        Ok(()) => self.focus_editor = true,
                         Err(e) => self.dialog = Dialog::Rename { name, error: Some(e) },
                     }
                 } else if open && !cancel {
@@ -8393,6 +8289,14 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Freeze detector: this frame ends when the guard drops (end of `ui`).
+        let mut frame_guard = self.bg.freeze.frame();
+        if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }))) {
+            frame_guard.set_had_input(true);
+            if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))) {
+                self.bg.freeze.note_action("typing");
+            }
+        }
         {
             let project = self.project.as_ref().map(|p| p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             let file = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.title());
@@ -8450,6 +8354,7 @@ impl eframe::App for IdeApp {
         self.global_shortcuts(ui);
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
+        self.poll_background(&ctx);
         self.poll_debug(&ctx);
         if self.packages_panel.poll() {
             ctx.request_repaint();
@@ -8536,7 +8441,7 @@ impl eframe::App for IdeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         {
-            let on = self.settings.semantic_highlighting;
+            let on = self.background_features().semantic_highlighting;
             let rb = self.settings.editor.rainbow_brackets;
             for t in &mut self.tabs {
                 if t.state.semantic_highlighting != on || t.state.rainbow_brackets != rb {
@@ -8853,6 +8758,7 @@ impl eframe::App for IdeApp {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| self.editor_area(ui));
         self.dialogs(&ctx);
+        self.background_ui(&ctx);
         {
             let theme = self.theme.clone();
             let keymap = self.keymap.clone();
@@ -9003,8 +8909,9 @@ impl eframe::App for IdeApp {
         }
         if let Some(path) = self.screenshot_path.clone() {
             ctx.request_repaint();
-            // Capture once the UI has settled (semantic analysis is debounced).
-            if elapsed > std::env::var("RUSTPY_SMOKE_DELAY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.5) && self.actions_on_start.is_empty() && self.frame_count % 7 == 0 && !self.screenshot_requested {
+            // Capture once the UI has settled (semantic analysis is debounced,
+            // and it and Find in Files run in the background).
+            if elapsed > std::env::var("RUSTPY_SMOKE_DELAY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.5) && self.actions_on_start.is_empty() && self.frame_count % 7 == 0 && !self.screenshot_requested && !self.bg.analysis.has_job() && !self.find_in_files.is_searching() {
                 self.screenshot_requested = true;
                 if self.find_in_files.visible {
                     log::info!("smoke: find query = {:?} ({} matches)", self.find_in_files.query, self.find_in_files.results.matches.len());

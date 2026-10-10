@@ -111,6 +111,10 @@ pub enum GitEvent {
     GenerateCommitMessage,
     /// Push the current branch (run in the background by the app).
     Push,
+    /// `git fetch --all --prune` (in the background).
+    Fetch,
+    /// `git pull --ff-only` (in the background, after a Local History snapshot).
+    Pull,
 }
 
 pub struct GitPanel {
@@ -241,18 +245,10 @@ impl GitPanel {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Fetch").clicked() {
-                    events.push(GitEvent::Status(match repo.run_git(&["fetch", "--all", "--prune"]) {
-                        Ok(_) => "Fetched".into(),
-                        Err(e) => format!("{e}"),
-                    }));
+                    events.push(GitEvent::Fetch);
                 }
                 if ui.button("Pull").clicked() {
-                    snapshot_working_tree(repo, &self.root, "Before update", false);
-                    events.push(GitEvent::Status(match repo.run_git(&["pull", "--ff-only"]) {
-                        Ok(o) => format!("Pull: {}", o.lines().last().unwrap_or("done")),
-                        Err(e) => format!("{e}"),
-                    }));
-                    events.push(GitEvent::FilesChanged);
+                    events.push(GitEvent::Pull);
                 }
                 if ui.button("Push").clicked() {
                     events.push(GitEvent::Push);

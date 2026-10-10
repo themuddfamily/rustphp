@@ -1,13 +1,24 @@
 //! RustPy IDE — shared foundation types used by every other crate.
 //!
-//! This crate deliberately stays tiny: identifiers, text offsets, cancellation,
-//! and a few helpers. Anything heavier lives in a dedicated crate.
+//! This crate deliberately stays small: identifiers, text offsets, and the
+//! shared infrastructure of long operations — cancellation tokens
+//! ([`cancel`]), background tasks with progress ([`tasks`]), cancellable
+//! external commands ([`process`]) and a typed event bus ([`events`]).
+//! Anything heavier lives in a dedicated crate.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub use text_size::{TextLen, TextRange, TextSize};
+
+pub mod cancel;
+pub mod events;
+pub mod process;
+pub mod tasks;
+
+pub use cancel::{CancellationToken, Cancelled};
+pub use events::EventBus;
+pub use tasks::{ProgressReporter, TaskError, TaskHandle, TaskManager, TaskResult};
 
 /// Stable identifier of a file known to the IDE (open document, indexed file, …).
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -51,36 +62,6 @@ impl Position {
 impl fmt::Display for Position {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.line + 1, self.column + 1)
-    }
-}
-
-/// Cooperative cancellation token shared between the UI thread and background work.
-#[derive(Clone, Default, Debug)]
-pub struct CancellationToken {
-    flag: Arc<AtomicBool>,
-}
-
-/// Error returned by [`CancellationToken::check`] when work should stop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("operation cancelled")]
-pub struct Cancelled;
-
-impl CancellationToken {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    pub fn cancel(&self) {
-        self.flag.store(true, Ordering::Release);
-    }
-    pub fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
-    }
-    pub fn check(&self) -> Result<(), Cancelled> {
-        if self.is_cancelled() {
-            Err(Cancelled)
-        } else {
-            Ok(())
-        }
     }
 }
 
@@ -151,14 +132,6 @@ pub fn is_ident_continue(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cancellation_roundtrip() {
-        let t = CancellationToken::new();
-        assert!(t.check().is_ok());
-        t.cancel();
-        assert_eq!(t.check(), Err(Cancelled));
-    }
 
     #[test]
     fn position_display_is_one_based() {

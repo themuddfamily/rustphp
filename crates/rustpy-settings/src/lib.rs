@@ -413,6 +413,9 @@ pub struct Settings {
     /// Where File › Open, Recent Projects, Get from VCS and dropped folders open a
     /// project while another one is open: "ask" (also when empty), "current" or "new".
     pub open_project_in: String,
+    /// File › Power Save Mode: no background code analysis, no completion
+    /// popup while typing, no semantic highlighting.
+    pub power_save_mode: bool,
 }
 
 /// Value of `Settings::open_project_in`.
