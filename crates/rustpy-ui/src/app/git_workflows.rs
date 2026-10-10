@@ -61,10 +61,27 @@ fn describe_checkout(name: &str, out: &CheckoutOutcome) -> String {
     }
 }
 
-/// The last meaningful line of a git error (its first line is `git … failed:`).
+/// Whether a pointer button went down inside `area` this frame.
+fn pressed_in(ui: &egui::Ui, area: egui::Rect) -> bool {
+    ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| area.contains(p)))
+}
+
+/// Why a git operation failed, in one line (git's `error:`/`fatal:` line).
 fn short_error(e: &anyhow::Error) -> String {
-    let text = format!("{e:#}");
-    text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
+    rustpy_vcs::failure_reason(e)
+}
+
+impl BranchOp {
+    /// Whether the operation rewrites files in the working tree, so the editors
+    /// must be saved first: a checkout must see unsaved edits (Smart Checkout
+    /// keeps them) and must not leave buffers of the previous branch behind.
+    fn changes_files(&self) -> bool {
+        match self {
+            BranchOp::Checkout(_) | BranchOp::CheckoutRemote(_) | BranchOp::SmartCheckout(_) | BranchOp::Merge(_) | BranchOp::Rebase(_) | BranchOp::Pull { .. } => true,
+            BranchOp::NewBranchFrom { checkout, .. } => *checkout,
+            BranchOp::Create(_) | BranchOp::Compare(_) | BranchOp::Delete(_) | BranchOp::Rename { .. } | BranchOp::DeleteTag(_) => false,
+        }
+    }
 }
 
 impl IdeApp {
@@ -96,6 +113,18 @@ impl IdeApp {
         if conflicted {
             self.bottom = Some(BottomTool::Git);
             self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
+        }
+    }
+
+    /// The Git tool window commits, rolls back, stashes and checks out files on
+    /// disk, so (like PyCharm before VCS actions) the editors are saved when the
+    /// pointer is pressed in the tool window's content (the rest of `ui`), before
+    /// a button's click fires on release. Otherwise Commit would record the saved
+    /// text rather than what the editor shows, and Rollback would leave the edits
+    /// in a buffer that is not reloaded.
+    pub(super) fn save_before_git_panel_input(&mut self, ui: &egui::Ui) {
+        if pressed_in(ui, ui.available_rect_before_wrap()) && self.tabs.iter().any(|t| t.state.doc.is_modified()) {
+            self.save_all();
         }
     }
 
@@ -220,7 +249,7 @@ impl IdeApp {
                         .horizontal(|ui| {
                             let r = ui.selectable_label(b.is_current, egui::RichText::new(text).color(theme.text));
                             if let Some(up) = &b.upstream {
-                                ui.label(egui::RichText::new(format!("→ {up}")).color(theme.text_dim).small());
+                                ui.label(egui::RichText::new(format!("tracks {up}")).color(theme.text_dim).small());
                             }
                             r
                         })
@@ -333,6 +362,9 @@ impl IdeApp {
     /// Runs a Branches popup operation; returns whether the popup stays open
     /// (a prompt is waiting or the input needs fixing).
     fn run_branch_op(&mut self, op: BranchOp) -> bool {
+        if op.changes_files() {
+            self.save_all();
+        }
         let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else { return false };
         let autostash = self.settings.vcs.update_autostash;
         let mut files_changed = true;
@@ -417,8 +449,6 @@ impl IdeApp {
                 Err(e) => e.to_string(),
             },
             BranchOp::Rebase(name) => {
-                self.save_all();
-                let git = self.project.as_ref().and_then(|p| p.git.as_ref()).expect("checked above");
                 match git.rebase_onto(&name, autostash) {
                     Ok(out) => {
                         show_conflicts = !out.conflicts.is_empty();
@@ -428,7 +458,6 @@ impl IdeApp {
                 }
             }
             BranchOp::Pull { remote_ref, method } => {
-                self.save_all();
                 let what = format!("Pull '{remote_ref}' ({})", method.setting());
                 let busy = format!("Pulling '{remote_ref}'…");
                 self.spawn_git_job(&busy, move |repo| match repo.pull_into_current(&remote_ref, method, autostash) {
@@ -508,5 +537,31 @@ mod tests {
         let co = CheckoutOutcome { stashed: true, conflicts: vec![PathBuf::from("a.py")], stash_kept: true };
         assert!(describe_checkout("feature", &co).contains("conflicted in 1 file(s)"));
         assert_eq!(describe_checkout("main", &CheckoutOutcome::default()), "Checked out 'main'");
+    }
+
+    #[test]
+    fn branch_ops_that_rewrite_files_save_the_editors_first() {
+        for op in [BranchOp::Checkout("x".into()), BranchOp::CheckoutRemote("origin/x".into()), BranchOp::SmartCheckout("x".into()), BranchOp::Merge("x".into()), BranchOp::Rebase("x".into())] {
+            assert!(op.changes_files());
+        }
+        assert!(BranchOp::NewBranchFrom { start: "origin/x".into(), name: "x".into(), checkout: true }.changes_files());
+        assert!(!BranchOp::NewBranchFrom { start: "origin/x".into(), name: "x".into(), checkout: false }.changes_files());
+        assert!(!BranchOp::Create("x".into()).changes_files(), "a new branch at HEAD leaves the files alone");
+        assert!(!BranchOp::Delete("x".into()).changes_files());
+    }
+
+    #[test]
+    fn only_a_press_inside_the_tool_window_counts() {
+        let ctx = egui::Context::default();
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 300.0), egui::vec2(800.0, 300.0));
+        let mut seen = Vec::new();
+        for pos in [egui::pos2(100.0, 400.0), egui::pos2(100.0, 100.0)] {
+            for pressed in [true, false] {
+                let events = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }];
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| seen.push(pressed_in(ui, area)));
+                out.textures_delta.clear();
+            }
+        }
+        assert_eq!(seen, vec![true, false, false, false], "press inside, release inside, press outside, release outside");
     }
 }

@@ -13,7 +13,7 @@ mod workflow;
 
 pub use graph::GraphCommit;
 pub use ops::{add_to_gitignore, BlameLine, FileDiff, MergeOutcome, ResetMode, StashEntry};
-pub use workflow::{CheckoutOutcome, SyncOutcome, UpdateMethod};
+pub use workflow::{failure_reason, CheckoutOutcome, SyncOutcome, UpdateMethod};
 
 /// Working-tree status of a file (PyCharm "file status colors").
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

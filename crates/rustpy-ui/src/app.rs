@@ -6424,6 +6424,7 @@ impl IdeApp {
                 }
             }
             BottomTool::Git => {
+                self.save_before_git_panel_input(ui);
                 let now = ui.input(|i| i.time);
                 let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                 let events = {

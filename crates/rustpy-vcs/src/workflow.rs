@@ -72,6 +72,28 @@ fn last_line(text: &str) -> String {
     text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
 }
 
+/// A one-line reason for a failed operation, for the status bar: git's first
+/// `error:` or `fatal:` line (followed by the files it lists after a trailing
+/// colon), otherwise the last line of the message. The last line alone can
+/// mislead: when local changes block a merge, git prints `Updating 1a2b..3c4d`
+/// after the reason.
+pub fn failure_reason(err: &anyhow::Error) -> String {
+    let text = format!("{err:#}");
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(i) = lines.iter().position(|l| l.starts_with("error: ") || l.starts_with("fatal: ")) else { return last_line(&text) };
+    let mut reason = lines[i].split_once(": ").map_or(lines[i], |(_, r)| r).trim().to_string();
+    if reason.ends_with(':') {
+        let files: Vec<&str> = lines[i + 1..].iter().take_while(|l| l.starts_with('\t') || l.starts_with("    ")).map(|l| l.trim()).collect();
+        if !files.is_empty() {
+            reason = format!("{reason} {}", files.iter().take(3).copied().collect::<Vec<_>>().join(", "));
+            if files.len() > 3 {
+                reason.push_str(&format!(" and {} more", files.len() - 3));
+            }
+        }
+    }
+    reason
+}
+
 impl GitRepo {
     /// Whether `err` is libgit2 refusing a checkout because uncommitted changes
     /// (or untracked files) would be overwritten.
@@ -628,5 +650,33 @@ mod tests {
         assert!(repo.pull_into_current("origin/feature", UpdateMethod::Rebase, true).unwrap().up_to_date);
         assert!(repo.update(UpdateMethod::Merge, true).is_ok());
         assert!(repo.pull_into_current("nonsense", UpdateMethod::Merge, true).is_err());
+    }
+
+    #[test]
+    fn failed_updates_report_gits_reason() {
+        if !git_available() {
+            return;
+        }
+        // The colleague changes a.py while we have an uncommitted edit of it; no autostash.
+        let r = remote_setup();
+        write(&r.other, "a.py", "line1\ntheirs\nline3\n");
+        git(&r.other, &["commit", "-q", "-a", "-m", "theirs"]);
+        git(&r.other, &["push", "-q", "origin", "main"]);
+        let repo = GitRepo::discover(&r.work).unwrap();
+        write(&r.work, "a.py", "line1\nmine\nline3\n");
+        let err = repo.update(UpdateMethod::Merge, false).unwrap_err();
+        assert!(last_line(&format!("{err:#}")).starts_with("Updating "), "the last line is git's progress line, not the reason: {err:#}");
+        let reason = failure_reason(&err);
+        assert!(reason.starts_with("Your local changes to the following files would be overwritten by merge:") && reason.ends_with(": a.py"), "{reason}");
+        let reason = failure_reason(&repo.update(UpdateMethod::Rebase, false).unwrap_err());
+        assert!(reason.contains("unstaged changes"), "{reason}");
+        assert_eq!(read(&r.work, "a.py"), "line1\nmine\nline3\n", "nothing was touched");
+        assert_eq!(repo.current_operation(), None);
+        // Several files are named briefly; messages without git output are kept.
+        let err = anyhow!("git merge x failed:\nerror: The following untracked working tree files would be overwritten by merge:\n\ta\n\tb\n\tc\n\td\n\te\nPlease move or remove them before you merge.\nAborting\n");
+        assert_eq!(failure_reason(&err), "The following untracked working tree files would be overwritten by merge: a, b, c and 2 more");
+        let err = anyhow!("git fetch origin failed:\nfatal: 'origin' does not appear to be a git repository\nfatal: Could not read from remote repository.\n");
+        assert_eq!(failure_reason(&err), "'origin' does not appear to be a git repository");
+        assert_eq!(failure_reason(&anyhow!("the current branch has no upstream branch")), "the current branch has no upstream branch");
     }
 }

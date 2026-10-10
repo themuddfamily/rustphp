@@ -126,10 +126,10 @@ impl IdeApp {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(640.0);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(has_prev.is_some(), egui::Button::new("↑").small()).on_hover_text("Previous Change (Ctrl+Alt+Shift+Up)").clicked() {
+                    if ui.add_enabled(has_prev.is_some(), egui::Button::new("⬆").small()).on_hover_text("Previous Change (Ctrl+Alt+Shift+Up)").clicked() {
                         act = has_prev.map(Act::Prev);
                     }
-                    if ui.add_enabled(has_next.is_some(), egui::Button::new("↓").small()).on_hover_text("Next Change (Ctrl+Alt+Shift+Down)").clicked() {
+                    if ui.add_enabled(has_next.is_some(), egui::Button::new("⬇").small()).on_hover_text("Next Change (Ctrl+Alt+Shift+Down)").clicked() {
                         act = has_next.map(Act::Next);
                     }
                     if ui.small_button("Rollback").on_hover_text("Rollback Lines: restore the HEAD text").clicked() {
@@ -152,17 +152,17 @@ impl IdeApp {
                     }
                 });
                 ui.separator();
-                egui::ScrollArea::both().max_height(260.0).auto_shrink([true, true]).show(ui, |ui| {
-                    let removed = change.old_text.strip_suffix('\n').unwrap_or(&change.old_text);
-                    if !change.old_text.is_empty() {
-                        for l in removed.split('\n') {
-                            ui.label(egui::RichText::new(format!("- {}", l.trim_end_matches('\r'))).font(mono.clone()).color(theme.text).background_color(del_bg));
-                        }
+                // HEAD lines then current lines, each capped (Show Diff has the rest).
+                const MAX_ROWS: usize = 15;
+                let removed: Vec<&str> = if change.old_text.is_empty() { Vec::new() } else { change.old_text.strip_suffix('\n').unwrap_or(&change.old_text).split('\n').collect() };
+                for (rows, prefix, bg) in [(removed.iter().map(|l| l.trim_end_matches('\r')).collect::<Vec<_>>(), "-", del_bg), (current.iter().map(String::as_str).collect(), "+", ins_bg)] {
+                    for l in rows.iter().take(MAX_ROWS) {
+                        ui.label(egui::RichText::new(format!("{prefix} {l}")).font(mono.clone()).color(theme.text).background_color(bg));
                     }
-                    for l in &current {
-                        ui.label(egui::RichText::new(format!("+ {l}")).font(mono.clone()).color(theme.text).background_color(ins_bg));
+                    if rows.len() > MAX_ROWS {
+                        ui.label(egui::RichText::new(format!("  … {} more line(s)", rows.len() - MAX_ROWS)).color(theme.text_dim).small());
                     }
-                });
+                }
             });
         });
         let clicked_outside = ctx.input(|inp| inp.pointer.any_pressed()) && ctx.input(|inp| inp.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p));

@@ -118,6 +118,44 @@ pub enum ViewEvent {
 /// Pastes above this size ask for confirmation first.
 pub const LARGE_PASTE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Distance of the VCS change bar's centre from the gutter's right edge.
+const CHANGE_BAR_INSET: f32 = 4.0;
+
+/// Whether a gutter click at `x` hits the VCS change bar of its line. The bar
+/// is 3 px wide, so the target reaches a few pixels either side. A fold marker's
+/// box covers the bar, so on a fold-start line only the box's right part opens
+/// the change popup and its left part (with the −/+ sign) still folds.
+fn hits_change_bar(x: f32, gutter_right: f32, under_fold_marker: bool) -> bool {
+    let d = x - (gutter_right - CHANGE_BAR_INSET);
+    if under_fold_marker {
+        (-3.0..=6.0).contains(&d)
+    } else {
+        d.abs() <= 6.0
+    }
+}
+
+#[cfg(test)]
+mod change_bar_tests {
+    use super::*;
+
+    #[test]
+    fn change_bar_click_target() {
+        let right = 303.0;
+        let bar = right - CHANGE_BAR_INSET;
+        // The painted bar (bar ± 1.5) opens the popup, with or without a fold marker over it.
+        for x in [bar - 1.5, bar, bar + 1.5] {
+            assert!(hits_change_bar(x, right, false) && hits_change_bar(x, right, true), "{x}");
+        }
+        // The fold box (centred 8 px from the edge, 11 px wide) keeps its sign and left half.
+        let fold_centre = right - 8.0;
+        assert!(!hits_change_bar(fold_centre, right, true));
+        assert!(!hits_change_bar(fold_centre - 5.0, right, true));
+        assert!(hits_change_bar(fold_centre, right, false), "without a fold marker the target is wider");
+        // Line numbers (right-aligned 18 px from the edge) still toggle breakpoints.
+        assert!(!hits_change_bar(right - 18.0, right, false));
+    }
+}
+
 struct LineLayout {
     line: usize,
     galley: Arc<Galley>,
@@ -562,7 +600,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         painter.line_segment([Pos2::new(gutter_rect.right(), clip.top()), Pos2::new(gutter_rect.right(), clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.gutter_separator)));
         // VCS change markers along the gutter's right edge.
         for ch in cfg.line_changes {
-            let x0 = gutter_rect.right() - 4.0;
+            let x0 = gutter_rect.right() - CHANGE_BAR_INSET;
             match ch.kind {
                 rustpy_vcs::ChangeKind::Deleted => {
                     if let Some(row) = line_row(ch.start.min(line_count.saturating_sub(1))) {
@@ -679,7 +717,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     }
                 }
                 if r.clicked() {
-                    fold_clicks.push(line);
+                    // The box is on top of the change bar: a click on the bar still opens the change popup.
+                    let on_bar = r.interact_pointer_pos().is_some_and(|p| hits_change_bar(p.x, gutter_rect.right(), true)) && rustpy_vcs::change_at_line(cfg.line_changes, line, line_count).is_some();
+                    if on_bar {
+                        events.push(ViewEvent::ChangeMarkerClick(line));
+                    } else {
+                        fold_clicks.push(line);
+                    }
                 }
             }
         }
@@ -914,7 +958,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     // breakpoint, as in PyCharm; the fold-marker column is separate.
                     // A VCS change marker (right edge) opens the change popup.
                     let line = pos.line as usize;
-                    if (pointer.x - (gutter_rect.right() - 4.0)).abs() <= 6.0 && rustpy_vcs::change_at_line(cfg.line_changes, line, line_count).is_some() {
+                    if hits_change_bar(pointer.x, gutter_rect.right(), false) && rustpy_vcs::change_at_line(cfg.line_changes, line, line_count).is_some() {
                         events.push(ViewEvent::ChangeMarkerClick(line));
                         marker_click = true;
                     } else if pointer.x < gutter_rect.right() - 14.0 {

@@ -70,6 +70,8 @@ pub struct GitPanel {
     pub unified_preview: bool,
     local_diff: Option<SideBySide>,
     pub entries: Vec<StatusEntry>,
+    /// Paths of `entries` at the last refresh (to tell new changes apart).
+    seen: HashSet<PathBuf>,
     pub checked: HashSet<PathBuf>,
     pub message: String,
     pub amend: bool,
@@ -86,7 +88,7 @@ pub struct GitPanel {
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, log_limit: LOG_PAGE, log_query: String::new(), pending_tag: None, conflicts: Vec::new(), operation: None, prefilled: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, branch_from: None, blocked_checkout: None, unified_preview: false, local_diff: None, entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, log_limit: LOG_PAGE, log_query: String::new(), pending_tag: None, conflicts: Vec::new(), operation: None, prefilled: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, branch_from: None, blocked_checkout: None, unified_preview: false, local_diff: None, entries: Vec::new(), seen: HashSet::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true }
     }
 }
 
@@ -98,6 +100,28 @@ const LOG_PAGE: usize = 300;
 pub fn commit_matches(c: &CommitInfo, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     q.is_empty() || c.summary.to_lowercase().contains(&q) || c.author.to_lowercase().contains(&q) || c.email.to_lowercase().contains(&q) || c.id.contains(&q)
+}
+
+/// A line of the Log graph: `([from, to], lane)`, the lane picking the colour.
+pub type GraphSegment = ([egui::Pos2; 2], usize);
+
+/// The commit graph inside one Log row, as [`GraphSegment`]s: the lower halves
+/// of the edges arriving from the row above (`above`, that row's `lanes_in`)
+/// and the upper halves of this row's own `edges`. Each edge is split where it
+/// crosses the boundary between the rows (`top` and `bottom`: the middle of the
+/// spacing between them), so the halves meet even with spacing between rows,
+/// each is painted after its own row's hover background, and a branch tip gets
+/// no line from above.
+pub fn graph_row_segments(above: Option<&[(usize, usize)]>, edges: &[(usize, usize)], lane_x: impl Fn(usize) -> f32, y: f32, top: f32, bottom: f32) -> Vec<GraphSegment> {
+    let mid = |a: usize, b: usize| (lane_x(a) + lane_x(b)) / 2.0;
+    let mut out = Vec::new();
+    for &(a, b) in above.unwrap_or_default() {
+        out.push(([egui::Pos2::new(mid(a, b), top), egui::Pos2::new(lane_x(b), y)], b));
+    }
+    for &(a, b) in edges {
+        out.push(([egui::Pos2::new(lane_x(a), y), egui::Pos2::new(mid(a, b), bottom)], b));
+    }
+    out
 }
 
 /// File status → text color (PyCharm "File Status Colors").
@@ -119,11 +143,13 @@ impl GitPanel {
     pub fn refresh(&mut self, repo: &GitRepo, now: f64) {
         self.entries = repo.status().unwrap_or_default();
         self.entries.sort_by(|a, b| a.path.cmp(&b.path));
-        // Newly appeared files default to checked (like PyCharm's default changelist).
-        let known: HashSet<PathBuf> = self.entries.iter().map(|e| e.path.clone()).collect();
-        self.checked.retain(|p| known.contains(p));
+        // Newly appeared changes default to checked (like PyCharm's default
+        // changelist); ones the user unchecked stay unchecked.
+        let previous = std::mem::take(&mut self.seen);
+        self.seen = self.entries.iter().map(|e| e.path.clone()).collect();
+        self.checked.retain(|p| self.seen.contains(p));
         for e in &self.entries {
-            if e.status != FileStatus::Untracked && e.status != FileStatus::Ignored {
+            if !previous.contains(&e.path) && e.status != FileStatus::Untracked && e.status != FileStatus::Ignored {
                 self.checked.insert(e.path.clone());
             }
         }
@@ -579,6 +605,9 @@ impl GitPanel {
             let graph_w = if self.graph.is_empty() || filtering { 0.0 } else { (self.graph.iter().map(|g| g.lane_count).max().unwrap_or(1) as f32 * lane_w + 8.0).min(140.0) };
             let lane_colors = [Color32::from_rgb(0x4A, 0x88, 0xC7), Color32::from_rgb(0x59, 0xA8, 0x69), Color32::from_rgb(0xC7, 0x7C, 0x3A), Color32::from_rgb(0xB0, 0x6A, 0xC9), Color32::from_rgb(0xC9, 0x5A, 0x5A), Color32::from_rgb(0x3A, 0xB0, 0xB0)];
             let graph_by_id: std::collections::HashMap<&str, &rustpy_vcs::GraphCommit> = if filtering { Default::default() } else { self.graph.iter().map(|g| (g.id.as_str(), g)).collect() };
+            // Rows are `row_gap` apart; graph edges cross that gap between their rows.
+            let row_gap = ui.spacing().item_spacing.y;
+            let mut above: Option<&[(usize, usize)]> = None;
             let mut shown = 0usize;
             for c in self.log.iter().filter(|c| commit_matches(c, &self.log_query)) {
                 shown += 1;
@@ -591,18 +620,16 @@ impl GitPanel {
                 }
                 let mut x = rect.left() + 6.0;
                 let y = rect.center().y;
-                if let Some(g) = graph_by_id.get(c.id.as_str()) {
+                let graph_row = graph_by_id.get(c.id.as_str()).copied();
+                if let Some(g) = graph_row {
                     let lane_x = |lane: usize| rect.left() + 8.0 + lane as f32 * lane_w;
-                    for (from, to) in &g.lanes_in {
-                        let color = lane_colors[*to % lane_colors.len()];
-                        ui.painter().line_segment([egui::Pos2::new(lane_x(*from), y), egui::Pos2::new(lane_x(*to), rect.bottom() + 11.0)], egui::Stroke::new(1.5, color));
+                    for (segment, lane) in graph_row_segments(above, &g.lanes_in, lane_x, y, rect.top() - row_gap / 2.0, rect.bottom() + row_gap / 2.0) {
+                        ui.painter().line_segment(segment, egui::Stroke::new(1.5, lane_colors[lane % lane_colors.len()]));
                     }
-                    // Continue lanes that pass through this row from the previous row.
-                    let color = lane_colors[g.lane % lane_colors.len()];
-                    ui.painter().line_segment([egui::Pos2::new(lane_x(g.lane), rect.top() - 11.0), egui::Pos2::new(lane_x(g.lane), y)], egui::Stroke::new(1.5, color));
-                    ui.painter().circle_filled(egui::Pos2::new(lane_x(g.lane), y), 4.0, color);
+                    ui.painter().circle_filled(egui::Pos2::new(lane_x(g.lane), y), 4.0, lane_colors[g.lane % lane_colors.len()]);
                     x += graph_w;
                 }
+                above = graph_row.map(|g| g.lanes_in.as_slice());
                 resp.context_menu(|ui| {
                     if ui.button("Checkout Revision").clicked() {
                         op = Some((c.id.clone(), LogOp::Checkout));
@@ -641,15 +668,15 @@ impl GitPanel {
                     ui.painter().galley(egui::Pos2::new(x + 4.0, y - galley.size().y / 2.0), galley, Color32::WHITE);
                     x += w + 4.0;
                 }
-                let summary_w = rect.width() - (x - rect.left()) - 320.0;
+                let summary_w = rect.width() - (x - rect.left()) - 380.0;
                 let mut summary = c.summary.clone();
                 let max_chars = (summary_w / 7.0).max(10.0) as usize;
                 if summary.chars().count() > max_chars {
                     summary = summary.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…";
                 }
                 ui.painter().text(egui::Pos2::new(x, y), egui::Align2::LEFT_CENTER, summary, egui::FontId::proportional(13.0), theme.text);
-                ui.painter().text(egui::Pos2::new(rect.right() - 230.0, y), egui::Align2::LEFT_CENTER, &c.author, egui::FontId::proportional(12.0), theme.text_dim);
-                ui.painter().text(egui::Pos2::new(rect.right() - 110.0, y), egui::Align2::LEFT_CENTER, c.date_string(), egui::FontId::proportional(12.0), theme.text_dim);
+                ui.painter().text(egui::Pos2::new(rect.right() - 290.0, y), egui::Align2::LEFT_CENTER, &c.author, egui::FontId::proportional(12.0), theme.text_dim);
+                ui.painter().text(egui::Pos2::new(rect.right() - 175.0, y), egui::Align2::LEFT_CENTER, c.date_string(), egui::FontId::proportional(12.0), theme.text_dim);
                 ui.painter().text(egui::Pos2::new(rect.right() - 6.0, y), egui::Align2::RIGHT_CENTER, &c.short_id, egui::FontId::monospace(12.0), theme.text_dim);
                 if resp.clicked() {
                     pick = Some(c.id.clone());
@@ -738,11 +765,13 @@ enum LogOp {
     Tag,
 }
 
-/// Row label of a local change: its path relative to `root`, `old → new` for a rename.
+/// Row label of a local change: its path relative to `root`; a rename also
+/// names the old file, like PyCharm (`c.py (renamed from b.py)`, `(moved from …)`).
 pub fn change_label(e: &StatusEntry, root: &Path) -> String {
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
     match &e.old_path {
-        Some(old) => format!("{} → {}", rel(old), rel(&e.path)),
+        Some(old) if old.parent() == e.path.parent() => format!("{} (renamed from {})", rel(&e.path), old.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        Some(old) => format!("{} (moved from {})", rel(&e.path), rel(old)),
         None => rel(&e.path),
     }
 }
@@ -861,6 +890,60 @@ mod tests {
     }
 
     #[test]
+    fn graph_lanes_join_between_rows_and_branch_tips_start_at_their_dot() {
+        // Three unmerged branches: main, plus topic and feature forked off it.
+        let (t, repo) = TempRepo::new("lanes");
+        t.commit(&repo, "a.py", "a\n", "initial");
+        let main = repo.current_branch().unwrap();
+        repo.create_branch("feature", true).unwrap();
+        t.commit(&repo, "f.py", "f\n", "feature one");
+        t.commit(&repo, "g.py", "g\n", "feature two");
+        repo.checkout_branch(&main).unwrap();
+        t.commit(&repo, "b.py", "b\n", "main second");
+        repo.create_branch("topic", true).unwrap();
+        t.commit(&repo, "t.py", "t\n", "topic work");
+        repo.checkout_branch(&main).unwrap();
+        t.commit(&repo, "c.py", "c\n", "main third");
+        let graph = repo.log_graph(50, true).unwrap();
+        assert_eq!(graph.len(), 6);
+        // Rows as laid out in the Log: 22 px high and 4 px apart; edges cross
+        // from one row to the next in the middle of the gap.
+        let (height, gap) = (22.0, 4.0);
+        let lane_x = |lane: usize| 8.0 + lane as f32 * 14.0;
+        let rows: Vec<(f32, f32, f32, Vec<GraphSegment>)> = (0..graph.len())
+            .map(|r| {
+                let top = r as f32 * (height + gap);
+                let (y, upper, lower) = (top + height / 2.0, top - gap / 2.0, top + height + gap / 2.0);
+                let above = r.checked_sub(1).map(|p| graph[p].lanes_in.as_slice());
+                (y, upper, lower, graph_row_segments(above, &graph[r].lanes_in, lane_x, y, upper, lower))
+            })
+            .collect();
+        let at = |p: egui::Pos2, lane: usize| ((p.x * 100.0).round() as i64, lane);
+        let mut tips_below_the_first_row = 0;
+        for (r, g) in graph.iter().enumerate() {
+            let (y, upper, lower, segments) = &rows[r];
+            // A line runs into the dot from above exactly when a child is listed above.
+            let dot = egui::Pos2::new(lane_x(g.lane), *y);
+            let line_from_above = segments.iter().any(|(s, _)| s[0].y == *upper && s[1] == dot);
+            let has_child_above = graph[..r].iter().any(|c| c.parents.contains(&g.id));
+            assert_eq!(line_from_above, has_child_above, "row {r} '{}'", g.summary);
+            tips_below_the_first_row += usize::from(r > 0 && !has_child_above);
+            // Every lane leaving a row through its bottom enters the next row at the same point.
+            if let Some((_, next_upper, _, next)) = rows.get(r + 1) {
+                assert_eq!(lower, next_upper);
+                let mut leaving: Vec<_> = segments.iter().filter(|(s, _)| s[1].y == *lower).map(|(s, lane)| at(s[1], *lane)).collect();
+                let mut entering: Vec<_> = next.iter().filter(|(s, _)| s[0].y == *next_upper).map(|(s, lane)| at(s[0], *lane)).collect();
+                leaving.sort_unstable();
+                entering.sort_unstable();
+                assert!(!leaving.is_empty(), "rows {r} and {} are connected", r + 1);
+                assert_eq!(leaving, entering, "rows {r} and {}", r + 1);
+            }
+        }
+        assert_eq!(tips_below_the_first_row, 2, "two of the three branch tips are listed below the first row");
+        assert!(rows[0].3.iter().all(|(s, _)| s[0].y >= rows[0].0), "nothing above the newest commit");
+    }
+
+    #[test]
     fn interrupted_cherry_pick_prefills_the_commit_message() {
         let (t, repo) = TempRepo::new("prefill");
         t.commit(&repo, "a.py", "1\n2\n3\n", "initial");
@@ -888,10 +971,42 @@ mod tests {
     }
 
     #[test]
+    fn unchecked_changes_stay_unchecked_across_refreshes() {
+        let (t, repo) = TempRepo::new("checked");
+        t.commit(&repo, "a.py", "a\n", "initial");
+        t.commit(&repo, "b.py", "b\n", "second");
+        t.commit(&repo, "c.py", "c\n", "third");
+        std::fs::write(t.0.join("a.py"), "a2\n").unwrap();
+        std::fs::write(t.0.join("b.py"), "b2\n").unwrap();
+        std::fs::write(t.0.join("new.py"), "n\n").unwrap();
+        let mut panel = GitPanel::default();
+        panel.refresh(&repo, 0.0);
+        assert!(panel.checked.contains(&t.0.join("a.py")) && panel.checked.contains(&t.0.join("b.py")));
+        assert!(!panel.checked.contains(&t.0.join("new.py")), "unversioned files start unchecked");
+        panel.checked.remove(&t.0.join("b.py"));
+        panel.refresh(&repo, 3.0);
+        assert!(!panel.checked.contains(&t.0.join("b.py")), "the periodic refresh must not re-check it");
+        // Committing the checked change leaves the unchecked one alone; a change
+        // that appears later starts checked.
+        let paths: Vec<PathBuf> = panel.checked.iter().cloned().collect();
+        assert_eq!(paths, vec![t.0.join("a.py")]);
+        repo.commit(&paths, "only a", false).unwrap();
+        panel.refresh(&repo, 6.0);
+        assert_eq!(panel.entries.iter().filter(|e| e.status != FileStatus::Untracked).count(), 1);
+        std::fs::write(t.0.join("c.py"), "c2\n").unwrap();
+        panel.refresh(&repo, 9.0);
+        assert!(!panel.checked.contains(&t.0.join("b.py")));
+        assert!(panel.checked.contains(&t.0.join("c.py")));
+        assert_eq!(repo.head_text(&t.0.join("b.py")).as_deref(), Some("b\n"), "the unchecked change was not committed");
+    }
+
+    #[test]
     fn renamed_changes_show_both_paths() {
         let root = PathBuf::from("/p");
         let e = StatusEntry { path: root.join("pkg/b.py"), status: FileStatus::Renamed, staged: false, old_path: Some(root.join("b.py")) };
-        assert_eq!(change_label(&e, &root), "b.py → pkg/b.py");
+        assert_eq!(change_label(&e, &root), "pkg/b.py (moved from b.py)");
+        let e = StatusEntry { path: root.join("pkg/c.py"), status: FileStatus::Renamed, staged: true, old_path: Some(root.join("pkg/b.py")) };
+        assert_eq!(change_label(&e, &root), "pkg/c.py (renamed from b.py)");
         let e = StatusEntry { path: root.join("a.py"), status: FileStatus::Modified, staged: false, old_path: None };
         assert_eq!(change_label(&e, &root), "a.py");
     }
