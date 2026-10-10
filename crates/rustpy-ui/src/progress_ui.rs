@@ -71,7 +71,8 @@ pub fn progress_bar(ui: &mut egui::Ui, fraction: Option<f32>, width: f32, theme:
             if right > left {
                 painter.rect_filled(Rect::from_min_max(Pos2::new(left, bar.top()), Pos2::new(right, bar.bottom())), 2.5, theme.accent);
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(30));
+            // 20 fps: smooth enough, and a long indeterminate task does not keep the UI busy.
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
         }
     }
     resp
