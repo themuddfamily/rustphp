@@ -121,6 +121,30 @@ pub struct EditorSettings {
     pub tab_limit: usize,
     pub mark_modified_tabs_with_asterisk: bool,
     pub open_in_preview_tab: bool,
+    /// Appearance › Render documentation comments: docstrings show as formatted text.
+    pub render_doc_comments: bool,
+    /// Editor › Reader Mode.
+    pub reader_mode: ReaderModeSettings,
+}
+
+/// Editor › Reader Mode: how library and read-only files are shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderModeSettings {
+    /// Open library and read-only files in reader mode.
+    pub enabled: bool,
+    /// Show documentation comments rendered.
+    pub render_docs: bool,
+    /// Show warnings and weak warnings (errors are always shown).
+    pub show_warnings: bool,
+    /// Increase the line height.
+    pub increase_line_height: bool,
+}
+
+impl Default for ReaderModeSettings {
+    fn default() -> Self {
+        Self { enabled: true, render_docs: true, show_warnings: false, increase_line_height: false }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -197,6 +221,8 @@ impl Default for EditorSettings {
             tab_limit: 10,
             mark_modified_tabs_with_asterisk: true,
             open_in_preview_tab: false,
+            render_doc_comments: false,
+            reader_mode: ReaderModeSettings::default(),
         }
     }
 }

@@ -704,7 +704,10 @@ impl IdeApp {
         }
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let doc = Document::from_bytes(&bytes);
+                let mut doc = Document::from_bytes(&bytes);
+                // Python library sources open read-only, so in reader mode (Settings › Editor › Reader Mode).
+                let (search_paths, roots) = self.project.as_ref().map(|p| (p.analysis.resolver.search_paths.as_slice(), p.analysis.resolver.roots.as_slice())).unwrap_or((&[], &[]));
+                doc.set_read_only(crate::editor::doc_render::opens_read_only(&path, search_paths, roots));
                 let mut state = EditorState::new(doc, Some(path.clone()));
                 self.attach_textmate_grammar(&mut state);
                 self.push_tab(state);
@@ -785,6 +788,7 @@ impl IdeApp {
         for tab in &mut self.tabs {
             tab.state.synced_version = None;
             tab.state.semantic_version = None;
+            crate::editor::doc_render::lock_library_file(&mut tab.state, &analysis.resolver.search_paths, &analysis.resolver.roots);
         }
         if let Some(p) = &mut self.project {
             p.analysis = analysis;
@@ -5182,6 +5186,8 @@ impl IdeApp {
                     ui.checkbox(&mut self.settings.editor.show_indent_guides, "Show Indent Guides");
                     ui.checkbox(&mut self.settings.editor.show_right_margin, "Show Right Margin");
                     ui.checkbox(&mut self.settings.editor.soft_wrap, "Soft-Wrap");
+                    ui.checkbox(&mut self.settings.editor.render_doc_comments, "Render Documentation Comments");
+                    item(ui, &mut pending, Action::ToggleReaderMode);
                 });
                 for a in [Action::QuickSwitchScheme, Action::RecentFiles, Action::ZoomIn, Action::ZoomOut, Action::ZoomReset, Action::HideAllToolWindows] {
                     item(ui, &mut pending, a);
@@ -5202,7 +5208,7 @@ impl IdeApp {
                     }
                 });
                 ui.menu_button("Folding", |ui| {
-                    for a in [Action::ToggleFold, Action::ExpandRegion, Action::CollapseRegion, Action::ExpandAll, Action::CollapseAll] {
+                    for a in [Action::ToggleFold, Action::ExpandRegion, Action::CollapseRegion, Action::ExpandAll, Action::CollapseAll, Action::ToggleRenderedDoc, Action::ToggleRenderedDocAll] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -5437,7 +5443,12 @@ impl IdeApp {
                     }).response.on_hover_text("File encoding");
                     self.indent_status_widget(ui);
                     if read_only {
-                        ui.label(egui::RichText::new("read-only").color(theme.warning)).on_hover_text("This file is read-only (library/stub). Copy it into the project to edit.");
+                        let lock = ui.add(egui::Label::new(egui::RichText::new("read-only").color(theme.warning)).sense(Sense::click())).on_hover_text("This file is read-only (library/stub). Click to make a library source file writable.");
+                        if lock.clicked() {
+                            if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                                crate::editor::doc_render::make_writable(&mut t.state);
+                            }
+                        }
                     }
                     ui.label(egui::RichText::new(lang_name).color(theme.text_dim));
                     if overwrite {
@@ -8908,6 +8919,7 @@ impl eframe::App for IdeApp {
                     "templates" => settings_ui::SettingsPage::LiveTemplates,
                     "interpreter" => settings_ui::SettingsPage::Interpreter,
                     "inspections" => settings_ui::SettingsPage::Inspections,
+                    "reader" => settings_ui::SettingsPage::ReaderMode,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;

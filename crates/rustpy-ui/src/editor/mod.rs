@@ -3,6 +3,7 @@
 
 pub mod commands;
 pub mod console_code;
+pub mod doc_render;
 pub mod find;
 pub mod indent_options;
 pub mod line_commands;
