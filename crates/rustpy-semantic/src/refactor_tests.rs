@@ -276,10 +276,15 @@ fn renaming_a_parameter_leaves_unresolved_functions_of_the_same_name_alone() {
     let r = usages::rename(&p.db, &p.file("main.py"), at(main, "name):"), "who", &p.paths()).unwrap();
     let changes = rename_edits_to_changes(r);
     assert_eq!(p.after(&changes, "other.py"), other, "the function is not a method: untyped receivers are not its calls");
-    // A method's keyword through an untyped receiver is still matched by the method name.
-    let r = usages::rename(&p.db, &p.file("main.py"), at(main, "name):\n        return"), "who", &p.paths()).unwrap();
-    let changes = rename_edits_to_changes(r);
+    // A method's keyword through an untyped receiver is still matched by the
+    // method name, as a dynamic usage: the Refactoring Preview lists it and
+    // renames it when chosen; the plain rename keeps to certain usages.
+    let plan = usages::rename_plan(&p.db, &p.file("main.py"), at(main, "name):\n        return"), "who", &p.paths(), usages::RenameOptions::default()).unwrap();
+    assert_eq!(plan.dynamic.iter().map(|u| u.line_text.trim()).collect::<Vec<_>>(), vec!["obj.greet(name='y')", "thing.attr.greet(name='z')"]);
+    let changes = rename_edits_to_changes(usages::rename_edits(plan.code.iter().chain(&plan.dynamic), "who"));
     assert_eq!(p.after(&changes, "other.py"), "from missing_package import greet\n\ngreet(name='x')\n\n\ndef use(obj, thing):\n    obj.greet(who='y')\n    thing.attr.greet(who='z')\n");
+    let r = usages::rename(&p.db, &p.file("main.py"), at(main, "name):\n        return"), "who", &p.paths()).unwrap();
+    assert_eq!(p.after(&rename_edits_to_changes(r), "other.py"), other);
 }
 
 // ----- Rename: aliases -------------------------------------------------------

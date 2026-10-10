@@ -381,6 +381,8 @@ actions! {
     Commit => ("CheckinProject", "Commit…", ["Ctrl+K"]),
     Push => ("Vcs.Push", "Push…", ["Ctrl+Shift+K"]),
     UpdateProject => ("Vcs.UpdateProject", "Update Project…", ["Ctrl+T"]),
+    GitFetch => ("Git.Fetch", "Fetch", []),
+    ManageRemotes => ("Git.Configure.Remotes", "Manage Remotes…", []),
     VcsPopup => ("Vcs.QuickListPopupAction", "VCS Operations", ["Alt+Backtick"]),
     ShowDiff => ("Compare.SameVersion", "Show Diff", []),
     VcsShowNextChangeMarker => ("VcsShowNextChangeMarker", "Next Change", ["Ctrl+Alt+Shift+ArrowDown"]),

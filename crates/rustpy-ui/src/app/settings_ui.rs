@@ -1753,7 +1753,7 @@ impl IdeApp {
                 });
             }
         });
-        ui.checkbox(&mut self.settings.vcs.confirm_before_push, "Confirm before push");
+        ui.checkbox(&mut self.settings.vcs.confirm_before_push, "Confirm before push").on_hover_text("Push in the Git tool window and Commit and Push open the Push dialog instead of pushing at once (Git › Push… always shows it)");
         ui.horizontal(|ui| {
             ui.label("Update method");
             let vcs = &mut self.settings.vcs;

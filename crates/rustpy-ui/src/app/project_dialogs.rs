@@ -170,8 +170,84 @@ impl NewProjectState {
 pub(super) struct CloneState {
     pub url: String,
     pub dir: String,
-    pub rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    /// The running `git clone`: job id (for ask-pass), process, target directory.
+    pub job: Option<(u64, rustpy_vcs::GitJob, PathBuf)>,
+    /// What the target directory held before the running clone started.
+    prior: ClonePrior,
     pub log: String,
+}
+
+impl CloneState {
+    pub fn new(dir: PathBuf) -> CloneState {
+        CloneState { url: String::new(), dir: dir.display().to_string(), job: None, prior: ClonePrior::NotEmpty, log: String::new() }
+    }
+}
+
+/// What a clone's target directory held before the clone started.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ClonePrior {
+    Missing,
+    Empty,
+    /// Files, or not a readable directory: git refuses to clone into it, and
+    /// nothing in it is removed.
+    NotEmpty,
+}
+
+fn clone_prior(target: &Path) -> ClonePrior {
+    match std::fs::read_dir(target) {
+        Ok(mut entries) => match entries.next() {
+            None => ClonePrior::Empty,
+            Some(_) => ClonePrior::NotEmpty,
+        },
+        Err(_) if target.symlink_metadata().is_ok() => ClonePrior::NotEmpty,
+        Err(_) => ClonePrior::Missing,
+    }
+}
+
+/// Removes what a clone that did not complete (cancelled, failed) left in
+/// `target`, so cloning again does not fail with "destination path already
+/// exists". Git cleans up itself when it can; a clone that had to be killed
+/// (on Windows, or after the grace period) leaves its files behind. Only
+/// what the clone created goes: the directory when it did not exist, its
+/// contents when it was empty.
+fn remove_partial_clone(target: &Path, prior: ClonePrior) {
+    match prior {
+        ClonePrior::Missing => {
+            if target.is_dir() {
+                let _ = std::fs::remove_dir_all(target);
+            }
+        }
+        ClonePrior::Empty => {
+            for entry in std::fs::read_dir(target).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            }
+        }
+        ClonePrior::NotEmpty => {}
+    }
+}
+
+/// The clone dialog was closed while cloning: the clone is stopped and,
+/// once it ended, what it left is removed (in the background). A clone
+/// already cancelled keeps its grace period to clean up (stopping it again
+/// would kill it at once).
+fn finish_abandoned_clone(mut job: rustpy_vcs::GitJob, target: PathBuf, prior: ClonePrior) {
+    if !job.was_stopped() {
+        job.stop();
+    }
+    std::thread::spawn(move || {
+        job.wait(std::time::Duration::from_secs(120));
+        if !job.is_running() && !job.succeeded() {
+            remove_partial_clone(&target, prior);
+        }
+    });
+}
+
+/// The directory `git clone <url>` creates (`repo` for `…/repo.git`, `git@host:user/repo`).
+fn clone_dir_name(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let name = trimmed.rsplit(['/', ':', '\\']).next().unwrap_or("");
+    if name.is_empty() { "repo".to_string() } else { name.to_string() }
 }
 
 /// Does `dir` look like a project root worth auto-opening?
@@ -205,7 +281,7 @@ impl IdeApp {
                         self.dialog = Dialog::OpenPath(Box::new(FileBrowser::new(dirs_home())));
                     }
                     if ui.add(egui::Button::new("Get from VCS").min_size(Vec2::new(150.0, 34.0))).clicked() {
-                        self.dialog = Dialog::CloneRepo(Box::new(CloneState { url: String::new(), dir: dirs_home().display().to_string(), rx: None, log: String::new() }));
+                        self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dirs_home())));
                     }
                 });
                 ui.add_space(18.0);
@@ -425,7 +501,7 @@ impl IdeApp {
             std::fs::write(root.join("main.py"), main).map_err(|e| e.to_string())?;
         }
         if st.git_init {
-            let _ = std::process::Command::new("git").arg("init").arg("-q").current_dir(root).output();
+            let _ = std::process::Command::new(rustpy_vcs::git_program()).arg("init").arg("-q").current_dir(root).output();
             let _ = std::fs::write(root.join(".gitignore"), NEW_PROJECT_GITIGNORE);
         }
         // Framework scaffolds (PyCharm Pro project types).
@@ -512,17 +588,29 @@ impl IdeApp {
         let mut open = true;
         let mut cancel = false;
         let mut done: Option<PathBuf> = None;
-        if let Some(rx) = &st.rx {
-            match rx.try_recv() {
-                Ok(Ok(path)) => {
-                    st.rx = None;
-                    done = Some(PathBuf::from(path));
+        // The clone runs as a background git job: progress, Cancel, and
+        // credential / passphrase prompts through the ask-pass dialog.
+        if let Some((_, job, _)) = &mut st.job {
+            for line in job.poll() {
+                self.git_panel.git_jobs.log(crate::git_jobs::ConsoleKind::Output, line);
+            }
+            if job.is_running() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            } else if let Some((id, job, target)) = st.job.take() {
+                let output = job.output();
+                self.git_panel.git_jobs.job_finished(id, job.succeeded(), &output);
+                if job.succeeded() {
+                    self.git_panel.git_jobs.log(crate::git_jobs::ConsoleKind::Success, "Cloned".into());
+                    done = Some(target);
+                } else if job.was_stopped() {
+                    self.git_panel.git_jobs.log(crate::git_jobs::ConsoleKind::Failure, "Cancelled".into());
+                    remove_partial_clone(&target, st.prior);
+                    st.log = "Clone cancelled".into();
+                } else {
+                    self.git_panel.git_jobs.log(crate::git_jobs::ConsoleKind::Failure, "Failed".into());
+                    remove_partial_clone(&target, st.prior);
+                    st.log = format!("Clone failed: {}", rustpy_vcs::describe_failure(&job.summary_line()));
                 }
-                Ok(Err(e)) => {
-                    st.rx = None;
-                    st.log = e;
-                }
-                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
             }
         }
         if let Some(p) = done {
@@ -530,21 +618,30 @@ impl IdeApp {
             self.focus_editor = true;
             return;
         }
+        let mut start = false;
         egui::Window::new("Get from Version Control").collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            egui::Grid::new("clone_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("URL:");
-                let url = ui.add(egui::TextEdit::singleline(&mut st.url).hint_text("https://github.com/user/repo.git").desired_width(420.0));
-                if ui.memory(|m| m.focused().is_none()) {
-                    url.request_focus();
-                }
-                ui.end_row();
-                ui.label("Directory:");
-                ui.add(egui::TextEdit::singleline(&mut st.dir).desired_width(420.0));
-                ui.end_row();
+            let running = st.job.is_some();
+            ui.add_enabled_ui(!running, |ui| {
+                egui::Grid::new("clone_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("URL:");
+                    let url = ui.add(egui::TextEdit::singleline(&mut st.url).hint_text("https://github.com/user/repo.git or git@github.com:user/repo.git").desired_width(420.0));
+                    if !running && ui.memory(|m| m.focused().is_none()) {
+                        url.request_focus();
+                    }
+                    ui.end_row();
+                    ui.label("Directory:");
+                    ui.add(egui::TextEdit::singleline(&mut st.dir).desired_width(420.0));
+                    ui.end_row();
+                });
             });
-            let running = st.rx.is_some();
-            if !st.log.is_empty() {
-                ui.label(egui::RichText::new(&st.log).color(if running { theme.text_dim } else { theme.error }).small());
+            if let Some((_, job, target)) = &st.job {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    let line = job.progress.clone().or_else(|| job.lines.last().cloned()).unwrap_or_else(|| format!("Cloning into {}…", target.display()));
+                    ui.label(egui::RichText::new(line).color(theme.text_dim).small());
+                });
+            } else if !st.log.is_empty() {
+                ui.label(egui::RichText::new(&st.log).color(theme.error).small());
             }
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -552,21 +649,7 @@ impl IdeApp {
                         cancel = true;
                     }
                     if ui.add_enabled(!running && !st.url.trim().is_empty(), egui::Button::new("Clone")).clicked() {
-                        let url = st.url.trim().to_string();
-                        let name = url.trim_end_matches('/').trim_end_matches(".git").rsplit('/').next().unwrap_or("repo").to_string();
-                        let target = PathBuf::from(st.dir.trim()).join(name);
-                        let (tx, rx) = crossbeam_channel::unbounded();
-                        std::thread::spawn(move || {
-                            let out = std::process::Command::new("git").arg("clone").arg(&url).arg(&target).output();
-                            let res = match out {
-                                Ok(o) if o.status.success() => Ok(target.display().to_string()),
-                                Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-                                Err(e) => Err(e.to_string()),
-                            };
-                            let _ = tx.send(res);
-                        });
-                        st.rx = Some(rx);
-                        st.log = "Cloning…".into();
+                        start = true;
                     }
                 });
             });
@@ -574,9 +657,38 @@ impl IdeApp {
                 cancel = true;
             }
         });
+        if start {
+            let url = st.url.trim().to_string();
+            let parent = PathBuf::from(st.dir.trim());
+            let target = parent.join(clone_dir_name(&url));
+            let cwd = if parent.is_dir() { parent.clone() } else { dirs_home() };
+            let (id, env) = self.git_panel.git_jobs.new_job();
+            let args = vec!["clone".to_string(), "--progress".into(), url, target.display().to_string()];
+            let prior = clone_prior(&target);
+            match rustpy_vcs::GitJob::spawn(&cwd, &args, &env) {
+                Ok(job) => {
+                    self.git_panel.git_jobs.log(crate::git_jobs::ConsoleKind::Command, format!("$ {}", job.command_line));
+                    st.job = Some((id, job, target));
+                    st.prior = prior;
+                    st.log.clear();
+                }
+                Err(e) => st.log = format!("{e:#}"),
+            }
+        }
+        // Cancel while cloning stops the clone and keeps the dialog.
+        if cancel {
+            if let Some((_, job, _)) = &mut st.job {
+                job.stop();
+                cancel = false;
+            }
+        }
         if open && !cancel {
             self.dialog = Dialog::CloneRepo(st);
         } else {
+            if let Some((_, job, target)) = st.job.take() {
+                self.git_panel.git_jobs.log(crate::git_jobs::ConsoleKind::Failure, "Cancelled".into());
+                finish_abandoned_clone(job, target, st.prior);
+            }
             self.focus_editor = true;
         }
     }
@@ -627,5 +739,98 @@ mod tests {
         for per_user in ["workspace.json", "deployment.json", "tasks.json", "http-history.log", "console_history.txt", "runtime_types.json", "coverage/run.coverage", "a-file-of-a-later-version.json"] {
             assert!(ignored(per_user), "{per_user} stays out of version control");
         }
+    }
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::{clone_dir_name, clone_prior, finish_abandoned_clone, remove_partial_clone, ClonePrior};
+    use std::time::{Duration, Instant};
+
+    /// A `GIT_SSH` that never answers: the clone waits on it.
+    fn slow_ssh(dir: &std::path::Path) -> rustpy_vcs::GitEnv {
+        let script = dir.join("slow-ssh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        rustpy_vcs::GitEnv { vars: vec![("GIT_SSH".into(), script.display().to_string())] }
+    }
+
+    fn start_clone(dir: &std::path::Path, target: &std::path::Path) -> rustpy_vcs::GitJob {
+        let args = vec!["clone".to_string(), "--progress".into(), "ssh://example.invalid/repo.git".into(), target.display().to_string()];
+        let mut job = rustpy_vcs::GitJob::spawn(dir, &args, &slow_ssh(dir)).unwrap();
+        // git creates the directory before it connects.
+        let start = Instant::now();
+        while !target.join(".git").exists() && start.elapsed() < Duration::from_secs(20) {
+            job.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(target.join(".git").exists(), "git clone created {}", target.display());
+        job
+    }
+
+    /// Review: Cancel during Get from VCS left the partial clone behind, and
+    /// cloning again failed with "destination path already exists".
+    #[test]
+    fn a_cancelled_clone_leaves_no_directory_behind() {
+        if std::process::Command::new("git").arg("--version").output().is_err() || cfg!(windows) {
+            return;
+        }
+        let dir = crate::git_jobs::TestDir::new("clone-cancel");
+        let target = dir.path().join("repo");
+        assert_eq!(clone_prior(&target), ClonePrior::Missing);
+        // Cancel: git removes the directory itself on SIGTERM.
+        let mut job = start_clone(dir.path(), &target);
+        job.stop();
+        assert!(job.wait(Duration::from_secs(20)));
+        assert!(job.was_stopped() && !job.succeeded());
+        assert!(!target.exists(), "git removed its partial clone");
+        // Closing the dialog while cloning: the same, in the background.
+        let job = start_clone(dir.path(), &target);
+        finish_abandoned_clone(job, target.clone(), ClonePrior::Missing);
+        let start = Instant::now();
+        while target.exists() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!target.exists(), "the abandoned clone was cleaned up");
+    }
+
+    #[test]
+    fn leftovers_of_a_killed_clone_are_removed_but_nothing_else() {
+        let dir = crate::git_jobs::TestDir::new("clone-leftovers");
+        // The clone created the directory: it goes.
+        let made = dir.path().join("made");
+        assert_eq!(clone_prior(&made), ClonePrior::Missing);
+        std::fs::create_dir_all(made.join(".git/objects")).unwrap();
+        std::fs::write(made.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        remove_partial_clone(&made, ClonePrior::Missing);
+        assert!(!made.exists());
+        // An empty directory chosen as the target: emptied again, kept.
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(clone_prior(&empty), ClonePrior::Empty);
+        std::fs::create_dir_all(empty.join(".git")).unwrap();
+        std::fs::write(empty.join("README"), "x").unwrap();
+        remove_partial_clone(&empty, ClonePrior::Empty);
+        assert!(empty.is_dir() && std::fs::read_dir(&empty).unwrap().next().is_none());
+        // A directory with files (git refuses to clone into it): untouched.
+        let full = dir.path().join("full");
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join("mine.txt"), "keep").unwrap();
+        assert_eq!(clone_prior(&full), ClonePrior::NotEmpty);
+        remove_partial_clone(&full, ClonePrior::NotEmpty);
+        assert!(full.join("mine.txt").exists());
+    }
+
+    #[test]
+    fn clone_directory_names_follow_git() {
+        assert_eq!(clone_dir_name("https://github.com/user/repo.git"), "repo");
+        assert_eq!(clone_dir_name("git@github.com:user/repo.git"), "repo");
+        assert_eq!(clone_dir_name("git@host:repo"), "repo");
+        assert_eq!(clone_dir_name("/srv/git/project.git/"), "project");
+        assert_eq!(clone_dir_name(""), "repo");
     }
 }

@@ -307,7 +307,7 @@ impl IdeApp {
             return false;
         }
         let typed = sess.revert(&mut tab.state);
-        self.dialog = Dialog::Rename { name: typed, error: None };
+        self.open_rename(true, Some(typed).filter(|t| !t.trim().is_empty()));
         true
     }
 
@@ -318,28 +318,9 @@ impl IdeApp {
         if self.inplace_rename_to_dialog() {
             return;
         }
-        self.sync_open_tabs_now();
-        let Some(i) = self.active else { return };
-        let head = self.tabs[i].state.primary().head();
-        let Some(name) = self.tabs[i].state.doc.word_range_at(head).map(|r| self.tabs[i].state.doc.slice(r)) else {
-            self.set_status("Place the caret on a symbol to rename");
-            return;
-        };
-        if self.settings.refactoring.rename_in_place {
-            if let Some((analysis, file)) = self.analysis_file(i) {
-                if let Ok(check) = usages::rename_check(&analysis, &file, head) {
-                    let files = self.project_files();
-                    let all = usages::find_usages(&analysis, &file, head, &files);
-                    let text = &self.tabs[i].state.doc;
-                    if !all.is_empty() && all.iter().all(|u| u.path == file.path && text.slice(u.range) == check.old_name) {
-                        let ranges = all.iter().map(|u| u.range).collect();
-                        self.start_inplace_rename(i, ranges, head, InplaceKind::Rename, check);
-                        return;
-                    }
-                }
-            }
-        }
-        self.dialog = Dialog::Rename { name, error: None };
+        // In place when every usage is certain and in this file, else the
+        // Rename dialog with its preview (rename_ui.rs).
+        self.open_rename(false, None);
     }
 }
 

@@ -9,7 +9,7 @@
 //!
 //! - project indexing: the symbol index behind Go to Symbol and the project
 //!   symbols of "Add import" quick fixes ("Indexing" in the status bar);
-//! - Find Usages, and the usage search of Rename;
+//! - Find Usages;
 //! - `git push`, `fetch` and `pull`, one at a time per repository (the Git
 //!   tool window and the Branches popup wait for them too);
 //! - loading a file too large to open directly (large-file mode: a banner
@@ -41,7 +41,6 @@ pub(super) const READ_ONLY_FILE_BYTES: u64 = 100 * 1024 * 1024;
 /// Task keys: a newer task of the same kind replaces the running one.
 const INDEX_TASK: &str = "project-index";
 const USAGES_TASK: &str = "find-usages";
-const RENAME_TASK: &str = "rename";
 
 /// How long the freeze notice stays up (seconds).
 const FREEZE_NOTICE_SECS: f64 = 20.0;
@@ -70,7 +69,6 @@ impl BackgroundFeatures {
 /// `git` operations run in the background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GitOp {
-    Push,
     Fetch,
     Pull,
 }
@@ -78,7 +76,6 @@ pub(super) enum GitOp {
 impl GitOp {
     fn title(self) -> &'static str {
         match self {
-            GitOp::Push => "Push",
             GitOp::Fetch => "Fetch",
             GitOp::Pull => "Pull",
         }
@@ -86,7 +83,6 @@ impl GitOp {
 
     fn running_text(self) -> &'static str {
         match self {
-            GitOp::Push => "Pushing…",
             GitOp::Fetch => "Fetching…",
             GitOp::Pull => "Pulling…",
         }
@@ -97,12 +93,8 @@ impl GitOp {
         let last_line = |s: &str| s.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
         match (self, result) {
             (_, Err(TaskError::Cancelled)) => format!("{} cancelled", self.title()),
-            (GitOp::Push, Ok(o)) => format!("Pushed: {}", Some(last_line(o)).filter(|l| !l.is_empty()).unwrap_or_else(|| "done".into())),
             (GitOp::Fetch, Ok(_)) => "Fetched".into(),
             (GitOp::Pull, Ok(o)) => format!("Pulled: {}", Some(last_line(o)).filter(|l| !l.is_empty()).unwrap_or_else(|| "done".into())),
-            (GitOp::Push, Err(TaskError::Failed(text))) if text.contains("could not read Username") || text.contains("Permission denied") || text.contains("Authentication failed") => {
-                format!("Push failed: authentication required (configure an SSH key or a credential helper): {}", last_line(text))
-            }
             (op, Err(TaskError::Failed(text))) => format!("{} failed: {}", op.title(), last_line(text)),
         }
     }
@@ -125,17 +117,6 @@ struct UsagesJob {
     name: String,
     purpose: UsagesPurpose,
     handle: TaskHandle<Vec<Usage>>,
-}
-
-struct RenameJob {
-    old_name: String,
-    new_name: String,
-    /// Open editors' document versions when the search started: edits for
-    /// an editor that changed since would land in the wrong places.
-    versions: Vec<(PathBuf, u64)>,
-    analysis: Arc<Analysis>,
-    /// `Err` carries a reason to show in the Rename dialog.
-    handle: TaskHandle<Result<usages::RenameEdits, String>>,
 }
 
 /// The project index: Go to Symbol's symbols and `(name, module)` pairs.
@@ -194,7 +175,6 @@ pub(super) struct BackgroundState {
     index: Option<IndexJob>,
     remap: Option<RemapJob>,
     usages: Option<UsagesJob>,
-    rename: Option<RenameJob>,
     git: Vec<GitJob>,
     /// Tabs of files opened in large-file mode that are not loaded yet.
     pub large_files: HashMap<PathBuf, LargeFile>,
@@ -223,7 +203,6 @@ impl Default for BackgroundState {
             index: None,
             remap: None,
             usages: None,
-            rename: None,
             git: Vec::new(),
             large_files: HashMap::new(),
             reloads: HashMap::new(),
@@ -309,13 +288,12 @@ impl IdeApp {
             ctx.request_repaint();
         }
         self.poll_usages();
-        self.poll_rename();
         self.poll_git();
         self.poll_large_files();
         self.poll_reloads();
         self.poll_project_problems();
         self.git_panel.busy = self.git_busy();
-        if self.bg.index.is_some() || self.bg.usages.is_some() || self.bg.rename.is_some() || !self.bg.git.is_empty() || self.bg.analysis.has_job() || !self.bg.reloads.is_empty() {
+        if self.bg.index.is_some() || self.bg.usages.is_some() || !self.bg.git.is_empty() || self.bg.analysis.has_job() || !self.bg.reloads.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
@@ -471,7 +449,7 @@ impl IdeApp {
 
     /// Stops the work that belongs to the open project (closing it).
     pub(super) fn cancel_project_tasks(&mut self) {
-        for job in [self.bg.index.take().map(|j| j.handle.token().clone()), self.bg.remap.take().map(|j| j.handle.token().clone()), self.bg.usages.take().map(|j| j.handle.token().clone()), self.bg.rename.take().map(|j| j.handle.token().clone())].into_iter().flatten() {
+        for job in [self.bg.index.take().map(|j| j.handle.token().clone()), self.bg.remap.take().map(|j| j.handle.token().clone()), self.bg.usages.take().map(|j| j.handle.token().clone())].into_iter().flatten() {
             job.cancel();
         }
         self.bg.analysis.cancel();
@@ -490,7 +468,7 @@ impl IdeApp {
         self.bg.index_symbols = Arc::default();
     }
 
-    // ----- Find Usages / Rename --------------------------------------------
+    // ----- Find Usages -----------------------------------------------------
 
     /// Starts a usage search for the symbol at the caret of tab `i`; the
     /// project's files are listed (and searched in parallel) on the task's
@@ -550,67 +528,6 @@ impl IdeApp {
         }
     }
 
-    /// The Rename dialog's Refactor button: checks the new name, then
-    /// searches for usages in the background; the edits are applied when
-    /// the search ends (`poll_rename`). `Err` is shown in the dialog.
-    pub(super) fn start_rename(&mut self, new_name: &str) -> Result<(), String> {
-        self.sync_open_tabs_now();
-        let Some(i) = self.active else { return Err("No editor".into()) };
-        let Some((analysis, file)) = self.analysis_file(i) else { return Err("No analysis".into()) };
-        let caret = self.tabs[i].state.primary().head();
-        if !new_name.chars().next().is_some_and(rustpy_core::is_ident_start) || !new_name.chars().all(rustpy_core::is_ident_continue) {
-            return Err(format!("'{new_name}' is not a valid Python identifier"));
-        }
-        let old_name = usages::symbol_at(&analysis, &file, caret).map(|s| s.name().to_string()).ok_or("Cannot find a symbol to rename")?;
-        usages::check_rename_at(&analysis, &file, caret)?;
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let excluded = self.excluded_dirs();
-        let versions: Vec<(PathBuf, u64)> = self.tabs.iter().filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version()))).collect();
-        let (db, name) = (analysis.clone(), new_name.to_string());
-        let title = format!("Renaming '{}' to '{}'", crate::progress_ui::ellipsize(&old_name, 30), crate::progress_ui::ellipsize(new_name, 30));
-        let handle = TaskManager::global().task(title).exclusive(RENAME_TASK).spawn(move |progress| {
-            progress.set_text("Searching for usages");
-            let files = if usages::searches_project(&db, &file, caret) { rustpy_search::project_files_with_progress(&root, &excluded, progress) } else { Vec::new() };
-            progress.check()?;
-            let edits = usages::rename_with_progress(&db, &file, caret, &name, &files, progress);
-            progress.check()?;
-            Ok(edits)
-        });
-        self.set_status(format!("Renaming '{old_name}' to '{new_name}'…"));
-        self.bg.rename = Some(RenameJob { old_name, new_name: new_name.to_string(), versions, analysis, handle });
-        Ok(())
-    }
-
-    fn poll_rename(&mut self) {
-        let Some(result) = self.bg.rename.as_mut().and_then(|j| j.handle.try_result()) else { return };
-        let job = self.bg.rename.take().expect("polled job");
-        let reopen = |app: &mut Self, error: String| {
-            if matches!(app.dialog, Dialog::None) {
-                app.dialog = Dialog::Rename { name: job.new_name.clone(), error: Some(error) };
-            } else {
-                app.set_status(format!("Rename failed: {error}"));
-            }
-        };
-        let by_file = match result {
-            Ok(Ok(by_file)) => by_file,
-            Ok(Err(e)) | Err(TaskError::Failed(e)) => return reopen(self, e),
-            Err(TaskError::Cancelled) => return self.set_status(format!("Rename of '{}' cancelled", job.old_name)),
-        };
-        // An editor with edits that changed meanwhile, or opened meanwhile
-        // (its edits were computed from the disk text): nothing is renamed.
-        let changed = by_file.iter().find(|(path, _)| self.tab_of(path).is_some_and(|t| job.versions.iter().find(|(p, _)| p == path).is_none_or(|(_, v)| *v != self.tabs[t].state.doc.version())));
-        if let Some((path, _)) = changed {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            return reopen(self, format!("{name} changed while searching for usages; nothing was renamed. Try again."));
-        }
-        match self.apply_rename_result(&job.analysis, &job.old_name, by_file) {
-            Ok(n) => {
-                self.set_status(format!("Renamed {n} occurrence(s) to '{}'", job.new_name));
-                self.focus_editor = true;
-            }
-            Err(e) => reopen(self, e),
-        }
-    }
 
     // ----- Git -------------------------------------------------------------
 
@@ -626,7 +543,7 @@ impl IdeApp {
     /// lock files (`index.lock`, "cannot lock ref"), and a pull rewrites the
     /// working tree other operations read.
     pub(super) fn git_in_background(&mut self, op: GitOp) {
-        let Some((git_root, push_args)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), g.push_args()))) else {
+        let Some(git_root) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| g.root().to_path_buf())) else {
             self.set_status("Not a Git repository");
             return;
         };
@@ -642,7 +559,6 @@ impl IdeApp {
             }
         }
         let args: Vec<String> = match op {
-            GitOp::Push => push_args,
             GitOp::Fetch => ["fetch", "--all", "--prune"].map(String::from).to_vec(),
             GitOp::Pull => ["pull", "--ff-only"].map(String::from).to_vec(),
         };
@@ -950,19 +866,14 @@ mod tests {
     #[test]
     fn git_messages_name_the_outcome() {
         let ok = |s: &str| -> TaskResult<String> { Ok(s.to_string()) };
-        assert_eq!(GitOp::Push.message(&ok("To origin\n   abc..def  main -> main\n")), "Pushed: abc..def  main -> main");
-        assert_eq!(GitOp::Push.message(&ok("")), "Pushed: done");
         assert_eq!(GitOp::Fetch.message(&ok("")), "Fetched");
         assert_eq!(GitOp::Pull.message(&ok("Updating 1..2\nFast-forward\n")), "Pulled: Fast-forward");
         assert_eq!(GitOp::Pull.message(&Err(TaskError::Cancelled)), "Pull cancelled");
-        let auth = Err(TaskError::Failed("git push failed:\nfatal: could not read Username for 'https://x': terminal prompts disabled\n".into()));
-        assert!(GitOp::Push.message(&auth).starts_with("Push failed: authentication required"), "{}", GitOp::Push.message(&auth));
         assert_eq!(GitOp::Fetch.message(&Err(TaskError::Failed("git fetch failed:\nfatal: no remote\n".into()))), "Fetch failed: fatal: no remote");
     }
 
     #[test]
     fn git_operations_wait_for_the_running_one() {
-        assert_eq!(git_refusal(GitOp::Push, GitOp::Push), "Push is already running");
         assert_eq!(git_refusal(GitOp::Pull, GitOp::Fetch), "Fetch is running: wait for it to finish before pulling");
         assert_eq!(git_refusal(GitOp::Fetch, GitOp::Pull), "Pull is running: wait for it to finish before fetching");
     }

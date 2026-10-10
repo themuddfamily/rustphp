@@ -10,6 +10,11 @@ use std::process::ExitCode;
 use rustpy_cli::{logging, Command};
 
 fn main() -> ExitCode {
+    // Started by git or ssh as the ask-pass program: answer the prompt through
+    // the running IDE and exit, without logging or opening a window.
+    if let Some(code) = rustpy_ui::askpass_helper_main() {
+        return exit(code);
+    }
     // `rustpy lsp`: language server for other editors over stdio (no window; logs stay off stdout).
     if std::env::args().nth(1).as_deref() == Some("lsp") {
         logging::init(std::env::args().any(|a| a == "--verbose"), logging::Mode::Window);

@@ -7,14 +7,19 @@ use anyhow::{anyhow, bail};
 use git2::{BranchType, Repository, RepositoryState, StatusOptions};
 use serde::{Deserialize, Serialize};
 
+pub mod askpass;
 mod graph;
+mod job;
 mod merge_text;
 mod ops;
+mod push;
 mod workflow;
 
 pub use graph::GraphCommit;
+pub use job::{describe_failure, git_command, git_program, is_auth_failure, set_git_program, GitEnv, GitJob};
 pub use merge_text::merge_texts;
 pub use ops::{add_to_gitignore, BlameLine, FileDiff, MergeOutcome, ResetMode, StashEntry};
+pub use push::{is_protected_branch, is_valid_branch_name, is_valid_remote_name, parse_push_porcelain, push_result_message, PushRequest, PushTags, PushTarget, PushedRef};
 pub use workflow::{failure_reason, CheckoutBlockers, CheckoutOutcome, SyncOutcome, UpdateMethod};
 
 /// Working-tree status of a file (PyCharm "file status colors").
@@ -688,9 +693,11 @@ impl GitRepo {
         self.repo.graph_ahead_behind(local, upstream).ok()
     }
 
-    /// Runs the `git` CLI in the repository (for push/pull/fetch/stash…).
+    /// Runs the `git` CLI in the repository and waits (local operations such
+    /// as merge; network operations run as a [`GitJob`]).
     pub fn run_git(&self, args: &[&str]) -> anyhow::Result<String> {
-        let out = std::process::Command::new("git").args(args).current_dir(&self.root).output()?;
+        let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let out = git_command(&self.root, &owned, &GitEnv::default()).output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         if out.status.success() {
@@ -729,7 +736,7 @@ impl GitRepo {
 
     /// Runs `git <args>` in `root` without terminal prompts (for background threads).
     pub fn run_git_in(root: &std::path::Path, args: &[String]) -> anyhow::Result<String> {
-        let out = std::process::Command::new("git").args(args).current_dir(root).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).output()?;
+        let out = git_command(root, args, &GitEnv::default()).output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         if out.status.success() {

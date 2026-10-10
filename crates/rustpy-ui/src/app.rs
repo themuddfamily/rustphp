@@ -24,6 +24,7 @@ mod debugger_ui;
 mod editor_actions;
 mod find_bar;
 mod git_workflows;
+mod git_ops;
 mod indent_status;
 mod index_ui;
 mod inplace_rename;
@@ -43,7 +44,10 @@ mod project_open;
 mod project_problems;
 mod project_setup;
 mod project_structure;
+mod push_dialog;
 mod refactor_ui;
+mod remotes_dialog;
+mod rename_ui;
 mod save_ui;
 mod scratches_ui;
 mod settings_ui;
@@ -300,7 +304,10 @@ enum Dialog {
     None,
     GoToLine(String),
     FileStructure { query: String, selected: usize },
-    Rename { name: String, error: Option<String> },
+    /// Refactor › Rename… (when the rename cannot be done in place).
+    Rename(Box<rename_ui::RenameDialogState>),
+    /// Refactoring Preview of a rename.
+    RenamePreview(Box<rename_ui::RenamePreviewState>),
     EvaluateExpression(String),
     Breakpoints(Box<crate::breakpoints::BreakpointsDialog>),
     /// The popup of one breakpoint (right-click it, or Ctrl+Shift+F8 on its line).
@@ -317,6 +324,10 @@ enum Dialog {
     InterpreterPicker,
     Branches,
     UpdateProject(git_workflows::UpdateDialog),
+    /// Git › Push….
+    Push(Box<push_dialog::PushState>),
+    /// Git › Manage Remotes….
+    Remotes(Box<remotes_dialog::RemotesState>),
     ConfirmClose { tab: usize, then_exit: bool },
     NewFile(String),
     /// New file with a template kind in a directory.
@@ -1924,6 +1935,11 @@ impl IdeApp {
 
     /// Applies file operations from multi-file refactorings (edits to open tabs or disk, create/move/delete).
     fn apply_file_ops(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) {
+        self.apply_file_ops_failures(ops, title);
+    }
+
+    /// [`Self::apply_file_ops`], returning the edits of closed files that could not be written.
+    fn apply_file_ops_failures(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) -> Vec<String> {
         use rustpy_semantic::refactor2::FileOp;
         let mut touched = 0;
         let touched_paths = refactor_ui::file_op_paths(&ops);
@@ -1993,6 +2009,7 @@ impl IdeApp {
         } else {
             self.set_status(format!("{title}: {touched} file operation(s) applied; not changed: {}", failed.join("; ")));
         }
+        failed
     }
 
     fn apply_multi(&mut self, r: Result<rustpy_semantic::refactor2::MultiFileRefactoring, String>) {
@@ -4210,7 +4227,7 @@ impl IdeApp {
             CloseProject => self.close_project(),
             GetFromVcs => {
                 let dir = self.project.as_ref().and_then(|p| p.root.parent().map(Path::to_path_buf)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
-                self.dialog = Dialog::CloneRepo(Box::new(CloneState { url: String::new(), dir: dir.display().to_string(), rx: None, log: String::new() }));
+                self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dir)));
             }
             CodeCleanup => self.code_cleanup(),
             CheckRegExp => {
@@ -4546,8 +4563,10 @@ impl IdeApp {
                     }
                 }
             }
-            // A cancellable background task with progress (background.rs).
-            Push => self.git_in_background(background::GitOp::Push),
+            // The Push dialog (Ctrl+Shift+K), as in PyCharm.
+            Push => self.open_push_dialog(),
+            GitFetch => self.git_in_background(background::GitOp::Fetch),
+            ManageRemotes => self.open_remotes_dialog(),
             UpdateProject => self.update_project(),
             ShowDiff => self.show_diff_with_head(),
             VcsShowNextChangeMarker => self.goto_change(true),
@@ -5067,7 +5086,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Git", |ui| {
-                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::ShowDiff, Action::VcsShowNextChangeMarker, Action::VcsShowPrevChangeMarker, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView] {
+                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::ShowDiff, Action::VcsShowNextChangeMarker, Action::VcsShowPrevChangeMarker, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView, Action::GitFetch, Action::ManageRemotes] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5821,7 +5840,8 @@ impl IdeApp {
                     ui.label(egui::RichText::new(u.path.strip_prefix(&root).unwrap_or(&u.path).display().to_string()).strong().color(theme.text));
                     last = Some(u.path.as_path());
                 }
-                let kind = if u.is_definition { "def " } else if u.is_write { "write " } else { "read " };
+                // "dynamic": matched by name on an object of unknown type.
+                let kind = if u.is_definition { "def " } else if u.dynamic { "dynamic " } else if u.is_write { "write " } else { "read " };
                 let resp = ui.horizontal(|ui| {
                     ui.add_space(14.0);
                     ui.label(egui::RichText::new(format!("{:>4}", u.line + 1)).monospace().color(theme.text_dim));
@@ -6024,11 +6044,13 @@ impl IdeApp {
                             self.reload_analysis_from_disk();
                             refresh = true;
                         }
-                        GitEvent::Push => self.git_in_background(background::GitOp::Push),
+                        // Pushes at once, or opens the Push dialog when push.default or the upstream needs a decision.
+                        GitEvent::Push => self.quick_push(),
                         GitEvent::ForcePush => self.force_push_in_background(),
                         GitEvent::Commit { push } => self.commit_from_git_panel(push, now),
                         GitEvent::Update => self.update_project(),
                         GitEvent::Fetch => self.git_in_background(background::GitOp::Fetch),
+                        GitEvent::Run(op) => self.start_git_op(op),
                         GitEvent::GenerateCommitMessage => {
                             let (diff, recent) = {
                                 let git = self.project.as_ref().and_then(|p| p.git.as_ref());
@@ -6652,42 +6674,8 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Rename { mut name, error } => {
-                let mut open = true;
-                let mut do_rename = false;
-                let mut cancel = false;
-                let theme = self.theme.clone();
-                egui::Window::new("Rename").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("Rename symbol and its usages to:");
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(280.0));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        do_rename = true;
-                    }
-                    if let Some(e) = &error {
-                        ui.label(egui::RichText::new(e).color(theme.error));
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Refactor").clicked() {
-                            do_rename = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                if do_rename {
-                    // The usages are searched in the background; the edits apply when it ends.
-                    match self.start_rename(name.trim()) {
-                        Ok(()) => self.focus_editor = true,
-                        Err(e) => self.dialog = Dialog::Rename { name, error: Some(e) },
-                    }
-                } else if open && !cancel {
-                    self.dialog = Dialog::Rename { name, error };
-                } else {
-                    self.focus_editor = true;
-                }
-            }
+            Dialog::Rename(st) => self.rename_dialog(ctx, st),
+            Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
             Dialog::RunConfigurations => {
                 // See run_config_dialog.rs; Run / Debug close the dialog.
                 if self.run_configurations_dialog(ctx) && matches!(self.dialog, Dialog::None) {
@@ -6696,6 +6684,8 @@ impl IdeApp {
             }
             Dialog::Branches => self.branches_dialog(ctx),
             Dialog::UpdateProject(st) => self.update_project_dialog(ctx, st),
+            Dialog::Push(st) => self.push_dialog(ctx, st),
+            Dialog::Remotes(st) => self.remotes_dialog(ctx, st),
             Dialog::InterpreterPicker => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -7977,6 +7967,7 @@ impl eframe::App for IdeApp {
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.poll_plugin_jobs(&ctx);
+        self.poll_git_console_jobs(&ctx);
         self.tasks_tick(&ctx);
         self.sync_textmate_bundles(&ctx);
         self.index_tick(&ctx);

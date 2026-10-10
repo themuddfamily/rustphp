@@ -146,39 +146,6 @@ impl IdeApp {
         }
     }
 
-    /// Rename (dialog): applies the edits computed by the background usage
-    /// search (`start_rename`) to open tabs and files on disk. A closed file
-    /// is only written when every edited range still holds the old name; if
-    /// one does not (the file changed since it was analysed), nothing is
-    /// renamed.
-    pub(super) fn apply_rename_result(&mut self, analysis: &Analysis, old_name: &str, by_file: usages::RenameEdits) -> Result<usize, String> {
-        // Check every closed file before changing anything.
-        let mut disk: Vec<(PathBuf, String)> = Vec::new();
-        for (path, edits) in &by_file {
-            if self.tab_of(path).is_some() {
-                continue;
-            }
-            let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let new_text = usages::apply_rename_edits(&text, edits, old_name).map_err(|e| format!("{}: {e}", path.display()))?;
-            disk.push((path.clone(), new_text));
-        }
-        let mut count = 0;
-        for (path, edits) in by_file {
-            count += edits.len();
-            if let Some(t) = self.tab_of(&path) {
-                self.tabs[t].state.apply_text_edits(edits, "Rename");
-            }
-        }
-        for (path, text) in disk {
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-            analysis.invalidate_path(&path);
-        }
-        if let Some(p) = &mut self.project {
-            p.git_refreshed = -100.0;
-        }
-        Ok(count)
-    }
-
     // ----- Safe Delete -----------------------------------------------------
 
     /// Alt+Delete: deletes the definition at the caret when nothing in the
