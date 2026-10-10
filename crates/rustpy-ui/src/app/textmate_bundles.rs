@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rustpy_plugins::GrammarContribution;
 use rustpy_settings::editorconfig::glob_match;
 use rustpy_settings::TextMateBundle;
 use rustpy_textmate::{Grammar, RawGrammar, Registry, UnsupportedPattern};
@@ -231,10 +232,37 @@ fn load_bundle(registry: &mut Registry, path: &Path, scopes: &mut Vec<String>, m
     }
 }
 
-/// Loads the enabled bundles (in order, so later ones replace grammars with
-/// the same scope name).
-fn load(bundles: &[TextMateBundle]) -> Loaded {
+/// Loads the grammars of enabled plugins into `registry`, each associated
+/// with the file extensions its plugin declares (the grammar's own
+/// `fileTypes` when it declares none) and named by the plugin's language
+/// name. A grammar that cannot be loaded is logged and skipped.
+fn load_plugin_grammars(registry: &mut Registry, grammars: &[GrammarContribution]) -> Vec<(Association, String)> {
+    let mut out = Vec::new();
+    for g in grammars {
+        let scope = match registry.load_file(&g.path) {
+            Ok(scope) => scope,
+            Err(e) => {
+                log::warn!("plugin {}: TextMate grammar {}: {e}", g.plugin_id, g.path.display());
+                continue;
+            }
+        };
+        let extensions: Vec<String> = g.extensions.iter().map(|e| e.trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect();
+        let association = if extensions.is_empty() {
+            file_types_association(&scope, registry.raw(&scope).map(|raw| raw.file_types()).unwrap_or_default())
+        } else {
+            Association { scope, labels: extensions.iter().map(|e| format!("*.{e}")).collect(), extensions, ..Default::default() }
+        };
+        out.push((association, g.language.clone()));
+    }
+    out
+}
+
+/// Loads the grammars plugins contribute, then the enabled bundles (in
+/// order, so later ones replace grammars with the same scope name and win
+/// ties: the user's bundles take precedence over plugins).
+fn load(bundles: &[TextMateBundle], plugin_grammars: &[GrammarContribution]) -> Loaded {
     let mut registry = Registry::new();
+    let plugins = load_plugin_grammars(&mut registry, plugin_grammars);
     let mut reports = Vec::new();
     // Per bundle: the scopes it loaded and its manifests.
     let mut per_bundle: Vec<(Vec<String>, Vec<Manifest>)> = Vec::new();
@@ -262,6 +290,10 @@ fn load(bundles: &[TextMateBundle]) -> Loaded {
         merged.alias = merged.alias.take().or(lang.alias.clone());
     }
     let mut loaded = Loaded::default();
+    for (association, language) in plugins {
+        loaded.names.insert(association.scope.clone(), language);
+        loaded.associations.push(association);
+    }
     for ((scopes, manifests), report) in per_bundle.iter().zip(&mut reports) {
         let mut bundle_assocs: Vec<Association> = Vec::new();
         for scope in scopes {
@@ -316,9 +348,29 @@ pub(super) struct TextMateBundles {
     /// Settings page: the path being added and a problem with it.
     add_path: String,
     message: Option<String>,
+    /// Grammars of the enabled plugins (loaded before the bundles).
+    plugin_grammars: Vec<GrammarContribution>,
+    /// The plugin host generation `plugin_grammars` come from.
+    plugin_generation: Option<u64>,
 }
 
 impl TextMateBundles {
+    /// Uses the grammars of the enabled plugins: `grammars` is asked when the
+    /// plugins changed (`generation`), and the grammars load again with the
+    /// bundles when they differ from the ones in use — also when only a
+    /// grammar file's contents changed (`sha256`), as in a plugin update.
+    fn set_plugin_grammars(&mut self, generation: u64, grammars: impl FnOnce() -> Vec<GrammarContribution>) {
+        if self.plugin_generation == Some(generation) {
+            return;
+        }
+        self.plugin_generation = Some(generation);
+        let grammars = grammars();
+        if grammars != self.plugin_grammars {
+            self.plugin_grammars = grammars;
+            self.requested = None;
+        }
+    }
+
     /// Starts loading `bundles` when they differ from the last request and
     /// installs finished loads. Returns whether new grammars were installed
     /// (editors should pick their grammars again).
@@ -333,13 +385,14 @@ impl TextMateBundles {
         // Dropping the receiver lets a load still in progress finish unseen.
         self.load_rx = None;
         self.requested = Some(bundles.clone());
-        if !bundles.iter().any(|b| b.enabled) {
-            self.ready = Some(load(&bundles));
+        let plugins = self.plugin_grammars.clone();
+        if !bundles.iter().any(|b| b.enabled) && plugins.is_empty() {
+            self.ready = Some(load(&bundles, &plugins));
             return;
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
         let spawned = std::thread::Builder::new().name("textmate-bundles".into()).spawn(move || {
-            let _ = tx.send(load(&bundles));
+            let _ = tx.send(load(&bundles, &plugins));
         });
         match spawned {
             Ok(_) => self.load_rx = Some(rx),
@@ -559,6 +612,7 @@ impl IdeApp {
     /// Loads the TextMate bundles when the list in the settings changed and
     /// gives open editors the grammars of the new set (every frame).
     pub(super) fn sync_textmate_bundles(&mut self, ctx: &egui::Context) {
+        self.settings_ui.textmate.set_plugin_grammars(crate::plugin_host::generation(), crate::plugin_host::textmate_grammars);
         if self.settings_ui.textmate.sync(&self.settings.textmate_bundles) {
             let bundles = &self.settings_ui.textmate;
             for tab in &mut self.tabs {
@@ -675,8 +729,101 @@ mod tests {
 
     fn loaded(list: &[TextMateBundle]) -> TextMateBundles {
         let mut bundles = TextMateBundles::default();
-        bundles.install(load(list));
+        bundles.install(load(list, &[]));
         bundles
+    }
+
+    fn plugin_grammar(path: &Path, extensions: &[&str]) -> GrammarContribution {
+        GrammarContribution { plugin_id: "com.example.toy".into(), path: path.to_path_buf(), language: "Toy".into(), extensions: extensions.iter().map(|e| e.to_string()).collect(), scope_name: "source.toy".into(), sha256: "0".repeat(64) }
+    }
+
+    #[test]
+    fn plugin_grammars_load_by_their_declared_extensions_and_lose_to_bundles() {
+        let dir = scratch("plugins");
+        // No fileTypes: the plugin manifest's extensions associate the grammar.
+        let toy = dir.join("plugin/syntaxes/toy.tmLanguage.json");
+        write(&toy, &grammar("source.toy", "Toy grammar", &[], ""));
+        let mut bundles = TextMateBundles::default();
+        bundles.install(load(&[], &[plugin_grammar(&toy, &["toy", ".tY"])]));
+        assert_eq!(picked(&bundles, "/p/a.toy", ""), Some(("source.toy".into(), "Toy".into())));
+        assert_eq!(picked(&bundles, "/p/a.TY", ""), Some(("source.toy".into(), "Toy".into())));
+        assert_eq!(picked(&bundles, "/p/a.txt", ""), None);
+        // Without declared extensions, the grammar's fileTypes count.
+        let typed = dir.join("plugin/syntaxes/typed.tmLanguage.json");
+        write(&typed, &grammar("source.typed", "Typed", &["typ"], ""));
+        bundles.install(load(&[], &[plugin_grammar(&typed, &[])]));
+        assert_eq!(picked(&bundles, "/p/a.typ", ""), Some(("source.typed".into(), "Toy".into())));
+        // A bundle of the user's for the same extension wins over the plugin.
+        let user = dir.join("user.tmLanguage.json");
+        write(&user, &grammar("source.mytoy", "My Toy", &["toy"], ""));
+        bundles.install(load(&[bundle(&user)], &[plugin_grammar(&toy, &["toy"])]));
+        assert_eq!(picked(&bundles, "/p/a.toy", ""), Some(("source.mytoy".into(), "My Toy".into())));
+        // A plugin grammar that does not load is skipped; the bundles still load.
+        let broken = dir.join("plugin/syntaxes/broken.tmLanguage.json");
+        write(&broken, "{ nope");
+        bundles.install(load(&[bundle(&user)], &[plugin_grammar(&broken, &["toy"])]));
+        assert_eq!(picked(&bundles, "/p/a.toy", ""), Some(("source.mytoy".into(), "My Toy".into())));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn plugin_changes_reload_only_when_their_grammars_changed() {
+        let g = plugin_grammar(Path::new("/p/toy.tmLanguage.json"), &["toy"]);
+        let mut bundles = TextMateBundles { requested: Some(Vec::new()), ..TextMateBundles::default() };
+        bundles.set_plugin_grammars(1, Vec::new);
+        assert!(bundles.requested.is_some(), "no plugin grammars: nothing to reload");
+        bundles.set_plugin_grammars(2, || vec![g.clone()]);
+        assert!(bundles.requested.is_none(), "new plugin grammars load again");
+        bundles.requested = Some(Vec::new());
+        bundles.set_plugin_grammars(2, || unreachable!("the same generation is not asked again"));
+        bundles.set_plugin_grammars(3, || vec![g.clone()]);
+        assert!(bundles.requested.is_some(), "a plugin change without grammar changes reloads nothing");
+        // An update keeps the grammar's path; its contents changed.
+        bundles.requested = Some(Vec::new());
+        let updated = GrammarContribution { sha256: "1".repeat(64), ..g.clone() };
+        bundles.set_plugin_grammars(4, || vec![updated.clone()]);
+        assert!(bundles.requested.is_none(), "an updated grammar loads again");
+        bundles.set_plugin_grammars(5, Vec::new);
+        assert!(bundles.requested.is_none() && bundles.plugin_grammars.is_empty(), "a disabled plugin's grammar goes");
+    }
+
+    /// Review finding: a plugin update kept highlighting with the old grammar
+    /// until a restart, because the updated plugin names the same grammar file.
+    #[test]
+    fn a_plugin_update_brings_its_new_grammar() {
+        let dir = scratch("plugin-update");
+        let config = dir.join("config");
+        let plugin = |version: &str, keyword: &str| {
+            let src = dir.join(format!("src-{version}"));
+            let manifest = serde_json::json!({"id": "com.example.toy", "name": "Toy", "version": version,
+                "contributes": {"textmate_grammars": [{"language": "Toy", "extensions": ["toy"], "path": "syntaxes/toy.tmLanguage.json"}]}});
+            write(&src.join("plugin.json"), &manifest.to_string());
+            let grammar = serde_json::json!({"scopeName": "source.toy", "patterns": [{"match": format!("\\b{keyword}\\b"), "name": "keyword.control.toy"}]});
+            write(&src.join("syntaxes/toy.tmLanguage.json"), &grammar.to_string());
+            src
+        };
+        // What the editor highlights as keywords in a `.toy` file once the grammars of `generation` are in.
+        let keywords = |bundles: &mut TextMateBundles, generation: u64, registry: &rustpy_plugins::PluginRegistry| {
+            bundles.set_plugin_grammars(generation, || registry.contributions().textmate_grammars);
+            let started = std::time::Instant::now();
+            while !bundles.sync(&[]) {
+                assert!(started.elapsed() < std::time::Duration::from_secs(20), "the grammars never loaded");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let (grammar, language) = bundles.pick(Path::new("/p/a.toy"), String::new).expect("the plugin grammar");
+            assert_eq!(language, "Toy");
+            let line = "let x = 1";
+            let tokens = grammar.tokenize_line(line, &mut rustpy_textmate::StackState::new());
+            tokens.iter().filter(|t| t.scopes.iter().any(|s| s.starts_with("keyword"))).map(|t| line[t.range.clone()].to_string()).collect::<Vec<_>>()
+        };
+        let mut registry = rustpy_plugins::PluginRegistry::load(&config);
+        registry.install_from_dir(&plugin("1.2.0", "let")).unwrap();
+        let mut bundles = TextMateBundles::default();
+        assert_eq!(keywords(&mut bundles, 1, &registry), ["let"]);
+        registry.install_from_dir(&plugin("1.3.0", "x")).unwrap();
+        assert_eq!(registry.get("com.example.toy").unwrap().manifest.version, "1.3.0");
+        assert_eq!(keywords(&mut bundles, 2, &registry), ["x"], "the updated grammar is used without a restart");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

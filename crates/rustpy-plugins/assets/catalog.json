@@ -1,0 +1,38 @@
+{
+  "plugins": [
+    {
+      "id": "com.example.solarized-theme",
+      "name": "Solarized Theme",
+      "version": "1.0.0",
+      "description": "The Solarized Dark editor color scheme and a few Python live templates (bp, logger, todo). Source: crates/rustpy-plugins/examples/solarized-theme.",
+      "vendor": "RustPy Examples",
+      "download_url": "https://plugins.example.com/com.example.solarized-theme/1.0.0.rpplugin",
+      "sha256": "339b36ccd527003fc15be4d026d10482f79f3c30231b35362a8b4f06b2a13ca0",
+      "homepage": "https://example.com/rustpy-plugins/solarized-theme",
+      "tags": ["theme", "color scheme", "live templates"],
+      "min_ide_version": "0.1.0"
+    },
+    {
+      "id": "com.example.emacs-keymap",
+      "name": "Emacs Keymap",
+      "version": "0.3.1",
+      "description": "Emacs-style shortcuts layered over the Default keymap; chord sequences such as Ctrl+X Ctrl+S are approximated by single chords (Alt+W, Ctrl+Y, Ctrl+G, Alt+X). Source: crates/rustpy-plugins/examples/emacs-keymap.",
+      "vendor": "RustPy Examples",
+      "download_url": "https://plugins.example.com/com.example.emacs-keymap/0.3.1.rpplugin",
+      "sha256": "ad7c4c73967ec9d3e74a1a4afb96f6ab44febd501492723d74ebd3cafae949b6",
+      "homepage": "https://example.com/rustpy-plugins/emacs-keymap",
+      "tags": ["keymap", "shortcuts"]
+    },
+    {
+      "id": "com.example.pytest-kit",
+      "name": "Pytest Kit",
+      "version": "2.1.0",
+      "description": "File templates for pytest modules and conftest.py, fixture live templates, and a \"pytest current file\" external tool. Source: crates/rustpy-plugins/examples/pytest-kit.",
+      "vendor": "RustPy Examples",
+      "download_url": "https://plugins.example.com/com.example.pytest-kit/2.1.0.rpplugin",
+      "sha256": "90e1354558e609e4fe0545ee15e05c0dff23a11aab627be6479b63b988c0e3c3",
+      "homepage": "https://example.com/rustpy-plugins/pytest-kit",
+      "tags": ["testing", "pytest", "file templates", "external tools"]
+    }
+  ]
+}

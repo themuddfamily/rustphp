@@ -3582,6 +3582,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-plugins"
+version = "0.1.0"
+dependencies = [
+ "rustpy-highlight",
+ "rustpy-settings",
+ "rustpy-templates",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
 name = "rustpy-regex"
 version = "0.1.0"
 dependencies = [
@@ -3781,6 +3795,7 @@ dependencies = [
  "rustpy-index",
  "rustpy-notebook",
  "rustpy-packages",
+ "rustpy-plugins",
  "rustpy-regex",
  "rustpy-run",
  "rustpy-search",

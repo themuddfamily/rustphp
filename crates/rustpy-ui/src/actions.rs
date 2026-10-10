@@ -56,6 +56,7 @@ actions! {
     PinActiveTab => ("PinActiveEditorTab", "Pin / Unpin Tab", []),
     ReopenClosedTab => ("ReopenClosedTab", "Reopen Closed Tab", []),
     Settings => ("ShowSettings", "Settings…", ["Ctrl+Alt+S"]),
+    Plugins => ("WelcomeScreen.Plugins", "Plugins…", []),
     Exit => ("Exit", "Exit", []),
     // ----- Edit ------------------------------------------------------------
     Undo => ("$Undo", "Undo", ["Ctrl+Z"]),
@@ -471,30 +472,43 @@ impl Keymap {
 
     /// `name`'s preset (Default when unknown or empty).
     pub fn preset(name: &str) -> Keymap {
-        let mut km = Self::default_keymap();
-        let Some((pname, json)) = PRESETS.iter().find(|(n, _)| *n == name) else { return km };
+        let Some((pname, json)) = PRESETS.iter().find(|(n, _)| *n == name) else { return Self::default_keymap() };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
             log::warn!("keymap preset {pname} is not valid JSON");
-            return km;
+            return Self::default_keymap();
         };
-        km.name = pname.to_string();
-        if let Some(map) = v["bindings"].as_object() {
-            for (id, shortcuts) in map {
-                let Some(action) = Self::action_by_id(id) else {
-                    log::warn!("keymap preset {pname}: unknown action id {id}");
-                    continue;
-                };
-                km.clear_action(action);
-                for s in shortcuts.as_array().into_iter().flatten().filter_map(|s| s.as_str()) {
-                    match KeyChord::parse(s) {
-                        Some(chord) => km.bind(chord, action),
-                        None => log::warn!("keymap preset {pname}: cannot parse {s:?}"),
-                    }
+        let bindings: Vec<(&str, Vec<&str>)> = v["bindings"].as_object().into_iter().flatten().map(|(id, shortcuts)| (id.as_str(), shortcuts.as_array().into_iter().flatten().filter_map(|s| s.as_str()).collect())).collect();
+        let (km, problems) = Self::from_bindings(pname, bindings.iter().map(|(id, s)| (*id, s.as_slice())));
+        for p in problems {
+            log::warn!("keymap preset {pname}: {p}");
+        }
+        km
+    }
+
+    /// A keymap called `name` layered over Default: each listed action id gets
+    /// exactly the given shortcuts (an empty list unbinds it). Returns the
+    /// keymap and what could not be applied (unknown action ids, shortcuts
+    /// that do not parse). Used for the bundled presets and plugin keymaps.
+    pub fn from_bindings<'a, S: AsRef<str> + 'a>(name: &str, bindings: impl IntoIterator<Item = (&'a str, &'a [S])>) -> (Keymap, Vec<String>) {
+        let mut km = Self::default_keymap();
+        let mut problems = Vec::new();
+        for (id, shortcuts) in bindings {
+            let Some(action) = Self::action_by_id(id) else {
+                problems.push(format!("unknown action id {id}"));
+                continue;
+            };
+            km.clear_action(action);
+            for s in shortcuts {
+                match KeyChord::parse(s.as_ref()) {
+                    Some(chord) => km.bind(chord, action),
+                    None => problems.push(format!("cannot parse the shortcut {:?} of {id}", s.as_ref())),
                 }
             }
         }
+        km.name = name.to_string();
+        // A preset or plugin keymap is its own default: Reset and "modified" compare with it.
         km.base = km.by_action.clone();
-        km
+        (km, problems)
     }
 
     /// The PyCharm *Default* keymap for Windows/Linux.
@@ -648,6 +662,18 @@ mod tests {
         let def = Keymap::default_keymap();
         assert!(Action::ALL.iter().all(|a| def.is_default(*a)));
         assert_eq!(def.preset_shortcuts(Action::ParameterInfo), &[KeyChord::parse("Ctrl+P").unwrap()]);
+    }
+
+    #[test]
+    fn keymaps_from_bindings_layer_over_default() {
+        let bindings: Vec<(&str, Vec<String>)> = vec![("$Copy", vec!["Alt+W".into()]), ("GotoLine", Vec::new()), ("Nope", vec!["F1".into()]), ("Run", vec!["Ctrl+Nope".into(), "Ctrl+F5".into()])];
+        let (km, problems) = Keymap::from_bindings("Mine", bindings.iter().map(|(id, s)| (*id, s.as_slice())));
+        assert_eq!(km.name, "Mine");
+        assert_eq!(km.shortcuts(Action::Copy), [KeyChord::parse("Alt+W").unwrap()]);
+        assert!(km.shortcuts(Action::GoToLine).is_empty(), "an empty list unbinds");
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+F5").unwrap()), Some(Action::Run));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+S").unwrap()), Some(Action::Save), "unlisted actions keep Default");
+        assert_eq!(problems, ["unknown action id Nope", "cannot parse the shortcut \"Ctrl+Nope\" of Run"]);
     }
 
     #[test]

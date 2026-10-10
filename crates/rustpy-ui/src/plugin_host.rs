@@ -1,0 +1,609 @@
+//! Plugins in the running IDE (roadmap §5 "Plugins"): the plugins installed
+//! under `<config>/plugins` (crate `rustpy-plugins`) and what the enabled ones
+//! contribute, merged into the IDE's own lists:
+//!
+//! - live templates: builtin < plugin < user (by abbreviation, which the
+//!   editor uses as the key),
+//! - color schemes: builtin, then the user's `<config>/colors`, then plugin
+//!   schemes (a user scheme with the same name wins),
+//! - keymaps: the bundled presets, then plugin keymaps (layered over Default),
+//! - external tools: the user's tools, then plugin tools (grouped in submenus),
+//! - file templates: offered in File › New from Plugin Template and the
+//!   project view's New menu,
+//! - TextMate grammars ([`textmate_grammars`]): loaded with the TextMate
+//!   bundles (the user's bundles win), for files without a built-in
+//!   highlighter whose extension the plugin declares,
+//! - tool macros: [`tool_macro_values`] and [`tool_script`] fill in
+//!   `$FilePath$` and the other macros of every external tool and file
+//!   watcher, handing the values to the shell the tools run in as variables.
+//!
+//! The registry is loaded once per process, on first use, and replaced after
+//! every change made in Settings › Plugins, so changes apply without a
+//! restart. Readers get cheap `Arc` snapshots; the merge functions are pure
+//! and take their inputs explicitly so they can be tested.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use rustpy_highlight::ColorScheme;
+use rustpy_plugins::{
+    Contributions, FileTemplateContribution, GrammarContribution, KeymapContribution,
+    PluginRegistry,
+};
+use rustpy_settings::{ExternalTool, Settings};
+use rustpy_templates::LiveTemplate;
+
+use crate::actions::Keymap;
+
+/// The installed plugins of one configuration directory and their contributions.
+struct Host {
+    config_dir: PathBuf,
+    registry: Arc<PluginRegistry>,
+    contributions: Arc<Contributions>,
+    generation: u64,
+}
+
+impl Host {
+    fn load(config_dir: PathBuf, generation: u64) -> Host {
+        let registry = PluginRegistry::load(&config_dir);
+        for e in registry.errors() {
+            log::warn!("plugins: {e}");
+        }
+        for p in registry.plugins() {
+            for e in &p.errors {
+                log::warn!("plugin {}: {e}", p.id);
+            }
+        }
+        let contributions = Arc::new(registry.contributions());
+        log::info!(
+            "plugins: {} installed, {} active ({})",
+            registry.plugins().len(),
+            registry.plugins().iter().filter(|p| p.is_active()).count(),
+            config_dir.join(rustpy_plugins::PLUGINS_DIR).display()
+        );
+        Host {
+            config_dir,
+            registry: Arc::new(registry),
+            contributions,
+            generation,
+        }
+    }
+}
+
+static HOST: RwLock<Option<Host>> = RwLock::new(None);
+
+/// Runs `f` on the host of the current configuration directory, loading it first when needed.
+fn with_host<R>(f: impl FnOnce(&Host) -> R) -> R {
+    let config_dir = Settings::config_dir();
+    {
+        let guard = HOST.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(host) = guard.as_ref().filter(|h| h.config_dir == config_dir) {
+            return f(host);
+        }
+    }
+    let mut guard = HOST.write().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_none_or(|h| h.config_dir != config_dir) {
+        let generation = guard.as_ref().map_or(0, |h| h.generation + 1);
+        *guard = Some(Host::load(config_dir, generation));
+    }
+    f(guard.as_ref().expect("loaded above"))
+}
+
+/// What the enabled, valid plugins contribute.
+pub fn contributions() -> Arc<Contributions> {
+    with_host(|h| h.contributions.clone())
+}
+
+/// The installed plugins (a snapshot; see [`update`] to change them).
+pub fn registry() -> Arc<PluginRegistry> {
+    with_host(|h| h.registry.clone())
+}
+
+/// Increases whenever the plugins change (for caches built from contributions).
+pub fn generation() -> u64 {
+    with_host(|h| h.generation)
+}
+
+/// The configuration directory the plugins live in.
+pub fn config_dir() -> PathBuf {
+    with_host(|h| h.config_dir.clone())
+}
+
+/// Changes the installed plugins (enable, disable, install, uninstall) and
+/// publishes the result, so every reader sees the new contributions.
+pub fn update<R>(f: impl FnOnce(&mut PluginRegistry) -> R) -> R {
+    with_host(|_| ());
+    let mut guard = HOST.write().unwrap_or_else(|e| e.into_inner());
+    let host = guard.as_mut().expect("loaded by with_host");
+    let registry = Arc::make_mut(&mut host.registry);
+    let result = f(registry);
+    host.contributions = Arc::new(registry.contributions());
+    host.generation += 1;
+    result
+}
+
+/// Re-reads the plugins from disk (after an install by a background job, or
+/// whenever the settings are re-read; settings bundles leave plugins alone).
+pub fn reload() {
+    update(PluginRegistry::reload);
+}
+
+// ----- live templates ----------------------------------------------------------
+
+/// The live templates the editor uses: builtin ones, replaced by plugin
+/// templates with the same abbreviation (the first plugin wins among plugins),
+/// replaced in turn by the user's own.
+pub fn merge_live_templates(builtin: Vec<LiveTemplate>, plugins: &Contributions, user: Vec<LiveTemplate>) -> Vec<LiveTemplate> {
+    let mut all = builtin;
+    let mut from_plugins: HashSet<String> = HashSet::new();
+    for t in plugins.all_live_templates() {
+        if !from_plugins.insert(t.abbreviation.clone()) {
+            continue;
+        }
+        all.retain(|b| b.abbreviation != t.abbreviation);
+        all.push(t);
+    }
+    for t in user {
+        all.retain(|b| b.abbreviation != t.abbreviation);
+        all.push(t);
+    }
+    all
+}
+
+/// The id of the plugin `template` comes from (same abbreviation and text).
+pub fn template_plugin(template: &LiveTemplate, plugins: &Contributions) -> Option<String> {
+    plugins.live_templates.iter().find(|file| file.templates.iter().any(|t| t.abbreviation == template.abbreviation && t.template == template.template)).map(|file| file.plugin_id.clone())
+}
+
+/// The Group column of Settings › Live Templates: plugin templates name their plugin.
+pub fn template_group_label(template: &LiveTemplate) -> String {
+    match template_plugin(template, &contributions()) {
+        Some(id) => {
+            let name = plugin_name(&id);
+            if template.group == name {
+                format!("{name} (plugin)")
+            } else {
+                format!("{} (plugin {name})", template.group)
+            }
+        }
+        None => template.group.clone(),
+    }
+}
+
+/// Display name of an installed plugin (its id when unknown).
+pub fn plugin_name(id: &str) -> String {
+    registry().get(id).map(|p| p.name().to_string()).unwrap_or_else(|| id.to_string())
+}
+
+// ----- color schemes -----------------------------------------------------------
+
+/// A color scheme contributed by an enabled plugin.
+pub fn color_scheme(name: &str) -> Option<ColorScheme> {
+    contributions().color_scheme(name).cloned()
+}
+
+/// Scheme names for the pickers after the builtin ones: the user's schemes,
+/// then plugin schemes whose name is not taken (the user's file wins).
+pub fn merge_scheme_names(user: Vec<String>, plugins: &Contributions) -> Vec<String> {
+    let mut out = user;
+    for scheme in &plugins.color_schemes {
+        let name = &scheme.scheme.name;
+        if !out.contains(name) && !ColorScheme::builtin_names().contains(&name.as_str()) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+// ----- keymaps -----------------------------------------------------------------
+
+/// Keymap names for Settings › Keymap: the bundled presets, then plugin
+/// keymaps (one named like a bundled preset is shadowed by it).
+pub fn keymap_names_with(plugins: &Contributions) -> Vec<String> {
+    let mut out: Vec<String> = Keymap::preset_names().into_iter().map(str::to_string).collect();
+    for k in &plugins.keymaps {
+        if !out.contains(&k.name) {
+            out.push(k.name.clone());
+        }
+    }
+    out
+}
+
+/// [`keymap_names_with`] the current plugins.
+pub fn keymap_names() -> Vec<String> {
+    keymap_names_with(&contributions())
+}
+
+/// Builds keymap `name`: a bundled preset, else a plugin keymap layered over
+/// Default, else Default.
+pub fn keymap_with(name: &str, plugins: &Contributions) -> Keymap {
+    let builtin = Keymap::preset_names().contains(&name) || name.is_empty();
+    match plugins.keymap(name).filter(|_| !builtin) {
+        Some(k) => keymap_from_contribution(k).0,
+        None => Keymap::preset(name),
+    }
+}
+
+/// [`keymap_with`] the current plugins.
+pub fn keymap(name: &str) -> Keymap {
+    keymap_with(name, &contributions())
+}
+
+/// A plugin keymap and what could not be applied (unknown actions, bad shortcuts).
+pub fn keymap_from_contribution(k: &KeymapContribution) -> (Keymap, Vec<String>) {
+    Keymap::from_bindings(&k.name, k.bindings.iter().map(|(id, shortcuts)| (id.as_str(), shortcuts.as_slice())))
+}
+
+/// Whether `name` is a keymap a plugin contributes (not a bundled preset).
+pub fn is_plugin_keymap(name: &str, plugins: &Contributions) -> bool {
+    !Keymap::preset_names().contains(&name) && plugins.keymap(name).is_some()
+}
+
+// ----- external tools ----------------------------------------------------------
+
+/// One entry of Tools › External Tools.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolEntry {
+    pub tool: ExternalTool,
+    /// The plugin's display name, for plugin tools.
+    pub plugin: Option<String>,
+}
+
+/// The user's tools, then the plugins' tools.
+pub fn merge_external_tools(user: &[ExternalTool], plugins: &Contributions, plugin_name: impl Fn(&str) -> String) -> Vec<ToolEntry> {
+    let mut out: Vec<ToolEntry> = user.iter().map(|t| ToolEntry { tool: t.clone(), plugin: None }).collect();
+    out.extend(plugins.external_tools.iter().map(|c| ToolEntry { tool: c.tool.clone(), plugin: Some(plugin_name(&c.plugin_id)) }));
+    out
+}
+
+/// The macros of External Tools and File Watchers (the user's and the
+/// plugins' tools) with their values for a run on `file`: `("FilePath",
+/// "/p/x.py")` stands for `$FilePath$`. These are the macros
+/// [`rustpy_plugins::TOOL_MACROS`] allows plugin tools to use (besides
+/// `$PluginDir$`, which is filled in when a plugin loads).
+pub fn tool_macro_values(file: Option<&Path>, project_root: &Path, line: usize, interpreter_dir: Option<&Path>) -> Vec<(&'static str, String)> {
+    let text = |p: Option<&std::ffi::OsStr>| p.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    vec![
+        ("FilePath", file.map(|f| f.display().to_string()).unwrap_or_default()),
+        ("FileDir", file.and_then(Path::parent).map(|d| d.display().to_string()).unwrap_or_default()),
+        ("FileName", text(file.and_then(Path::file_name))),
+        ("FileNameWithoutExtension", text(file.and_then(Path::file_stem))),
+        ("ProjectFileDir", project_root.display().to_string()),
+        ("LineNumber", line.to_string()),
+        ("PyInterpreterDirectory", interpreter_dir.map(|d| d.display().to_string()).unwrap_or_default()),
+    ]
+}
+
+/// The `sh` script that runs a tool: `exec <program> <arguments>` (shell
+/// text) with the macros filled in by [`rustpy_plugins::tool_script`]. A
+/// value that is not a plain word reaches the shell in a variable, so a file
+/// name with spaces or shell syntax is one argument and never runs as a
+/// command, wherever the macro stands (also in `"$(basename $FilePath$)"`).
+/// Fails when a macro stands where the shell evaluates arithmetic and its
+/// value is not a number.
+pub fn tool_script(program: &str, arguments: &str, values: &[(&'static str, String)]) -> Result<String, String> {
+    let pairs: Vec<(&str, &str)> = values.iter().map(|(name, value)| (*name, value.as_str())).collect();
+    rustpy_plugins::tool_script(program, arguments, &pairs)
+}
+
+/// `text` with the macros replaced by their values as they are (for a
+/// working directory, which is a path, not shell text).
+pub fn expand_macros_verbatim(text: &str, values: &[(&'static str, String)]) -> String {
+    values.iter().fold(text.to_string(), |text, (name, value)| text.replace(&format!("${name}$"), value))
+}
+
+/// The command line a tool runs (macros unexpanded), for tooltips.
+pub fn tool_command_line(tool: &ExternalTool) -> String {
+    let mut text = tool.program.clone();
+    if !tool.arguments.trim().is_empty() {
+        text.push(' ');
+        text.push_str(tool.arguments.trim());
+    }
+    text
+}
+
+/// The External Tools submenu of the Tools menu: the user's tools, then
+/// plugin tools in a submenu per group. Returns the clicked tool. Shows
+/// nothing when there are no tools.
+pub fn external_tools_menu(ui: &mut egui::Ui, user: &[ExternalTool]) -> Option<ExternalTool> {
+    let entries = merge_external_tools(user, &contributions(), plugin_name);
+    if entries.is_empty() {
+        return None;
+    }
+    let mut picked = None;
+    ui.menu_button("External Tools", |ui| {
+        let mut groups: BTreeMap<String, Vec<&ToolEntry>> = BTreeMap::new();
+        for e in &entries {
+            match &e.plugin {
+                None => {
+                    if ui.button(&e.tool.name).on_hover_text(tool_command_line(&e.tool)).clicked() {
+                        picked = Some(e.tool.clone());
+                        ui.close();
+                    }
+                }
+                Some(_) => groups.entry(e.tool.group.clone()).or_default().push(e),
+            }
+        }
+        for (group, tools) in groups {
+            ui.menu_button(group, |ui| {
+                for e in tools {
+                    let hover = format!("{}\nFrom the plugin {}", tool_command_line(&e.tool), e.plugin.as_deref().unwrap_or_default());
+                    if ui.button(&e.tool.name).on_hover_text(hover).clicked() {
+                        picked = Some(e.tool.clone());
+                        ui.close();
+                    }
+                }
+            });
+        }
+    });
+    picked
+}
+
+// ----- file templates ----------------------------------------------------------
+
+/// Prefix of the file-kind strings of plugin file templates (`plugin:<id>/<name>`).
+const KIND_PREFIX: &str = "plugin:";
+
+/// `&'static str` for a file kind: the project view and the New File dialog
+/// pass kinds as static strings. Each distinct kind is allocated once per
+/// process (a handful of plugin templates), never again.
+fn intern(kind: String) -> &'static str {
+    static KINDS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kinds.iter().find(|k| **k == kind) {
+        return k;
+    }
+    let k: &'static str = Box::leak(kind.into_boxed_str());
+    kinds.push(k);
+    k
+}
+
+/// The file kind of a plugin file template.
+pub fn file_template_kind(t: &FileTemplateContribution) -> String {
+    format!("{KIND_PREFIX}{}/{}", t.plugin_id, t.name)
+}
+
+/// New-menu entries for the plugins' file templates: (label, kind).
+pub fn file_template_menu_entries() -> Vec<(String, &'static str)> {
+    contributions().file_templates.iter().map(|t| (t.name.clone(), intern(file_template_kind(t)))).collect()
+}
+
+/// The plugin file template of `kind`.
+pub fn file_template_for(kind: &str, plugins: &Contributions) -> Option<FileTemplateContribution> {
+    kind.strip_prefix(KIND_PREFIX)?;
+    plugins.file_templates.iter().find(|t| file_template_kind(t) == kind).cloned()
+}
+
+/// Suggested name for a new file from `kind`: the template file's own name
+/// (`conftest.py`, `test_module.py`), else `new_file.<ext>`.
+pub fn default_file_name(kind: &str) -> Option<String> {
+    let t = file_template_for(kind, &contributions())?;
+    Some(suggested_file_name(&t))
+}
+
+fn suggested_file_name(t: &FileTemplateContribution) -> String {
+    let own = t.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if own.to_ascii_lowercase().ends_with(&format!(".{}", t.extension.to_ascii_lowercase())) {
+        own.to_string()
+    } else {
+        format!("new_file.{}", t.extension)
+    }
+}
+
+/// The file name to create for `name` typed by the user: the template's
+/// extension is added when the name has none.
+pub fn file_name_for(name: &str, kind: &str) -> Option<String> {
+    let t = file_template_for(kind, &contributions())?;
+    Some(with_extension(name, &t.extension))
+}
+
+fn with_extension(name: &str, extension: &str) -> String {
+    let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name);
+    if base.contains('.') {
+        name.to_string()
+    } else {
+        format!("{name}.{extension}")
+    }
+}
+
+/// The text of a new file `file_name` from a plugin template, with
+/// `${NAME}` (file name without extension), `${FILE_NAME}`, `${PROJECT_NAME}`,
+/// `${USER}`, `${DATE}`, `${TIME}`, `${YEAR}`, `${MONTH}` and `${DAY}` filled.
+pub fn render_file_template(kind: &str, file_name: &str, project_name: &str) -> Option<String> {
+    let t = file_template_for(kind, &contributions())?;
+    Some(render_with_now(&t, file_name, project_name, chrono::Local::now().naive_local()))
+}
+
+fn render_with_now(t: &FileTemplateContribution, file_name: &str, project_name: &str, now: chrono::NaiveDateTime) -> String {
+    let base = Path::new(file_name).file_name().and_then(|n| n.to_str()).unwrap_or(file_name);
+    let stem = Path::new(base).file_stem().and_then(|s| s.to_str()).unwrap_or(base);
+    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+    let date = now.format("%Y-%m-%d").to_string();
+    let time = now.format("%H:%M").to_string();
+    let (year, month, day) = (now.format("%Y").to_string(), now.format("%m").to_string(), now.format("%d").to_string());
+    t.render(&[("NAME", stem), ("FILE_NAME", base), ("PROJECT_NAME", project_name), ("USER", &user), ("DATE", &date), ("TIME", &time), ("YEAR", &year), ("MONTH", &month), ("DAY", &day)])
+}
+
+// ----- TextMate grammars -------------------------------------------------------
+
+/// TextMate grammars of the enabled plugins (language, extensions, file,
+/// scope name). The editor's grammar registry (`app/textmate_bundles.rs`)
+/// loads them before the user's TextMate bundles whenever [`generation`]
+/// changes: files without a built-in highlighter whose extension a plugin
+/// declares are highlighted with its grammar.
+pub fn textmate_grammars() -> Vec<GrammarContribution> {
+    contributions().textmate_grammars.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustpy_plugins::{ColorSchemeContribution, ExternalToolContribution, LiveTemplateContribution};
+    use rustpy_templates::TemplateContext;
+
+    fn template(abbr: &str, text: &str, group: &str) -> LiveTemplate {
+        LiveTemplate::new(abbr, "", text, &[TemplateContext::Any], group)
+    }
+
+    fn plugin_templates(id: &str, templates: Vec<LiveTemplate>) -> LiveTemplateContribution {
+        LiveTemplateContribution { plugin_id: id.into(), path: PathBuf::from(format!("/p/{id}/t.json")), templates }
+    }
+
+    #[test]
+    fn live_templates_merge_builtin_then_plugins_then_user() {
+        let builtin = vec![template("main", "builtin main", "Python"), template("iter", "builtin iter", "Python")];
+        let plugins = Contributions {
+            live_templates: vec![
+                plugin_templates("com.a", vec![template("main", "plugin a main", "A"), template("bp", "breakpoint()", "A")]),
+                plugin_templates("com.b", vec![template("bp", "plugin b bp", "B"), template("fx", "fixture", "B")]),
+            ],
+            ..Contributions::default()
+        };
+        let user = vec![template("fx", "my fixture", "user")];
+        let merged = merge_live_templates(builtin, &plugins, user);
+        let by_abbr = |a: &str| merged.iter().filter(|t| t.abbreviation == a).map(|t| t.template.as_str()).collect::<Vec<_>>();
+        assert_eq!(by_abbr("main"), ["plugin a main"], "a plugin replaces a builtin template");
+        assert_eq!(by_abbr("iter"), ["builtin iter"]);
+        assert_eq!(by_abbr("bp"), ["breakpoint()"], "the first plugin wins among plugins");
+        assert_eq!(by_abbr("fx"), ["my fixture"], "the user's template wins over plugins");
+        assert_eq!(merged.len(), 4, "abbreviations stay unique: {merged:?}");
+        assert_eq!(template_plugin(&merged.iter().find(|t| t.abbreviation == "main").unwrap().clone(), &plugins).as_deref(), Some("com.a"));
+        assert_eq!(template_plugin(&template("iter", "builtin iter", "Python"), &plugins), None);
+        assert_eq!(template_plugin(&template("fx", "my fixture", "user"), &plugins), None, "a user override is not the plugin's");
+    }
+
+    fn scheme(name: &str) -> ColorSchemeContribution {
+        let mut s = ColorScheme::darcula();
+        s.name = name.into();
+        ColorSchemeContribution { plugin_id: "com.x".into(), path: PathBuf::from("/p/x.json"), scheme: s }
+    }
+
+    #[test]
+    fn scheme_names_list_user_schemes_before_plugin_schemes() {
+        let plugins = Contributions { color_schemes: vec![scheme("Solarized Dark"), scheme("Mine"), scheme("Darcula")], ..Contributions::default() };
+        assert_eq!(merge_scheme_names(vec!["Mine".into(), "Other".into()], &plugins), ["Mine", "Other", "Solarized Dark"]);
+        assert_eq!(merge_scheme_names(Vec::new(), &Contributions::default()), Vec::<String>::new());
+    }
+
+    fn keymap_contribution(name: &str, bindings: &[(&str, &[&str])]) -> KeymapContribution {
+        KeymapContribution {
+            plugin_id: "com.keys".into(),
+            path: PathBuf::from("/p/k.json"),
+            name: name.into(),
+            bindings: bindings.iter().map(|(id, s)| (id.to_string(), s.iter().map(|x| x.to_string()).collect())).collect(),
+        }
+    }
+
+    #[test]
+    fn plugin_keymaps_are_presets_layered_over_default() {
+        use crate::actions::{Action, KeyChord};
+        let plugins = Contributions {
+            keymaps: vec![
+                keymap_contribution("Emacs", &[("$Copy", &["Alt+W"]), ("GotoAction", &["Alt+X"]), ("NoSuchAction", &["F1"]), ("GotoLine", &["Ctrl+Bogus"])]),
+                keymap_contribution("VS Code", &[("GotoFile", &["F4"])]),
+            ],
+            ..Contributions::default()
+        };
+        let names = keymap_names_with(&plugins);
+        assert_eq!(names.iter().filter(|n| *n == "VS Code").count(), 1, "{names:?}");
+        assert_eq!(names.last().map(String::as_str), Some("Emacs"));
+        let km = keymap_with("Emacs", &plugins);
+        assert_eq!(km.name, "Emacs");
+        let chord = |s: &str| KeyChord::parse(s).unwrap();
+        assert_eq!(km.lookup(chord("Alt+W")), Some(Action::Copy));
+        assert_eq!(km.lookup(chord("Ctrl+C")), None, "the listed action gets exactly the plugin's shortcuts");
+        assert_eq!(km.lookup(chord("Alt+X")), Some(Action::FindAction));
+        assert_eq!(km.lookup(chord("Ctrl+S")), Some(Action::Save), "everything else stays Default");
+        let (_, problems) = keymap_from_contribution(&plugins.keymaps[0]);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("NoSuchAction")) && problems.iter().any(|p| p.contains("Ctrl+Bogus")), "{problems:?}");
+        // A bundled preset keeps its own bindings even when a plugin keymap has its name.
+        assert_eq!(keymap_with("VS Code", &plugins).lookup(chord("Ctrl+P")), Some(Action::GoToFile));
+        assert!(is_plugin_keymap("Emacs", &plugins) && !is_plugin_keymap("VS Code", &plugins));
+        assert_eq!(keymap_with("Gone", &plugins).name, "Default");
+    }
+
+    #[test]
+    fn plugin_tools_follow_the_users_tools() {
+        let mine = ExternalTool { name: "Mine".into(), program: "echo".into(), ..Default::default() };
+        let theirs = ExternalTool { name: "Lint".into(), group: "Linters".into(), program: "ruff".into(), arguments: "check $FilePath$".into(), ..Default::default() };
+        let plugins = Contributions { external_tools: vec![ExternalToolContribution { plugin_id: "com.lint".into(), tool: theirs.clone() }], ..Contributions::default() };
+        let entries = merge_external_tools(std::slice::from_ref(&mine), &plugins, |id| format!("name of {id}"));
+        assert_eq!(entries, vec![ToolEntry { tool: mine, plugin: None }, ToolEntry { tool: theirs.clone(), plugin: Some("name of com.lint".into()) }]);
+        assert_eq!(tool_command_line(&theirs), "ruff check $FilePath$");
+    }
+
+    fn file_template(name: &str, ext: &str, path: &str, text: &str) -> FileTemplateContribution {
+        FileTemplateContribution { plugin_id: "com.kit".into(), path: PathBuf::from(path), name: name.into(), extension: ext.into(), text: text.into() }
+    }
+
+    #[test]
+    fn file_templates_have_kinds_names_and_variables() {
+        let module = file_template("Pytest Module", "py", "/p/file-templates/test_module.py", "\"\"\"${NAME} in ${PROJECT_NAME} (${FILE_NAME}) ${DATE} ${TIME} ${YEAR}-${MONTH}-${DAY} ${UNKNOWN}\"\"\"\n");
+        let odd = file_template("Odd", "toml", "/p/file-templates/template.txt", "");
+        let plugins = Contributions { file_templates: vec![module.clone(), odd.clone()], ..Contributions::default() };
+        let kind = file_template_kind(&module);
+        assert_eq!(kind, "plugin:com.kit/Pytest Module");
+        assert_eq!(file_template_for(&kind, &plugins), Some(module.clone()));
+        assert_eq!(file_template_for("python", &plugins), None, "builtin kinds are not plugin kinds");
+        assert_eq!(file_template_for("plugin:com.kit/Gone", &plugins), None);
+        assert_eq!(suggested_file_name(&module), "test_module.py");
+        assert_eq!(suggested_file_name(&odd), "new_file.toml");
+        assert_eq!(with_extension("test_api", "py"), "test_api.py");
+        assert_eq!(with_extension("test_api.py", "py"), "test_api.py");
+        assert_eq!(with_extension("pkg.d/test_x", "py"), "pkg.d/test_x.py");
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 3, 4).unwrap().and_hms_opt(5, 6, 7).unwrap();
+        assert_eq!(render_with_now(&module, "tests/test_api.py", "shop", now), "\"\"\"test_api in shop (test_api.py) 2026-03-04 05:06 2026-03-04 ${UNKNOWN}\"\"\"\n");
+        assert!(std::ptr::eq(intern(kind.clone()), intern(kind)), "kinds are interned once");
+    }
+
+    /// The IDE fills in exactly the macros plugin tools may use (besides
+    /// `$PluginDir$`), or plugin tools would pass `$X$` on to the shell.
+    #[test]
+    fn the_ide_fills_every_plugin_tool_macro() {
+        let values = tool_macro_values(Some(Path::new("/p/my pkg/test_x.py")), Path::new("/p"), 7, Some(Path::new("/venv/bin")));
+        let names: Vec<&str> = values.iter().map(|(name, _)| *name).collect();
+        let allowed: Vec<&str> = rustpy_plugins::TOOL_MACROS.iter().copied().filter(|m| *m != "PluginDir").collect();
+        assert_eq!(names, allowed);
+        let all: String = allowed.iter().map(|m| format!("[${m}$]")).collect();
+        assert_eq!(expand_macros_verbatim(&all, &values), "[/p/my pkg/test_x.py][/p/my pkg][test_x.py][test_x][/p][7][/venv/bin]");
+        // Shell text gets values that are not plain words in variables; a working directory gets them as they are.
+        assert_eq!(
+            tool_script("pytest", "$FilePath$ -k \"$FileNameWithoutExtension$\" --line=$LineNumber$", &values).unwrap(),
+            "#!/bin/sh\nrustpy_FilePath='/p/my pkg/test_x.py'\nexec pytest \"${rustpy_FilePath}\" -k \"test_x\" --line=7\n"
+        );
+        assert_eq!(expand_macros_verbatim("$FileDir$/out", &values), "/p/my pkg/out");
+        // Without a file the file macros are empty (and vanish from a command line).
+        let none = tool_macro_values(None, Path::new("/p"), 1, None);
+        assert_eq!(expand_macros_verbatim("[$FilePath$][$FileDir$][$FileName$][$FileNameWithoutExtension$][$PyInterpreterDirectory$]", &none), "[][][][][]");
+        assert_eq!(tool_script("ruff", "check $FilePath$", &none).unwrap(), "#!/bin/sh\nexec ruff check \n");
+    }
+
+    /// Review finding: a file watcher `printf '[%s]\n' "$(basename $FilePath$)"`
+    /// on `x;touch PWNED;.py` created PWNED, because `$(…)` inside "…" was
+    /// taken for quoted text and the file name was pasted into the script.
+    #[cfg(unix)]
+    #[test]
+    fn file_names_never_run_inside_command_substitutions() {
+        let dir = std::env::temp_dir().join(format!("rustpy-tool-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |arguments: &str, file: &str| {
+            let values = tool_macro_values(Some(dir.join(file).as_path()), &dir, 1, None);
+            let script = dir.join("tool.sh");
+            std::fs::write(&script, tool_script("printf", arguments, &values).unwrap()).unwrap();
+            let out = std::process::Command::new("sh").arg(&script).current_dir(&dir).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(run("'[%s]\\n' \"$(basename $FilePath$)\"", "x;touch PWNED;.py"), "[x;touch PWNED;.py]\n");
+        assert_eq!(run("'[%s]\\n' \"$(basename \"$FilePath$\")\"", "a\"$(touch M)\".py"), "[a\"$(touch M)\".py]\n");
+        assert_eq!(run("'[%s]\\n' \"`basename \\\"$FileName$\\\"`\"", "b `touch M` c.py"), "[b `touch M` c.py]\n");
+        assert!(!dir.join("PWNED").exists() && !dir.join("M").exists(), "a file name ran as a command");
+        // Arithmetic evaluates text: a file name there is refused, a line number works.
+        let values = tool_macro_values(Some(dir.join("a[$(touch M)].py").as_path()), &dir, 12, None);
+        assert!(tool_script("echo", "$(( $FileName$ ))", &values).unwrap_err().contains("not a number"));
+        assert!(tool_script("echo", "$(( $LineNumber$ + 1 ))", &values).unwrap().ends_with("exec echo $(( 12 + 1 ))\n"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

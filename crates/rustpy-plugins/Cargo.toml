@@ -1,0 +1,22 @@
+[package]
+name = "rustpy-plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: declarative plugins (manifests, install/enable/disable/uninstall, contributed live templates, color schemes, keymaps, TextMate grammars, external tools and file templates) and the Marketplace catalog"
+# `examples/` holds example plugin directories (data), not Rust example programs.
+autoexamples = false
+
+[dependencies]
+rustpy-highlight.workspace = true
+rustpy-settings.workspace = true
+rustpy-templates.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# Declared like rustpy-packages does (ureq is not in [workspace.dependencies]).
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+
+[dev-dependencies]
+tempfile.workspace = true

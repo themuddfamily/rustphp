@@ -22,6 +22,7 @@ pub mod hierarchy_panel;
 pub mod markdown_view;
 pub mod packages_panel;
 pub mod parsed_field;
+pub mod plugin_host;
 pub mod services_panel;
 pub mod test_panel;
 pub mod editor;

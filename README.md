@@ -85,6 +85,7 @@ The workspace is split into crates under [crates/](crates):
 | `rustpy-index` | Persistent symbol indexes of interpreter libraries and projects, shared index bundles |
 | `rustpy-ai` | AI Assistant backend (Anthropic Messages API, streaming) |
 | `rustpy-i18n` | UI translations (Simplified Chinese, Japanese, Korean, German, French, Spanish, Brazilian Portuguese, Russian), plural rules, system locale and CJK font lookup |
+| `rustpy-plugins` | Declarative plugins (Settings › Plugins): manifests, install/enable/uninstall, Marketplace catalog, contributed templates, schemes, keymaps, tools |
 | `rustpy-settings`, `rustpy-core` | Settings and project files, shared types |
 
 Checks run by CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):
