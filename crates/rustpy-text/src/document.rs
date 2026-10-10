@@ -143,8 +143,15 @@ impl Document {
     /// history is cleared and the document is unmodified. The version keeps
     /// increasing so caches keyed on it are refreshed.
     pub fn reload_from_bytes(&mut self, bytes: &[u8]) {
+        self.reload_from(Self::from_bytes(bytes));
+    }
+
+    /// [`Document::reload_from_bytes`] with a document decoded elsewhere (a
+    /// background task reloading a large file): `loaded` replaces the
+    /// content, the version keeps increasing and read-only stays as it was.
+    pub fn reload_from(&mut self, loaded: Document) {
         let (version, read_only) = (self.version, self.read_only);
-        *self = Self::from_bytes(bytes);
+        *self = loaded;
         self.version = version + 1;
         self.read_only = read_only;
     }
@@ -632,6 +639,11 @@ mod tests {
         r.reset("new");
         assert!(r.version() > v && r.is_read_only());
         assert_eq!(r.text(), "new");
+        // A document decoded elsewhere: same rules.
+        let v = r.version();
+        r.reload_from(Document::from_bytes(b"p\r\nq\r\n"));
+        assert!(r.version() > v && r.is_read_only() && !r.is_modified());
+        assert_eq!((r.text().as_str(), r.line_ending()), ("p\nq\n", LineEnding::CrLf));
     }
 
     #[test]

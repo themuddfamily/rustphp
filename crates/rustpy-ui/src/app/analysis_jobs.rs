@@ -1,0 +1,765 @@
+//! Background analysis of the active editor (roadmap §2.2 "Performance").
+//!
+//! Inspections, grammar and spelling checks, docstring and regex checks and
+//! inlay hints used to run on the UI thread 0.3 s after the last keystroke;
+//! they now run on a worker (a hidden background task). An edit cancels the
+//! run it makes obsolete — the token is checked between inspections — and
+//! finished results are cached by file, content hash, settings and the
+//! analysis database's revision of everything else, so undoing an edit (or
+//! coming back to any analysed state) shows its results at once. The cache
+//! holds the last [`CACHE_CAPACITY`] results (least recently used first out).
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Weak;
+use std::time::Instant;
+
+use rustpy_core::{CancellationToken, Cancelled, TaskError, TaskHandle, TaskManager};
+use rustpy_semantic::FileInfo;
+
+use super::*;
+
+/// `semantic_version` of a tab whose analysis runs in the background. It is
+/// never a document version, so the editor shows syntax errors meanwhile
+/// (as it always did between an edit and the analysis), and a reset to
+/// `None` while the run is in flight marks its result stale.
+pub(super) const PENDING: u64 = u64::MAX;
+
+/// Analysis results kept by the cache.
+const CACHE_CAPACITY: usize = 48;
+
+/// Quiet time after the last edit before the analysis starts (seconds).
+const DEBOUNCE: f64 = 0.3;
+
+/// Everything the editor shows from one analysis run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct FileAnalysis {
+    pub diagnostics: Vec<rustpy_core::Diagnostic>,
+    pub quick_fixes: QuickFixes,
+    pub inlay_hints: Vec<features::InlayHint>,
+}
+
+/// What a run depends on besides the file and the analysis database.
+#[derive(Clone)]
+pub(super) struct AnalysisInputs {
+    pub inspections: InspectionOptions,
+    pub grammar: bool,
+    /// The spelling dictionary, when spell checking is on.
+    pub dictionary: Option<Arc<rustpy_spell::Dictionary>>,
+    pub parameter_hints: bool,
+    pub type_hints: bool,
+    /// The symbol indexes: "Import" fixes from installed libraries.
+    pub index: crate::symbol_index::IndexSnapshot,
+}
+
+impl AnalysisInputs {
+    /// Hash of the settings that change the results; the shared symbol list
+    /// and dictionary are compared by identity ([`SharedId`]).
+    pub fn fingerprint(&self) -> u64 {
+        // No `..`: a new option must be added here (or knowingly ignored).
+        let InspectionOptions { max_line_length, pep8, unused_imports, unused_variables, project_symbols: _, type_checker, security, compatibility, code_smells, naming, missing_docstrings, incorrect_docstrings, deprecation, probable_bugs, python_version } = &self.inspections;
+        let mut h = DefaultHasher::new();
+        (max_line_length, pep8, unused_imports, unused_variables, type_checker, security, compatibility).hash(&mut h);
+        (code_smells, naming, missing_docstrings, incorrect_docstrings, deprecation, probable_bugs, python_version).hash(&mut h);
+        self.index.generation.hash(&mut h);
+        (self.grammar, self.dictionary.is_some(), self.parameter_hints, self.type_hints).hash(&mut h);
+        h.finish()
+    }
+}
+
+/// Identity of a shared input (`Arc`) in a cache key. It holds a `Weak`, so
+/// the allocation outlives the key and a later `Arc` cannot reuse its
+/// address while the key exists (only the counters and the value's inline
+/// part stay allocated; a `Vec`'s or a dictionary's heap data is freed).
+#[derive(Clone, Debug)]
+struct SharedId<T>(Weak<T>);
+
+impl<T> SharedId<T> {
+    fn of(arc: &Arc<T>) -> Self {
+        Self(Arc::downgrade(arc))
+    }
+}
+
+impl<T> PartialEq for SharedId<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> Eq for SharedId<T> {}
+
+impl<T> Hash for SharedId<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self.0.as_ptr() as *const () as usize).hash(state);
+    }
+}
+
+/// Runs every per-file check on `file`, stopping with `Err(Cancelled)` at
+/// the next check of `token` once it is cancelled.
+pub(super) fn analyze_file(analysis: &Analysis, file: &Arc<FileInfo>, inputs: &AnalysisInputs, token: &CancellationToken) -> Result<FileAnalysis, Cancelled> {
+    let mut problems = inspections::inspect_cancellable(analysis, file, &inputs.inspections, token)?;
+    super::index_ui::add_library_import_fixes(&mut problems, file, &inputs.index);
+    let mut quick_fixes: QuickFixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
+    let mut diagnostics: Vec<rustpy_core::Diagnostic> = problems.into_iter().map(|p| p.diagnostic).collect();
+    let text: &str = &file.text;
+    if inputs.grammar {
+        token.check()?;
+        let (d, f) = grammar_diagnostics(&rustpy_grammar::check_python(text));
+        diagnostics.extend(d);
+        quick_fixes.extend(f);
+    }
+    if let Some(dictionary) = &inputs.dictionary {
+        token.check()?;
+        let typos = rustpy_spell::check_text(text, dictionary, rustpy_spell::CheckOptions::default());
+        let (d, f) = spelling_diagnostics(&typos);
+        diagnostics.extend(d);
+        quick_fixes.extend(f);
+    }
+    token.check()?;
+    // Docstring / signature mismatches (weak warnings).
+    for (range, message) in rustpy_semantic::docstrings::docstring_problems(analysis, file) {
+        diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
+    }
+    // Regex injection errors.
+    for inj in rustpy_regex::injections(text, &file.parse) {
+        for e in rustpy_regex::check(&inj.pattern, inj.verbose) {
+            let range = if text[usize::from(inj.string_range.start())..].starts_with(['r', 'R']) { TextRange::new(inj.value_range.start() + e.range.start(), (inj.value_range.start() + e.range.end()).min(inj.value_range.end())) } else { inj.value_range };
+            diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Error, message: format!("Regular expression: {}", e.message), code: "PyRegex".into() });
+        }
+    }
+    token.check()?;
+    let (ph, th) = (inputs.parameter_hints, inputs.type_hints);
+    let inlay_hints = if ph || th { features::inlay_hints(analysis, file, ph, th) } else { Vec::new() };
+    Ok(FileAnalysis { diagnostics, quick_fixes, inlay_hints })
+}
+
+/// The quick fixes of `state` when they were computed for its current text.
+/// After an edit their ranges point at other text (applying one would
+/// corrupt the file); in Power Save Mode nothing recomputes them at all.
+pub(super) fn current_quick_fixes(state: &crate::editor::EditorState) -> &[(TextRange, Vec<inspections::QuickFix>)] {
+    if state.semantic_version == Some(state.doc.version()) {
+        &state.quick_fixes
+    } else {
+        &[]
+    }
+}
+
+fn content_hash(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// A small least-recently-used map.
+pub(super) struct LruCache<K, V> {
+    map: HashMap<K, (V, u64)>,
+    tick: u64,
+    capacity: usize,
+}
+
+impl<K: Hash + Eq, V: Clone> LruCache<K, V> {
+    pub fn new(capacity: usize) -> Self {
+        Self { map: HashMap::new(), tick: 0, capacity: capacity.max(1) }
+    }
+
+    pub fn get(&mut self, key: &K) -> Option<V> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(key).map(|(v, used)| {
+            *used = tick;
+            v.clone()
+        })
+    }
+
+    pub fn insert(&mut self, key: K, value: V) {
+        self.tick += 1;
+        self.map.insert(key, (value, self.tick));
+        if self.map.len() > self.capacity {
+            // Ticks are unique: drop the entry used longest ago.
+            if let Some(oldest) = self.map.values().map(|(_, used)| *used).min() {
+                self.map.retain(|_, (_, used)| *used != oldest);
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    path: PathBuf,
+    content: u64,
+    /// [`AnalysisInputs::fingerprint`].
+    inputs: u64,
+    /// `None` for an empty list (they are all alike).
+    symbols: Option<SharedId<Vec<(String, String)>>>,
+    dictionary: Option<SharedId<rustpy_spell::Dictionary>>,
+    /// [`Analysis::revision_excluding`] the file: other editors, disk files,
+    /// module lookups.
+    revision: u64,
+}
+
+struct Job {
+    path: PathBuf,
+    /// Document version the result is for (moved along when an edit is
+    /// undone while the run for that content is still going).
+    version: u64,
+    key: CacheKey,
+    handle: TaskHandle<FileAnalysis>,
+    started: Instant,
+}
+
+/// Outcome of [`AnalysisScheduler::request`].
+#[derive(Debug)]
+pub(super) enum Request {
+    /// A cached result for exactly this state.
+    Cached(Arc<FileAnalysis>),
+    /// A background run started (or one for the same state is running).
+    Running,
+    /// The last run for this content failed; it is not retried until the text changes.
+    Failed,
+}
+
+/// Runs the active editor's analysis in the background and caches results.
+pub(super) struct AnalysisScheduler {
+    cache: LruCache<CacheKey, Arc<FileAnalysis>>,
+    /// The analysis database the cache belongs to (a new one, after an
+    /// interpreter change or Invalidate Caches, starts an empty cache).
+    db: Weak<Analysis>,
+    job: Option<Job>,
+    /// A run that failed: `(path, content hash)`.
+    failed: Option<(PathBuf, u64)>,
+    pub runs: u64,
+    pub cache_hits: u64,
+}
+
+impl Default for AnalysisScheduler {
+    fn default() -> Self {
+        Self { cache: LruCache::new(CACHE_CAPACITY), db: Weak::new(), job: None, failed: None, runs: 0, cache_hits: 0 }
+    }
+}
+
+impl AnalysisScheduler {
+    /// Whether a run for `path` at `version` is in flight.
+    pub fn is_running(&self, path: &Path, version: u64) -> bool {
+        self.job.as_ref().is_some_and(|j| j.path == path && j.version == version)
+    }
+
+    pub fn has_job(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Stops the run in flight.
+    pub fn cancel(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.handle.cancel();
+        }
+    }
+
+    /// `path` changed to `version`: a run for another version of it is obsolete.
+    pub fn cancel_obsolete(&mut self, path: &Path, version: u64) {
+        if self.job.as_ref().is_some_and(|j| j.path == path && j.version != version) {
+            self.cancel();
+        }
+    }
+
+    /// The cached result for `file` in its current state, or a background
+    /// run computing it (replacing any other run).
+    pub fn request(&mut self, analysis: &Arc<Analysis>, file: Arc<FileInfo>, version: u64, inputs: AnalysisInputs) -> Request {
+        if !Weak::ptr_eq(&self.db, &Arc::downgrade(analysis)) {
+            // Holding the `Weak` keeps the old allocation, so a new database never reuses its address.
+            // Results of the old database, cached or in flight, do not apply to the new one.
+            self.cache.clear();
+            self.cancel();
+            self.failed = None;
+            self.db = Arc::downgrade(analysis);
+        }
+        let content = content_hash(&file.text);
+        let key = CacheKey { path: file.path.clone(), content, inputs: inputs.fingerprint(), symbols: Some(&inputs.inspections.project_symbols).filter(|s| !s.is_empty()).map(SharedId::of), dictionary: inputs.dictionary.as_ref().map(SharedId::of), revision: analysis.revision_excluding(&file.path) };
+        if let Some(hit) = self.cache.get(&key) {
+            self.cache_hits += 1;
+            self.cancel_obsolete(&file.path, version);
+            return Request::Cached(hit);
+        }
+        if self.failed.as_ref().is_some_and(|(p, c)| *p == file.path && *c == content) {
+            return Request::Failed;
+        }
+        if let Some(job) = &mut self.job {
+            if job.key == key {
+                job.version = version;
+                return Request::Running;
+            }
+        }
+        self.cancel();
+        self.runs += 1;
+        let name = file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let db = analysis.clone();
+        let path = file.path.clone();
+        let handle = TaskManager::global().task(format!("Analyzing {name}")).hidden().spawn(move |progress| analyze_file(&db, &file, &inputs, progress.token()).map_err(TaskError::from));
+        self.job = Some(Job { path, version, key, handle, started: Instant::now() });
+        Request::Running
+    }
+
+    /// A finished run, `(path, document version, result)`; its result is cached.
+    pub fn poll(&mut self) -> Option<(PathBuf, u64, Arc<FileAnalysis>)> {
+        let result = self.job.as_mut()?.handle.try_result()?;
+        let job = self.job.take()?;
+        let ms = job.started.elapsed().as_millis();
+        match result {
+            Ok(r) => {
+                let r = Arc::new(r);
+                self.cache.insert(job.key, r.clone());
+                log::debug!("analysis of {} took {ms} ms ({} problems, {} hints; {} runs, {} cache hits, {} cached)", job.path.display(), r.diagnostics.len(), r.inlay_hints.len(), self.runs, self.cache_hits, self.cached_results());
+                Some((job.path, job.version, r))
+            }
+            Err(TaskError::Cancelled) => {
+                log::debug!("analysis of {} cancelled after {ms} ms", job.path.display());
+                None
+            }
+            Err(TaskError::Failed(e)) => {
+                log::warn!("analysis of {} failed: {e}", job.path.display());
+                self.failed = Some((job.path, job.key.content));
+                None
+            }
+        }
+    }
+
+    pub fn cached_results(&self) -> usize {
+        self.cache.len()
+    }
+}
+
+impl IdeApp {
+    /// Inputs of the active editor's analysis from the settings.
+    pub(super) fn analysis_inputs(&self) -> AnalysisInputs {
+        let s = &self.settings;
+        let inspections = InspectionOptions {
+            max_line_length: s.editor.right_margin,
+            pep8: s.inspections.pep8,
+            unused_imports: s.inspections.unused_imports,
+            unused_variables: s.inspections.unused_variables,
+            type_checker: s.inspections.type_checker,
+            security: s.inspections.security,
+            compatibility: s.inspections.compatibility,
+            code_smells: s.inspections.code_smells,
+            naming: s.inspections.naming,
+            missing_docstrings: s.inspections.missing_docstrings,
+            python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)),
+            project_symbols: self.bg.project_symbols.clone(),
+            probable_bugs: s.inspections.probable_bugs,
+            ..InspectionOptions::default()
+        };
+        AnalysisInputs { inspections, grammar: s.inspections.grammar, dictionary: s.inspections.spelling.then(spell_dictionary), parameter_hints: s.editor.inlay_parameter_hints, type_hints: s.editor.inlay_type_hints, index: self.everywhere.index.clone() }
+    }
+
+    /// Whether editor `i` gets the background analysis: a Python file, not
+    /// in large-file mode or read-only, and not in Power Save Mode.
+    fn analyzed_in_background(&self, i: usize) -> bool {
+        self.background_features().code_analysis && self.tabs.get(i).is_some_and(|t| t.state.language == Language::Python && t.state.path.as_ref().is_some_and(|p| !p.starts_with("<typeshed>")) && !t.state.is_large_file() && !t.state.doc.is_read_only())
+    }
+
+    /// Analysis of the active Python editor `i` (called by `sync_analysis`
+    /// every frame): a cached result when the file is in an analysed state,
+    /// else a background run once the typing pauses. Nothing runs in Power
+    /// Save Mode or for a file in large-file mode.
+    pub(super) fn schedule_analysis(&mut self, i: usize, analysis: &Arc<Analysis>, now: f64) {
+        if !self.analyzed_in_background(i) {
+            return;
+        }
+        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return };
+        let v = self.tabs[i].state.doc.version();
+        match self.tabs[i].state.semantic_version {
+            Some(sv) if sv == v => return,
+            Some(PENDING) if self.bg.analysis.is_running(&path, v) => return,
+            _ => {}
+        }
+        if now - self.last_edit_time <= DEBOUNCE {
+            return;
+        }
+        let Some(file) = analysis.file_for_path(&path) else { return };
+        let inputs = self.analysis_inputs();
+        match self.bg.analysis.request(analysis, file, v, inputs) {
+            Request::Cached(r) => self.apply_analysis(i, v, &r),
+            Request::Running => self.tabs[i].state.semantic_version = Some(PENDING),
+            Request::Failed => {}
+        }
+    }
+
+    /// Alt+Enter in editor `i`: its quick fixes come from the analysis of
+    /// the current text. When that is not there yet (the run is in flight,
+    /// or the typing pause is not over), it starts at once and the context
+    /// actions open when it finishes: true then. False when they can open
+    /// now (analysed, cached, or no background analysis for this editor).
+    pub(super) fn defer_intentions_until_analyzed(&mut self, i: usize) -> bool {
+        let Some(analysis) = self.project.as_ref().map(|p| p.analysis.clone()) else { return false };
+        if !self.analyzed_in_background(i) || self.tabs[i].state.semantic_version == Some(self.tabs[i].state.doc.version()) {
+            return false;
+        }
+        let Some((_, file)) = self.analysis_file(i) else { return false };
+        let v = self.tabs[i].state.doc.version();
+        match self.bg.analysis.request(&analysis, file, v, self.analysis_inputs()) {
+            Request::Cached(r) => {
+                self.apply_analysis(i, v, &r);
+                false
+            }
+            Request::Running => {
+                let tab = &mut self.tabs[i];
+                tab.state.semantic_version = Some(PENDING);
+                self.bg.intentions_after_analysis = Some((tab.view.id, v, tab.state.primary().head()));
+                self.set_status("Analyzing the file: context actions open when it finishes");
+                true
+            }
+            Request::Failed => false,
+        }
+    }
+
+    /// Opens the context actions deferred by
+    /// [`IdeApp::defer_intentions_until_analyzed`] once the analysis is in,
+    /// or forgets them when the editor moved on (another editor, an edit or
+    /// a caret move).
+    pub(super) fn poll_deferred_intentions(&mut self) {
+        let Some(at) = self.bg.intentions_after_analysis else { return };
+        let active = self.active.and_then(|i| self.tabs.get(i));
+        if active.map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head())) != Some(at) {
+            self.bg.intentions_after_analysis = None;
+        } else if active.is_some_and(|t| t.state.semantic_version == Some(at.1)) {
+            self.bg.intentions_after_analysis = None;
+            self.open_intentions();
+        }
+    }
+
+    /// Shows a finished background run in its editor, unless the editor
+    /// changed or its analysis was invalidated since the run started.
+    pub(super) fn poll_analysis(&mut self) -> bool {
+        let Some((path, version, result)) = self.bg.analysis.poll() else { return false };
+        if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+            let st = &self.tabs[i].state;
+            if st.doc.version() == version && st.semantic_version == Some(PENDING) {
+                self.apply_analysis(i, version, &result);
+            }
+        }
+        true
+    }
+
+    fn apply_analysis(&mut self, i: usize, version: u64, r: &FileAnalysis) {
+        let st = &mut self.tabs[i].state;
+        st.extra_diagnostics = r.diagnostics.clone();
+        st.quick_fixes = r.quick_fixes.clone();
+        st.inlay_hints = r.inlay_hints.clone();
+        st.semantic_version = Some(version);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db_with(files: &[(&str, &str)]) -> (Arc<Analysis>, Vec<Arc<FileInfo>>) {
+        let db = Arc::new(Analysis::for_project(Path::new("/analysis-jobs")));
+        let infos = files
+            .iter()
+            .map(|(name, src)| {
+                let p = PathBuf::from(format!("/analysis-jobs/{name}"));
+                db.set_file_text(&p, src);
+                db.file_for_path(&p).unwrap()
+            })
+            .collect();
+        (db, infos)
+    }
+
+    fn inputs() -> AnalysisInputs {
+        AnalysisInputs { inspections: InspectionOptions::default(), grammar: false, dictionary: None, parameter_hints: true, type_hints: true, index: Default::default() }
+    }
+
+    fn wait(s: &mut AnalysisScheduler) -> (PathBuf, u64, Arc<FileAnalysis>) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if let Some(r) = s.poll() {
+                return r;
+            }
+            assert!(s.has_job(), "the run ended without a result");
+            assert!(Instant::now() < deadline, "analysis did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// The review's case: `import os` is unused, a line is typed above it and
+    /// Alt+Enter offers the old "Remove unused import" fix, whose range now
+    /// covers part of the new line ("value = compute_total(1)" became
+    /// "mpute_total(1)" and the import stayed).
+    #[test]
+    fn quick_fixes_apply_only_to_the_text_they_were_computed_for() {
+        use crate::editor::{Caret, EditOptions, EditorState, Language};
+        let src = "import os\nimport sys\nprint(sys.argv)\n";
+        let (db, files) = db_with(&[("fixes.py", src)]);
+        let result = analyze_file(&db, &files[0], &inputs(), &CancellationToken::new()).unwrap();
+        let mut state = EditorState::from_text(src, Language::Python);
+        state.quick_fixes = result.quick_fixes.clone();
+        state.extra_diagnostics = result.diagnostics.clone();
+        state.semantic_version = Some(state.doc.version());
+        let unused_os = |fixes: &[(TextRange, Vec<inspections::QuickFix>)]| fixes.iter().flat_map(|(_, f)| f.iter()).find(|q| q.title == "Remove unused import 'os'").cloned();
+        let fix = unused_os(current_quick_fixes(&state)).expect("the fix is offered for the analysed text");
+        // Applied to the text it was computed for, it removes the import.
+        let mut fresh = EditorState::from_text(src, Language::Python);
+        fresh.apply_text_edits(fix.edits.clone(), &fix.title);
+        assert_eq!(fresh.doc.text(), "import sys\nprint(sys.argv)\n");
+        // A line typed above the import (as in Power Save Mode, or while the
+        // analysis of the new text is still running): the fix is withheld.
+        state.set_carets(vec![Caret::at(TextSize::new(0))]);
+        state.insert_text("value = compute_total(1)\n", &EditOptions::default());
+        assert!(unused_os(&state.quick_fixes).is_some(), "the old fixes are still stored");
+        assert!(current_quick_fixes(&state).is_empty(), "but none is offered for the new text");
+        // What applying it would have done.
+        let mut stale = EditorState::from_text(&state.doc.text(), Language::Python);
+        stale.apply_text_edits(fix.edits, &fix.title);
+        assert!(!stale.doc.text().starts_with("value = compute_total(1)\n") && stale.doc.text().contains("import os"), "{:?}", stale.doc.text());
+        // Analysed again: offered again.
+        state.semantic_version = Some(state.doc.version());
+        assert!(!current_quick_fixes(&state).is_empty());
+    }
+
+    const SRC: &str = "import os\nimport re\n\n\ndef total(items, factor):\n    unused = 1\n    return sum(items) * factor + missing_name\n\n\npattern = re.compile(r\"(unclosed\")\nprint(total([1, 2], factor=2), os.sep)\n";
+
+    #[test]
+    fn background_results_match_the_inline_computation() {
+        let (db, files) = db_with(&[("m.py", SRC)]);
+        let direct = analyze_file(&db, &files[0], &inputs(), &CancellationToken::new()).unwrap();
+        // The same checks the UI thread used to run, in the same order.
+        let problems = inspections::inspect(&db, &files[0], &InspectionOptions::default());
+        assert_eq!(direct.diagnostics[..problems.len()], problems.iter().map(|p| p.diagnostic.clone()).collect::<Vec<_>>()[..]);
+        assert!(direct.diagnostics.iter().any(|d| d.code == "PyRegex"), "{:?}", direct.diagnostics);
+        assert!(direct.diagnostics.iter().any(|d| d.message.contains("missing_name")));
+        assert!(direct.quick_fixes.iter().any(|(_, f)| f.iter().any(|q| q.title.contains("Remove unused import"))) || direct.quick_fixes.iter().any(|(_, f)| !f.is_empty()));
+        assert_eq!(direct.inlay_hints, features::inlay_hints(&db, &files[0], true, true));
+        let mut s = AnalysisScheduler::default();
+        assert!(matches!(s.request(&db, files[0].clone(), 7, inputs()), Request::Running));
+        assert!(s.is_running(&files[0].path, 7));
+        let (path, version, result) = wait(&mut s);
+        assert_eq!((path, version), (files[0].path.clone(), 7));
+        assert_eq!(*result, direct, "identical results");
+    }
+
+    #[test]
+    fn results_are_cached_by_content_and_invalidated_by_other_changes() {
+        let (db, files) = db_with(&[("a.py", "from b import thing\n\nprint(thing)\n"), ("b.py", "thing = 1\n")]);
+        let a = files[0].path.clone();
+        let mut s = AnalysisScheduler::default();
+        s.request(&db, files[0].clone(), 1, inputs());
+        let first = wait(&mut s).2;
+        assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
+        // Edit and undo: back to analysed content, served from the cache.
+        db.set_file_text(&a, "from b import thing\n\nprint(thing))\n");
+        assert!(matches!(s.request(&db, db.file_for_path(&a).unwrap(), 2, inputs()), Request::Running));
+        db.set_file_text(&a, "from b import thing\n\nprint(thing)\n");
+        match s.request(&db, db.file_for_path(&a).unwrap(), 3, inputs()) {
+            Request::Cached(r) => assert!(Arc::ptr_eq(&r, &first)),
+            other => panic!("expected a cache hit, got {other:?}"),
+        }
+        assert!(!s.has_job(), "the obsolete run was cancelled");
+        assert_eq!(s.cache_hits, 1);
+        // Another file changes: the cached result may be wrong now.
+        db.set_file_text(&files[1].path, "other = 1\n");
+        assert!(matches!(s.request(&db, db.file_for_path(&a).unwrap(), 3, inputs()), Request::Running));
+        let after = wait(&mut s).2;
+        assert!(after.diagnostics.iter().any(|d| d.message.contains("thing")), "{:?}", after.diagnostics);
+        // Different settings: a different key.
+        let mut no_hints = inputs();
+        no_hints.type_hints = false;
+        no_hints.parameter_hints = false;
+        assert!(matches!(s.request(&db, db.file_for_path(&a).unwrap(), 3, no_hints), Request::Running));
+        assert!(wait(&mut s).2.inlay_hints.is_empty());
+        // A new database starts with an empty cache, and a run in flight for
+        // the old one is dropped rather than adopted.
+        db.set_file_text(&a, "from b import thing\n\nprint(thing)  # old db\n");
+        s.request(&db, db.file_for_path(&a).unwrap(), 4, inputs());
+        assert!(s.has_job());
+        let (db2, files2) = db_with(&[("a.py", "from b import thing\n\nprint(thing)\n")]);
+        assert!(matches!(s.request(&db2, files2[0].clone(), 1, inputs()), Request::Running));
+        assert!(s.is_running(&files2[0].path, 1) && !s.is_running(&a, 4));
+        wait(&mut s);
+        assert_eq!(s.cached_results(), 1);
+    }
+
+    #[test]
+    fn edits_cancel_obsolete_runs_and_requests_replace_them() {
+        let big: String = (0..400).map(|i| format!("def f{i}(x):\n    return undefined_{i} + x\n\n\n")).collect();
+        let (db, files) = db_with(&[("big.py", &big), ("small.py", "x = 1\n")]);
+        let mut s = AnalysisScheduler::default();
+        s.request(&db, files[0].clone(), 1, inputs());
+        assert!(s.is_running(&files[0].path, 1));
+        s.cancel_obsolete(&files[0].path, 1);
+        assert!(s.is_running(&files[0].path, 1), "same version: still useful");
+        s.cancel_obsolete(&files[1].path, 5);
+        assert!(s.is_running(&files[0].path, 1), "another file's edit does not cancel it");
+        s.cancel_obsolete(&files[0].path, 2);
+        assert!(!s.has_job());
+        // A request for another file replaces the run in flight.
+        s.request(&db, files[0].clone(), 2, inputs());
+        s.request(&db, files[1].clone(), 1, inputs());
+        assert!(s.is_running(&files[1].path, 1) && !s.is_running(&files[0].path, 2));
+        let (path, _, r) = wait(&mut s);
+        assert_eq!(path, files[1].path);
+        assert!(r.diagnostics.is_empty());
+        // Cancelled runs stop early and report nothing.
+        let token = CancellationToken::new();
+        token.cancel();
+        assert_eq!(analyze_file(&db, &files[0], &inputs(), &token), Err(Cancelled));
+    }
+
+    /// A realistic module of about `lines` lines: classes, methods, calls,
+    /// comprehensions, f-strings and a few unresolved names.
+    fn big_module(lines: usize) -> String {
+        let mut out = String::from("import os\nimport re\nfrom typing import Optional\n\n\n");
+        let mut i = 0;
+        while out.lines().count() < lines {
+            out.push_str(&format!(
+                "class Model{i}:\n    \"\"\"Model number {i}.\"\"\"\n\n    def __init__(self, name: str, size: int = {i}) -> None:\n        self.name = name\n        self.size = size\n\n    def scaled(self, factor: float) -> float:\n        values = [v * factor for v in range(self.size) if v % 2]\n        return sum(values) + len(self.name)\n\n    def describe(self, prefix: Optional[str] = None) -> str:\n        label = prefix or os.path.basename(self.name)\n        return f\"{{label}}: {{self.size}} {{undefined_{i}}}\"\n\n\ndef build_{i}(count):\n    models = [Model{i}(str(n), n) for n in range(count)]\n    pattern = re.compile(r\"model_[0-9]+\")\n    return [m.scaled(1.5) for m in models if pattern.match(m.name)]\n\n\n"
+            ));
+            i += 1;
+        }
+        out
+    }
+
+    fn percentiles(mut ms: Vec<f64>) -> String {
+        ms.sort_by(|a, b| a.total_cmp(b));
+        let at = |p: usize| ms[(ms.len() - 1) * p / 100];
+        format!("p50 {:>7.2} ms   p95 {:>7.2} ms   max {:>7.2} ms", at(50), at(95), ms[ms.len() - 1])
+    }
+
+    /// Typing latency in a 5,000-line file (roadmap §8: "typing latency
+    /// < 16 ms"). Measures what the UI thread still does per keystroke —
+    /// the edit, pushing the text to the analysis database (incremental
+    /// reparse and scopes, `sync_analysis`) and what the editor view
+    /// recomputes (highlighting, folds, syntax diagnostics) — against the
+    /// full analysis that used to run on the UI thread after each pause and
+    /// now runs in the background, and against a cache hit. Run with
+    /// `cargo test -p rustpy-ui --release -- --ignored --nocapture typing_latency`.
+    #[test]
+    #[ignore = "benchmark: run explicitly in release mode"]
+    fn typing_latency_in_a_5k_line_file() {
+        use crate::editor::{Caret, EditOptions, EditorState, Language};
+        let src = big_module(5000);
+        let db = Arc::new(Analysis::for_project(Path::new("/bench")));
+        let path = PathBuf::from("/bench/big.py");
+        let mut state = EditorState::new(rustpy_text::Document::new(&src), Some(path.clone()));
+        state.language = Language::Python;
+        db.set_file_text(&path, &state.doc.text());
+        state.highlight_spans();
+        state.fold_regions();
+        // Type a statement into a method in the middle of the file.
+        let lines: Vec<&str> = src.lines().collect();
+        let line = (lines.len() / 2..lines.len()).find(|&l| lines[l].trim_start().starts_with("return sum(values)")).expect("a method in the second half");
+        let caret = state.doc.position_to_offset(rustpy_core::Position::new(line as u32, 0));
+        state.set_carets(vec![Caret::at(caret)]);
+        let opts = EditOptions::default();
+        let (mut edit, mut sync, mut parse, mut highlight, mut total) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for c in "        extra = compute(alpha, beta) + undefined_name\n".chars() {
+            let start = Instant::now();
+            state.insert_text(&c.to_string(), &opts);
+            edit.push(ms(start));
+            let t = Instant::now();
+            db.set_file_text(&path, &state.doc.text());
+            sync.push(ms(t));
+            let t = Instant::now();
+            state.fold_regions();
+            let _ = state.diagnostics();
+            parse.push(ms(t));
+            let t = Instant::now();
+            state.highlight_spans();
+            highlight.push(ms(t));
+            total.push(ms(start));
+        }
+        let file = db.file_for_path(&path).unwrap();
+        assert!(file.text.contains("extra = compute(alpha, beta)"));
+        let t = Instant::now();
+        let full = analyze_file(&db, &file, &inputs(), &CancellationToken::new()).unwrap();
+        let full_ms = ms(t);
+        let mut s = AnalysisScheduler::default();
+        s.request(&db, file.clone(), 1, inputs());
+        wait(&mut s);
+        let t = Instant::now();
+        let hit = s.request(&db, file.clone(), 1, inputs());
+        let hit_ms = ms(t);
+        assert!(matches!(hit, Request::Cached(_)));
+        // An edit cancels the run in flight quickly.
+        db.set_file_text(&path, &format!("{}\n# edited\n", file.text));
+        s.request(&db, db.file_for_path(&path).unwrap(), 2, inputs());
+        let t = Instant::now();
+        s.cancel_obsolete(&path, 3);
+        assert!(!s.has_job());
+        let cancel_ms = ms(t);
+        println!("typing into a {}-line file ({} keystrokes, per keystroke):", src.lines().count(), total.len());
+        println!("  edit                      {}", percentiles(edit));
+        println!("  analysis db sync          {}", percentiles(sync));
+        println!("  editor reparse + folds    {}", percentiles(parse));
+        println!("  editor highlighting       {}", percentiles(highlight));
+        println!("  UI thread total           {}", percentiles(total));
+        println!("full analysis (background): {full_ms:.1} ms, {} problems, {} hints", full.diagnostics.len(), full.inlay_hints.len());
+        println!("cached result:              {hit_ms:.3} ms");
+        println!("cancel obsolete run:        {cancel_ms:.3} ms");
+        assert!(!full.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn lru_cache_drops_the_least_recently_used_entry() {
+        let mut c = LruCache::new(2);
+        c.insert("a", 1);
+        c.insert("b", 2);
+        assert_eq!(c.get(&"a"), Some(1));
+        c.insert("c", 3);
+        assert_eq!((c.get(&"a"), c.get(&"b"), c.get(&"c")), (Some(1), None, Some(3)));
+        assert_eq!(c.len(), 2);
+        c.clear();
+        assert_eq!(c.len(), 0);
+    }
+
+    #[test]
+    fn fingerprint_follows_settings_and_shared_lists() {
+        let a = inputs();
+        let mut b = inputs();
+        assert_eq!(a.fingerprint(), b.fingerprint());
+        b.inspections.pep8 = false;
+        assert_ne!(a.fingerprint(), b.fingerprint());
+        b = inputs();
+        b.inspections.python_version = (3, 8);
+        assert_ne!(a.fingerprint(), b.fingerprint());
+        // Shared lists count by identity: an equal new list is another input.
+        let (db, files) = db_with(&[("s.py", "x = undefined_thing\n")]);
+        let mut s = AnalysisScheduler::default();
+        let mut first = inputs();
+        first.inspections.project_symbols = Arc::new(vec![("undefined_thing".into(), "pkg.things".into())]);
+        s.request(&db, files[0].clone(), 1, first.clone());
+        wait(&mut s);
+        assert!(matches!(s.request(&db, files[0].clone(), 1, first.clone()), Request::Cached(_)));
+        let mut rebuilt = first.clone();
+        rebuilt.inspections.project_symbols = Arc::new(first.inspections.project_symbols.to_vec());
+        assert!(matches!(s.request(&db, files[0].clone(), 1, rebuilt), Request::Running), "a new symbol list is a cache miss");
+        wait(&mut s);
+        assert!(matches!(s.request(&db, files[0].clone(), 1, first), Request::Cached(_)), "the old one is still cached");
+        // Empty lists are all alike.
+        assert!(matches!(s.request(&db, files[0].clone(), 1, inputs()), Request::Running));
+        wait(&mut s);
+        assert!(matches!(s.request(&db, files[0].clone(), 1, inputs()), Request::Cached(_)));
+    }
+
+    #[test]
+    fn shared_ids_hold_their_allocation() {
+        let a = Arc::new(vec![1u8]);
+        let id = SharedId::of(&a);
+        let address = Arc::as_ptr(&a) as usize;
+        drop(a);
+        // The allocation stays while the id exists: no new Arc can take its address.
+        let others: Vec<Arc<Vec<u8>>> = (0..64).map(|i| Arc::new(vec![i])).collect();
+        assert!(others.iter().all(|o| Arc::as_ptr(o) as usize != address));
+        assert_eq!(id, id.clone());
+        assert_ne!(id, SharedId::of(&others[0]));
+    }
+}

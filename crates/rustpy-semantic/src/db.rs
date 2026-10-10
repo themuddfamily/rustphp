@@ -6,9 +6,16 @@
 //! Disk copies remember the size and modification time they were read with,
 //! so a file changed outside the editor (git, a formatter, a multi-file
 //! refactoring, ...) is re-read instead of serving stale text and offsets.
+//!
+//! Disk copies are a bounded cache ([`CacheLimits`]): beyond the limits the
+//! least recently used ones are dropped. Their ids stay valid — the next
+//! lookup by id, path or module name re-reads the file under the same id —
+//! so a project-wide search over thousands of files does not keep every
+//! parse tree in memory. The database is shared between the UI thread and
+//! background analysis; concurrent loads of one file converge on one copy.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -66,6 +73,9 @@ pub struct FileInfo {
     /// Names of this version's `@deprecated` definitions, computed on demand
     /// (`PyDeprecation` consults every loaded file on each inspection).
     pub(crate) deprecated_names: std::sync::OnceLock<Vec<smol_str::SmolStr>>,
+    /// When a disk copy was last looked up (database clock, ms): the cache
+    /// drops the least recently used ones first.
+    last_used: AtomicU64,
 }
 
 impl FileInfo {
@@ -79,7 +89,7 @@ impl FileInfo {
     fn with_parse(id: FileId, path: PathBuf, module_name: Option<String>, text: String, parse: Parse, is_stub: bool, is_open: bool, env: &crate::static_cond::StaticEnv) -> Self {
         let static_env = is_stub.then(|| env.clone());
         let scopes = scope::build_with(&parse, static_env.as_ref());
-        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env, disk_stamp: None, checked_ms: AtomicU64::new(0), flow: Default::default(), deprecated_names: std::sync::OnceLock::new() }
+        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env, disk_stamp: None, checked_ms: AtomicU64::new(0), last_used: AtomicU64::new(0), flow: Default::default(), deprecated_names: std::sync::OnceLock::new() }
     }
     pub fn is_package_init(&self) -> bool {
         self.path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == "__init__")
@@ -93,19 +103,121 @@ struct Files {
     /// Module name -> file. `None` caches a failed lookup until the next
     /// structural change (a file appearing or disappearing).
     by_module: FxHashMap<String, Option<FileId>>,
+    /// Disk copies dropped to bound the cache: their ids (still in
+    /// `by_path` / `by_module`) are re-read on the next lookup.
+    evicted: FxHashMap<FileId, (PathBuf, Option<DiskStamp>)>,
+    /// Number and total text size of the evictable entries of `by_id` (disk
+    /// copies not owned by an editor), kept up to date by `put` / `take`.
+    disk_count: usize,
+    disk_bytes: usize,
+}
+
+/// Whether the cache may drop `f`: a copy read from disk that no editor owns
+/// (open files and bundled stubs stay).
+fn evictable(f: &FileInfo) -> bool {
+    f.disk_stamp.is_some() && !f.is_open
 }
 
 impl Files {
+    /// Inserts or replaces `id` (every `by_id` change goes through `put` / `take`).
+    fn put(&mut self, id: FileId, info: Arc<FileInfo>) {
+        if evictable(&info) {
+            self.disk_count += 1;
+            self.disk_bytes += info.text.len();
+        }
+        if let Some(old) = self.by_id.insert(id, info) {
+            self.forget_size(&old);
+        }
+    }
+
+    fn take(&mut self, id: &FileId) -> Option<Arc<FileInfo>> {
+        let old = self.by_id.remove(id)?;
+        self.forget_size(&old);
+        Some(old)
+    }
+
+    fn forget_size(&mut self, old: &FileInfo) {
+        if evictable(old) {
+            self.disk_count -= 1;
+            self.disk_bytes -= old.text.len();
+        }
+    }
+
     /// Drops the cached copy of `path` unless an editor owns it (module
     /// lookups pointing at it are left to the caller). Returns the copy, to
-    /// be freed once the lock is released.
+    /// be freed once the lock is released (`None` for an evicted copy).
     fn drop_disk_entry(&mut self, path: &Path) -> Option<(FileId, Option<Arc<FileInfo>>)> {
         let id = self.by_path.get(path).copied()?;
         if self.by_id.get(&id).is_some_and(|f| f.is_open) {
             return None;
         }
         self.by_path.remove(path);
-        Some((id, self.by_id.remove(&id)))
+        self.evicted.remove(&id);
+        Some((id, self.take(&id)))
+    }
+
+    /// Drops least recently used disk copies until at most 90% of `limits`
+    /// remain (so the next load does not evict again). Open files and
+    /// bundled stubs are never dropped. Cheap while under the limits.
+    fn enforce(&mut self, limits: CacheLimits) {
+        if self.disk_count <= limits.max_files && self.disk_bytes <= limits.max_bytes {
+            return;
+        }
+        let mut disk: Vec<(u64, FileId)> = self.by_id.values().filter(|f| evictable(f)).map(|f| (f.last_used.load(Ordering::Relaxed), f.id)).collect();
+        disk.sort_unstable();
+        let (target_count, target_bytes) = (limits.max_files * 9 / 10, limits.max_bytes / 10 * 9);
+        for (_, id) in disk {
+            if self.disk_count <= target_count && self.disk_bytes <= target_bytes {
+                break;
+            }
+            if let Some(f) = self.take(&id) {
+                self.evicted.insert(id, (f.path.clone(), f.disk_stamp));
+            }
+        }
+    }
+}
+
+/// Change counters behind [`Analysis::revision_excluding`].
+#[derive(Default)]
+struct Revisions {
+    /// Counts every change.
+    last: u64,
+    /// Who made the latest change: an editor's file, or `None` for changes
+    /// of the world (disk files, module lookups, run-time types).
+    last_changer: Option<PathBuf>,
+    /// `last` before `last_changer` started its current run of changes.
+    before_last_changer: u64,
+}
+
+impl Revisions {
+    fn changed_by(&mut self, changer: Option<&Path>) {
+        if self.last_changer.as_deref() != changer {
+            self.before_last_changer = self.last;
+            self.last_changer = changer.map(Path::to_path_buf);
+        }
+        self.last += 1;
+    }
+
+    fn excluding(&self, path: &Path) -> u64 {
+        if self.last_changer.as_deref() == Some(path) {
+            self.before_last_changer
+        } else {
+            self.last
+        }
+    }
+}
+
+/// Bounds of the cache of files read from disk (see the module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheLimits {
+    pub max_files: usize,
+    /// Total size of their texts (parse trees and scopes take a multiple).
+    pub max_bytes: usize,
+}
+
+impl Default for CacheLimits {
+    fn default() -> Self {
+        Self { max_files: 5000, max_bytes: 64 * 1024 * 1024 }
     }
 }
 
@@ -117,11 +229,44 @@ pub struct Analysis {
     runtime_types: RwLock<Arc<crate::runtime_types::RuntimeTypes>>,
     runtime_docs: RwLock<Arc<crate::runtime_docs::RuntimeDocs>>,
     clock: Instant,
+    max_files: AtomicUsize,
+    max_bytes: AtomicUsize,
+    revisions: parking_lot::Mutex<Revisions>,
 }
 
 impl Analysis {
     pub fn new(resolver: ModuleResolver) -> Self {
-        Self { resolver, files: RwLock::new(Files::default()), ids: FileIdAllocator::new(), runtime_types: RwLock::new(Arc::default()), runtime_docs: RwLock::new(Arc::default()), clock: Instant::now() }
+        let limits = CacheLimits::default();
+        Self { resolver, files: RwLock::new(Files::default()), ids: FileIdAllocator::new(), runtime_types: RwLock::new(Arc::default()), clock: Instant::now(), max_files: AtomicUsize::new(limits.max_files), max_bytes: AtomicUsize::new(limits.max_bytes), revisions: parking_lot::Mutex::new(Revisions::default()), runtime_docs: RwLock::new(Arc::default()) }
+    }
+
+    /// A counter that changes whenever something other than `path`'s own
+    /// editor text changes (another editor's text, files on disk, module
+    /// lookups, run-time types). Results computed for `path` stay valid
+    /// while its text and this revision are unchanged, so caches key them by
+    /// both. It may change more often than strictly needed, never less.
+    pub fn revision_excluding(&self, path: &Path) -> u64 {
+        self.revisions.lock().excluding(path)
+    }
+
+    fn world_changed(&self) {
+        self.revisions.lock().changed_by(None);
+    }
+
+    /// Changes the bounds of the disk-file cache (applied on the next load).
+    pub fn set_cache_limits(&self, limits: CacheLimits) {
+        self.max_files.store(limits.max_files, Ordering::Relaxed);
+        self.max_bytes.store(limits.max_bytes, Ordering::Relaxed);
+    }
+
+    pub fn cache_limits(&self) -> CacheLimits {
+        CacheLimits { max_files: self.max_files.load(Ordering::Relaxed), max_bytes: self.max_bytes.load(Ordering::Relaxed) }
+    }
+
+    /// `(files, text bytes)` of the disk copies currently held in memory.
+    pub fn cached_disk_files(&self) -> (usize, usize) {
+        let files = self.files.read();
+        (files.disk_count, files.disk_bytes)
     }
 
     /// Convenience: a project rooted at `root` targeting Python 3.12.
@@ -132,6 +277,7 @@ impl Analysis {
     /// Replaces the collected run-time types (see `runtime_types`).
     pub fn set_runtime_types(&self, rt: crate::runtime_types::RuntimeTypes) {
         *self.runtime_types.write() = Arc::new(rt);
+        self.world_changed();
     }
 
     pub fn runtime_types(&self) -> Arc<crate::runtime_types::RuntimeTypes> {
@@ -165,6 +311,9 @@ impl Analysis {
             Some(old) => rustpy_syntax::reparse::reparse_text(&old.parse, &old.text, text).0,
             None => rustpy_syntax::parse(text),
         };
+        if previous.as_ref().is_none_or(|old| &*old.text != text || !old.is_open) {
+            self.revisions.lock().changed_by(Some(&path));
+        }
         let mut files = self.files.write();
         let id = match files.by_path.get(&path) {
             Some(id) => *id,
@@ -177,7 +326,8 @@ impl Analysis {
         let module_name = self.resolver.module_name_of(&path);
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
         let info = Arc::new(FileInfo::with_parse(id, path, module_name.clone(), text.to_string(), parse, is_stub, true, &self.resolver.static_env()));
-        files.by_id.insert(id, info);
+        files.evicted.remove(&id);
+        files.put(id, info);
         if let Some(m) = module_name {
             files.by_module.insert(m, Some(id));
         }
@@ -186,9 +336,11 @@ impl Analysis {
 
     /// Removes an open file's content (falls back to disk on next access).
     pub fn close_file(&self, path: &Path) {
+        self.world_changed();
         let mut files = self.files.write();
         if let Some(id) = files.by_path.remove(path) {
-            let module = files.by_id.remove(&id).and_then(|f| f.module_name.clone());
+            files.evicted.remove(&id);
+            let module = files.take(&id).and_then(|f| f.module_name.clone());
             if let Some(m) = module {
                 files.by_module.remove(&m);
             }
@@ -219,6 +371,7 @@ impl Analysis {
         if touched.is_empty() {
             return;
         }
+        self.world_changed();
         // Directories, and deleted paths that may have been directories.
         let dirs: FxHashSet<&Path> = touched.iter().filter(|(_, is_file)| !is_file).map(|(p, _)| *p).collect();
         let mut files = self.files.write();
@@ -267,8 +420,10 @@ impl Analysis {
     /// changes): everything is re-read on next access. Editor texts and
     /// bundled stubs stay.
     pub fn invalidate_disk_files(&self) {
+        self.world_changed();
         let mut files = self.files.write();
-        let disk: Vec<PathBuf> = files.by_id.values().filter(|f| !f.is_open && !f.path.starts_with("<typeshed>")).map(|f| f.path.clone()).collect();
+        let mut disk: Vec<PathBuf> = files.by_id.values().filter(|f| !f.is_open && !f.path.starts_with("<typeshed>")).map(|f| f.path.clone()).collect();
+        disk.extend(files.evicted.values().map(|(p, _)| p.clone()));
         for p in &disk {
             let _ = files.drop_disk_entry(p);
         }
@@ -287,7 +442,19 @@ impl Analysis {
     }
 
     pub fn file(&self, id: FileId) -> Option<Arc<FileInfo>> {
-        self.files.read().by_id.get(&id).cloned()
+        let (path, stamp) = {
+            let files = self.files.read();
+            if let Some(f) = files.by_id.get(&id) {
+                return Some(f.clone());
+            }
+            files.evicted.get(&id).cloned()?
+        };
+        // Dropped from the cache: read it again under the same id.
+        let f = self.load(&path, Some(id))?;
+        if f.disk_stamp != stamp {
+            self.world_changed();
+        }
+        Some(f)
     }
 
     fn cached(&self, path: &Path) -> Option<Arc<FileInfo>> {
@@ -305,11 +472,24 @@ impl Analysis {
         }
     }
 
+    /// The text the analysis has (or would load) for `path`, without parsing
+    /// a file that is not cached: project-wide searches test it before
+    /// paying for a parse.
+    pub fn current_text(&self, path: &Path) -> Option<Arc<str>> {
+        match self.cached(path) {
+            Some(f) => self.fresh(f, true).map(|f| f.text.clone()),
+            None => std::fs::read_to_string(path).ok().map(Arc::from),
+        }
+    }
+
     /// `f`, or its current contents when the disk copy changed since it was
     /// read (`force`: compare even if the stamp was compared moments ago).
     fn fresh(&self, f: Arc<FileInfo>, force: bool) -> Option<Arc<FileInfo>> {
         let Some(stamp) = f.disk_stamp else { return Some(f) };
         let now = self.now_ms();
+        if f.last_used.load(Ordering::Relaxed) != now {
+            f.last_used.store(now, Ordering::Relaxed);
+        }
         if !force && now.saturating_sub(f.checked_ms.load(Ordering::Relaxed)) < RECHECK_MS {
             return Some(f);
         }
@@ -318,7 +498,10 @@ impl Analysis {
                 f.checked_ms.store(now, Ordering::Relaxed);
                 Some(f)
             }
-            Some(_) => self.load(&f.path, Some(f.id)),
+            Some(_) => {
+                self.world_changed();
+                self.load(&f.path, Some(f.id))
+            }
             None => {
                 self.invalidate_path(&f.path);
                 None
@@ -327,38 +510,49 @@ impl Analysis {
     }
 
     /// Reads `path` from disk (re-using `reuse` as its id when re-reading a
-    /// cached file, so ids held elsewhere stay valid).
+    /// cached file, so ids held elsewhere stay valid; a path known from
+    /// before keeps its id too).
     fn load(&self, path: &Path, reuse: Option<FileId>) -> Option<Arc<FileInfo>> {
         // Stamp before reading: a write racing the read is noticed next time.
         let stamp = DiskStamp::of(path);
         let Ok(text) = std::fs::read_to_string(path) else {
-            if reuse.is_some() {
+            if reuse.is_some() || self.files.read().by_path.contains_key(path) {
                 self.invalidate_path(path);
             }
             return None;
         };
-        let id = reuse.unwrap_or_else(|| self.ids.alloc());
+        let known = reuse.or_else(|| self.files.read().by_path.get(path).copied());
+        let id = known.unwrap_or_else(|| self.ids.alloc());
         let module_name = self.resolver.module_name_of(path);
         let is_stub = path.extension().and_then(|e| e.to_str()) == Some("pyi");
         let mut info = FileInfo::new(id, path.to_path_buf(), module_name.clone(), text, is_stub, false, &self.resolver.static_env());
         info.disk_stamp = Some(stamp.unwrap_or(DiskStamp { len: info.text.len() as u64, mtime: None }));
-        info.checked_ms = AtomicU64::new(self.now_ms());
+        let now = self.now_ms();
+        info.checked_ms = AtomicU64::new(now);
+        info.last_used = AtomicU64::new(now);
         let info = Arc::new(info);
         let mut files = self.files.write();
-        // An editor opened the file meanwhile: its text wins.
-        if let Some(open) = files.by_path.get(path).and_then(|id| files.by_id.get(id)).filter(|f| f.is_open) {
-            return Some(open.clone());
+        if let Some(current) = files.by_path.get(path).and_then(|id| files.by_id.get(id)) {
+            // An editor opened the file meanwhile: its text wins. Another
+            // thread loaded the same contents meanwhile: share its copy, so
+            // every thread sees one id per file.
+            if current.is_open || (current.disk_stamp == info.disk_stamp && current.text == info.text) {
+                return Some(current.clone());
+            }
         }
         if let Some(old) = files.by_path.insert(path.to_path_buf(), id).filter(|old| *old != id) {
-            files.by_id.remove(&old);
+            files.take(&old);
+            files.evicted.remove(&old);
         }
-        files.by_id.insert(id, info.clone());
+        files.evicted.remove(&id);
+        files.put(id, info.clone());
         if let Some(m) = module_name {
             let entry = files.by_module.entry(m).or_insert(None);
             if entry.is_none() {
                 *entry = Some(id);
             }
         }
+        files.enforce(CacheLimits { max_files: self.max_files.load(Ordering::Relaxed), max_bytes: self.max_bytes.load(Ordering::Relaxed) });
         Some(info)
     }
 
@@ -396,14 +590,23 @@ impl Analysis {
     }
 
     fn insert_virtual(&self, path: PathBuf, module_name: Option<String>, text: String, is_stub: bool) -> Option<Arc<FileInfo>> {
-        if let Some(id) = self.files.read().by_path.get(&path) {
-            return self.file(*id);
+        // Copy the id out before `file()` locks again: holding the read
+        // guard across it deadlocks once a writer queues in between
+        // (parking_lot makes new readers wait behind a waiting writer).
+        let known = self.files.read().by_path.get(&path).copied();
+        if let Some(f) = known.and_then(|id| self.file(id)) {
+            return Some(f);
         }
+        // Unknown, or dropped since: insert it.
         let id = self.ids.alloc();
         let info = Arc::new(FileInfo::new(id, path.clone(), module_name, text, is_stub, false, &self.resolver.static_env()));
         let mut files = self.files.write();
+        // Another thread inserted it meanwhile: keep the first copy (one id per file).
+        if let Some(existing) = files.by_path.get(&path).and_then(|id| files.by_id.get(id)) {
+            return Some(existing.clone());
+        }
         files.by_path.insert(path, id);
-        files.by_id.insert(id, info.clone());
+        files.put(id, info.clone());
         Some(info)
     }
 
@@ -543,6 +746,273 @@ mod tests {
         std::fs::write(dir.path().join("ns/__init__.py"), "Z = 4\n").unwrap();
         db.invalidate_disk_files();
         assert_eq!(&*db.module("ns").unwrap().text, "Z = 4\n");
+    }
+
+    #[test]
+    fn closed_file_cache_is_bounded_and_ids_survive_eviction() {
+        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        for i in 0..12 {
+            std::fs::write(dir.path().join(format!("m{i}.py")), format!("VALUE_{i} = {i}\n")).unwrap();
+        }
+        let db = Analysis::for_project(dir.path());
+        db.set_cache_limits(CacheLimits { max_files: 5, max_bytes: 1 << 20 });
+        let open = dir.path().join("m0.py");
+        db.set_file_text(&open, "OPEN = 0\n");
+        let first = db.file_for_path(&dir.path().join("m1.py")).unwrap();
+        let first_id = first.id;
+        drop(first);
+        let ids: Vec<FileId> = (1..12).map(|i| db.file_for_path(&dir.path().join(format!("m{i}.py"))).unwrap().id).collect();
+        assert_eq!(ids[0], first_id);
+        let (count, _) = db.cached_disk_files();
+        assert!(count <= 5, "{count} disk copies cached");
+        // The open file is never dropped.
+        assert_eq!(&*db.file_for_path(&open).unwrap().text, "OPEN = 0\n");
+        // m1 was the least recently used: dropped, yet its id still resolves
+        // (re-read under the same id) by id, by path and by module name.
+        let again = db.file(first_id).expect("evicted ids reload");
+        assert_eq!((again.id, &*again.text), (first_id, "VALUE_1 = 1\n"));
+        assert_eq!(db.file_for_path(&dir.path().join("m1.py")).unwrap().id, first_id);
+        assert_eq!(db.module("m1").unwrap().id, first_id);
+        // Every id handed out stays valid.
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(&*db.file(*id).unwrap().text, format!("VALUE_{} = {}\n", i + 1, i + 1), "id of m{}", i + 1);
+        }
+        assert!(db.cached_disk_files().0 <= 5);
+        // Invalidating everything forgets evicted entries too.
+        db.invalidate_disk_files();
+        assert_eq!(db.cached_disk_files(), (0, 0));
+        assert!(db.file(first_id).is_none());
+        // A byte budget bounds the cache as well.
+        db.set_cache_limits(CacheLimits { max_files: 100, max_bytes: 40 });
+        for i in 1..12 {
+            db.file_for_path(&dir.path().join(format!("m{i}.py"))).unwrap();
+        }
+        assert!(db.cached_disk_files().1 <= 40, "{:?}", db.cached_disk_files());
+    }
+
+    /// `cached_disk_files` from a full scan, to check the running totals.
+    fn recount(db: &Analysis) -> (usize, usize) {
+        let files = db.files.read();
+        files.by_id.values().filter(|f| evictable(f)).fold((0, 0), |(n, b), f| (n + 1, b + f.text.len()))
+    }
+
+    #[test]
+    fn cache_totals_follow_every_change() {
+        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        for i in 0..8 {
+            std::fs::write(dir.path().join(format!("t{i}.py")), "X = 1\n".repeat(i + 1)).unwrap();
+        }
+        let db = Analysis::for_project(dir.path());
+        db.set_cache_limits(CacheLimits { max_files: 4, max_bytes: 1 << 20 });
+        let p = |i: usize| dir.path().join(format!("t{i}.py"));
+        let check = |what: &str| assert_eq!(db.cached_disk_files(), recount(&db), "after {what}");
+        for i in 0..8 {
+            db.file_for_path(&p(i)).unwrap();
+            check("a load");
+        }
+        assert!(db.cached_disk_files().0 <= 4);
+        // An editor takes over a cached disk copy, then lets it go.
+        db.file_for_path(&p(7)).unwrap();
+        db.set_file_text(&p(7), "EDITED = 1\n");
+        check("opening a cached file");
+        db.close_file(&p(7));
+        check("closing it");
+        db.module("typing").unwrap();
+        check("a bundled stub");
+        std::fs::write(p(6), "CHANGED = 2\n").unwrap();
+        db.file_for_path(&p(6)).unwrap();
+        check("a re-read after a change on disk");
+        db.invalidate_path(&p(5));
+        check("invalidating a file");
+        db.invalidate_disk_files();
+        check("invalidating everything");
+        assert_eq!(db.cached_disk_files(), (0, 0));
+    }
+
+    #[test]
+    fn evicted_file_deleted_from_disk_is_forgotten() {
+        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        for i in 0..4 {
+            std::fs::write(dir.path().join(format!("d{i}.py")), "X = 1\n").unwrap();
+        }
+        let db = Analysis::for_project(dir.path());
+        db.set_cache_limits(CacheLimits { max_files: 1, max_bytes: 1 << 20 });
+        let id0 = db.file_for_path(&dir.path().join("d0.py")).unwrap().id;
+        for i in 1..4 {
+            db.file_for_path(&dir.path().join(format!("d{i}.py"))).unwrap();
+        }
+        std::fs::remove_file(dir.path().join("d0.py")).unwrap();
+        assert!(db.file(id0).is_none());
+        assert!(db.file_for_path(&dir.path().join("d0.py")).is_none());
+        assert!(db.module("d0").is_none());
+    }
+
+    #[test]
+    fn revisions_track_changes_made_by_other_files() {
+        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let (a, b, c) = (dir.path().join("a.py"), dir.path().join("b.py"), dir.path().join("c.py"));
+        std::fs::write(&c, "C = 1\n").unwrap();
+        let db = Analysis::for_project(dir.path());
+        db.set_file_text(&a, "A = 1\n");
+        let (a0, b0) = (db.revision_excluding(&a), db.revision_excluding(&b));
+        // A's own edits leave A's revision alone but change everyone else's.
+        db.set_file_text(&a, "A = 2\n");
+        db.set_file_text(&a, "A = 3\n");
+        assert_eq!(db.revision_excluding(&a), a0);
+        assert_ne!(db.revision_excluding(&b), b0);
+        // Pushing the same text again is not a change.
+        let b1 = db.revision_excluding(&b);
+        db.set_file_text(&a, "A = 3\n");
+        assert_eq!(db.revision_excluding(&b), b1);
+        // B's edit changes A's revision.
+        db.set_file_text(&b, "B = 1\n");
+        let a1 = db.revision_excluding(&a);
+        assert_ne!(a1, a0);
+        db.set_file_text(&a, "A = 4\n");
+        assert_eq!(db.revision_excluding(&a), a1, "A's edits after B's still leave A's revision");
+        // Disk and lookup changes change every revision.
+        for change in [0, 1, 2] {
+            let (ra, rb) = (db.revision_excluding(&a), db.revision_excluding(&b));
+            match change {
+                0 => db.invalidate_path(&c),
+                1 => db.invalidate_disk_files(),
+                _ => db.close_file(&b),
+            }
+            assert!(db.revision_excluding(&a) != ra && db.revision_excluding(&b) != rb, "change {change}");
+        }
+        // A disk file re-read after it changed is a change too.
+        db.file_for_path(&c).unwrap();
+        let ra = db.revision_excluding(&a);
+        std::fs::write(&c, "C = 22\n").unwrap();
+        assert_eq!(&*db.file_for_path(&c).unwrap().text, "C = 22\n");
+        assert_ne!(db.revision_excluding(&a), ra);
+    }
+
+    #[test]
+    fn current_text_does_not_parse_uncached_files() {
+        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        let path = dir.path().join("big.py");
+        std::fs::write(&path, "def f():\n    return 1\n").unwrap();
+        let db = Analysis::for_project(dir.path());
+        assert_eq!(db.current_text(&path).as_deref(), Some("def f():\n    return 1\n"));
+        assert_eq!(db.cached_disk_files().0, 0, "nothing was loaded");
+        db.set_file_text(&path, "edited = True\n");
+        assert_eq!(db.current_text(&path).as_deref(), Some("edited = True\n"));
+        assert!(db.current_text(&dir.path().join("missing.py")).is_none());
+    }
+
+    #[test]
+    fn concurrent_loads_converge_on_one_copy_per_file() {
+        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        for i in 0..20 {
+            std::fs::write(dir.path().join(format!("c{i}.py")), format!("import os\nfrom c{} import *\nV{i} = os.sep\n", (i + 1) % 20)).unwrap();
+        }
+        let db = Arc::new(Analysis::for_project(dir.path()));
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let db = db.clone();
+                let barrier = barrier.clone();
+                let root = dir.path().to_path_buf();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let mut seen = Vec::new();
+                    for k in 0..20 {
+                        let i = (k + t * 3) % 20;
+                        let f = if k % 2 == 0 { db.file_for_path(&root.join(format!("c{i}.py"))) } else { db.module(&format!("c{i}")) };
+                        let f = f.unwrap();
+                        seen.push((f.path.clone(), f.id));
+                        seen.push((db.module("typing").unwrap().path.clone(), db.module("typing").unwrap().id));
+                    }
+                    seen
+                })
+            })
+            .collect();
+        let mut ids: FxHashMap<PathBuf, FileId> = FxHashMap::default();
+        for t in threads {
+            for (path, id) in t.join().unwrap() {
+                let first = *ids.entry(path.clone()).or_insert(id);
+                assert_eq!(first, id, "two ids for {}", path.display());
+            }
+        }
+        for (path, id) in &ids {
+            assert_eq!(db.file_for_path(path).map(|f| f.id).or_else(|| db.file(*id).map(|f| f.id)), Some(*id));
+        }
+    }
+
+    /// Runs each of `workers` in a loop on its own thread (passing the round
+    /// number) until `run_for` has passed, then stops them; panics when they
+    /// do not all finish their round soon after (a deadlock).
+    fn hammer(db: &Arc<Analysis>, run_for: std::time::Duration, workers: Vec<Box<dyn Fn(&Analysis, usize) + Send>>) {
+        use std::sync::atomic::AtomicBool;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let count = workers.len();
+        for work in workers {
+            let (db, stop, done_tx) = (db.clone(), stop.clone(), done_tx.clone());
+            std::thread::spawn(move || {
+                let mut round = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    work(&db, round);
+                    round += 1;
+                }
+                let _ = done_tx.send(round);
+            });
+        }
+        std::thread::sleep(run_for);
+        stop.store(true, Ordering::Relaxed);
+        let grace = std::time::Duration::from_secs(30);
+        for k in 0..count {
+            let rounds = done_rx.recv_timeout(grace).unwrap_or_else(|_| panic!("deadlock: {} of {count} workers still blocked after {grace:?}", count - k));
+            assert!(rounds > 0, "a worker never finished a round");
+        }
+    }
+
+    /// Namespace-package and stub lookups take the database lock twice
+    /// (a cached virtual file is found by path, then fetched by id). Doing
+    /// that while still holding the first read guard deadlocked as soon as
+    /// a writer queued in between (parking_lot blocks new readers behind
+    /// it): background inspection and usage searches hung the whole IDE.
+    #[test]
+    fn virtual_file_lookups_racing_writers_never_deadlock() {
+        let dir = tempdir::TempDir::new("rustpy-db").unwrap();
+        // `pkg` has no `__init__.py`: a namespace package of modules importing each other.
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        const N: usize = 40;
+        for k in 0..N {
+            std::fs::write(pkg.join(format!("m{k}.py")), format!("from . import m{}\nfrom .m{} import VALUE\nimport os\nVALUE = {k}\n", (k + 1) % N, (k + 2) % N)).unwrap();
+        }
+        let db = Arc::new(Analysis::for_project(dir.path()));
+        // A small cache: evicted modules are re-read by `file()` under the same id.
+        db.set_cache_limits(CacheLimits { max_files: 8, max_bytes: 1 << 20 });
+        let reader = |db: &Analysis, round: usize| {
+            assert!(db.module("pkg").is_some(), "namespace package");
+            assert!(db.module("os").is_some(), "stub");
+            let m = db.module(&format!("pkg.m{}", round % N)).expect("module of the namespace package");
+            assert!(db.module_relative(&m, 1, "").is_some(), "from . import");
+            assert!(db.module_relative(&m, 1, &format!("m{}", (round + 2) % N)).is_some(), "from .m import");
+        };
+        let editor = dir.path().join("editor.py");
+        let unrelated = dir.path().join("not_there.py");
+        let writer = move |db: &Analysis, round: usize| {
+            // Typing in an editor, and file-system events that drop the
+            // module lookups (a file the analysis never read: structural).
+            db.set_file_text(&editor, &format!("X = {round}\n"));
+            if round % 4 == 0 {
+                db.invalidate_path(&unrelated);
+            }
+        };
+        let mut workers: Vec<Box<dyn Fn(&Analysis, usize) + Send>> = Vec::new();
+        for _ in 0..6 {
+            workers.push(Box::new(reader));
+        }
+        for _ in 0..2 {
+            workers.push(Box::new(writer.clone()));
+        }
+        hammer(&db, std::time::Duration::from_secs(3), workers);
+        let (count, bytes) = db.cached_disk_files();
+        assert_eq!((count, bytes), recount(&db));
     }
 
     #[test]

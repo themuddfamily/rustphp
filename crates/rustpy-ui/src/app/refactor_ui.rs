@@ -71,11 +71,11 @@ fn plain_rename_name(typed: &str, is_dir: bool) -> String {
 }
 
 impl IdeApp {
-    fn analysis_handle(&self) -> Option<Arc<Analysis>> {
+    pub(super) fn analysis_handle(&self) -> Option<Arc<Analysis>> {
         self.project.as_ref().map(|p| p.analysis.clone())
     }
 
-    fn tab_of(&self, path: &Path) -> Option<usize> {
+    pub(super) fn tab_of(&self, path: &Path) -> Option<usize> {
         self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path))
     }
 
@@ -97,7 +97,8 @@ impl IdeApp {
     /// Python files open in an editor keep their editor text.
     pub(super) fn invalidate_analysis_paths(&mut self, paths: &[PathBuf]) {
         let Some(analysis) = self.analysis_handle() else { return };
-        let in_editor: std::collections::HashSet<&Path> = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.as_deref()).collect();
+        // (A large-file placeholder holds no editor text: the disk copy counts.)
+        let in_editor: std::collections::HashSet<&Path> = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.as_deref()).filter(|p| !self.bg.large_files.contains_key(*p)).collect();
         let mut seen: std::collections::HashSet<&Path> = std::collections::HashSet::new();
         let batch: Vec<PathBuf> = paths
             .iter()
@@ -133,7 +134,8 @@ impl IdeApp {
         let Some(analysis) = self.analysis_handle() else { return };
         for tab in &mut self.tabs {
             let Some(path) = tab.state.path.clone() else { continue };
-            if tab.state.language != Language::Python || path.starts_with("<typeshed>") {
+            // A large-file placeholder is empty (not loaded): the analysis keeps reading the disk.
+            if tab.state.language != Language::Python || path.starts_with("<typeshed>") || self.bg.large_files.contains_key(&path) {
                 continue;
             }
             let v = tab.state.doc.version();
@@ -144,17 +146,12 @@ impl IdeApp {
         }
     }
 
-    /// Rename (dialog): edits open tabs and files on disk. A closed file is
-    /// only written when every edited range still holds the old name; if one
-    /// does not (the file changed since it was analysed), nothing is renamed.
-    pub(super) fn rename_everywhere(&mut self, new_name: &str) -> Result<usize, String> {
-        self.sync_open_tabs_now();
-        let Some(i) = self.active else { return Err("No editor".into()) };
-        let Some((analysis, file)) = self.analysis_file(i) else { return Err("No analysis".into()) };
-        let caret = self.tabs[i].state.primary().head();
-        let files = self.project_files();
-        let old_name = usages::symbol_at(&analysis, &file, caret).map(|s| s.name().to_string()).ok_or("Cannot find a symbol to rename")?;
-        let by_file = usages::rename(&analysis, &file, caret, new_name, &files)?;
+    /// Rename (dialog): applies the edits computed by the background usage
+    /// search (`start_rename`) to open tabs and files on disk. A closed file
+    /// is only written when every edited range still holds the old name; if
+    /// one does not (the file changed since it was analysed), nothing is
+    /// renamed.
+    pub(super) fn apply_rename_result(&mut self, analysis: &Analysis, old_name: &str, by_file: usages::RenameEdits) -> Result<usize, String> {
         // Check every closed file before changing anything.
         let mut disk: Vec<(PathBuf, String)> = Vec::new();
         for (path, edits) in &by_file {
@@ -162,7 +159,7 @@ impl IdeApp {
                 continue;
             }
             let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let new_text = usages::apply_rename_edits(&text, edits, &old_name).map_err(|e| format!("{}: {e}", path.display()))?;
+            let new_text = usages::apply_rename_edits(&text, edits, old_name).map_err(|e| format!("{}: {e}", path.display()))?;
             disk.push((path.clone(), new_text));
         }
         let mut count = 0;

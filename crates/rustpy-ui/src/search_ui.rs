@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Sense, Vec2};
-use rustpy_core::{TextRange, TextSize};
+use rustpy_core::{ProgressReporter, TaskHandle, TaskManager, TextRange, TextSize};
 use rustpy_search::{SearchControl, SearchMatch, SearchOptions, SearchResults, SearchSources, SearchSummary};
 
 use crate::actions::{Action, Keymap};
@@ -62,11 +62,16 @@ enum JobMsg {
     Done(Result<SearchSummary, String>),
 }
 
-/// A search running on a background thread.
+/// A search running as a background task (the status bar shows it, and
+/// its cancel button stops it).
 struct SearchJob {
     control: Arc<SearchControl>,
     rx: crossbeam_channel::Receiver<JobMsg>,
+    task: TaskHandle<()>,
 }
+
+/// How often a running search's progress is passed on to its task.
+const PROGRESS_POLL: std::time::Duration = std::time::Duration::from_millis(40);
 
 #[derive(Default)]
 pub struct FindInFiles {
@@ -193,6 +198,7 @@ impl FindInFiles {
     fn cancel_job(&mut self) {
         if let Some(job) = self.job.take() {
             job.control.cancel();
+            job.task.cancel();
         }
     }
 
@@ -229,15 +235,31 @@ impl FindInFiles {
         let (tx, rx) = crossbeam_channel::unbounded();
         let query = self.query.clone();
         let thread_control = control.clone();
-        std::thread::spawn(move || {
+        let title = format!("Find in Files: '{}'", crate::progress_ui::ellipsize(&query, 40));
+        // No exclusive task key: `start` cancels this popup's previous search itself.
+        let task = TaskManager::global().task(title).spawn(move |progress| {
+            progress.set_text(format!("Searching for '{query}'"));
             let batch_tx = tx.clone();
             let sink = move |batch: Vec<SearchMatch>| {
                 let _ = batch_tx.send(JobMsg::Batch(batch));
             };
-            let r = rustpy_search::find_in_files_with(&search_root, &query, &options, &sources, &thread_control, &sink);
+            // The search runs on a scoped thread; this one passes its progress
+            // on to the task and a cancel from the status bar on to the search.
+            let r = std::thread::scope(|scope| {
+                let search = scope.spawn(|| rustpy_search::find_in_files_with(&search_root, &query, &options, &sources, &thread_control, &sink));
+                while !search.is_finished() {
+                    if progress.is_cancelled() {
+                        thread_control.cancel();
+                    }
+                    progress.set_step(thread_control.files_done.load(std::sync::atomic::Ordering::Relaxed), thread_control.files_total.load(std::sync::atomic::Ordering::Relaxed));
+                    std::thread::sleep(PROGRESS_POLL);
+                }
+                search.join().unwrap_or_else(|_| Err("the search stopped unexpectedly".into()))
+            });
             let _ = tx.send(JobMsg::Done(r));
+            Ok(())
         });
-        self.job = Some(SearchJob { control, rx });
+        self.job = Some(SearchJob { control, rx, task });
     }
 
     /// Takes the results streamed so far; true when something arrived.
@@ -1064,18 +1086,33 @@ fn badge(ui: &egui::Ui, x: f32, y: f32, text: &str, color: Color32) {
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, egui::FontId::proportional(9.5), Color32::WHITE);
 }
 
+/// A project symbol for Go to Symbol: `(name, signature detail, path, 0-based line)`.
+pub type Symbol = (String, String, PathBuf, usize);
+
 /// Collects class/function symbols from project Python files (for Go to Symbol).
-pub fn scan_symbols(root: &Path) -> Vec<(String, String, PathBuf, usize)> {
+pub fn scan_symbols(root: &Path) -> Vec<Symbol> {
+    scan_symbols_with_progress(root, &ProgressReporter::new())
+}
+
+/// [`scan_symbols`] as the project indexing task: reports the files done to
+/// `progress` and stops (with what it found so far) once it is cancelled.
+pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> Vec<Symbol> {
     let mut out = Vec::new();
-    for path in rustpy_search::project_files(root) {
-        if path.extension().and_then(|e| e.to_str()) != Some("py") {
-            continue;
+    progress.set_details("Scanning files…");
+    let files: Vec<PathBuf> = rustpy_search::project_files_with_progress(root, &[], progress).into_iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py")).collect();
+    for (done, path) in files.iter().enumerate() {
+        if progress.is_cancelled() {
+            break;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        if done % 16 == 0 {
+            progress.set_step(done, files.len());
+            progress.set_details(path.strip_prefix(root).unwrap_or(path).display().to_string());
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
         if text.len() > 2 * 1024 * 1024 {
             continue;
         }
-        out.extend(symbols_in_text(&path, &text));
+        out.extend(symbols_in_text(path, &text));
         if out.len() > 200_000 {
             break;
         }
@@ -1084,7 +1121,7 @@ pub fn scan_symbols(root: &Path) -> Vec<(String, String, PathBuf, usize)> {
 }
 
 /// `def` / `class` names of one file's text: `(name, signature detail, path, line)`.
-pub fn symbols_in_text(path: &Path, text: &str) -> Vec<(String, String, PathBuf, usize)> {
+pub fn symbols_in_text(path: &Path, text: &str) -> Vec<Symbol> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let t = line.trim_start();

@@ -738,6 +738,22 @@ impl GitRepo {
             anyhow::bail!("git {} failed:\n{stderr}{stdout}", args.join(" "))
         }
     }
+
+    /// [`GitRepo::run_git_in`] for background tasks (push, fetch, pull): the
+    /// `git` process is killed as soon as `token` is cancelled. Errors carry
+    /// the same text as `run_git_in`'s.
+    pub fn run_git_cancellable(root: &std::path::Path, args: &[String], token: &rustpy_core::CancellationToken) -> Result<String, rustpy_core::TaskError> {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(args).current_dir(root).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null());
+        let out = rustpy_core::process::output_cancellable(&mut cmd, token)?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        if out.status.success() {
+            Ok(format!("{stdout}{stderr}"))
+        } else {
+            Err(rustpy_core::TaskError::Failed(format!("git {} failed:\n{stderr}{stdout}", args.join(" "))))
+        }
+    }
 }
 
 /// Line-level diff between `old` and `new` texts (for gutter markers).
@@ -1152,6 +1168,28 @@ mod push_args_tests {
         let repo = GitRepo::discover(&work).unwrap();
         assert_eq!(repo.upstream_of_current().as_deref(), Some("origin/main"));
         assert_eq!(repo.push_args(), vec!["push"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cancellable_runs_report_output_errors_and_cancellation() {
+        if std::process::Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("rustpy-git-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        let token = rustpy_core::CancellationToken::new();
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let out = GitRepo::run_git_cancellable(&root, &args(&["status", "--porcelain=v1", "-b"]), &token).unwrap();
+        assert!(out.contains("main"), "{out}");
+        // Same error text as `run_git_in` (the UI matches on it).
+        let err = GitRepo::run_git_cancellable(&root, &args(&["fetch", "no-such-remote"]), &token).unwrap_err();
+        let plain = GitRepo::run_git_in(&root, &args(&["fetch", "no-such-remote"])).unwrap_err().to_string();
+        assert_eq!(err, rustpy_core::TaskError::Failed(plain));
+        token.cancel();
+        assert_eq!(GitRepo::run_git_cancellable(&root, &args(&["status"]), &token), Err(rustpy_core::TaskError::Cancelled));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

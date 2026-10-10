@@ -71,6 +71,8 @@ actions! {
     ReloadFromDisk => ("ReloadFromDisk", "Reload from Disk", []),
     Synchronize => ("Synchronize", "Reload All from Disk", ["Ctrl+Alt+Y"]),
     InvalidateCaches => ("InvalidateCaches", "Invalidate Caches…", []),
+    TogglePowerSaveMode => ("TogglePowerSave", "Power Save Mode", []),
+    ShowBackgroundTasks => ("ShowBackgroundTasks", "Background Tasks", []),
     StartStopMacroRecording => ("StartStopMacroRecording", "Start/Stop Macro Recording", []),
     PlaybackLastMacro => ("PlaybackLastMacro", "Play Back Last Macro", []),
     EditMacros => ("EditMacros", "Edit Macros…", []),

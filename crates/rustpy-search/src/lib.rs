@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
+use rustpy_core::ProgressReporter;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +113,16 @@ pub fn project_files(root: &Path) -> Vec<PathBuf> {
 /// [`project_files`] without the contents of `excluded` directories (folders
 /// marked *Excluded* in the Project view).
 pub fn project_files_excluding(root: &Path, excluded: &[PathBuf]) -> Vec<PathBuf> {
+    walk_project(root, excluded, &|| false)
+}
+
+/// [`project_files_excluding`] for background tasks: stops early (with the
+/// files found so far) once `progress` is cancelled.
+pub fn project_files_with_progress(root: &Path, excluded: &[PathBuf], progress: &ProgressReporter) -> Vec<PathBuf> {
+    walk_project(root, excluded, &|| progress.is_cancelled())
+}
+
+fn walk_project(root: &Path, excluded: &[PathBuf], stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
     let excluded: Vec<PathBuf> = excluded.to_vec();
     let walker = ignore::WalkBuilder::new(root)
         .hidden(true)
@@ -121,7 +132,16 @@ pub fn project_files_excluding(root: &Path, excluded: &[PathBuf]) -> Vec<PathBuf
         .max_depth(Some(24))
         .filter_entry(move |e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n)) && !excluded.iter().any(|x| e.path().starts_with(x)))
         .build();
-    walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).collect()
+    let mut out = Vec::new();
+    for entry in walker.flatten() {
+        if stop() {
+            break;
+        }
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            out.push(entry.into_path());
+        }
+    }
+    out
 }
 
 /// What a search reads besides the files on disk.
@@ -203,7 +223,13 @@ pub fn find_in_files_with(root: &Path, query: &str, opts: &SearchOptions, source
     search_impl(root, query, opts, sources, control, None, sink)
 }
 
+/// Searches in the background scan pool ([`rustpy_core::parallel`]): a
+/// long search never holds up parallel work the UI thread waits for.
 fn search_impl(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, extra_cancel: Option<&AtomicBool>, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
+    rustpy_core::parallel::in_background_pool(|| search_here(root, query, opts, sources, control, extra_cancel, sink))
+}
+
+fn search_here(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, extra_cancel: Option<&AtomicBool>, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
     if query.is_empty() {
         return Ok(SearchSummary::default());
     }
@@ -634,6 +660,28 @@ mod tests {
         assert_eq!(replace_in_file(&path, r"(\w+)$", "<$1>", &opts).unwrap(), 5, "groups expand at each line end");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "IMPORT <os>\nIMPORT <sys>\r\nx = <1>\n  import <json>\nIMPORT <re>");
         assert_eq!(replace_in_file(&path, "nothing", "x", &opts).unwrap(), 0);
+    }
+
+    #[test]
+    fn project_walks_stop_when_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..50 {
+            std::fs::write(dir.path().join(format!("m{i}.py")), "x = 1\n").unwrap();
+        }
+        std::fs::create_dir_all(dir.path().join("skip")).unwrap();
+        std::fs::write(dir.path().join("skip/hidden.py"), "y = 2\n").unwrap();
+        let live = ProgressReporter::new();
+        let excluded = vec![dir.path().join("skip")];
+        let mut walked = project_files_with_progress(dir.path(), &excluded, &live);
+        let mut plain = project_files_excluding(dir.path(), &excluded);
+        walked.sort();
+        plain.sort();
+        assert_eq!(walked, plain);
+        assert_eq!(walked.len(), 50, "the excluded folder is left out");
+        assert_eq!(project_files_with_progress(dir.path(), &[], &live).len(), 51);
+        let cancelled = ProgressReporter::new();
+        cancelled.token().cancel();
+        assert!(project_files_with_progress(dir.path(), &[], &cancelled).is_empty());
     }
 
     #[test]

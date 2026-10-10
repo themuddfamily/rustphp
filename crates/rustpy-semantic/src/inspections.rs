@@ -19,9 +19,12 @@ mod type_check;
 
 pub use suppress::Suppressions;
 
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use rustpy_core::{Diagnostic, Severity, TextRange, TextSize};
+use rayon::prelude::*;
+use rustpy_core::{CancellationToken, Cancelled, Diagnostic, ProgressReporter, Severity, TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
@@ -65,8 +68,9 @@ pub struct InspectionOptions {
     pub pep8: bool,
     pub unused_imports: bool,
     pub unused_variables: bool,
-    /// Project symbol index `(name, module)` for "Add import" fixes.
-    pub project_symbols: Vec<(String, String)>,
+    /// Project symbol index `(name, module)` for "Add import" fixes (shared:
+    /// it can hold every symbol of a large project).
+    pub project_symbols: Arc<Vec<(String, String)>>,
     /// Call argument / type compatibility checks (`PyArgumentList`, `PyTypeChecker`, …).
     pub type_checker: bool,
     /// `PySecurity*` weak warnings.
@@ -93,7 +97,7 @@ pub struct InspectionOptions {
 
 impl Default for InspectionOptions {
     fn default() -> Self {
-        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, incorrect_docstrings: true, deprecation: true, python_version: (3, 12), probable_bugs: true }
+        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Arc::default(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, incorrect_docstrings: true, deprecation: true, python_version: (3, 12), probable_bugs: true }
     }
 }
 
@@ -192,8 +196,15 @@ impl Sink {
 
 /// Runs all inspections on `file`.
 pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) -> Vec<Problem> {
+    inspect_cancellable(db, file, opts, &CancellationToken::new()).unwrap_or_default()
+}
+
+/// [`inspect`] for background analysis: `token` is checked between the
+/// inspection passes, so an edit that makes the run obsolete stops it early.
+pub fn inspect_cancellable(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions, token: &CancellationToken) -> Result<Vec<Problem>, Cancelled> {
     let text: &str = &file.text;
     let mut out: Vec<Problem> = Vec::new();
+    token.check()?;
     // Semantic + syntax diagnostics with import fixes for unresolved names.
     for d in crate::features::diagnostics(db, file) {
         let mut fixes = Vec::new();
@@ -211,27 +222,32 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
         out.push(Problem { diagnostic: d, fixes });
     }
     if file.is_stub {
-        return out;
+        return Ok(out);
     }
     let mut sink = Sink::new();
     // One inferer for every inspection: class, MRO and signature caches are shared.
     let inf = crate::infer::Inferer::new(db);
     if opts.type_checker {
+        token.check()?;
         type_check::run(&inf, file, &mut sink);
     }
     if opts.compatibility {
+        token.check()?;
         compat::run(file, opts.python_version, &mut sink);
     }
     if opts.code_smells {
+        token.check()?;
         smells::run(&inf, file, &mut sink);
     }
     if opts.probable_bugs {
         core_names::run(&inf, file, &mut sink);
     }
     if opts.security {
+        token.check()?;
         security::run(file, &mut sink);
     }
     if opts.naming {
+        token.check()?;
         naming::run(file, &mut sink);
     }
     if opts.missing_docstrings {
@@ -241,6 +257,7 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
         deprecation::run(db, file, &mut sink);
     }
     out.extend(sink.out);
+    token.check()?;
     if opts.unused_imports && !file.is_package_init() {
         out.extend(unused_imports(file));
     }
@@ -248,6 +265,7 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
         out.extend(unused_variables(file));
     }
     if opts.pep8 {
+        token.check()?;
         out.extend(pep8(file, opts.max_line_length));
     }
     if opts.incorrect_docstrings {
@@ -263,7 +281,40 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
         p.fixes.extend(suppress::fixes(file, &p.diagnostic));
     }
     out.sort_by_key(|p| p.diagnostic.range.start());
-    out
+    Ok(out)
+}
+
+/// Inspects `paths` in parallel across the cores of the background scan
+/// pool (Problems › Project Errors, batch inspection; see
+/// [`rustpy_core::parallel`]): `(path, problems)` for the files with
+/// problems, in the order of `paths`. Reports the files done to `progress`
+/// and stops with `Err(Cancelled)` once it is cancelled (the token is also
+/// checked between the inspection passes of each file).
+pub fn inspect_files(db: &Analysis, paths: &[PathBuf], opts: &InspectionOptions, progress: &ProgressReporter) -> Result<Vec<(PathBuf, Vec<Problem>)>, Cancelled> {
+    rustpy_core::parallel::in_background_pool(|| inspect_files_here(db, paths, opts, progress))
+}
+
+fn inspect_files_here(db: &Analysis, paths: &[PathBuf], opts: &InspectionOptions, progress: &ProgressReporter) -> Result<Vec<(PathBuf, Vec<Problem>)>, Cancelled> {
+    let total = paths.len();
+    let done = AtomicUsize::new(0);
+    let per_file: Vec<Option<(PathBuf, Vec<Problem>)>> = paths
+        .par_iter()
+        .map(|path| {
+            if progress.is_cancelled() {
+                return None;
+            }
+            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if n % 16 == 1 || n == total {
+                progress.set_step(n, total);
+                progress.set_details(path.display().to_string());
+            }
+            let file = db.file_for_path(path)?;
+            let problems = inspect_cancellable(db, &file, opts, progress.token()).ok()?;
+            (!problems.is_empty()).then(|| (path.clone(), problems))
+        })
+        .collect();
+    progress.check()?;
+    Ok(per_file.into_iter().flatten().collect())
 }
 
 /// "Install package 'PyYAML'" for `No module named 'yaml'`, when neither the
@@ -868,6 +919,58 @@ mod tests {
         assert_eq!(apply(src, &p.fixes[0].edits).lines().nth(2).unwrap(), "if x is None:  # c");
         let p = problems.iter().find(|p| p.diagnostic.code == "PEP8:E401").unwrap();
         assert!(apply(src, &p.fixes[0].edits).starts_with("import os\nimport sys\n"));
+    }
+
+    #[test]
+    fn cancellable_inspection_matches_inspect_and_stops_when_cancelled() {
+        let src = "import os,sys\nx=1 \nif x == None:  # c\n    y = undefined_name\ndef g():\n    return x # comment\n";
+        let (db, f) = setup(src);
+        let opts = InspectionOptions { project_symbols: Arc::new(vec![("undefined_name".into(), "pkg.mod".into())]), ..Default::default() };
+        let token = CancellationToken::new();
+        let all = inspect_cancellable(&db, &f, &opts, &token).unwrap();
+        assert_eq!(all, inspect(&db, &f, &opts));
+        assert!(all.iter().any(|p| p.fixes.iter().any(|q| q.title == "Import 'from pkg.mod import undefined_name'")), "shared project symbols feed import fixes");
+        token.cancel();
+        assert_eq!(inspect_cancellable(&db, &f, &opts, &token), Err(Cancelled));
+        let child = CancellationToken::new();
+        let run = child.child();
+        child.cancel();
+        assert_eq!(inspect_cancellable(&db, &f, &opts, &run), Err(Cancelled), "a run's token follows its parent");
+    }
+
+    #[test]
+    fn parallel_project_inspection_matches_file_by_file_inspection() {
+        let dir = std::env::temp_dir().join(format!("rustpy-inspect-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut paths = Vec::new();
+        for i in 0..40 {
+            let p = dir.join(format!("m{i:02}.py"));
+            let src = match i % 3 {
+                0 => format!("import os\n\nVALUE_{i} = undefined_{i}\n"),
+                1 => format!("def f{i}(x):\n    return x + {i}\n"),
+                _ => "from m00 import VALUE_0\nprint(VALUE_0 == None)\n".to_string(),
+            };
+            std::fs::write(&p, src).unwrap();
+            paths.push(p);
+        }
+        let db = Analysis::for_project(&dir);
+        let opts = InspectionOptions::default();
+        let progress = ProgressReporter::new();
+        let all = inspect_files(&db, &paths, &opts, &progress).unwrap();
+        let sequential: Vec<(PathBuf, Vec<Problem>)> = paths.iter().filter_map(|p| {
+            let f = db.file_for_path(p).unwrap();
+            let problems = inspect(&db, &f, &opts);
+            (!problems.is_empty()).then(|| (p.clone(), problems))
+        }).collect();
+        assert_eq!(all, sequential, "same problems, same order");
+        assert!(all.iter().any(|(_, ps)| ps.iter().any(|p| p.diagnostic.message.contains("undefined_0"))));
+        assert!(!all.iter().any(|(p, _)| p.ends_with("m01.py")), "files without problems are left out");
+        assert_eq!(progress.progress().2, Some(1.0));
+        let cancelled = ProgressReporter::new();
+        cancelled.token().cancel();
+        assert_eq!(inspect_files(&db, &paths, &opts, &cancelled), Err(Cancelled));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
