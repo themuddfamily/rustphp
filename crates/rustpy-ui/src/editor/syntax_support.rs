@@ -256,7 +256,15 @@ fn collect_structure(stmt: &ast::Stmt, depth: usize, out: &mut Vec<StructureItem
 /// Breadcrumb path (outermost first) of definitions enclosing `offset`.
 pub fn breadcrumbs(parse: &Parse, offset: TextSize) -> Vec<(String, TextRange)> {
     let root = parse.syntax_node();
-    let Some(tok) = root.token_at_offset(offset).left_biased().or_else(|| root.token_at_offset(offset).right_biased()) else { return Vec::new() };
+    // Between two tokens prefer the one to the right unless it is only a line
+    // break or dedent: at column 1 of a `def`/`class` line the left token is
+    // the end of the previous block.
+    let at = root.token_at_offset(offset);
+    let tok = match (at.clone().left_biased(), at.right_biased()) {
+        (Some(l), Some(r)) if l != r && !r.kind().is_trivia() && !matches!(r.kind(), SyntaxKind::NEWLINE | SyntaxKind::DEDENT) => Some(r),
+        (l, r) => l.or(r),
+    };
+    let Some(tok) = tok else { return Vec::new() };
     let mut crumbs: Vec<(String, TextRange)> = tok
         .parent_ancestors()
         .filter_map(|n| match n.kind() {

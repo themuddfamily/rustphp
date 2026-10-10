@@ -694,3 +694,15 @@ fn line_commands_take_collapsed_folds_along() {
     e.move_lines(false);
     assert_eq!(e.doc.text(), "x = 0\ndef f():\n    a = 1\n    b = 2\n");
 }
+
+#[test]
+fn breadcrumbs_at_column_one_of_a_class_name_it() {
+    let src = "def greet():\n    return 1\n\n\nclass Greeter:\n    def say(self):\n        pass\n";
+    let mut e = ed(src);
+    caret_at(&mut e, 4, 0);
+    let names: Vec<String> = e.breadcrumbs().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["Greeter".to_string()]);
+    caret_at(&mut e, 6, 8);
+    let names: Vec<String> = e.breadcrumbs().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["Greeter".to_string(), "say()".to_string()]);
+}

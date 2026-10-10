@@ -68,9 +68,6 @@ struct SearchJob {
     task: TaskHandle<()>,
 }
 
-/// Background task key: a new search cancels the previous one.
-pub const FIND_IN_FILES_TASK: &str = "find-in-files";
-
 /// How often a running search's progress is passed on to its task.
 const PROGRESS_POLL: std::time::Duration = std::time::Duration::from_millis(40);
 
@@ -187,7 +184,8 @@ impl FindInFiles {
         let query = self.query.clone();
         let thread_control = control.clone();
         let title = format!("Find in Files: '{}'", crate::progress_ui::ellipsize(&query, 40));
-        let task = TaskManager::global().task(title).exclusive(FIND_IN_FILES_TASK).spawn(move |progress| {
+        // No exclusive task key: `start` cancels this popup's previous search itself.
+        let task = TaskManager::global().task(title).spawn(move |progress| {
             progress.set_text(format!("Searching for '{query}'"));
             let batch_tx = tx.clone();
             let sink = move |batch: Vec<SearchMatch>| {
