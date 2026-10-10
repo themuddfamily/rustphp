@@ -49,12 +49,11 @@ struct UnlockPrompt {
     password: String,
     error: Option<String>,
     busy: bool,
-    focused: bool,
 }
 
 impl UnlockPrompt {
     fn new() -> Self {
-        UnlockPrompt { password: String::new(), error: None, busy: false, focused: false }
+        UnlockPrompt { password: String::new(), error: None, busy: false }
     }
 }
 
@@ -180,8 +179,14 @@ impl IdeApp {
                 self.settings_ui.netsec.check_rx = None;
             }
         }
-        self.certificate_prompt(ctx);
-        self.unlock_prompt(ctx);
+        let certificate = self.certificate_prompt(ctx);
+        let unlock = self.unlock_prompt(ctx);
+        if certificate || unlock {
+            // The prompts are modal and run before everything else in the frame:
+            // keys and text are theirs alone, so a master password can never
+            // reach a shortcut, an editor or the AI chat behind them.
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_))));
+        }
     }
 
     fn safe_job(&mut self, job: SafeJob) {
@@ -334,7 +339,6 @@ impl IdeApp {
                         match &mut self.settings_ui.netsec.unlock {
                             Some(prompt) => {
                                 prompt.busy = false;
-                                prompt.focused = false;
                                 prompt.error = Some(text);
                             }
                             None => self.settings_ui.netsec.password_message = Some(Err(text)),
@@ -375,13 +379,16 @@ impl IdeApp {
         }
     }
 
-    /// "Untrusted Server's Certificate": the oldest certificate waiting for a decision.
-    fn certificate_prompt(&mut self, ctx: &egui::Context) {
+    /// "Untrusted Server's Certificate" (modal): the oldest certificate waiting
+    /// for a decision. Escape rejects it. Returns whether it is shown.
+    fn certificate_prompt(&mut self, ctx: &egui::Context) -> bool {
         let prompts = rustpy_net::pending_prompts();
-        let Some(prompt) = prompts.first() else { return };
+        let Some(prompt) = prompts.first() else { return false };
         let theme = self.theme.clone();
         let mut answer: Option<bool> = None;
-        egui::Window::new("Untrusted Server's Certificate").id(egui::Id::new("untrusted_server_certificate")).order(egui::Order::Foreground).collapsible(false).resizable(false).default_width(620.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("untrusted_server_certificate")).show(ctx, |ui| {
+            ui.set_width(620.0);
+            ui.heading("Untrusted Server's Certificate");
             ui.label(RichText::new(format!("The server's certificate is not trusted: {}", prompt.host)).strong());
             ui.label(&prompt.problem);
             ui.add_space(4.0);
@@ -408,6 +415,10 @@ impl IdeApp {
                 }
             });
         });
+        // A click outside does nothing (no accidental rejection); Escape rejects.
+        if answer.is_none() && modal.is_top_modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            answer = Some(false);
+        }
         if let Some(accept) = answer {
             rustpy_net::answer_prompt(prompt.id, accept);
             self.settings_ui.netsec.certs = None;
@@ -415,22 +426,27 @@ impl IdeApp {
                 self.set_status(format!("Certificate of {} accepted", prompt.host));
             }
         }
+        true
     }
 
-    /// Asks for the password database's master password.
-    fn unlock_prompt(&mut self, ctx: &egui::Context) {
+    /// Asks for the password database's master password (modal). The field keeps
+    /// the keyboard focus while the prompt is open: it is drawn early in the
+    /// frame, so no widget behind the prompt (an editor, the AI chat input) ever
+    /// receives what is typed. Escape or a click outside means "Not now".
+    /// Returns whether it is shown.
+    fn unlock_prompt(&mut self, ctx: &egui::Context) -> bool {
         let theme = self.theme.clone();
-        let Some(st) = &mut self.settings_ui.netsec.unlock else { return };
+        let Some(st) = &mut self.settings_ui.netsec.unlock else { return false };
         let (mut submit, mut dismiss) = (false, false);
-        egui::Window::new("Master Password").id(egui::Id::new("password_safe_unlock")).order(egui::Order::Foreground).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0)).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("password_safe_unlock")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.heading("Master Password");
             ui.label("The password database is protected by a master password. Enter it to use the saved passwords (AI Assistant key, proxy and deployment passwords).");
-            let r = ui.add_enabled(!st.busy, egui::TextEdit::singleline(&mut st.password).password(true).hint_text("Master password").desired_width(360.0));
-            if !st.focused {
-                st.focused = true;
-                r.request_focus();
-            }
+            let r = ui.add_enabled(!st.busy, egui::TextEdit::singleline(&mut st.password).password(true).hint_text("Master password").desired_width(f32::INFINITY));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
+            } else if !st.busy && !r.has_focus() {
+                r.request_focus();
             }
             if let Some(e) = &st.error {
                 ui.colored_label(theme.error, e);
@@ -447,6 +463,9 @@ impl IdeApp {
                 }
             });
         });
+        if !submit && !st.busy && modal.should_close() {
+            dismiss = true;
+        }
         if submit && !st.busy && !st.password.is_empty() {
             st.busy = true;
             st.error = None;
@@ -456,6 +475,7 @@ impl IdeApp {
             self.settings_ui.netsec.unlock = None;
             self.settings_ui.netsec.unlock_dismissed = true;
         }
+        true
     }
 
     // ----- settings pages ------------------------------------------------------

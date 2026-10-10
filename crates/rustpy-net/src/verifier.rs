@@ -216,6 +216,15 @@ pub fn describe_problem(error: &CertificateError, host: &str) -> String {
         CertificateError::BadSignature => "The certificate's signature is invalid.".into(),
         CertificateError::InvalidPurpose | CertificateError::InvalidPurposeContext { .. } => "The certificate is not meant for TLS servers.".into(),
         CertificateError::BadEncoding => "The certificate is malformed.".into(),
+        // webpki errors rustls has no variant for (their Display is the variant name).
+        CertificateError::Other(other) => match other.to_string().as_str() {
+            "CaUsedAsEndEntity" => "The server presents a certificate authority (CA) certificate as its own certificate, as self-signed certificates made with `openssl req -x509` are by default.".into(),
+            "EndEntityUsedAsCa" => "A server certificate is used as a certificate authority in the chain.".into(),
+            "PathLenConstraintViolated" | "NameConstraintViolation" => "The certificate chain breaks a constraint of an issuing certificate authority.".into(),
+            "UnsupportedCertVersion" => "The certificate uses an unsupported X.509 version.".into(),
+            "UnsupportedCriticalExtension" => "The certificate has a critical extension that cannot be checked.".into(),
+            name => format!("The certificate cannot be verified ({name})."),
+        },
         other => format!("The certificate cannot be verified ({other:?})."),
     }
 }
@@ -291,5 +300,17 @@ mod tests {
         assert_eq!(describe_problem(&ctx, "a.test"), "The certificate is issued for b.test, c.test, 10.0.0.1, not for a.test.");
         let expired = CertificateError::ExpiredContext { time: UnixTime::since_unix_epoch(Duration::from_secs(2_000_000_000)), not_after: UnixTime::since_unix_epoch(Duration::from_secs(1_791_633_600)) };
         assert_eq!(describe_problem(&expired, "h"), "The certificate expired on 2026-10-10.");
+        // webpki errors that reach us wrapped in `Other`.
+        #[derive(Debug)]
+        struct Named(&'static str);
+        impl fmt::Display for Named {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for Named {}
+        let other = |name| CertificateError::Other(rustls::OtherError(Arc::new(Named(name))));
+        assert!(describe_problem(&other("CaUsedAsEndEntity"), "h").contains("certificate authority (CA) certificate as its own"));
+        assert_eq!(describe_problem(&other("Novel"), "h"), "The certificate cannot be verified (Novel).");
     }
 }

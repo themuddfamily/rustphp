@@ -8550,6 +8550,8 @@ impl eframe::App for IdeApp {
             }
         }
 
+        // Before shortcuts: modal certificate / master-password prompts own the keyboard.
+        self.netsec_tick(&ctx);
         self.global_shortcuts(ui);
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
@@ -8596,7 +8598,6 @@ impl eframe::App for IdeApp {
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.tasks_tick(&ctx);
-        self.netsec_tick(&ctx);
         {
             let theme = self.theme.clone();
             let root = self.project.as_ref().map(|p| p.root.clone());
