@@ -72,9 +72,11 @@ impl IdeApp {
                     ui.label(egui::RichText::new(&name).strong().color(color));
                     match st.push_url(&name) {
                         Some(push) => {
+                            // Unwrapped, like a URL without a push URL (a
+                            // vertical cell would wrap at its first width).
                             ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(&url).monospace().color(color));
-                                ui.label(egui::RichText::new(format!("push: {push}")).monospace().small().color(theme.text_dim)).on_hover_text("A separate push URL (remote.<name>.pushurl): pushes go there");
+                                ui.add(egui::Label::new(egui::RichText::new(&url).monospace().color(color)).extend());
+                                ui.add(egui::Label::new(egui::RichText::new(format!("push: {push}")).monospace().small().color(theme.text_dim)).extend()).on_hover_text("A separate push URL (remote.<name>.pushurl): pushes go there");
                             });
                         }
                         None => {

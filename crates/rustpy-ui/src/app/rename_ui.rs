@@ -165,9 +165,10 @@ fn rename_outcome(old_name: &str, new_name: &str, count: usize, files: usize, fa
     Err(format!("Rename of '{old_name}' to '{new_name}' is incomplete: {what} not changed ({}). The other files were renamed; Local History keeps their 'Before Rename' versions", failed.join("; ")))
 }
 
-/// The status bar while an in-place rename is typed.
+/// The status bar while an in-place rename is typed (short enough not to
+/// run into the status bar's widgets).
 fn inplace_status(old_name: &str, occurrences: usize, strings_left_out: usize) -> String {
-    let left = if strings_left_out == 0 { String::new() } else { format!(", not the {} with the same text", plural(strings_left_out, "string literal")) };
+    let left = if strings_left_out == 0 { String::new() } else { format!("; {} left alone", plural(strings_left_out, "string")) };
     format!("Rename in place: type the new name for `{old_name}` ({}{left}); Enter or Esc to finish, Shift+F6 for the dialog", plural(occurrences, "occurrence"))
 }
 
@@ -621,8 +622,8 @@ mod tests {
     #[test]
     fn the_inplace_status_mentions_string_literals_left_out() {
         assert_eq!(inplace_status("name", 2, 0), "Rename in place: type the new name for `name` (2 occurrences); Enter or Esc to finish, Shift+F6 for the dialog");
-        assert_eq!(inplace_status("name", 2, 2), "Rename in place: type the new name for `name` (2 occurrences, not the 2 string literals with the same text); Enter or Esc to finish, Shift+F6 for the dialog");
-        assert!(inplace_status("x", 1, 1).contains("(1 occurrence, not the 1 string literal with the same text)"));
+        assert_eq!(inplace_status("name", 2, 2), "Rename in place: type the new name for `name` (2 occurrences; 2 strings left alone); Enter or Esc to finish, Shift+F6 for the dialog");
+        assert!(inplace_status("x", 1, 1).contains("(1 occurrence; 1 string left alone)"));
     }
 
     #[test]
