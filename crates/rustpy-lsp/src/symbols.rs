@@ -88,12 +88,13 @@ impl SymbolIndex {
     }
 
     /// Brings the index up to date with `files` (open documents' text wins
-    /// over the disk). Returns false when `cancelled` stopped it early.
-    pub fn refresh(&self, files: &[PathBuf], open: &dyn Fn(&Path) -> Option<Arc<str>>, module_of: &dyn Fn(&Path) -> Option<String>, cancelled: &dyn Fn() -> bool) -> bool {
+    /// over the disk). Returns whether the top-level definitions changed, or
+    /// `None` when `cancelled` stopped it early.
+    pub fn refresh(&self, files: &[PathBuf], open: &dyn Fn(&Path) -> Option<Arc<str>>, module_of: &dyn Fn(&Path) -> Option<String>, cancelled: &dyn Fn() -> bool) -> Option<bool> {
         let mut seen: Vec<&PathBuf> = Vec::with_capacity(files.len());
         for (n, path) in files.iter().enumerate() {
             if n % 64 == 0 && cancelled() {
-                return false;
+                return None;
             }
             seen.push(path);
             let open_text = open(path);
@@ -127,13 +128,17 @@ impl SymbolIndex {
         }
         top.sort();
         top.dedup();
-        *self.top_level.lock() = Arc::new(top);
-        true
+        let mut current = self.top_level.lock();
+        let changed = **current != top;
+        *current = Arc::new(top);
+        Some(changed)
     }
 
-    /// `(name, module)` of the project's top-level classes, functions and variables.
-    pub fn project_symbols(&self) -> Vec<(String, String)> {
-        self.top_level.lock().iter().filter(|(n, _, _)| !n.starts_with('_')).map(|(n, m, _)| (n.clone(), m.clone())).collect()
+    /// `(name, module)` of the project's public top-level classes, functions
+    /// and variables whose names pass `keep`.
+    pub fn project_symbols(&self, keep: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        let top = self.top_level.lock().clone();
+        top.iter().filter(|(n, _, _)| !n.starts_with('_') && keep(n)).map(|(n, m, _)| (n.clone(), m.clone())).collect()
     }
 
     pub fn top_level(&self) -> Arc<Vec<(String, String, OutlineKind)>> {
@@ -201,7 +206,8 @@ mod tests {
         let idx = SymbolIndex::new(Encoding::Utf16);
         let files = vec![a.clone(), b.clone()];
         let module = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().into_owned());
-        assert!(idx.refresh(&files, &|_| None, &module, &|| false));
+        assert_eq!(idx.refresh(&files, &|_| None, &module, &|| false), Some(true));
+        assert_eq!(idx.refresh(&files, &|_| None, &module, &|| false), Some(false), "nothing changed");
         let hits = idx.search("greet", 10);
         let names: Vec<&str> = hits.iter().map(|(_, s)| s.name.as_str()).collect();
         assert_eq!(names[0], "greet");
@@ -211,12 +217,13 @@ mod tests {
         assert_eq!(greet.1.range.start, lsp_types::Position::new(1, 8));
         // CamelHumps.
         assert_eq!(idx.search("MS", 10)[0].1.name, "MAX_SIZE");
-        let mut syms = idx.project_symbols();
+        let mut syms = idx.project_symbols(|_| true);
         syms.sort();
         assert_eq!(syms, vec![("Greeter".into(), "a".into()), ("MAX_SIZE".into(), "a".into()), ("make_greeter".into(), "b".into())]);
         // Open text wins over the disk; deleted files drop out.
         let open_b: Arc<str> = Arc::from("def build():\n    pass\n");
-        assert!(idx.refresh(std::slice::from_ref(&b), &|p| (p == b).then(|| open_b.clone()), &module, &|| false));
+        assert_eq!(idx.refresh(std::slice::from_ref(&b), &|p| (p == b).then(|| open_b.clone()), &module, &|| false), Some(true));
+        assert_eq!(idx.refresh(&files, &|_| None, &module, &|| true), None, "cancelled");
         assert!(idx.search("greet", 10).iter().all(|(_, s)| s.name != "Greeter"));
         assert_eq!(idx.search("build", 10)[0].1.name, "build");
     }

@@ -44,8 +44,12 @@ const DISCOVERY_GRACE: Duration = Duration::from_secs(4);
 
 enum Task {
     Response(Response),
-    Diagnostics { path: PathBuf, version: i32, result: Option<(Vec<lsp_types::Diagnostic>, Arc<FileProblems>)> },
+    Diagnostics { path: PathBuf, version: i32, epoch: u64, result: Option<(Vec<lsp_types::Diagnostic>, Arc<FileProblems>)> },
     Interpreter { generation: u64, info: Option<InterpreterInfo> },
+    /// Changes seen by the server's own file watcher.
+    FilesChanged(Vec<(PathBuf, lsp_types::FileChangeType)>),
+    /// The symbol index was refreshed; `changed`: the project's top-level names changed.
+    IndexRefreshed { changed: bool },
 }
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
@@ -104,6 +108,17 @@ struct Server {
     pending: HashMap<RequestId, CancellationToken>,
     diag_due: HashMap<PathBuf, Instant>,
     diag_running: HashMap<PathBuf, i32>,
+    /// Bumped when the configuration or the analysis is replaced: diagnostics
+    /// computed before are discarded (a new run is scheduled anyway).
+    diag_epoch: u64,
+    /// The server's own file watcher (when the client does not watch files for it).
+    fs_watcher: Option<crate::watcher::FsWatcher>,
+    /// Watcher changes waiting to be applied together, and when.
+    fs_pending: Vec<(PathBuf, lsp_types::FileChangeType)>,
+    fs_due: Option<Instant>,
+    /// A background index refresh is running / another one was asked for meanwhile.
+    index_refreshing: bool,
+    index_stale: bool,
     shutdown: bool,
     next_request_id: i32,
 }
@@ -185,6 +200,12 @@ impl Server {
             pending: HashMap::new(),
             diag_due: HashMap::new(),
             diag_running: HashMap::new(),
+            diag_epoch: 0,
+            fs_watcher: None,
+            fs_pending: Vec::new(),
+            fs_due: None,
+            index_refreshing: false,
+            index_stale: false,
             shutdown: false,
             next_request_id: 0,
         };
@@ -198,8 +219,21 @@ impl Server {
             let reg = lsp_types::Registration { id: "rustpy-watched-files".into(), method: lsp_types::notification::DidChangeWatchedFiles::METHOD.into(), register_options: serde_json::to_value(options).ok() };
             self.send_request::<lsp_types::request::RegisterCapability>(lsp_types::RegistrationParams { registrations: vec![reg] });
         }
+        self.start_watcher();
         self.start_discovery();
         self.warm_index();
+    }
+
+    /// Watches the workspace folders itself when the client cannot.
+    fn start_watcher(&mut self) {
+        self.fs_watcher = None;
+        if self.caps.watched_files_dynamic || self.model.folders.is_empty() {
+            return;
+        }
+        let tx = self.task_tx.clone();
+        self.fs_watcher = crate::watcher::watch(&self.model.folders, move |changes| {
+            let _ = tx.send(Task::FilesChanged(changes));
+        });
     }
 
     // ----- main loop ---------------------------------------------------------------
@@ -230,17 +264,22 @@ impl Server {
                 }
                 default(timeout) => {}
             }
+            if self.fs_due.is_some_and(|t| t <= Instant::now()) {
+                self.fs_due = None;
+                let changes = std::mem::take(&mut self.fs_pending);
+                self.files_changed(changes);
+            }
             self.run_due_diagnostics();
         }
     }
 
-    /// When the next debounced diagnostics run is due.
+    /// When the next debounced diagnostics run (or batch of file changes) is due.
     fn next_wakeup(&self) -> Option<Instant> {
-        let due = self.diag_due.values().min().copied()?;
-        if !self.interpreter_ready {
-            return Some(due.max(self.started + DISCOVERY_GRACE));
+        let diagnostics = self.diag_due.values().min().copied().map(|due| if self.interpreter_ready { due } else { due.max(self.started + DISCOVERY_GRACE) });
+        match (diagnostics, self.fs_due) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
-        Some(due)
     }
 
     fn send(&self, msg: Message) {
@@ -378,10 +417,10 @@ impl Server {
                     self.respond(resp);
                 }
             }
-            Task::Diagnostics { path, version, result } => {
+            Task::Diagnostics { path, version, epoch, result } => {
                 self.diag_running.remove(&path);
                 let Some(doc) = self.docs.get(&path) else { return };
-                if doc.version != version {
+                if doc.version != version || epoch != self.diag_epoch {
                     return;
                 }
                 let Some((diagnostics, problems)) = result else { return };
@@ -401,6 +440,21 @@ impl Server {
                 self.interpreter = info;
                 self.interpreter_ready = true;
                 self.rebuild_analysis();
+            }
+            Task::IndexRefreshed { changed } => {
+                self.index_refreshing = false;
+                // New project names can be imported: recompute the quick fixes.
+                if changed {
+                    self.schedule_all(Duration::ZERO);
+                }
+                if self.index_stale {
+                    self.warm_index();
+                }
+            }
+            Task::FilesChanged(changes) => {
+                // A burst (a checkout, a formatter run) is applied in one go.
+                self.fs_pending.extend(changes);
+                self.fs_due.get_or_insert_with(|| Instant::now() + Duration::from_millis(150));
             }
         }
     }
@@ -428,10 +482,12 @@ impl Server {
             DidSaveTextDocument::METHOD => {
                 // Other open files may depend on the saved one.
                 self.schedule_all(Duration::ZERO);
+                self.warm_index();
             }
             DidChangeWatchedFiles::METHOD => {
                 if let Some(p) = parse::<DidChangeWatchedFiles>(n) {
-                    self.watched_files_changed(p.changes);
+                    let changes = p.changes.into_iter().filter_map(|c| paths::path_from_uri(&c.uri).map(|p| (p, c.typ))).collect();
+                    self.files_changed(changes);
                 }
             }
             DidChangeConfiguration::METHOD => {
@@ -514,8 +570,9 @@ impl Server {
         self.notify::<lsp_types::notification::PublishDiagnostics>(lsp_types::PublishDiagnosticsParams { uri: doc.uri, diagnostics: Vec::new(), version: None });
     }
 
-    fn watched_files_changed(&mut self, changes: Vec<lsp_types::FileEvent>) {
-        let paths: Vec<PathBuf> = changes.iter().filter_map(|c| paths::path_from_uri(&c.uri)).collect();
+    /// Files changed on disk (reported by the client or by the server's watcher).
+    fn files_changed(&mut self, changes: Vec<(PathBuf, lsp_types::FileChangeType)>) {
+        let paths: Vec<PathBuf> = changes.iter().map(|(p, _)| p.clone()).collect();
         if paths.is_empty() {
             return;
         }
@@ -527,10 +584,11 @@ impl Server {
             }
         }
         self.analysis.invalidate_paths(&paths);
-        if changes.iter().any(|c| c.typ != lsp_types::FileChangeType::CHANGED) {
+        if changes.iter().any(|(_, typ)| *typ != lsp_types::FileChangeType::CHANGED) {
             self.files.invalidate();
         }
         self.schedule_all(Duration::from_millis(100));
+        self.warm_index();
     }
 
     fn configuration_changed(&mut self, settings: serde_json::Value) {
@@ -541,6 +599,7 @@ impl Server {
         let new = Config::new(&self.base_settings, Some(&options));
         let rediscover = new.interpreter != self.config.interpreter;
         self.config = Arc::new(new);
+        self.diag_epoch += 1;
         self.trusted = self.model.primary().is_some_and(|r| project::is_trusted(&self.config.settings, r));
         if rediscover {
             self.start_discovery();
@@ -556,6 +615,7 @@ impl Server {
         self.trusted = self.model.primary().is_some_and(|r| project::is_trusted(&self.config.settings, r));
         self.files = Arc::new(ProjectFiles::new(&self.model));
         log::info!("lsp: workspace folders {:?}", self.model.folders);
+        self.start_watcher();
         self.rebuild_analysis();
         self.start_discovery();
         self.warm_index();
@@ -565,6 +625,7 @@ impl Server {
     /// are synced again and re-checked.
     fn rebuild_analysis(&mut self) {
         self.analysis = Arc::new(project::build_analysis(&self.model, self.interpreter.as_ref()));
+        self.diag_epoch += 1;
         for doc in Arc::make_mut(&mut self.docs).values_mut() {
             doc.file = None;
         }
@@ -590,12 +651,20 @@ impl Server {
         }
     }
 
-    /// Builds the symbol index in the background (Add import fixes and
-    /// auto-import completion use it).
-    fn warm_index(&self) {
+    /// Builds (or refreshes) the symbol index in the background: Add import
+    /// fixes and auto-import completion use it.
+    fn warm_index(&mut self) {
+        if self.index_refreshing {
+            self.index_stale = true;
+            return;
+        }
+        self.index_refreshing = true;
+        self.index_stale = false;
         let snap = self.snapshot(CancellationToken::new());
+        let tx = self.task_tx.clone();
         self.pool.spawn(move || {
-            let _ = catch_unwind(AssertUnwindSafe(|| handlers::refresh_index(&snap)));
+            let changed = catch_unwind(AssertUnwindSafe(|| handlers::refresh_index(&snap))).ok().flatten().unwrap_or(false);
+            let _ = tx.send(Task::IndexRefreshed { changed });
         });
     }
 
@@ -646,7 +715,7 @@ impl Server {
             if !doc.is_python || paths::is_virtual_stub(&path) {
                 continue;
             }
-            let (uri, version) = (doc.uri.clone(), doc.version);
+            let (uri, version, epoch) = (doc.uri.clone(), doc.version, self.diag_epoch);
             self.diag_running.insert(path.clone(), version);
             let snap = self.snapshot(CancellationToken::new());
             let tx = self.task_tx.clone();
@@ -659,7 +728,7 @@ impl Server {
                         None
                     }
                 };
-                let _ = tx.send(Task::Diagnostics { path, version, result });
+                let _ = tx.send(Task::Diagnostics { path, version, epoch, result });
             });
         }
     }

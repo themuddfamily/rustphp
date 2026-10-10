@@ -24,7 +24,9 @@ pub type FileProblems = Vec<Problem>;
 pub fn problems(snap: &Snapshot, doc: &DocView) -> FileProblems {
     let file = &doc.file;
     let settings = &snap.config.settings;
-    let opts = snap.config.inspection_options(snap.index.project_symbols(), snap.python_version);
+    // "Add import" fixes only concern names the file uses.
+    let referenced: std::collections::HashSet<&str> = file.scopes.references.iter().map(|r| r.name.as_str()).collect();
+    let opts = snap.config.inspection_options(snap.index.project_symbols(|n| referenced.contains(n)), snap.python_version);
     let mut out: FileProblems = inspections::inspect(&snap.analysis, file, &opts).into_iter().map(|p| Problem { diagnostic: p.diagnostic, fixes: p.fixes }).collect();
     if file.is_stub {
         return out;

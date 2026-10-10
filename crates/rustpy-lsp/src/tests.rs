@@ -643,6 +643,33 @@ fn code_actions_offer_quick_fixes_intentions_and_optimize_imports() {
 }
 
 #[test]
+fn import_fixes_offer_project_symbols() {
+    let src = "def run():\n    return Greeter()\n";
+    let mut c = Client::start(&[("util.py", UTIL), ("app.py", src)]);
+    let uri = c.open("app.py");
+    let diags = c.diagnostics(&uri, Some(1));
+    assert!(diags.iter().any(|d| d.message == "Unresolved reference 'Greeter'"), "{diags:?}");
+    // The project's symbols are indexed in the background.
+    let deadline = Instant::now() + TIMEOUT;
+    let action = loop {
+        let r: Option<CodeActionResponse> = c.request::<request::CodeActionRequest>(CodeActionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, range: Range::new(pos(1, 13), pos(1, 13)), context: CodeActionContext { diagnostics: Vec::new(), only: Some(vec![CodeActionKind::QUICKFIX]), trigger_kind: None }, work_done_progress_params: Default::default(), partial_result_params: Default::default() });
+        let found = r.unwrap().into_iter().find_map(|a| match a {
+            CodeActionOrCommand::CodeAction(a) if a.title == "Import 'from util import Greeter'" => Some(a),
+            _ => None,
+        });
+        if let Some(a) = found {
+            break a;
+        }
+        assert!(Instant::now() < deadline, "project import fix offered");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(action.is_preferred, Some(true));
+    let fixed = apply(src, &edits_for(action.edit.as_ref().unwrap(), &uri));
+    assert_eq!(fixed, "from util import Greeter\ndef run():\n    return Greeter()\n");
+    c.shutdown();
+}
+
+#[test]
 fn call_hierarchy_follows_callers_and_callees() {
     let mut c = Client::start(&[("util.py", UTIL), ("main.py", MAIN)]);
     let uri = c.open("util.py");
@@ -721,8 +748,33 @@ fn watched_file_events_refresh_imports() {
     // The module appears on disk and the client reports it.
     std::fs::write(c.root().join("newmod.py"), "VALUE = 1\n").unwrap();
     c.notify::<notification::DidChangeWatchedFiles>(DidChangeWatchedFilesParams { changes: vec![FileEvent { uri: c.uri("newmod.py"), typ: FileChangeType::CREATED }] });
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let diags = c.diagnostics(&uri, Some(1));
+        if !diags.iter().any(|d| d.message.contains("newmod")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the new module resolves: {diags:?}");
+    }
+    c.shutdown();
+}
+
+#[test]
+fn the_server_watches_files_when_the_client_cannot() {
+    // The test client does not offer dynamic watched-file registration.
+    let mut c = Client::start(&[("main.py", "import later_mod\n\nprint(later_mod.VALUE)\n")]);
+    let uri = c.open("main.py");
     let diags = c.diagnostics(&uri, Some(1));
-    assert!(!diags.iter().any(|d| d.message.contains("newmod")), "{diags:?}");
+    assert!(diags.iter().any(|d| d.message == "No module named 'later_mod'"), "{diags:?}");
+    std::fs::write(c.root().join("later_mod.py"), "VALUE = 1\n").unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let diags = c.diagnostics(&uri, Some(1));
+        if !diags.iter().any(|d| d.message.contains("later_mod")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the new module is noticed: {diags:?}");
+    }
     c.shutdown();
 }
 
@@ -732,8 +784,15 @@ fn configuration_changes_switch_inspections() {
     let uri = c.open("m.py");
     assert!(codes(&c.diagnostics(&uri, Some(1))).contains(&"PyUnusedImports".to_string()));
     c.notify::<notification::DidChangeConfiguration>(DidChangeConfigurationParams { settings: json!({ "rustpy": { "settings": { "inspections": { "unused_imports": false } } } }) });
-    let diags = c.diagnostics(&uri, Some(1));
-    assert!(!codes(&diags).contains(&"PyUnusedImports".to_string()), "{diags:?}");
+    // Diagnostics published before the change was handled may still arrive first.
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let diags = c.diagnostics(&uri, Some(1));
+        if !codes(&diags).contains(&"PyUnusedImports".to_string()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the inspection is switched off: {diags:?}");
+    }
     c.shutdown();
 }
 

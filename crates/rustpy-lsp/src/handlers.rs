@@ -259,8 +259,8 @@ pub fn document_symbol(snap: &Snapshot, params: DocumentSymbolParams) -> HResult
     Ok(Some(DocumentSymbolResponse::Flat(flat)))
 }
 
-/// Updates the symbol index for the current project files.
-pub fn refresh_index(snap: &Snapshot) -> bool {
+/// Updates the symbol index for the current project files (see [`crate::symbols::SymbolIndex::refresh`]).
+pub fn refresh_index(snap: &Snapshot) -> Option<bool> {
     let files = snap.files.get();
     let open = |p: &Path| snap.docs.get(p).filter(|d| d.is_python).map(|d| d.index.text_arc());
     let module_of = |p: &Path| snap.analysis.resolver.module_name_of(p);
@@ -270,7 +270,7 @@ pub fn refresh_index(snap: &Snapshot) -> bool {
 /// Go to Symbol: fuzzy matching over the project's definitions.
 #[allow(deprecated)]
 pub fn workspace_symbol(snap: &Snapshot, params: WorkspaceSymbolParams) -> HResult<Option<WorkspaceSymbolResponse>> {
-    if !refresh_index(snap) {
+    if refresh_index(snap).is_none() {
         return Err(LspError::cancelled());
     }
     let query = params.query.trim();

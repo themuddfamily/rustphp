@@ -30,6 +30,7 @@ mod server;
 mod snapshot;
 mod symbols;
 mod syntax;
+mod watcher;
 
 #[cfg(test)]
 mod tests;
