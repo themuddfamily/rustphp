@@ -402,19 +402,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
-        // ---- search highlights -------------------------------------------
-        for r in cfg.search_highlights {
-            let s = state.doc.offset_to_position(r.start());
-            let e = state.doc.offset_to_position(r.end());
-            if s.line != e.line {
-                continue;
-            }
-            if let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) {
-                let text = state.doc.line_text(s.line as usize);
-                let p0 = pos_of_col(ll, &text, s.column as usize, tab_size);
-                let p1 = pos_of_col(ll, &text, e.column as usize, tab_size);
-                let x1 = if (p0.y - p1.y).abs() < 0.5 { p1.x } else { ll.galley.size().x };
-                painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + x1, ll.origin.y + p0.y + line_h)), 2.0, rgb(cfg.scheme.editor.search_result_bg));
+        // ---- search highlights (matches may span lines) ----------------------
+        if let (Some(first), Some(last)) = (layouts.first().map(|l| l.line), layouts.last().map(|l| l.line)) {
+            let (vis_start, vis_end) = (state.doc.line_range(first).start(), state.doc.line_range(last).end());
+            for r in cfg.search_highlights.iter().filter(|r| r.end() >= vis_start && r.start() <= vis_end && !r.is_empty()) {
+                paint_text_range(&painter, state, &layouts, *r, rgb(cfg.scheme.editor.search_result_bg), tab_size, char_w, line_h);
             }
         }
 
@@ -435,7 +427,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
 
         // ---- indent guides & right margin ----------------------------------
         if cfg.settings.show_right_margin {
-            let x = text_origin.x + cfg.settings.right_margin as f32 * char_w;
+            // The file's margin: EditorConfig `max_line_length` overrides the setting.
+            let x = text_origin.x + cfg.opts.right_margin as f32 * char_w;
             painter.line_segment([Pos2::new(x, clip.top()), Pos2::new(x, clip.bottom())], Stroke::new(1.0, rgb(cfg.scheme.editor.right_margin)));
         }
         if cfg.settings.show_indent_guides {
@@ -741,6 +734,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
                 let color = if d.severity == rustpy_core::Severity::Error { rgb(cfg.scheme.editor.error_stripe_error) } else { rgb(cfg.scheme.editor.error_stripe_warning) };
                 painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x, y), Vec2::new(10.0, 3.0)), 1.0, color);
+            }
+        }
+        // Search results (find bar matches, highlighted usages) on the stripe.
+        if !cfg.search_highlights.is_empty() {
+            let stripe_x = clip.right() - 16.0;
+            let color = if cfg.theme.dark { Color32::from_rgb(0x5F, 0xA8, 0x6E) } else { Color32::from_rgb(0x4C, 0xA8, 0x4C) };
+            let mut drawn_y = f32::NEG_INFINITY;
+            for r in cfg.search_highlights {
+                let Some(row) = line_row(state.doc.line_of(r.start())) else { continue };
+                let y = clip.top() + (row as f32 / row_count as f32) * (clip.height() - 4.0) + 2.0;
+                if (y - drawn_y).abs() < 2.0 {
+                    continue; // one mark per pixel row is enough for thousands of matches
+                }
+                drawn_y = y;
+                painter.rect_filled(Rect::from_min_size(Pos2::new(stripe_x + 2.0, y), Vec2::new(6.0, 2.0)), 0.0, color);
             }
         }
 
@@ -1318,6 +1326,36 @@ fn compute_rows_per_line(state: &EditorState, tab_size: usize, cols: usize) -> V
         out.push((width.max(1)).div_ceil(cols).max(1) as u32);
     }
     out
+}
+
+/// Fills the background of `r` on the laid-out lines: rounded on one visual
+/// row; like a selection (to the row end, full rows, then the start of the last
+/// row) when it spans rows or lines.
+#[allow(clippy::too_many_arguments)]
+fn paint_text_range(painter: &egui::Painter, state: &EditorState, layouts: &[LineLayout], r: TextRange, color: Color32, tab_size: usize, char_w: f32, line_h: f32) {
+    let start = state.doc.offset_to_position(r.start());
+    let end = state.doc.offset_to_position(r.end());
+    let (Some(first), Some(last)) = (layouts.first().map(|l| l.line), layouts.last().map(|l| l.line)) else { return };
+    for line in (start.line as usize).max(first)..=(end.line as usize).min(last) {
+        let Some(ll) = layouts.iter().find(|l| l.line == line) else { continue };
+        let text = state.doc.line_text(line);
+        let p0 = if line == start.line as usize { pos_of_col(ll, &text, start.column as usize, tab_size) } else { Pos2::new(0.0, 0.0) };
+        let (p1, tail) = if line == end.line as usize { (pos_of_col(ll, &text, end.column as usize, tab_size), false) } else { (Pos2::new(ll.galley.size().x, ll.galley.size().y - line_h), true) };
+        let gw = ll.galley.size().x.max(char_w);
+        let x1 = if tail { p1.x + char_w * 0.5 } else { p1.x };
+        if (p0.y - p1.y).abs() < 0.5 {
+            let rounding = if start.line == end.line { 2.0 } else { 0.0 };
+            painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + x1.max(p0.x + 1.0), ll.origin.y + p0.y + line_h)), rounding, color);
+            continue;
+        }
+        painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + gw + char_w * 0.5, ll.origin.y + p0.y + line_h)), 0.0, color);
+        let mut y = p0.y + line_h;
+        while y < p1.y - 0.5 {
+            painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x, ll.origin.y + y), Pos2::new(ll.origin.x + gw + char_w * 0.5, ll.origin.y + y + line_h)), 0.0, color);
+            y += line_h;
+        }
+        painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x, ll.origin.y + p1.y), Pos2::new(ll.origin.x + x1.max(1.0), ll.origin.y + p1.y + line_h)), 0.0, color);
+    }
 }
 
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.

@@ -316,10 +316,11 @@ impl IdeApp {
     // ----- Project view: Rename / Delete -------------------------------------
 
     /// Project view › Rename…: modules and packages go through Rename Module
-    /// (imports are updated); other files and folders are renamed as is.
+    /// (imports are updated); other files and folders, and scratch files (no
+    /// module imports them; the extension may change), are renamed as is.
     pub(super) fn open_tree_rename(&mut self, path: PathBuf) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if self.project.is_some() && (is_module_file(&path) || is_package_dir(&path)) {
+        if self.project.is_some() && !crate::scratches::is_scratch(&path) && (is_module_file(&path) || is_package_dir(&path)) {
             let name = name.strip_suffix(".py").unwrap_or(&name).to_string();
             self.dialog = Dialog::RenameModule { path, name };
         } else {

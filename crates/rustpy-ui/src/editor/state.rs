@@ -188,11 +188,13 @@ pub struct EditOptions {
     pub jump_outside_brackets_with_tab: bool,
     /// Typing the third quote of `"""` inserts the closing `"""`.
     pub close_triple_quotes: bool,
+    /// Right margin / hard wrap column (EditorConfig `max_line_length` overrides the setting).
+    pub right_margin: usize,
 }
 
 impl Default for EditOptions {
     fn default() -> Self {
-        Self { tab_size: 4, indent_size: 4, use_tabs: false, auto_indent: true, auto_close_brackets: true, auto_close_quotes: true, surround_selection: true, smart_home: true, smart_backspace: true, camel_humps: false, page_lines: 30, paste_indent_block: true, insert_self: true, jump_outside_brackets_with_tab: true, close_triple_quotes: true }
+        Self { tab_size: 4, indent_size: 4, use_tabs: false, auto_indent: true, auto_close_brackets: true, auto_close_quotes: true, surround_selection: true, smart_home: true, smart_backspace: true, camel_humps: false, page_lines: 30, paste_indent_block: true, insert_self: true, jump_outside_brackets_with_tab: true, close_triple_quotes: true, right_margin: 120 }
     }
 }
 
@@ -216,6 +218,7 @@ impl EditOptions {
             insert_self: e.insert_self_in_methods,
             jump_outside_brackets_with_tab: e.jump_outside_brackets_with_tab,
             close_triple_quotes: e.auto_close_triple_quotes,
+            right_margin: e.right_margin,
         }
     }
 }
@@ -286,18 +289,44 @@ pub struct EditorState {
     pub last_edit_offset: Option<TextSize>,
     /// TextMate grammar highlighting a file type without a built-in highlighter.
     textmate: Option<Box<TextMateHighlight>>,
+    /// Indentation found in the file when it was opened or reloaded.
+    pub detected_indent: Option<rustpy_text::util::IndentStyle>,
+    /// Indentation chosen for this file in the status bar (wins over settings,
+    /// detection and EditorConfig).
+    pub indent_override: Option<rustpy_text::util::IndentStyle>,
 }
 
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None }
+        let mut s = Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None, detected_indent: None, indent_override: None };
+        s.redetect_indent();
+        s
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
         let mut s = Self::new(Document::new(text), None);
         s.language = language;
+        s.redetect_indent();
         s
+    }
+
+    /// Detects the file's indentation from (the start of) its text.
+    pub fn redetect_indent(&mut self) {
+        const SAMPLE_LINES: usize = 4000;
+        let rope = self.doc.rope();
+        let end = rope.line_to_byte(rope.len_lines().min(SAMPLE_LINES));
+        let sample = rope.byte_slice(..end).to_string();
+        self.detected_indent = rustpy_text::util::detect_indent(&sample, self.language.is_pythonic());
+    }
+
+    /// Reload from disk: replaces the text (keeping the file's line separators
+    /// and encoding) and detects the indentation again.
+    pub fn reload_from_bytes(&mut self, bytes: &[u8]) {
+        let carets = self.carets.clone();
+        self.doc.reload_from_bytes(bytes);
+        self.set_carets(carets);
+        self.redetect_indent();
     }
 
     pub fn title(&self) -> String {
@@ -645,6 +674,24 @@ impl EditorState {
 
     pub fn invalidate_highlight(&mut self) {
         self.highlight = None;
+    }
+
+    /// Changes the language (a scratch file's "Change Language", a renamed
+    /// extension): highlighting, syntax and analysis state of the old one are dropped.
+    pub fn set_language(&mut self, language: Language) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
+        self.highlight = None;
+        self.syntax = None;
+        self.folded.clear();
+        self.semantic_version = None;
+        self.synced_version = None;
+        self.extra_diagnostics.clear();
+        self.quick_fixes.clear();
+        self.inlay_hints.clear();
+        self.redetect_indent();
     }
 
     /// Rainbow spans for local variables and parameters (semantic highlighting).

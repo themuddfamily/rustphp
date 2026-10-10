@@ -78,7 +78,12 @@ impl IdeApp {
         }
         let cfg = match &mut self.project {
             Some(p) => {
-                let cfg = p.run_configs.resolve_temporary(cfg, reuse, &p.root);
+                let mut cfg = p.run_configs.resolve_temporary(cfg, reuse, &p.root);
+                // Scratch files run from the project root (with the project
+                // interpreter) so they can import its modules.
+                if cfg.temporary && matches!(&cfg.kind, RunConfigKind::Python { script } if crate::scratches::is_scratch(script)) {
+                    cfg.working_dir = Some(p.root.clone());
+                }
                 p.run_configs.upsert(cfg.clone());
                 let _ = p.run_configs.save(&p.root);
                 cfg

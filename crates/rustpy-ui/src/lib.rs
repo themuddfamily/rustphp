@@ -30,6 +30,7 @@ pub mod run_panel;
 pub mod run_context;
 pub mod run_anything;
 pub mod run_config_dialog;
+pub mod scratches;
 pub mod search_ui;
 pub mod nav_history;
 pub mod switcher;
