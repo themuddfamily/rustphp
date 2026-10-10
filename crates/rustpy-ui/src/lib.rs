@@ -19,6 +19,7 @@ pub mod profiler_panel;
 pub mod diff_view;
 pub mod hierarchy_panel;
 pub mod markdown_view;
+pub mod notifications;
 pub mod packages_panel;
 pub mod services_panel;
 pub mod test_panel;

@@ -434,6 +434,15 @@ impl EditorState {
 
     // ----- highlighting -----------------------------------------------------
 
+    /// Changes the language of an open document (a folder was marked as
+    /// Template Folder); the highlighting is recomputed.
+    pub fn set_language(&mut self, language: Language) {
+        if self.language != language {
+            self.language = language;
+            self.highlight = None;
+        }
+    }
+
     /// Highlight spans for the current document version (cached).
     pub fn highlight_spans(&mut self) -> &[Span] {
         let version = self.doc.version();

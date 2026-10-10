@@ -44,12 +44,34 @@ pub(super) struct ProjectSetup {
     /// Editors to open once everything is in place.
     open_when_done: Vec<PathBuf>,
     problems: Vec<String>,
+    /// Steps that failed (they pick the links of the notification).
+    failed: Vec<Step>,
 }
 
 impl ProjectSetup {
     pub fn new(root: PathBuf, base: PathBuf, steps: Vec<Step>, open_when_done: Vec<PathBuf>) -> Self {
-        Self { root, base, steps: steps.into(), running: None, env_ok: false, open_when_done, problems: Vec::new() }
+        Self { root, base, steps: steps.into(), running: None, env_ok: false, open_when_done, problems: Vec::new(), failed: Vec::new() }
     }
+
+    /// The setup waits for its `pip install -r requirements.txt` (it reports a
+    /// failure of that task itself).
+    pub fn waits_for_pip(&self) -> bool {
+        matches!(self.running, Some(Running::Pip))
+    }
+}
+
+/// Links of the notification about a setup that had problems.
+fn setup_problem_actions(root: &Path, env_ok: bool, failed: &[Step]) -> Vec<(String, crate::notifications::NotificationAction)> {
+    use crate::notifications::NotificationAction;
+    let mut actions = Vec::new();
+    if failed.iter().any(|s| matches!(s, Step::CreateEnv { .. })) {
+        actions.push(("Configure Python Interpreter…".to_string(), NotificationAction::OpenSettings("interpreter")));
+    }
+    if env_ok && failed.contains(&Step::InstallRequirements) {
+        actions.push(("Install Requirements".to_string(), NotificationAction::InstallRequirements(root.join("requirements.txt"))));
+        actions.push(("Show Python Packages".to_string(), NotificationAction::ShowToolWindow("Python Packages")));
+    }
+    actions
 }
 
 /// The setup steps for a new project.
@@ -272,7 +294,13 @@ impl IdeApp {
                 },
                 Some(Running::Pip) => match self.packages_panel.take_finished() {
                     Some(code) => {
-                        let res = if code == Some(0) { Ok(()) } else { Err("installing the requirements failed (see the Python Packages tool window)".to_string()) };
+                        // The pip output's last lines go into the setup's notification.
+                        let detail = self.packages_panel.take_failure().map(|(_, d)| d).filter(|d| !d.trim().is_empty());
+                        let res = match (code, detail) {
+                            (Some(0), _) => Ok(()),
+                            (_, Some(d)) => Err(format!("Installing the requirements failed:\n{d}")),
+                            (_, None) => Err("Installing the requirements failed (see the Python Packages tool window)".to_string()),
+                        };
                         self.finish_setup_step(&mut setup, &Step::InstallRequirements, res);
                     }
                     None => {
@@ -318,7 +346,10 @@ impl IdeApp {
                         self.set_status("Installing requirements into .venv…");
                         setup.running = Some(Running::Pip);
                     }
-                    Err(e) => setup.problems.push(format!("Cannot install requirements: {e}")),
+                    Err(e) => {
+                        setup.problems.push(format!("Cannot install requirements: {e}"));
+                        setup.failed.push(Step::InstallRequirements);
+                    }
                 }
             }
             Step::DjangoProject { name } => {
@@ -361,10 +392,14 @@ impl IdeApp {
             }
             (Step::CreateEnv { .. }, Err(e)) => {
                 setup.problems.push(format!("Creating the virtual environment failed: {e}"));
+                setup.failed.push(step.clone());
                 setup.steps.retain(|s| matches!(s, Step::DjangoProject { .. }));
             }
             (_, Ok(())) => {}
-            (_, Err(e)) => setup.problems.push(e),
+            (_, Err(e)) => {
+                setup.problems.push(e);
+                setup.failed.push(step.clone());
+            }
         }
     }
 
@@ -383,7 +418,13 @@ impl IdeApp {
         if setup.problems.is_empty() {
             self.set_status(format!("Project {} is ready", setup.root.display()));
         } else {
-            self.set_status(setup.problems.join("; "));
+            // A failed environment or requirements install is an error; a Django
+            // skeleton written instead of `startproject` only a warning.
+            let serious = setup.failed.iter().any(|s| matches!(s, Step::CreateEnv { .. } | Step::InstallRequirements));
+            let kind = if serious { crate::notifications::NotificationKind::Error } else { crate::notifications::NotificationKind::Warning };
+            let name = setup.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| setup.root.display().to_string());
+            let actions = setup_problem_actions(&setup.root, setup.env_ok, &setup.failed);
+            self.notify(kind, "Project Setup", format!("Project {name} was set up with problems"), setup.problems.join("\n"), actions);
         }
     }
 }
@@ -426,6 +467,23 @@ mod tests {
         assert_eq!(args, vec!["venv", "--seed", "--python", "/usr/bin/python3", "--system-site-packages", "/p/.venv"]);
         // uv requested but not found: plain venv.
         assert_eq!(env_command(EnvTool::Uv, base, target, false, None).0, base);
+    }
+
+    #[test]
+    fn setup_problems_offer_the_fitting_links() {
+        use crate::notifications::NotificationAction;
+        let root = Path::new("/p");
+        let env = Step::CreateEnv { tool: EnvTool::Venv, inherit_site_packages: false };
+        let labels = |actions: Vec<(String, NotificationAction)>| actions.into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+        assert_eq!(labels(setup_problem_actions(root, false, std::slice::from_ref(&env))), vec!["Configure Python Interpreter…"]);
+        let pip = setup_problem_actions(root, true, &[Step::InstallRequirements]);
+        assert_eq!(pip[0].1, NotificationAction::InstallRequirements(root.join("requirements.txt")), "retry installing into the new environment");
+        assert_eq!(labels(pip), vec!["Install Requirements", "Show Python Packages"]);
+        assert!(setup_problem_actions(root, true, &[Step::DjangoProject { name: "s".into() }]).is_empty());
+        let mut setup = ProjectSetup::new(root.to_path_buf(), PathBuf::from("python3"), vec![Step::InstallRequirements], Vec::new());
+        assert!(!setup.waits_for_pip());
+        setup.running = Some(Running::Pip);
+        assert!(setup.waits_for_pip(), "a failing pip is reported by the setup, not twice");
     }
 
     #[test]

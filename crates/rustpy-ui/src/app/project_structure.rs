@@ -1,0 +1,381 @@
+//! Project structure (roadmap §4 "Project structure"): Mark Directory as, the
+//! Settings › Project › Project Structure page, and where the roots take
+//! effect (module resolution, PYTHONPATH, Run All Tests, the file index). The
+//! structure is saved in the shareable `.rustpy/project.json`.
+
+use super::*;
+use rustpy_settings::project::{ProjectModel, RootKind};
+
+/// Widget state of the Project Structure page (kept in egui memory).
+#[derive(Clone, Default)]
+struct PageState {
+    new_root: String,
+    message: Option<String>,
+    /// Add Content Root › Browse…: picks a folder.
+    browser: Option<FileBrowser>,
+}
+
+/// Language of a file in a folder marked Template Folder: HTML and text files
+/// there are Jinja2 / Django templates (like those in a `templates` folder).
+fn template_folder_language(path: &Path, base: Language, template_dirs: &std::collections::HashSet<PathBuf>) -> Language {
+    let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    let candidate = matches!(base, Language::Html | Language::PlainText) && matches!(ext.as_str(), "html" | "htm" | "xml" | "txt");
+    if candidate && template_dirs.iter().any(|d| path.starts_with(d)) {
+        Language::Template
+    } else {
+        base
+    }
+}
+
+/// Run All Tests targets: the existing Test Sources roots, relative to the project.
+fn test_targets(root: &Path, test_roots: &[PathBuf]) -> Vec<String> {
+    let mut dirs: Vec<&PathBuf> = test_roots.iter().filter(|d| d.is_dir()).collect();
+    dirs.sort();
+    dirs.into_iter().map(|d| d.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| d.display().to_string())).collect()
+}
+
+/// A content root typed on the page: `~` expands, relative paths are taken
+/// from the project directory. It must be an existing folder outside the project.
+fn parse_content_root(input: &str, project: &Path, model: &ProjectModel) -> Result<PathBuf, String> {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return Err("Enter a folder path".into());
+    }
+    let path = match raw.strip_prefix("~/").or(if raw == "~" { Some("") } else { None }) {
+        Some(rest) => dirs::home_dir().map(|h| h.join(rest)).ok_or("No home directory")?,
+        None if Path::new(raw).is_absolute() => PathBuf::from(raw),
+        None => project.join(raw),
+    };
+    let path = path.canonicalize().map_err(|_| format!("{} does not exist", path.display()))?;
+    if !path.is_dir() {
+        return Err(format!("{} is not a folder", path.display()));
+    }
+    if path.starts_with(project) {
+        return Err("That folder is already inside the project".into());
+    }
+    if project.starts_with(&path) {
+        return Err("A content root cannot contain the project directory".into());
+    }
+    if model.content_roots.contains(&path) {
+        return Err("That folder is already a content root".into());
+    }
+    if let Some(other) = model.content_roots.iter().find(|r| path.starts_with(r) || r.starts_with(&path)) {
+        return Err(format!("That folder overlaps the content root {}", other.display()));
+    }
+    Ok(path)
+}
+
+/// Sub-folders shown in the page's tree (no VCS, cache or hidden folders).
+fn child_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.') && !matches!(n, "__pycache__" | "node_modules")))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+impl IdeApp {
+    /// Project view › Mark Directory as (`None` unmarks the folder).
+    pub(super) fn mark_directory(&mut self, dir: &Path, kind: Option<RootKind>) {
+        let Some(p) = &self.project else { return };
+        let mut model = p.tree.model();
+        let before = model.kind_of(dir);
+        model.mark(dir, kind);
+        self.apply_project_model(model);
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
+        match (kind, before) {
+            (Some(k), _) => self.set_status(format!("Marked {name} as {}", k.label())),
+            (None, Some(k)) => self.set_status(format!("Unmarked {name} as {}", k.label())),
+            (None, None) => {}
+        }
+    }
+
+    /// Applies an edited structure: the Project view, `project.json`, import
+    /// resolution and the file index (search, navigation and refactoring scope).
+    pub(super) fn apply_project_model(&mut self, model: ProjectModel) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        if let Err(e) = model.save(&root) {
+            self.notify_error("Project Structure", "Cannot save the project structure", format!("{}: {e}", ProjectModel::path_for(&root).display()));
+        }
+        self.use_project_model(model);
+    }
+
+    /// The project opened: its structure from `project.json` (moved there from
+    /// `workspace.json` once). A file that cannot be read is reported; the
+    /// structure stays empty until it is fixed (it is reloaded when it changes).
+    pub(super) fn load_project_structure(&mut self, root: &Path) {
+        let model = match ProjectModel::load_migrating(root) {
+            Ok(model) => model,
+            Err(e) => {
+                self.notify_project_file_error(root, e);
+                ProjectModel::default()
+            }
+        };
+        if let Some(p) = &mut self.project {
+            p.tree.set_model(&model);
+        }
+    }
+
+    /// `project.json` changed on disk (a pull, an edit in the editor): the new
+    /// structure takes effect; our own saves change nothing.
+    pub(super) fn reload_project_structure(&mut self) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        match ProjectModel::try_load(&root) {
+            Ok(model) if self.project.as_ref().is_some_and(|p| p.tree.model() != model) => {
+                self.use_project_model(model);
+                self.set_status("Project structure reloaded from .rustpy/project.json");
+            }
+            Ok(_) => {}
+            Err(e) => self.notify_project_file_error(&root, e),
+        }
+    }
+
+    fn notify_project_file_error(&mut self, root: &Path, error: String) {
+        let actions = vec![("Open project.json".to_string(), crate::notifications::NotificationAction::OpenFile(ProjectModel::path_for(root), None))];
+        self.notify(crate::notifications::NotificationKind::Error, "Project Structure", "Cannot read the project structure", format!("{error}\nContent roots and folder marks apply again once the file is fixed."), actions);
+    }
+
+    /// Puts a structure into effect without saving it: the Project view, import
+    /// resolution, the file index and the language of open template files.
+    fn use_project_model(&mut self, model: ProjectModel) {
+        let Some(p) = &mut self.project else { return };
+        p.tree.set_model(&model);
+        p.tree.invalidate_all();
+        self.apply_interpreter_paths();
+        self.rebuild_file_index();
+        // Open HTML files follow Template Folder marks.
+        let Some(p) = &self.project else { return };
+        let template_dirs = p.tree.template_dirs.clone();
+        for tab in &mut self.tabs {
+            let Some(path) = tab.state.path.clone() else { continue };
+            let base = Language::from_path(&path);
+            if tab.state.language == base || (tab.state.language == Language::Template && base != Language::Template) {
+                tab.state.set_language(template_folder_language(&path, base, &template_dirs));
+            }
+        }
+    }
+
+    /// A new editor tab: HTML files in a Template Folder open as templates.
+    pub(super) fn apply_template_folders(&self, state: &mut EditorState) {
+        let (Some(p), Some(path)) = (&self.project, state.path.as_deref()) else { return };
+        if !p.tree.template_dirs.is_empty() {
+            state.language = template_folder_language(path, state.language, &p.tree.template_dirs);
+        }
+    }
+
+    /// Run All Tests: the Test Sources roots when the project has some, else the whole project.
+    pub(super) fn default_test_targets(&self) -> Vec<String> {
+        let Some(p) = &self.project else { return Vec::new() };
+        let roots: Vec<PathBuf> = p.tree.test_roots.iter().cloned().collect();
+        test_targets(&p.root, &roots)
+    }
+
+    /// Settings › Project › Project Structure: content roots and folder marks.
+    pub(super) fn page_project_structure(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme.clone();
+        ui.heading("Project Structure");
+        let Some((root, mut model)) = self.project.as_ref().map(|p| (p.root.clone(), p.tree.model())) else {
+            ui.label("Open a project first.");
+            return;
+        };
+        ui.label(egui::RichText::new("Content roots and folder marks are saved in .rustpy/project.json, which you can commit so that everyone who clones the project gets the same layout. Changes apply at once.").color(theme.text_dim));
+        let state_id = ui.id().with("project_structure_page");
+        let mut st: PageState = ui.data_mut(|d| d.get_temp_mut_or_default::<PageState>(state_id).clone());
+        let mut changed = false;
+
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Content Roots").strong());
+        ui.horizontal(|ui| {
+            ui.label(root.display().to_string());
+            ui.label(egui::RichText::new("(project directory)").color(theme.text_dim));
+        });
+        for r in model.content_roots.clone() {
+            ui.horizontal(|ui| {
+                let missing = !r.is_dir();
+                ui.label(egui::RichText::new(r.display().to_string()).color(if missing { theme.text_disabled } else { theme.text }));
+                if missing {
+                    ui.label(egui::RichText::new("(missing)").color(theme.warning));
+                }
+                if ui.small_button("Remove").on_hover_text("Detach this folder (and the marks inside it) from the project").clicked() {
+                    model.remove_content_root(&r);
+                    changed = true;
+                }
+            });
+        }
+        let mut add: Option<String> = None;
+        ui.horizontal(|ui| {
+            let resp = ui.add(egui::TextEdit::singleline(&mut st.new_root).hint_text("/path/to/folder (~ and paths relative to the project allowed)").desired_width(380.0));
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("Add Content Root").clicked() || enter {
+                add = Some(st.new_root.clone());
+            }
+            if ui.button("Browse…").on_hover_text("Pick the folder to attach").clicked() {
+                st.browser = match st.browser {
+                    Some(_) => None,
+                    None => Some(FileBrowser::new(root.parent().map(Path::to_path_buf).unwrap_or_else(|| root.clone()))),
+                };
+            }
+        });
+        let mut close_browser = false;
+        if let Some(browser) = &mut st.browser {
+            egui::Frame::new().stroke(egui::Stroke::new(1.0, theme.border)).inner_margin(egui::Margin::same(6)).corner_radius(4).show(ui, |ui| {
+                browser.ui(ui, &theme, false, 160.0);
+                // The folder clicked in the list, else the one shown.
+                let pick = browser.selected.clone().filter(|p| p.is_dir()).unwrap_or_else(|| browser.dir.clone());
+                ui.horizontal(|ui| {
+                    if ui.button(format!("Add {}", pick.display())).clicked() {
+                        add = Some(pick.display().to_string());
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_browser = true;
+                    }
+                });
+            });
+        }
+        if close_browser {
+            st.browser = None;
+            st.message = None;
+        }
+        if let Some(input) = add {
+            match parse_content_root(&input, &root, &model) {
+                Ok(path) => {
+                    model.add_content_root(&path);
+                    st.new_root.clear();
+                    st.message = None;
+                    st.browser = None;
+                    changed = true;
+                }
+                Err(e) => st.message = Some(e),
+            }
+        }
+        if let Some(m) = &st.message {
+            ui.label(egui::RichText::new(m).color(theme.warning));
+        }
+
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Folders").strong());
+        ui.label(egui::RichText::new("Expand a folder and choose what it is marked as.").color(theme.text_dim).small());
+        let tops: Vec<PathBuf> = std::iter::once(root.clone()).chain(model.content_roots.iter().filter(|r| !r.starts_with(&root)).cloned()).collect();
+        egui::Frame::new().fill(theme.panel_bg_darker).inner_margin(egui::Margin::same(6)).corner_radius(4).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("project_structure_tree").max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                for top in &tops {
+                    changed |= structure_tree_row(ui, &theme, top, &mut model, true);
+                }
+            });
+        });
+
+        for kind in RootKind::ALL {
+            let dirs = model.dirs(kind).to_vec();
+            if dirs.is_empty() {
+                continue;
+            }
+            ui.add_space(6.0);
+            let color = crate::project_tree::root_kind_color(kind, &theme).unwrap_or(theme.text_dim);
+            ui.label(egui::RichText::new(kind.plural()).strong().color(color));
+            for d in dirs {
+                ui.horizontal(|ui| {
+                    let shown = d.strip_prefix(&root).map(|r| r.display().to_string()).unwrap_or_else(|_| d.display().to_string());
+                    ui.label(if d.is_dir() { egui::RichText::new(shown) } else { egui::RichText::new(format!("{shown} (missing)")).color(theme.text_disabled) });
+                    if ui.small_button("×").on_hover_text(format!("Unmark as {}", kind.label())).clicked() {
+                        model.mark(&d, None);
+                        changed = true;
+                    }
+                });
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(state_id, st));
+        if changed {
+            self.apply_project_model(model);
+        }
+    }
+}
+
+/// One folder of the page's tree with its mark menu; children load when it is
+/// expanded. Returns true when a mark changed.
+fn structure_tree_row(ui: &mut egui::Ui, theme: &UiTheme, dir: &Path, model: &mut ProjectModel, top: bool) -> bool {
+    let mut changed = false;
+    let id = ui.make_persistent_id(("project_structure_dir", dir));
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
+    let kind = model.kind_of(dir);
+    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, top)
+        .show_header(ui, |ui| {
+            let color = kind.and_then(|k| crate::project_tree::root_kind_color(k, theme)).unwrap_or(if kind.is_some() { theme.text_disabled } else { theme.text });
+            ui.label(egui::RichText::new(&name).color(color));
+            if !top {
+                let label = kind.map(|k| k.label()).unwrap_or("Mark as…");
+                ui.menu_button(egui::RichText::new(label).small().color(theme.text_dim), |ui| {
+                    for k in RootKind::ALL {
+                        if ui.selectable_label(kind == Some(k), k.label()).on_hover_text(crate::project_tree::root_kind_hint(k)).clicked() {
+                            model.mark(dir, if kind == Some(k) { None } else { Some(k) });
+                            changed = true;
+                            ui.close();
+                        }
+                    }
+                    if kind.is_some() {
+                        ui.separator();
+                        if ui.button("Unmark").clicked() {
+                            model.mark(dir, None);
+                            changed = true;
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        })
+        .body(|ui| {
+            // Nothing inside an excluded folder is part of the project.
+            if kind == Some(RootKind::Excluded) {
+                return;
+            }
+            for child in child_dirs(dir) {
+                changed |= structure_tree_row(ui, theme, &child, model, false);
+            }
+        });
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_roots_and_test_targets() {
+        let base = std::env::temp_dir().join(format!("rustpy-structure-{}", std::process::id()));
+        let root = base.join("app");
+        for d in ["app/tests/unit", "app/src", "shared/lib", "app/.git"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let root = root.canonicalize().unwrap();
+        let shared = base.join("shared").canonicalize().unwrap();
+        let mut model = ProjectModel::default();
+        assert_eq!(parse_content_root("../shared", &root, &model), Ok(shared.clone()));
+        assert_eq!(parse_content_root(&shared.display().to_string(), &root, &model), Ok(shared.clone()));
+        assert!(parse_content_root("src", &root, &model).unwrap_err().contains("inside the project"));
+        assert!(parse_content_root("../nope", &root, &model).unwrap_err().contains("does not exist"));
+        assert!(parse_content_root("  ", &root, &model).is_err());
+        model.add_content_root(&shared);
+        assert!(parse_content_root("../shared", &root, &model).unwrap_err().contains("already a content root"));
+        assert!(parse_content_root("../shared/lib", &root, &model).unwrap_err().contains("overlaps"), "nested content roots would be listed twice");
+        assert!(parse_content_root("..", &root, &model).unwrap_err().contains("contain the project"), "the parent would pull in every sibling");
+        assert_eq!(test_targets(&root, &[root.join("tests/unit"), root.join("gone"), shared.join("lib")]), vec!["tests/unit".to_string(), shared.join("lib").display().to_string()]);
+        assert_eq!(child_dirs(&root), vec![root.join("src"), root.join("tests")], "hidden folders are left out");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn template_folders_make_html_templates() {
+        let dirs: std::collections::HashSet<PathBuf> = [PathBuf::from("/p/jinja")].into_iter().collect();
+        let lang = |p: &str| template_folder_language(Path::new(p), Language::from_path(Path::new(p)), &dirs);
+        assert_eq!(lang("/p/jinja/base.html"), Language::Template);
+        assert_eq!(lang("/p/jinja/mail/welcome.txt"), Language::Template);
+        assert_eq!(lang("/p/site/base.html"), Language::Html, "outside the marked folder");
+        assert_eq!(lang("/p/jinja/helpers.py"), Language::Python, "only HTML and text files");
+        assert_eq!(lang("/p/jinja/style.css"), Language::Css);
+    }
+}
