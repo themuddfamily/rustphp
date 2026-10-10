@@ -5016,7 +5016,7 @@ impl IdeApp {
             if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
                 continue; // the Run console has its own find bar
             }
-            if self.bottom == Some(BottomTool::Debug) && self.debug_panel.claims(action) {
+            if self.bottom == Some(BottomTool::Debug) && self.debug_panel.claims(action, key, mods) {
                 continue; // F2 (Set Value) and Ctrl+Space (console completion) in the Debug window
             }
             if terminal_focused && !matches!(action, Action::ToggleTerminal | Action::HideAllToolWindows | Action::ToggleProjectView | Action::Switcher | Action::SearchEverywhere | Action::FindAction | Action::Exit | Action::Settings | Action::Run | Action::Stop | Action::NextTab | Action::PreviousTab) {

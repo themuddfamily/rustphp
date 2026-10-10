@@ -84,7 +84,9 @@ impl IdeApp {
                     self.exec_point = None;
                     return;
                 }
-                d.select_frame(0);
+                if d.selected_frame != 0 {
+                    d.select_frame(0);
+                }
                 let Some((path, line)) = d.frames.first().and_then(|f| Some((f.path.clone()?, f.line))) else { return };
                 self.exec_point = Some((path.clone(), line));
                 if path.is_file() {
@@ -178,6 +180,8 @@ impl IdeApp {
         let file = popup.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let (mut open, mut remove, mut more, mut done, mut changed) = (true, false, false, false, false);
         egui::Window::new(format!("{file}:{}", popup.line)).id(egui::Id::new("edit_breakpoint")).collapsible(false).resizable(false).fixed_pos(popup.anchor).open(&mut open).show(ctx, |ui| {
+            // A text field gives up its focus on Enter while it runs: look before.
+            let editing = ui.memory(|m| m.focused().is_some());
             changed = properties_ui(ui, &mut bp, &theme, popup.focus_condition);
             ui.separator();
             ui.horizontal(|ui| {
@@ -193,7 +197,7 @@ impl IdeApp {
                     }
                 });
             });
-            if ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.focused().is_some()) {
+            if editing && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 done = true;
             }
         });

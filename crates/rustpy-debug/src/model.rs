@@ -330,6 +330,28 @@ pub fn apply_completion(text: &str, cursor: usize, label: &str) -> (String, usiz
     (out, new_cursor)
 }
 
+impl Completions {
+    /// The items still offered for `text` with the cursor at byte offset
+    /// `cursor`: the answer stays valid while the user types more of the name
+    /// (debugpy filters by the typed prefix, so filtering again matches a new
+    /// request). None when the text changed otherwise or nothing matches.
+    pub fn visible_for(&self, text: &str, cursor: usize) -> Option<Vec<CompletionItem>> {
+        let k = self.cursor;
+        if cursor < k || !text.is_char_boundary(cursor) || !self.text.is_char_boundary(k) {
+            return None;
+        }
+        if text.get(..k)? != &self.text[..k] || text.get(cursor..)? != &self.text[k..] {
+            return None;
+        }
+        if !text[k..cursor].chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let prefix = text[identifier_start(text, cursor)..cursor].to_lowercase();
+        let items: Vec<CompletionItem> = self.items.iter().filter(|i| i.label.to_lowercase().starts_with(&prefix)).cloned().collect();
+        (!items.is_empty()).then_some(items)
+    }
+}
+
 /// A call that Smart Step Into can enter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepInTarget {
@@ -458,6 +480,24 @@ mod tests {
         assert_eq!(identifier_start("é_x", "é_x".len()), 0);
         // Offsets inside a character are rounded down instead of panicking.
         assert_eq!(apply_completion("é", 1, "x"), ("xé".to_string(), 1));
+    }
+
+    #[test]
+    fn completions_follow_further_typing() {
+        let item = |l: &str| CompletionItem { label: l.into(), kind: "function".into() };
+        let c = Completions { id: 1, text: "items.".into(), cursor: 6, items: vec![item("append"), item("clear"), item("Count")] };
+        let labels = |v: Option<Vec<CompletionItem>>| v.map(|v| v.into_iter().map(|i| i.label).collect::<Vec<_>>());
+        assert_eq!(labels(c.visible_for("items.", 6)), Some(vec!["append".to_string(), "clear".into(), "Count".into()]));
+        assert_eq!(labels(c.visible_for("items.c", 7)), Some(vec!["clear".to_string(), "Count".into()]), "case-insensitive prefix");
+        assert_eq!(labels(c.visible_for("items.cl", 8)), Some(vec!["clear".to_string()]));
+        assert_eq!(c.visible_for("items.x", 7), None, "nothing matches");
+        assert_eq!(c.visible_for("items.c(", 8), None, "not a name any more");
+        assert_eq!(c.visible_for("items", 5), None, "deleted before the request");
+        assert_eq!(c.visible_for("other.c", 7), None);
+        // Text after the cursor must stay as it was.
+        let c = Completions { id: 2, text: "f(it)".into(), cursor: 4, items: vec![item("items")] };
+        assert!(c.visible_for("f(ite)", 5).is_some());
+        assert_eq!(c.visible_for("f(ite]", 5), None);
     }
 
     #[test]

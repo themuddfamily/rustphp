@@ -26,30 +26,49 @@ struct Snapshot {
 /// Remembers locals per function across suspensions to flag changed values.
 #[derive(Default)]
 pub struct InlineState {
-    seen: Option<(u64, i64)>,
+    /// Suspension, frame and locals fingerprint last recorded.
+    seen: Option<(u64, i64, u64)>,
     by_function: HashMap<(PathBuf, String), Snapshot>,
 }
 
+/// A cheap fingerprint of locals' names and values (Set Value changes it).
+fn fingerprint(locals: &[Variable]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for v in locals {
+        v.name.hash(&mut h);
+        v.value.hash(&mut h);
+    }
+    h.finish()
+}
+
 impl InlineState {
-    /// Records the locals of the selected frame once they are loaded.
+    /// Records the locals of the selected frame once they are loaded (again
+    /// after Set Value changed them).
     pub fn update(&mut self, session: &DebugSession) {
         if !session.is_stopped() {
             return;
         }
         let Some(frame) = session.current_frame() else { return };
-        let key = (session.stop_epoch, frame.id);
+        let Some(path) = frame.path.as_deref() else { return };
+        let Some(locals) = session.scopes.first().and_then(|s| session.variables.get(&s.variables_reference)) else { return };
+        self.record(session.stop_epoch, frame.id, path, &frame.name, locals);
+    }
+
+    /// Records `locals` of `function` (frame `frame_id` in `path`) at suspension
+    /// `epoch`; what was recorded at an earlier suspension becomes the previous values.
+    fn record(&mut self, epoch: u64, frame_id: i64, path: &Path, function: &str, locals: &[Variable]) {
+        let key = (epoch, frame_id, fingerprint(locals));
         if self.seen == Some(key) {
             return;
         }
-        let Some(path) = frame.path.clone() else { return };
-        let Some(locals) = session.scopes.first().and_then(|s| session.variables.get(&s.variables_reference)) else { return };
         let values: HashMap<String, (String, String)> = locals.iter().map(|v| (v.name.clone(), (v.value.clone(), v.type_name.clone()))).collect();
-        let snap = self.by_function.entry((path, frame.name.clone())).or_default();
-        if snap.epoch != session.stop_epoch {
+        let snap = self.by_function.entry((path.to_path_buf(), function.to_string())).or_default();
+        if snap.epoch != epoch {
             let had = !snap.values.is_empty() || snap.epoch != 0;
             let old = std::mem::take(&mut snap.values);
             snap.previous = had.then_some(old);
-            snap.epoch = session.stop_epoch;
+            snap.epoch = epoch;
         }
         snap.values = values;
         self.seen = Some(key);
@@ -375,6 +394,19 @@ mod tests {
         assert!(!out[0].changed);
         assert_eq!(out[0].text.chars().count(), "big: ".len() + 50);
         assert!(out[0].text.ends_with('…'));
+    }
+
+    #[test]
+    fn set_value_refreshes_the_recorded_locals() {
+        let var = |n: &str, v: &str| Variable { name: n.into(), value: v.into(), type_name: "int".into(), variables_reference: 0, evaluate_name: None };
+        let (p, key) = (Path::new("/p/a.py"), (PathBuf::from("/p/a.py"), "f".to_string()));
+        let mut st = InlineState::default();
+        st.record(1, 7, p, "f", &[var("x", "1")]);
+        st.record(2, 7, p, "f", &[var("x", "2")]);
+        assert_eq!((st.by_function[&key].values["x"].0.as_str(), st.by_function[&key].previous.as_ref().unwrap()["x"].0.as_str()), ("2", "1"));
+        // Set Value in the same suspension: the new value shows; the previous suspension stays the reference.
+        st.record(2, 7, p, "f", &[var("x", "40")]);
+        assert_eq!((st.by_function[&key].values["x"].0.as_str(), st.by_function[&key].previous.as_ref().unwrap()["x"].0.as_str()), ("40", "1"));
     }
 
     #[test]

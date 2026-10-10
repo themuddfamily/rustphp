@@ -76,6 +76,8 @@ pub struct DebugPanel {
     console_focused: bool,
     completion_selected: usize,
     completion_dismissed: Option<u64>,
+    /// The completion list was opened (Ctrl+Space or `.`) and follows typing.
+    completing: bool,
     history: Vec<String>,
     history_pos: Option<usize>,
     /// Smart Step Into: waiting for / choosing among the calls of the line.
@@ -105,6 +107,7 @@ impl Default for DebugPanel {
             console_focused: false,
             completion_selected: 0,
             completion_dismissed: None,
+            completing: false,
             history: Vec::new(),
             history_pos: None,
             smart_step: false,
@@ -170,15 +173,12 @@ fn statement_on_disk(path: &Path, line: usize) -> String {
 }
 
 impl DebugPanel {
-    /// Whether the panel handles `action` itself instead of the global keymap.
-    pub fn claims(&self, action: Action) -> bool {
-        match action {
-            // F2: Set Value / edit watch in the trees.
-            Action::NextError => self.focused && self.selected.is_some() && self.editing.is_none(),
-            // Ctrl+Space: completion in the debug console.
-            Action::CodeCompletion => self.console_focused,
-            _ => false,
-        }
+    /// Whether the panel handles the key that the keymap resolved to `action`
+    /// itself: F2 (Set Value / Edit Watch) on a selected tree row and completion
+    /// (Ctrl+Space) in the debug console, whatever the keymap binds them to.
+    pub fn claims(&self, action: Action, key: egui::Key, mods: egui::Modifiers) -> bool {
+        let on_row = self.focused && self.selected.is_some() && self.editing.is_none() && self.editing_watch.is_none();
+        (on_row && key == egui::Key::F2 && mods.is_none()) || (self.console_focused && (action == Action::CodeCompletion || (key == egui::Key::Space && mods.command_only())))
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, session: Option<&mut DebugSession>, mono: egui::FontId) -> Vec<DebugEvent> {
@@ -533,9 +533,11 @@ impl DebugPanel {
         let name_color = if v.name.starts_with("__") { theme.text_dim } else { Color32::from_rgb(0xC8, 0x8F, 0xD6) };
         let name_galley = ui.fonts_mut(|f| f.layout_no_wrap(v.name.clone(), egui::FontId::proportional(13.0), name_color));
         ui.painter().galley(Pos2::new(x + 14.0, y - name_galley.size().y / 2.0), name_galley.clone(), name_color);
-        let value = truncate(&v.value.replace('\n', "⏎"), 160);
+        // Group nodes ("special variables") have neither value nor type.
+        let group = v.value.is_empty() && v.type_name.is_empty();
+        let value = if group { String::new() } else { format!(" = {}", truncate(&v.value.replace('\n', "⏎"), 160)) };
         let value_color = if changed { theme.accent } else { theme.text };
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(format!(" = {value}"), egui::FontId::proportional(13.0), value_color));
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(value, egui::FontId::proportional(13.0), value_color));
         let vx = x + 14.0 + name_galley.size().x;
         ui.painter().with_clip_rect(rect).galley(Pos2::new(vx, y - g.size().y / 2.0), g.clone(), value_color);
         if !v.type_name.is_empty() {
@@ -568,7 +570,9 @@ impl DebugPanel {
             RowKind::Watch(i) => self.watch_menu(&resp, session, i, v, events),
             _ => self.variable_menu(&resp, session, v, container, key, events),
         }
-        resp.on_hover_text(truncate(&v.value, 2000));
+        if !v.value.is_empty() {
+            resp.on_hover_text(truncate(&v.value, 2000));
+        }
         if expanded {
             if !session.variables.contains_key(&v.variables_reference) {
                 session.request_variables(v.variables_reference);
@@ -653,10 +657,11 @@ impl DebugPanel {
 
     fn console_tab(&mut self, ui: &mut egui::Ui, theme: &UiTheme, session: &mut DebugSession, mono: egui::FontId, events: &mut Vec<DebugEvent>) {
         let stopped = session.is_stopped();
-        let input_rows = self.repl_input.lines().count().clamp(1, 6) as f32;
-        let bottom_h = 14.0 + input_rows * (mono.size + 4.0);
-        let avail = ui.available_height() - bottom_h;
-        egui::ScrollArea::vertical().id_salt("debug_console").auto_shrink([false, false]).max_height(avail.max(40.0)).stick_to_bottom(true).show(ui, |ui| {
+        // The input sits in a strip at the bottom and the transcript fills exactly
+        // the rest: content shorter or taller than the tool window resizes it on
+        // every frame.
+        egui::Panel::bottom("debug_console_input_row").resizable(false).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 3))).show(ui, |ui| self.console_input(ui, theme, session, &mono, stopped));
+        egui::ScrollArea::vertical().id_salt("debug_console").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             let repl = session.repl.clone();
             let mut next = 0;
             let output_len = session.output.len();
@@ -670,7 +675,8 @@ impl DebugPanel {
                             }
                         }
                         ReplEntry::Value(v) => {
-                            let shown = Variable { name: if v.type_name.is_empty() { "result".into() } else { v.type_name.clone() }, ..v.clone() };
+                            let name = if v.name.is_empty() || v.name.chars().count() > 60 { "result".to_string() } else { v.name.clone() };
+                            let shown = Variable { name, ..v.clone() };
                             let live = stopped && item.epoch == session.stop_epoch;
                             self.var_row(ui, theme, session, &shown, None, &format!("c/{next}"), 0, false, RowKind::Result, live, events);
                         }
@@ -691,25 +697,17 @@ impl DebugPanel {
                 }
             }
         });
-        // Completion list above the input.
-        let completions = session.completions.clone().filter(|c| c.text == self.repl_input && Some(c.id) != self.completion_dismissed && !c.items.is_empty());
+    }
+
+    /// The debug console's input row and its completion list, which keeps
+    /// filtering while more of the name is typed.
+    fn console_input(&mut self, ui: &mut egui::Ui, theme: &UiTheme, session: &mut DebugSession, mono: &egui::FontId, stopped: bool) {
+        let input_id = ui.make_persistent_id("debug_console_input");
+        let cursor_before = text_cursor(ui.ctx(), input_id, &self.repl_input);
+        let completions = session.completions.as_ref().filter(|c| Some(c.id) != self.completion_dismissed).and_then(|c| Some((c.id, c.visible_for(&self.repl_input, cursor_before)?)));
         let mut accept: Option<String> = None;
-        if let Some(c) = &completions {
-            self.completion_selected = self.completion_selected.min(c.items.len() - 1);
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("debug_console_completion").max_height(140.0).show(ui, |ui| {
-                    for (i, item) in c.items.iter().enumerate().take(60) {
-                        let text = format!("{}  {}", item.label, item.kind);
-                        let r = ui.selectable_label(i == self.completion_selected, egui::RichText::new(text).font(mono.clone()));
-                        if i == self.completion_selected {
-                            r.scroll_to_me(None);
-                        }
-                        if r.clicked() {
-                            accept = Some(item.label.clone());
-                        }
-                    }
-                });
-            });
+        if let Some((_, items)) = &completions {
+            self.completion_selected = self.completion_selected.min(items.len() - 1);
         }
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(">>>").color(theme.accent).font(mono.clone()));
@@ -720,17 +718,37 @@ impl DebugPanel {
             let tab = self.console_focused && completions.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             let esc = self.console_focused && completions.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             let ctrl_space = self.console_focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Space) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Space));
-            let resp = ui.add_enabled(stopped, egui::TextEdit::multiline(&mut self.repl_input).desired_rows(1).desired_width(f32::INFINITY).font(mono.clone()).lock_focus(true).hint_text("Evaluate in the current frame: Enter runs, Shift+Enter adds a line, Ctrl+Space completes (program must be suspended)"));
+            let resp = ui.add_enabled(stopped, egui::TextEdit::multiline(&mut self.repl_input).id(input_id).desired_rows(1).desired_width(f32::INFINITY).font(mono.clone()).lock_focus(true).hint_text("Evaluate in the current frame: Enter runs, Shift+Enter adds a line, Ctrl+Space completes (program must be suspended)"));
             self.console_focused = resp.has_focus();
-            if let Some(c) = &completions {
+            // The list floats above the input: in the layout it would push the
+            // panel taller every frame (the transcript takes the rest of the height).
+            if let Some((_, items)) = &completions {
+                egui::Area::new(input_id.with("completion_popup")).order(egui::Order::Foreground).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(resp.rect.left_top() + Vec2::new(0.0, -2.0)).show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("debug_console_completion_scroll").max_height(160.0).min_scrolled_height(160.0).show(ui, |ui| {
+                            for (i, item) in items.iter().enumerate().take(60) {
+                                let r = ui.selectable_label(i == self.completion_selected, egui::RichText::new(format!("{}  {}", item.label, item.kind)).font(mono.clone()));
+                                if i == self.completion_selected {
+                                    r.scroll_to_me(None);
+                                }
+                                if r.clicked() {
+                                    accept = Some(item.label.clone());
+                                }
+                            }
+                        });
+                    });
+                });
+            }
+            if let Some((id, items)) = &completions {
                 if down {
-                    self.completion_selected = (self.completion_selected + 1).min(c.items.len() - 1);
+                    self.completion_selected = (self.completion_selected + 1).min(items.len() - 1);
                 } else if up {
                     self.completion_selected = self.completion_selected.saturating_sub(1);
                 } else if consumed_enter || tab {
-                    accept = c.items.get(self.completion_selected).map(|i| i.label.clone());
+                    accept = items.get(self.completion_selected).map(|i| i.label.clone());
                 } else if esc {
-                    self.completion_dismissed = Some(c.id);
+                    self.completion_dismissed = Some(*id);
+                    self.completing = false;
                 }
             } else if consumed_enter && !self.repl_input.trim().is_empty() {
                 let code = std::mem::take(&mut self.repl_input);
@@ -739,6 +757,7 @@ impl DebugPanel {
                     self.history.push(code.clone());
                 }
                 self.history_pos = None;
+                self.completing = false;
                 session.evaluate_repl(&code);
                 resp.request_focus();
             } else if up && !self.history.is_empty() {
@@ -757,16 +776,23 @@ impl DebugPanel {
                     }
                 }
             }
-            let cursor = resp_cursor(ui, &resp, &self.repl_input);
+            let cursor = text_cursor(ui.ctx(), input_id, &self.repl_input);
+            let before = self.repl_input[..cursor].chars().next_back();
+            let in_name = before.is_some_and(|c| c.is_alphanumeric() || c == '_');
             if let Some(label) = accept.take() {
                 let (text, new_cursor) = apply_completion(&self.repl_input, cursor, &label);
                 self.repl_input = text;
                 session.completions = None;
-                set_cursor(ui, &resp, &self.repl_input, new_cursor);
+                self.completing = false;
+                set_cursor(ui.ctx(), input_id, &self.repl_input, new_cursor);
                 resp.request_focus();
-            } else if stopped && (ctrl_space || (resp.changed() && self.repl_input[..cursor.min(self.repl_input.len())].ends_with('.'))) {
+            } else if resp.changed() && self.completing && !in_name && before != Some('.') {
+                self.completing = false;
+            } else if stopped && (ctrl_space || (resp.changed() && (before == Some('.') || (self.completing && in_name && session.completions.as_ref().and_then(|c| c.visible_for(&self.repl_input, cursor)).is_none())))) {
+                // Ctrl+Space, a `.`, or the list no longer covers what was typed (e.g. deleted back).
                 self.completion_selected = 0;
                 self.completion_dismissed = None;
+                self.completing = true;
                 session.request_completions(&self.repl_input, cursor);
             }
         });
@@ -905,7 +931,9 @@ impl DebugPanel {
             let r = egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
                 ui.set_min_width(260.0);
                 ui.set_max_width(620.0);
-                egui::ScrollArea::vertical().id_salt("debug_value_popup_scroll").max_height(320.0).show(ui, |ui| {
+                // An area only offers its previous size: without the minimum the
+                // list would stay as small as before children were loaded.
+                egui::ScrollArea::vertical().id_salt("debug_value_popup_scroll").max_height(320.0).min_scrolled_height(320.0).show(ui, |ui| {
                     let key = format!("h/{}", popup.expression);
                     let _ = self.result_tree(ui, theme, session, &var, &key, result.epoch);
                 });
@@ -925,19 +953,19 @@ impl DebugPanel {
     }
 }
 
-/// Cursor (byte offset) of a text edit after this frame's input.
-fn resp_cursor(ui: &egui::Ui, resp: &egui::Response, text: &str) -> usize {
-    let state = egui::TextEdit::load_state(ui.ctx(), resp.id);
+/// Cursor (byte offset in `text`) of the text edit `id` as last stored.
+fn text_cursor(ctx: &egui::Context, id: egui::Id, text: &str) -> usize {
+    let state = egui::TextEdit::load_state(ctx, id);
     let chars = state.and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.0).unwrap_or_else(|| text.chars().count());
     text.char_indices().nth(chars).map(|(i, _)| i).unwrap_or(text.len())
 }
 
-/// Moves a text edit's cursor to byte offset `at`.
-fn set_cursor(ui: &egui::Ui, resp: &egui::Response, text: &str, at: usize) {
-    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {
+/// Moves the cursor of the text edit `id` to byte offset `at`.
+fn set_cursor(ctx: &egui::Context, id: egui::Id, text: &str, at: usize) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
         let ch = text[..at.min(text.len())].chars().count();
         state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(ch))));
-        state.store(ui.ctx(), resp.id);
+        state.store(ctx, id);
     }
 }
 

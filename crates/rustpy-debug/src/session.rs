@@ -123,7 +123,8 @@ enum Pending {
 #[derive(Debug, Clone)]
 enum EvalTarget {
     Watch(usize, String),
-    Repl,
+    /// Debug console code.
+    Repl(String),
     Hover(String),
     Dialog(String),
     /// The log message of a suspending breakpoint.
@@ -275,6 +276,11 @@ impl DebugSession {
         !matches!(self.state, DebugState::Terminated(_) | DebugState::Failed(_))
     }
 
+    /// Whether code runs in the `repl` context (console, Evaluate dialog, log messages).
+    fn repl_evaluation_pending(&self) -> bool {
+        self.pending.values().any(|p| matches!(p, Pending::Evaluate(EvalTarget::Repl(_) | EvalTarget::Dialog(_) | EvalTarget::Log, _)))
+    }
+
     pub fn is_stopped(&self) -> bool {
         matches!(self.state, DebugState::Stopped { .. })
     }
@@ -361,7 +367,7 @@ impl DebugSession {
                             w.result = None;
                         }
                     }
-                    EvalTarget::Repl => self.push_repl(ReplEntry::Error(msg)),
+                    EvalTarget::Repl(_) => self.push_repl(ReplEntry::Error(msg)),
                     EvalTarget::Hover(expression) => self.hover_result = Some(EvalResult { expression, result: Err(msg), epoch }),
                     EvalTarget::Dialog(expression) => self.dialog_result = Some(EvalResult { expression, result: Err(msg), epoch }),
                     EvalTarget::Log => self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("Breakpoint log message: {msg}\n") }),
@@ -472,6 +478,11 @@ impl DebugSession {
                     Some("stderr") => OutputKind::Stderr,
                     _ => OutputKind::System,
                 };
+                // While code runs in the `repl` context pydevd copies what it prints to
+                // these events, and it reaches the program's stdout (our pipe) as well.
+                if !matches!(kind, OutputKind::System) && self.repl_evaluation_pending() {
+                    return;
+                }
                 self.output.push(OutputChunk { kind, text });
             }
             "terminated" => {
@@ -602,10 +613,12 @@ impl DebugSession {
                             w.error = None;
                         }
                     }
-                    EvalTarget::Repl => {
+                    EvalTarget::Repl(code) => {
                         // Statements (assignments, prints) have no value to show.
                         if !(var.value.is_empty() && var.type_name.is_empty() && var.variables_reference == 0) {
-                            self.push_repl(ReplEntry::Value(var));
+                            // Named after a one-line expression (its children evaluate from it).
+                            let name = if code.contains('\n') { String::new() } else { code.trim().to_string() };
+                            self.push_repl(ReplEntry::Value(Variable { evaluate_name: (!name.is_empty()).then(|| name.clone()), name, ..var }));
                         }
                     }
                     EvalTarget::Hover(expression) => self.hover_result = Some(EvalResult { result: Ok(Variable { name: expression.clone(), evaluate_name: Some(expression.clone()), ..var }), expression, epoch }),
@@ -915,7 +928,7 @@ impl DebugSession {
         }
         self.push_repl(ReplEntry::Input(expr.to_string()));
         let epoch = self.stop_epoch;
-        self.request("evaluate", args, Pending::Evaluate(EvalTarget::Repl, epoch));
+        self.request("evaluate", args, Pending::Evaluate(EvalTarget::Repl(expr.to_string()), epoch));
     }
 
     /// Evaluates for the Evaluate Expression dialog (`dialog_result`).
@@ -1280,9 +1293,15 @@ mod tests {
         assert!(s.completions.as_ref().unwrap().items.iter().any(|c| c.label == "count"), "{:?}", s.completions);
         // The console log stays in order: input, result.
         s.evaluate_repl("items + [9]");
-        assert!(wait_until(&mut s, |s| s.repl.iter().any(|r| matches!(&r.entry, ReplEntry::Value(v) if v.value == "[7, 8, 9]" && v.variables_reference != 0)), 10), "{:?}", s.repl);
+        assert!(wait_until(&mut s, |s| s.repl.iter().any(|r| matches!(&r.entry, ReplEntry::Value(v) if v.value == "[7, 8, 9]" && v.variables_reference != 0 && v.name == "items + [9]")), 10), "{:?}", s.repl);
         s.evaluate_repl("undefined_name");
         assert!(wait_until(&mut s, |s| s.repl.iter().any(|r| matches!(&r.entry, ReplEntry::Error(e) if e.contains("undefined_name"))), 10), "{:?}", s.repl);
+        // What console code prints shows once: pydevd also copies it to `output` events.
+        s.evaluate_repl("print('from-the-console')");
+        assert!(wait_until(&mut s, |s| output_text(s).contains("from-the-console") && !s.repl_evaluation_pending(), 10), "{}", output_text(&s));
+        std::thread::sleep(Duration::from_millis(300));
+        s.poll();
+        assert_eq!(output_text(&s).matches("from-the-console").count(), 1, "{}", output_text(&s));
         assert!(matches!(s.repl[0].entry, ReplEntry::Input(_)) && s.repl.windows(2).all(|w| w[0].at <= w[1].at));
         // Another thread: its own frames, and stepping acts on it.
         let main = s.stopped_thread().unwrap();
