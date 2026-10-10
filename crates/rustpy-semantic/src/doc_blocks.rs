@@ -194,9 +194,8 @@ fn clean_lines(mut lines: Vec<Line>) -> Vec<Line> {
         let cut = indent.min(indent_of(&l.0));
         l.0.drain(..cut);
     }
-    while lines.first().is_some_and(|l| l.0.is_empty()) {
-        lines.remove(0);
-    }
+    let leading = lines.iter().take_while(|l| l.0.is_empty()).count();
+    lines.drain(..leading);
     while lines.last().is_some_and(|l| l.0.is_empty()) {
         lines.pop();
     }
@@ -242,9 +241,8 @@ fn block_end(lines: &[Line], start: usize, indent: usize) -> usize {
 fn dedent_text(lines: &[Line]) -> String {
     let indent = lines.iter().filter(|l| !is_blank(l)).map(|l| indent_of(&l.0)).min().unwrap_or(0);
     let mut out: Vec<&str> = lines.iter().map(|l| if is_blank(l) { "" } else { &l.0[indent..] }).collect();
-    while out.first().is_some_and(|l| l.is_empty()) {
-        out.remove(0);
-    }
+    let leading = out.iter().take_while(|l| l.is_empty()).count();
+    out.drain(..leading);
     while out.last().is_some_and(|l| l.is_empty()) {
         out.pop();
     }
@@ -315,15 +313,40 @@ fn is_table_border(t: &str) -> bool {
     columns >= 2
 }
 
-/// The end (exclusive) of the table starting at border line `start`: a grid
-/// table runs to the next blank line, a simple table to its bottom border
-/// (a border followed by a blank line or the end; blank lines may separate rows).
-fn table_end(lines: &[Line], start: usize) -> usize {
-    let first_blank = (start..lines.len()).find(|&j| is_blank(&lines[j])).unwrap_or(lines.len());
-    if lines[start].0.trim().starts_with('+') {
-        return first_blank;
+/// Where the tables of a block of lines end, answered from lookups built once
+/// for the block: a docstring with thousands of table borders would otherwise
+/// search to its end for each of them.
+struct TableEnds {
+    /// The first blank line at or after each line (the number of lines: none).
+    next_blank: Vec<usize>,
+    /// The first simple-table bottom border (a border followed by a blank line
+    /// or the end) at or after each line.
+    next_bottom: Vec<Option<usize>>,
+}
+
+impl TableEnds {
+    fn new(lines: &[Line]) -> Self {
+        let n = lines.len();
+        let mut next_blank = vec![n; n + 1];
+        let mut next_bottom = vec![None; n + 1];
+        for j in (0..n).rev() {
+            next_blank[j] = if is_blank(&lines[j]) { j } else { next_blank[j + 1] };
+            let bottom = is_table_border(&lines[j].0) && lines.get(j + 1).is_none_or(is_blank);
+            next_bottom[j] = if bottom { Some(j) } else { next_bottom[j + 1] };
+        }
+        Self { next_blank, next_bottom }
     }
-    (start + 1..lines.len()).find(|&j| is_table_border(&lines[j].0) && lines.get(j + 1).is_none_or(is_blank)).map_or(first_blank, |j| j + 1)
+
+    /// The end (exclusive) of the table starting at border line `start`: a grid
+    /// table runs to the next blank line, a simple table to its bottom border
+    /// (a border followed by a blank line or the end; blank lines may separate rows).
+    fn end(&self, lines: &[Line], start: usize) -> usize {
+        let first_blank = self.next_blank[start];
+        if lines[start].0.trim().starts_with('+') {
+            return first_blank;
+        }
+        self.next_bottom[start + 1].map_or(first_blank, |j| j + 1)
+    }
 }
 
 /// The text of a Markdown block-quote line (`> text`), not a doctest prompt.
@@ -365,12 +388,22 @@ fn starts_construct(lines: &[Line], i: usize) -> bool {
     t.starts_with(">>>") || fence_of(t).is_some() || list_marker(t).is_some() || t == ".." || t.starts_with(".. ") || is_table_border(t) || quote_text(t).is_some() || tip_title(t).is_some() || t == "</Tip>" || (i + 1 < lines.len() && is_adornment(&lines[i + 1].0) && !is_adornment(t))
 }
 
+/// Nesting depth of blocks (indented blocks, block quotes, admonitions,
+/// `<Tip>`s) shown as such; deeper text shows as written, preformatted. Real
+/// docstrings nest a few levels; a crafted one could otherwise nest
+/// thousands deep and overflow the stack.
+const MAX_DEPTH: u8 = 12;
+
 /// Blocks of free text: paragraphs, literal blocks (`::`), doctests, fenced
 /// code, lists, reST directives and section titles, Markdown headings and
 /// indented blocks.
 fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
+    if depth >= MAX_DEPTH {
+        return preformatted(lines, depth);
+    }
     let mut out = Vec::new();
     let base = lines.iter().filter(|l| !is_blank(l)).map(|l| indent_of(&l.0)).min().unwrap_or(0);
+    let mut tables: Option<TableEnds> = None;
     let mut i = 0;
     while i < lines.len() {
         if is_blank(&lines[i]) {
@@ -408,7 +441,7 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
         }
         if is_table_border(t) {
             // A table: preformatted, as laid out in the source.
-            let end = table_end(lines, i);
+            let end = tables.get_or_insert_with(|| TableEnds::new(lines)).end(lines, i);
             out.push(block(BlockKind::Code { text: dedent_text(&lines[i..end]), python: false }, depth, src));
             i = end;
             continue;
@@ -526,6 +559,12 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
     out
 }
 
+/// `lines` as one preformatted block, as written (text nested too deeply).
+fn preformatted(lines: &[Line], depth: u8) -> Vec<DocBlock> {
+    let Some(first) = lines.iter().find(|l| !is_blank(l)) else { return Vec::new() };
+    vec![block(BlockKind::Code { text: dedent_text(lines), python: false }, depth, first.1)]
+}
+
 fn title_case(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
@@ -534,8 +573,9 @@ fn title_case(s: &str) -> String {
     }
 }
 
-/// A reST directive (`.. note::`, `.. code-block:: python`, `.. versionadded:: 1.2`, …);
-/// comments, targets and directives without a useful rendering are dropped.
+/// A reST directive (`.. note::`, `.. code-block:: python`, `.. versionadded:: 1.2`, …).
+/// Comments and targets show nothing; directives without a rendering of
+/// their own show their content as indented text.
 fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<DocBlock>) {
     if let Some(c) = CITATION.captures(head.0.trim()) {
         // A citation or footnote (`.. [1] Author, Title.`, NumPy "References"): a list item.
@@ -548,7 +588,9 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
         return;
     }
     let Some(c) = DIRECTIVE.captures(head.0.trim()) else { return };
-    let name = c[1].to_ascii_lowercase();
+    let full_name = c[1].to_ascii_lowercase();
+    // Sphinx's Python domain may be named explicitly (`.. py:function::`).
+    let name = full_name.strip_prefix("py:").unwrap_or(&full_name);
     let arg = c[2].trim().to_string();
     // Directive options (`:linenos:`) precede the content.
     let mut start = 0;
@@ -556,11 +598,22 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
         start += 1;
     }
     let content = &content[start..];
-    match name.as_str() {
-        "code-block" | "code" | "sourcecode" | "testcode" | "doctest" | "ipython" | "jupyter-execute" => {
-            let python = name == "doctest" || matches!(arg.to_ascii_lowercase().as_str(), "" | "python" | "py" | "pycon" | "python3" | "ipython");
-            let line = content.first().map(|l| l.1).unwrap_or(head.1);
-            out.push(block(BlockKind::Code { text: dedent_text(content), python }, depth, line));
+    let first_line = content.first().map(|l| l.1).unwrap_or(head.1);
+    match name {
+        "code-block" | "code" | "sourcecode" | "testcode" | "testsetup" | "testcleanup" | "doctest" | "ipython" | "jupyter-execute" | "plot" => {
+            let python = matches!(name, "doctest" | "plot" | "testsetup" | "testcleanup") || matches!(arg.to_ascii_lowercase().as_str(), "" | "python" | "py" | "pycon" | "python3" | "ipython");
+            if !content.is_empty() {
+                out.push(block(BlockKind::Code { text: dedent_text(content), python }, depth, first_line));
+            }
+        }
+        // Preformatted text: program output, CSV tables, raw markup, grammars.
+        "testoutput" | "parsed-literal" | "csv-table" | "raw" | "productionlist" => {
+            if name == "csv-table" && !arg.is_empty() {
+                out.push(block(BlockKind::Heading(arg.clone()), depth, head.1));
+            }
+            if !content.is_empty() {
+                out.push(block(BlockKind::Code { text: dedent_text(content), python: false }, depth, first_line));
+            }
         }
         "math" => {
             let mut text = arg.clone();
@@ -574,8 +627,9 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
             out.push(block(BlockKind::Code { text, python: false }, depth, head.1));
         }
         "rubric" => out.push(block(BlockKind::Heading(arg), depth, head.1)),
+        "centered" => out.push(block(BlockKind::Paragraph(inline(&arg, epy)), depth, head.1)),
         "note" | "warning" | "tip" | "hint" | "important" | "caution" | "attention" | "danger" | "error" | "seealso" | "todo" | "admonition" => {
-            let title = match name.as_str() {
+            let title = match name {
                 "seealso" => "See also".to_string(),
                 "admonition" => arg.clone(),
                 other => title_case(other),
@@ -590,20 +644,28 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
             text.extend(content.iter().cloned());
             out.extend(body(&text, depth + 1, epy));
         }
-        "versionadded" | "versionchanged" | "deprecated" | "versionremoved" => {
-            let label = match name.as_str() {
+        "versionadded" | "versionchanged" | "deprecated" | "versionremoved" | "deprecated-removed" => {
+            let label = match name {
                 "versionadded" => "New in version",
                 "versionchanged" => "Changed in version",
-                "deprecated" => "Deprecated since version",
+                "deprecated" | "deprecated-removed" => "Deprecated since version",
                 _ => "Removed in version",
             };
-            let (version, rest) = arg.split_once(char::is_whitespace).map(|(v, r)| (v.to_string(), r.trim().to_string())).unwrap_or((arg.clone(), String::new()));
+            let split = |s: &str| s.split_once(char::is_whitespace).map(|(v, r)| (v.to_string(), r.trim().to_string())).unwrap_or((s.to_string(), String::new()));
+            let (version, mut rest) = split(&arg);
+            let mut title = format!("{label} {version}").trim_end().to_string();
+            if name == "deprecated-removed" && !rest.is_empty() {
+                // `.. deprecated-removed:: 3.12 3.14`: deprecated, and the version that removes it.
+                let (removed, more) = split(&rest);
+                title.push_str(&format!(", will be removed in version {removed}"));
+                rest = more;
+            }
             let mut more: Vec<String> = Vec::new();
             if !rest.is_empty() {
                 more.push(rest);
             }
             more.extend(content.iter().filter(|l| !is_blank(l)).map(|l| l.0.trim().to_string()));
-            let mut spans = vec![Span::new(format!("{label} {version}").trim_end().to_string(), SpanStyle::Emphasis)];
+            let mut spans = vec![Span::new(title, SpanStyle::Emphasis)];
             if more.is_empty() {
                 spans.push(Span::new(".", SpanStyle::Text));
             } else {
@@ -612,8 +674,37 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
             }
             out.push(block(BlockKind::Paragraph(merge(spans)), depth, head.1));
         }
-        _ => {}
+        // A list of documented objects (the numpy / scipy API listings): one per line.
+        "autosummary" => {
+            for l in content.iter().filter(|l| !is_blank(l)) {
+                out.push(block(BlockKind::Item { marker: "•".to_string(), spans: vec![Span::new(role_display(l.0.trim()), SpanStyle::Code)] }, depth, l.1));
+            }
+        }
+        // A titled block: the title, then the content.
+        "topic" | "sidebar" | "table" | "list-table" => {
+            if !arg.is_empty() {
+                out.push(block(BlockKind::Heading(arg), depth, head.1));
+            }
+            out.extend(body(content, depth + 1, epy));
+        }
+        // A Python object (`.. function:: f(x)`, `.. autoclass:: Foo`): its signature, then its description.
+        n if is_object_description(n) => {
+            if !arg.is_empty() {
+                out.push(block(BlockKind::Term(vec![Span::new(arg, SpanStyle::Code)]), depth, head.1));
+            }
+            out.extend(body(content, depth + 1, epy));
+        }
+        // Index entries and the table of contents show nothing in rendered documentation.
+        "index" | "toctree" => {}
+        // Any other directive (`container`, `glossary`, `only`, `legacy`, …): its content, as indented text.
+        _ => out.extend(body(content, depth + 1, epy)),
     }
+}
+
+/// Sphinx directives that describe a Python object (`.. attribute:: name`,
+/// `.. autofunction:: pkg.f`), with the Python domain's `py:` prefix removed.
+fn is_object_description(name: &str) -> bool {
+    matches!(name, "function" | "method" | "classmethod" | "staticmethod" | "class" | "attribute" | "data" | "exception" | "property" | "decorator" | "decoratormethod" | "type") || (name.starts_with("auto") && name != "autosummary")
 }
 
 // ---------------------------------------------------------------------------
@@ -789,6 +880,13 @@ fn fields_doc(lines: &[Line], epy: bool) -> Vec<DocBlock> {
     let mut fields = Fields::default();
     let mut i = 0;
     while i < lines.len() {
+        if lines[i].0.trim_start().starts_with(".. ") {
+            // A directive: its options (`:type:`, `:toctree:`) and content are its own, not fields.
+            let end = block_end(lines, i + 1, indent_of(&lines[i].0));
+            text.extend_from_slice(&lines[i..end]);
+            i = end;
+            continue;
+        }
         let Some((name, arg, desc)) = field_line(&lines[i].0, epy) else {
             text.push(lines[i].clone());
             i += 1;
@@ -925,7 +1023,10 @@ fn section_blocks(name: &str, line: usize, lines: &[Line], numpy: bool, out: &mu
             Some((t, d)) if docstrings::looks_like_type(t) && !t.trim().is_empty() => {
                 let mut desc = joined(d, &es[0].1);
                 for e in &es[1..] {
-                    desc = joined(&desc, &[joined(&e.0, &e.1)]);
+                    if !desc.is_empty() {
+                        desc.push(' ');
+                    }
+                    desc.push_str(&joined(&e.0, &e.1));
                 }
                 out.push(block(BlockKind::Field { name: String::new(), ty: Some(type_text(t, false)), desc: inline(&desc, false) }, 1, es[0].2));
             }
@@ -1008,38 +1109,160 @@ fn numpy_doc(lines: &[Line]) -> Vec<DocBlock> {
 // Inline markup
 // ---------------------------------------------------------------------------
 
-static ROLE_AT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^:((?:[A-Za-z][\w.+-]*:)*[A-Za-z][\w.+-]*):`([^`]+)`").unwrap());
+/// An interpreted-text role, ``:role:`target` ``. Role names are short: a
+/// bound keeps a crafted run like `:a-:a-:a-…` cheap at each of its colons.
+static ROLE_AT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^:((?:[A-Za-z][0-9A-Za-z_.+-]{0,40}:){0,3}[A-Za-z][0-9A-Za-z_.+-]{0,40}):`([^`]+)`").unwrap());
 static REF_TARGET: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(?s)(.*?)\s*<([^<>]+)>$").unwrap());
-static MD_LINK: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\[([^\]]+)\]\(([^)\s]+)\)").unwrap());
 /// Hugging Face doc-builder cross-reference: ``[`Class`]``, ``[`~module.func`]``.
 static MD_CODE_REF: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\[`([^`\]]+)`\]").unwrap());
-/// A reST citation or footnote reference: `[1]_`, `[#]_`, `[Smith2020]_`.
-static CITATION_REF: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\[[^\]\s]+\]_").unwrap());
+
+/// Nesting depth of inline markup (`**…**`, link texts, Epytext `B{…}`)
+/// parsed as such; deeper markup shows as written.
+const MAX_INLINE_DEPTH: u8 = 6;
 
 /// reST inline markup may start after whitespace, an opening bracket/quote or a dash.
 fn start_ok(text: &str, i: usize) -> bool {
     text[..i].chars().next_back().is_none_or(|c| c.is_whitespace() || "'\"([{<-/:‘“".contains(c))
 }
 
-/// Where the inline markup opened at `rest[..open]` closes: `marker` preceded by
-/// a non-space and followed by the end, a space or punctuation. Returns the
-/// content length.
-fn markup_end(rest: &str, open: usize, marker: &str) -> Option<usize> {
-    let content = &rest[open..];
-    if content.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let mut from = content.chars().next().map_or(0, char::len_utf8);
-    while let Some(p) = content[from..].find(marker).map(|p| p + from) {
-        let before_ok = content[..p].chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '\\');
-        let after = &content[p + marker.len()..];
-        let after_ok = after.chars().next().is_none_or(|c| c.is_whitespace() || "'\")]}>-/:.,;!?\\’”".contains(c));
-        if before_ok && after_ok {
-            return Some(p);
+/// Whether the `len`-byte marker at byte `p` can close inline markup:
+/// preceded by a non-space (not an escaping backslash) and followed by the
+/// end, a space or punctuation.
+fn closes(text: &str, p: usize, len: usize) -> bool {
+    let before_ok = text[..p].chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '\\');
+    let after_ok = text[p + len..].chars().next().is_none_or(|c| c.is_whitespace() || "'\")]}>-/:.,;!?\\’”".contains(c));
+    before_ok && after_ok
+}
+
+/// "None" in the lookup tables of [`Scan`].
+const NONE: u32 = u32::MAX;
+
+fn at(table: &[u32], i: usize) -> Option<usize> {
+    table.get(i).copied().filter(|&p| p != NONE).map(|p| p as usize)
+}
+
+/// For each byte of `text`, the first character at or after it that satisfies `pred`.
+fn next_char_table(text: &str, pred: impl Fn(char) -> bool) -> Vec<u32> {
+    let mut out = vec![NONE; text.len() + 1];
+    let (mut next, mut end) = (NONE, text.len());
+    for (p, c) in text.char_indices().rev() {
+        if pred(c) {
+            next = p as u32;
         }
-        from = p + marker.len();
+        out[p..end].fill(next);
+        end = p;
     }
-    None
+    out
+}
+
+/// Lookups over the text of one paragraph, each built on first use, that keep
+/// its inline-markup scan linear: a crafted paragraph of thousands of `*`, `[`
+/// or `B{` that never close would otherwise be searched to its end once for
+/// each of them.
+struct Scan<'a> {
+    text: &'a str,
+    /// For `*` and `**`: the closer that a search starting at a byte finds (see [`Scan::markup_end`]).
+    closers: [Option<Vec<u32>>; 2],
+    /// The next `]` at or after a byte.
+    next_bracket: Option<Vec<u32>>,
+    /// The next `)` at or after a byte.
+    next_paren: Option<Vec<u32>>,
+    /// The next whitespace character at or after a byte.
+    next_space: Option<Vec<u32>>,
+    /// The `}` that closes the `{` at a byte.
+    brace_close: Option<Vec<u32>>,
+}
+
+impl<'a> Scan<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, closers: [None, None], next_bracket: None, next_paren: None, next_space: None, brace_close: None }
+    }
+
+    /// Where the `*` / `**` markup opened at byte `i` closes: the first marker
+    /// after the content's first character that [`closes`] it. Returns the
+    /// content length; `None` when the content starts with a space or nothing closes it.
+    fn markup_end(&mut self, i: usize, marker: &str) -> Option<usize> {
+        let text = self.text;
+        let start = i + marker.len();
+        let first = text[start..].chars().next()?;
+        if first.is_whitespace() {
+            return None;
+        }
+        let table = self.closers[marker.len() - 1].get_or_insert_with(|| {
+            // Backwards: a search from byte `q` takes the marker at `q` when it
+            // closes, else continues after it (markers found do not overlap);
+            // without a marker at `q` it continues at `q + 1`.
+            let (b, m) = (text.as_bytes(), marker.len());
+            let mut out = vec![NONE; b.len() + 1];
+            for q in (0..b.len()).rev() {
+                out[q] = if b[q..].starts_with(marker.as_bytes()) {
+                    if closes(text, q, m) {
+                        q as u32
+                    } else {
+                        out[q + m]
+                    }
+                } else {
+                    out[q + 1]
+                };
+            }
+            out
+        });
+        at(table, start + first.len_utf8()).map(|p| p - start)
+    }
+
+    fn next_bracket(&mut self, i: usize) -> Option<usize> {
+        let text = self.text;
+        at(self.next_bracket.get_or_insert_with(|| next_char_table(text, |c| c == ']')), i)
+    }
+
+    fn next_space(&mut self, i: usize) -> Option<usize> {
+        let text = self.text;
+        at(self.next_space.get_or_insert_with(|| next_char_table(text, char::is_whitespace)), i)
+    }
+
+    /// A Markdown link `[text](url)` at byte `i`: its text, its target and its length.
+    fn md_link(&mut self, i: usize) -> Option<(&'a str, &'a str, usize)> {
+        let text = self.text;
+        let close = self.next_bracket(i + 1)?;
+        if close == i + 1 || !text[close + 1..].starts_with('(') {
+            return None;
+        }
+        let url = close + 2;
+        let end = at(self.next_paren.get_or_insert_with(|| next_char_table(text, |c| c == ')')), url)?;
+        if end == url || self.next_space(url).is_some_and(|sp| sp < end) {
+            return None;
+        }
+        Some((&text[i + 1..close], &text[url..end], end + 1 - i))
+    }
+
+    /// The length of a reST citation or footnote reference at byte `i`: `[1]_`, `[#]_`, `[Smith2020]_`.
+    fn citation_ref(&mut self, i: usize) -> Option<usize> {
+        let close = self.next_bracket(i + 1)?;
+        let label_ok = close > i + 1 && self.next_space(i + 1).is_none_or(|sp| sp > close);
+        (label_ok && self.text[close + 1..].starts_with('_')).then_some(close + 2 - i)
+    }
+
+    /// The byte of the `}` matching the `{` at byte `open` (Epytext `B{…}`).
+    fn brace_close(&mut self, open: usize) -> Option<usize> {
+        let text = self.text;
+        let table = self.brace_close.get_or_insert_with(|| {
+            let mut out = vec![NONE; text.len()];
+            let mut open: Vec<usize> = Vec::new();
+            for (p, b) in text.bytes().enumerate() {
+                match b {
+                    b'{' => open.push(p),
+                    b'}' => {
+                        if let Some(o) = open.pop() {
+                            out[o] = p as u32;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out
+        });
+        at(table, open)
+    }
 }
 
 /// What an interpreted-text role shows: `title <target>` shows the title, `~a.b.c` shows `c`.
@@ -1073,8 +1296,12 @@ fn role_span(role: &str, content: &str) -> Span {
     }
 }
 
-fn looks_like_url(s: &str) -> bool {
-    s.starts_with("http://") || s.starts_with("https://") || s.starts_with("mailto:") || s.starts_with("ftp://")
+/// Whether a link target may be followed from rendered documentation: web and
+/// mail links only, so a docstring cannot link `file:`, `javascript:` or other
+/// handlers (the editor opens links with the system's URL opener).
+pub fn looks_like_url(s: &str) -> bool {
+    let scheme = |p: &str| s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) && s.len() > p.len();
+    (scheme("http://") || scheme("https://") || scheme("mailto:")) && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Merges neighbouring spans of the same style and link.
@@ -1096,6 +1323,13 @@ fn merge(spans: Vec<Span>) -> Vec<Span> {
 /// `` :role:`target` ``, `*emphasis*`, `**strong**`, reST and Markdown links,
 /// bare URLs, backslash escapes, and Epytext `B{…}` / `I{…}` / `C{…}` / `U{…}`.
 pub fn inline(text: &str, epy: bool) -> Vec<Span> {
+    inline_at(text, epy, 0)
+}
+
+fn inline_at(text: &str, epy: bool, depth: u8) -> Vec<Span> {
+    // Markup inside markup, down to a limit (deeper text shows as written).
+    let nested = |inner: &str| if depth + 1 < MAX_INLINE_DEPTH { inline_at(inner, epy, depth + 1) } else { vec![Span::new(inner, SpanStyle::Text)] };
+    let mut scan = Scan::new(text);
     let mut out: Vec<Span> = Vec::new();
     let mut plain = String::new();
     let flush = |plain: &mut String, out: &mut Vec<Span>| {
@@ -1164,9 +1398,9 @@ pub fn inline(text: &str, epy: bool) -> Vec<Span> {
             }
         }
         if rest.starts_with("**") && start_ok(text, i) {
-            if let Some(end) = markup_end(rest, 2, "**") {
+            if let Some(end) = scan.markup_end(i, "**") {
                 flush(&mut plain, &mut out);
-                for mut s in inline(&rest[2..2 + end], epy) {
+                for mut s in nested(&rest[2..2 + end]) {
                     if s.style == SpanStyle::Text || s.style == SpanStyle::Emphasis {
                         s.style = SpanStyle::Strong;
                     }
@@ -1177,7 +1411,7 @@ pub fn inline(text: &str, epy: bool) -> Vec<Span> {
             }
         }
         if c == '*' && !rest.starts_with("**") && start_ok(text, i) {
-            if let Some(end) = markup_end(rest, 1, "*").filter(|e| !rest[1 + e..].starts_with("**")) {
+            if let Some(end) = scan.markup_end(i, "*").filter(|e| !rest[1 + e..].starts_with("**")) {
                 flush(&mut plain, &mut out);
                 out.push(Span::new(&rest[1..1 + end], SpanStyle::Emphasis));
                 i += end + 2;
@@ -1185,10 +1419,12 @@ pub fn inline(text: &str, epy: bool) -> Vec<Span> {
             }
         }
         if c == '[' {
-            if let Some(m) = MD_LINK.captures(rest) {
+            if let Some((label, target, len)) = scan.md_link(i) {
+                // Shows its text; only web and mail targets link.
                 flush(&mut plain, &mut out);
-                out.extend(inline(&m[1], epy).into_iter().map(|s| Span { link: Some(m[2].to_string()), ..s }));
-                i += m[0].len();
+                let link = looks_like_url(target).then(|| target.to_string());
+                out.extend(nested(label).into_iter().map(|s| Span { link: link.clone(), ..s }));
+                i += len;
                 continue;
             }
             if let Some(m) = MD_CODE_REF.captures(rest) {
@@ -1197,10 +1433,10 @@ pub fn inline(text: &str, epy: bool) -> Vec<Span> {
                 i += m[0].len();
                 continue;
             }
-            if let Some(m) = CITATION_REF.captures(rest) {
+            if let Some(len) = scan.citation_ref(i) {
                 // A citation or footnote reference: `[1]_` shows `[1]`.
-                plain.push_str(&m[0][..m[0].len() - 1]);
-                i += m[0].len();
+                plain.push_str(&rest[..len - 1]);
+                i += len;
                 continue;
             }
         }
@@ -1215,25 +1451,29 @@ pub fn inline(text: &str, epy: bool) -> Vec<Span> {
             }
         }
         if epy && rest.len() > 2 && rest.as_bytes()[1] == b'{' && "BICLUMEX".contains(c) {
-            if let Some(close) = epytext_close(&rest[2..]) {
-                let inner = &rest[2..2 + close];
+            if let Some(close) = scan.brace_close(i + 1) {
+                let inner = &text[i + 2..close];
                 flush(&mut plain, &mut out);
                 match c {
-                    'B' => out.extend(inline(inner, epy).into_iter().map(|mut s| {
+                    'B' => out.extend(nested(inner).into_iter().map(|mut s| {
                         s.style = SpanStyle::Strong;
                         s
                     })),
-                    'I' => out.extend(inline(inner, epy).into_iter().map(|mut s| {
+                    'I' => out.extend(nested(inner).into_iter().map(|mut s| {
                         if s.style == SpanStyle::Text {
                             s.style = SpanStyle::Emphasis;
                         }
                         s
                     })),
-                    'U' => out.push(Span { text: role_display(inner), style: SpanStyle::Text, link: REF_TARGET.captures(inner).map(|m| m[2].trim().to_string()).or_else(|| Some(inner.trim().to_string())) }),
+                    'U' => {
+                        // `U{text <url>}` or `U{url}`; only web and mail targets link.
+                        let target = REF_TARGET.captures(inner).map(|m| m[2].trim().to_string()).unwrap_or_else(|| inner.trim().to_string());
+                        out.push(Span { text: role_display(inner), style: SpanStyle::Text, link: looks_like_url(&target).then_some(target) });
+                    }
                     'X' | 'E' => out.push(Span::new(inner, SpanStyle::Text)),
                     _ => out.push(Span::new(role_display(inner), SpanStyle::Code)),
                 }
-                i += close + 3;
+                i = close + 1;
                 continue;
             }
         }
@@ -1245,20 +1485,6 @@ pub fn inline(text: &str, epy: bool) -> Vec<Span> {
     }
     flush(&mut plain, &mut out);
     merge(out)
-}
-
-/// Length of an Epytext field's content up to its matching `}`.
-fn epytext_close(s: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    for (i, c) in s.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' if depth == 0 => return Some(i),
-            '}' => depth -= 1,
-            _ => {}
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1393,6 +1619,7 @@ mod tests {
                 "H Note",
                 "  P Be careful with this.",
                 "P *New in version 3.2*.",
+                "I • `hidden`",
             ]
         );
     }
@@ -1490,6 +1717,189 @@ mod tests {
     fn citations_and_their_references() {
         let doc = "Do it, see [1]_ and [Smith2020]_.\n\nReferences\n----------\n.. [1] C. W. Clenshaw, *Chebyshev series*,\n       1962.\n.. [Smith2020] Another.\n";
         assert_eq!(kinds(&render_text(doc)), vec!["P Do it, see [1] and [Smith2020].", "H References", "  I [1] C. W. Clenshaw, *Chebyshev series*, 1962.", "  I [Smith2020] Another."]);
+    }
+
+    /// The searches [`Scan`] answers from lookups, as they were written before:
+    /// each one runs to the end of the text.
+    fn naive_markup_end(rest: &str, open: usize, marker: &str) -> Option<usize> {
+        let content = &rest[open..];
+        if content.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let mut from = content.chars().next().map_or(0, char::len_utf8);
+        while let Some(p) = content[from..].find(marker).map(|p| p + from) {
+            let before_ok = content[..p].chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '\\');
+            let after = &content[p + marker.len()..];
+            let after_ok = after.chars().next().is_none_or(|c| c.is_whitespace() || "'\")]}>-/:.,;!?\\’”".contains(c));
+            if before_ok && after_ok {
+                return Some(p);
+            }
+            from = p + marker.len();
+        }
+        None
+    }
+
+    fn naive_brace_close(s: &str) -> Option<usize> {
+        let mut depth = 0usize;
+        for (i, c) in s.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 0 => return Some(i),
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn linear_lookups_agree_with_the_plain_searches() {
+        let md_link = Regex::new(r"^\[([^\]]+)\]\(([^)\s]+)\)").unwrap();
+        let citation = Regex::new(r"^\[[^\]\s]+\]_").unwrap();
+        let alphabet = ['*', '*', 'a', ' ', '\\', '.', '[', ']', '(', ')', '_', '{', '}', 'é', '\n', ':'];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..4000 {
+            let len = (next() % 28) as usize;
+            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let mut scan = Scan::new(&text);
+            for (i, _) in text.char_indices() {
+                let rest = &text[i..];
+                for marker in ["*", "**"] {
+                    if rest.starts_with(marker) {
+                        assert_eq!(scan.markup_end(i, marker), naive_markup_end(rest, marker.len(), marker), "{marker} at {i} of {text:?}");
+                    }
+                }
+                if rest.starts_with('[') {
+                    let expected = md_link.captures(rest).map(|m| (m.get(1).unwrap().as_str(), m.get(2).unwrap().as_str(), m[0].len()));
+                    assert_eq!(scan.md_link(i), expected, "link at {i} of {text:?}");
+                    assert_eq!(scan.citation_ref(i), citation.find(rest).map(|m| m.len()), "citation at {i} of {text:?}");
+                }
+                if rest.starts_with('{') {
+                    assert_eq!(scan.brace_close(i), naive_brace_close(&rest[1..]).map(|c| i + 1 + c), "brace at {i} of {text:?}");
+                }
+            }
+        }
+    }
+
+    /// Runs `f` on a thread with a 1 MB stack: deep recursion would overflow it.
+    fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new().stack_size(1 << 20).spawn(f).unwrap().join().unwrap()
+    }
+
+    #[test]
+    fn deeply_nested_docstrings_render_flat_below_a_limit() {
+        let staircase: String = (0..300).map(|k| format!("{}step {k}\n", " ".repeat(k))).collect();
+        let admonitions: String = (0..300).map(|k| format!("{}.. note::\n\n", "   ".repeat(k))).collect::<String>() + &"   ".repeat(300) + "deep\n";
+        let docs = [
+            // One line of 300 quote markers, and of 30 000 (a 60 KB line).
+            format!("Summary.\n\n{}x\n", "> ".repeat(300)),
+            format!("Summary.\n\n{}x\n", "> ".repeat(30_000)),
+            format!("Summary.\n\n{}x\n", "<Tip>\n\n".repeat(300)),
+            format!("Summary.\n\n{staircase}"),
+            format!("Summary.\n\n{admonitions}"),
+        ];
+        for doc in docs {
+            let blocks = on_small_stack(move || render_text(&doc));
+            assert!(blocks.iter().all(|b| b.depth <= MAX_DEPTH), "nesting is capped");
+            // The innermost text is still there, as preformatted text at the deepest level.
+            let last = blocks.last().unwrap();
+            assert!(matches!(&last.kind, BlockKind::Code { text, python: false } if text.ends_with('x') || text.ends_with("step 299") || text.ends_with("deep")), "{:?}", last.kind);
+            assert_eq!(last.depth, MAX_DEPTH);
+        }
+        // Inline markup nested 30 000 deep (Epytext `B{…}`, `**`, link texts) stays on the stack too.
+        let spans = on_small_stack(|| inline(&format!("{}x{}", "B{".repeat(30_000), "}".repeat(30_000)), true));
+        assert!(plain_text(&spans).contains('x') && spans.iter().all(|s| s.style == SpanStyle::Strong));
+        let spans = on_small_stack(|| inline(&format!("{}x{}", "[".repeat(30_000), "](https://e.org)".repeat(30_000)), false));
+        assert!(plain_text(&spans).contains('x'));
+    }
+
+    /// Asserts that `f` returns within `limit` (the quadratic scans this guards
+    /// against took tens of seconds on these inputs).
+    fn quickly<T>(what: &str, limit_ms: u64, f: impl FnOnce() -> T) -> T {
+        let t = std::time::Instant::now();
+        let out = f();
+        assert!(t.elapsed() < std::time::Duration::from_millis(limit_ms), "{what} took {:?}", t.elapsed());
+        out
+    }
+
+    #[test]
+    fn crafted_paragraphs_render_in_linear_time() {
+        let cases = [
+            ("unclosed emphasis", "*a ".repeat(40_000), false),
+            ("unclosed strong", "**a ".repeat(30_000), false),
+            ("unclosed links", "[a ".repeat(40_000), false),
+            ("unclosed citations", "[a".repeat(60_000), false),
+            ("link texts sharing one bracket", "[a ".repeat(40_000) + "](x y", false),
+            ("colons like roles", ":a-".repeat(40_000), false),
+            ("unclosed Epytext", "B{a ".repeat(30_000), true),
+        ];
+        for (what, text, epy) in cases {
+            let spans = quickly(what, 2000, || inline(&text, epy));
+            // Nothing closes: the paragraph shows as written (runs of spaces collapsed).
+            assert_eq!(plain_text(&spans), text, "{what}");
+        }
+        let doc = format!("Summary.\n\n{}", "*a ".repeat(40_000));
+        assert_eq!(quickly("a docstring paragraph", 2000, || render_text(&doc)).len(), 2);
+    }
+
+    #[test]
+    fn crafted_docstrings_render_in_linear_time() {
+        // Thousands of simple tables without a bottom border, leading blank
+        // lines, a Google "Returns" section of thousands of entries.
+        let tables = format!("Summary.\n\n{}", "==  ==\nx\n\n".repeat(20_000));
+        assert_eq!(quickly("tables", 3000, || render_text(&tables)).len(), 20_001);
+        let blank = format!("\"\"\"{}Summary.\"\"\"", "\n".repeat(100_000));
+        let blocks = quickly("leading blank lines", 3000, || render_literal(&blank));
+        assert_eq!(kinds(&blocks), vec!["P Summary."]);
+        assert_eq!(blocks[0].line, 100_000);
+        let returns = format!("Do.\n\nReturns:\n    int: the value\n{}", "    more\n".repeat(30_000));
+        let blocks = quickly("returns", 3000, || render_text(&returns));
+        assert!(matches!(&blocks.last().unwrap().kind, BlockKind::Field { desc, .. } if plain_text(desc).len() == "the value".len() + 30_000 * " more".len()));
+    }
+
+    #[test]
+    fn directives_without_their_own_rendering_show_their_content() {
+        let doc = "Summary.\n\n.. autosummary::\n   :toctree: generated/\n\n   firwin\n   ~scipy.signal.remez\n\n.. plot::\n\n   import matplotlib.pyplot as plt\n   plt.plot([1, 2])\n\n.. testoutput::\n\n   3\n\n.. container:: topic\n\n   Container prose.\n\n.. legacy:: 2.0\n\n   Legacy prose.\n\n.. list-table:: Sizes\n\n   * - small\n     - 1\n\n.. glossary::\n\n   term\n      Its meaning.\n\n.. attribute:: name\n   :type: str\n\n   The name.\n\n.. py:function:: f(x)\n\n   Does f.\n\n.. autoclass:: pkg.Thing\n\n.. index:: single: hidden entry\n\n.. deprecated-removed:: 3.12 3.14\n   Use g.\n";
+        assert_eq!(
+            kinds(&render_text(doc)),
+            vec![
+                "P Summary.",
+                "I • `firwin`",
+                "I • `remez`",
+                "Cpy import matplotlib.pyplot as plt⏎plt.plot([1, 2])",
+                "C 3",
+                "  P Container prose.",
+                "  P Legacy prose.",
+                "H Sizes",
+                "  I • - small",
+                "    I • 1",
+                "  T term",
+                "    P Its meaning.",
+                "T `name`",
+                "  P The name.",
+                "T `f(x)`",
+                "  P Does f.",
+                "T `pkg.Thing`",
+                "P *Deprecated since version 3.12, will be removed in version 3.14*: Use g.",
+            ]
+        );
+    }
+
+    #[test]
+    fn links_only_to_web_and_mail_targets() {
+        assert_eq!(show(&inline("[docs](https://example.org/guide), [mail](mailto:a@b.org) and [up](HTTPS://E.ORG)", false)), "[docs](https://example.org/guide), [mail](mailto:a@b.org) and [up](HTTPS://E.ORG)");
+        // Other targets show their text without a link.
+        assert_eq!(show(&inline("[passwd](file:///etc/passwd), [x](javascript:alert%281%29), [rel](guide.md)", false)), "passwd, x, rel");
+        assert_eq!(show(&inline("See `secrets <file:///etc/shadow>`_.", false)), "See secrets.");
+        assert_eq!(show(&inline("U{Python <https://python.org>} and U{file:///etc/passwd}", true)), "[Python](https://python.org) and file:///etc/passwd");
+        assert!(looks_like_url("https://example.org/a?b=c") && looks_like_url("mailto:x@y.org"));
+        assert!(!looks_like_url("https://") && !looks_like_url("ftp://example.org") && !looks_like_url("https://a b") && !looks_like_url("smb://host/share"));
     }
 
     #[test]
