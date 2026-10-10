@@ -2382,10 +2382,11 @@ impl IdeApp {
                         reattach = true;
                     }
                 });
+                let keyboard = self.editor_keyboard();
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &[], breakpoints: &bp_lines, exec_line: None, bookmarks: &bm_lines, annotations: None, coverage: &[] };
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &[], breakpoints: &bp_lines, exec_line: None, bookmarks: &bm_lines, annotations: None, coverage: &[], keyboard };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
             });
         });
@@ -3820,6 +3821,13 @@ impl IdeApp {
             self.active = Some(0);
         }
         self.focus_editor = true;
+    }
+
+    /// Whether the editors may take keyboard input: not while a dialog or a
+    /// popup that owns the keyboard is open (typing must not reach the
+    /// document behind it).
+    fn editor_keyboard(&self) -> bool {
+        matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible && !self.git_panel.branch_popup
     }
 
     /// File › Exit: asks about each editor with unsaved changes first.
@@ -5772,11 +5780,12 @@ impl IdeApp {
             let run_lines = self.run_lines(i);
             let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
             let focused_now;
+            let keyboard = self.editor_keyboard();
             {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: None, coverage: &[] };
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: None, coverage: &[], keyboard };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
             }
@@ -5854,6 +5863,7 @@ impl IdeApp {
         let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2 })).collect();
         let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
         let events;
+        let keyboard = self.editor_keyboard();
         {
             let scheme = &self.scheme;
             let settings = &self.settings.editor;
@@ -5862,7 +5872,7 @@ impl IdeApp {
             let tab = &mut self.tabs[i];
             let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
             let bp_lines = bp_lines.clone();
-            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: annotations.as_deref(), coverage: &coverage };
+            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: annotations.as_deref(), coverage: &coverage, keyboard };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
         let ctx = ui.ctx().clone();

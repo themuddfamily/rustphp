@@ -73,6 +73,9 @@ pub struct ViewConfig<'a> {
     pub annotations: Option<&'a [(String, u8, String)]>,
     /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded.
     pub coverage: &'a [(usize, u8)],
+    /// False while a dialog or popup owns the keyboard: the editor gives up
+    /// focus so typing cannot change the document behind it.
+    pub keyboard: bool,
 }
 
 /// Things the editor cannot handle itself and hands to the application.
@@ -205,10 +208,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         if resp.hovered() {
             ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
         }
-        if cfg.request_focus || resp.clicked() || resp.drag_started() {
+        if cfg.keyboard && (cfg.request_focus || resp.clicked() || resp.drag_started()) {
             resp.request_focus();
         }
-        let focused = resp.has_focus();
+        if !cfg.keyboard && resp.has_focus() {
+            ui.memory_mut(|m| m.surrender_focus(view.id));
+        }
+        let focused = resp.has_focus() && cfg.keyboard;
         view.focused = focused;
         if focused {
             ui.memory_mut(|m| m.set_focus_lock_filter(view.id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
