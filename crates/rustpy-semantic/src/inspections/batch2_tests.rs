@@ -416,3 +416,13 @@ fn options_disable_groups() {
     let p = run_with(src, InspectionOptions { code_smells: false, naming: false, security: false, type_checker: false, compatibility: false, ..Default::default() });
     assert!(!p.iter().any(|x| matches!(x.diagnostic.code.as_str(), "PyDefaultArgument" | "PyPep8Naming" | "PySecurityEval")), "{}", dump(&p));
 }
+
+#[test]
+fn non_ascii_statement_ends_do_not_panic() {
+    // `end - 1` landed inside the last multi-byte character of the statement.
+    for src in ["café\n", "x = 1\nnaïve\n", "def f():\n    résumé\n", "class C:\n    pass\nç = C()\nç.attr_ü\n"] {
+        let problems = run(src);
+        let _ = dump(&problems);
+    }
+    assert!(has(&run("café\n"), "PyStatementEffect", ""), "{}", dump(&run("café\n")));
+}

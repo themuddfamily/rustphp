@@ -2152,8 +2152,8 @@ impl IdeApp {
                 let text = self.tabs[i].state.doc.text();
                 let items: Vec<(String, String)> = cands.iter().enumerate().map(|(n, r)| {
                     let mut t = text[usize::from(r.start())..usize::from(r.end())].replace('\n', " ");
-                    if t.len() > 70 {
-                        t.truncate(67);
+                    if t.chars().count() > 70 {
+                        t = t.chars().take(67).collect();
                         t.push('…');
                     }
                     (format!("{}", n + 1), t)
@@ -2980,7 +2980,7 @@ impl IdeApp {
                 }
                 None => {
                     let text = std::fs::read_to_string(p).unwrap_or_default();
-                    let o = usize::from(*off).min(text.len());
+                    let o = text.floor_char_boundary(usize::from(*off).min(text.len()));
                     let l = text[..o].matches('\n').count();
                     (l + 1, text.lines().nth(l).unwrap_or("").trim().to_string())
                 }
@@ -6128,8 +6128,8 @@ impl IdeApp {
                         ui.painter().text(Pos2::new(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, &item.label, egui::FontId::proportional(13.5), text_color);
                         if !item.detail.is_empty() {
                             let mut detail = item.detail.clone();
-                            if detail.len() > 48 {
-                                detail.truncate(45);
+                            if detail.chars().count() > 48 {
+                                detail = detail.chars().take(45).collect();
                                 detail.push('…');
                             }
                             ui.painter().text(Pos2::new(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, detail, egui::FontId::proportional(12.0), if idx == selected { Color32::from_gray(220) } else { theme.text_dim });

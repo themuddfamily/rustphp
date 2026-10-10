@@ -308,12 +308,13 @@ impl EditorState {
 
     /// Replaces all carets, clamping to the document and merging overlaps.
     pub fn set_carets(&mut self, carets: Vec<Caret>) {
-        let len = self.doc.len();
+        // Offsets may be stale (navigation history, analysis results): keep
+        // them inside the text and on character boundaries.
         let mut carets: Vec<Caret> = carets
             .into_iter()
             .map(|mut c| {
-                c.sel.anchor = c.sel.anchor.min(len);
-                c.sel.head = c.sel.head.min(len);
+                c.sel.anchor = self.doc.clamp(c.sel.anchor);
+                c.sel.head = self.doc.clamp(c.sel.head);
                 c
             })
             .collect();

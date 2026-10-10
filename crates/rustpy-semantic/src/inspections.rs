@@ -76,13 +76,15 @@ pub(crate) fn line_of(text: &str, off: TextSize) -> usize {
 
 /// Byte offset of the start of the line containing `off`.
 pub(crate) fn line_start(text: &str, off: usize) -> usize {
-    text[..off.min(text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0)
+    // Callers pass `end - 1` style offsets that can fall inside a multi-byte
+    // character; a line break is never part of one.
+    text[..text.floor_char_boundary(off.min(text.len()))].rfind('\n').map(|i| i + 1).unwrap_or(0)
 }
 
 /// Byte offset just after the newline ending the line containing `off`
 /// (or the text length).
 pub(crate) fn line_end_incl(text: &str, off: usize) -> usize {
-    let off = off.min(text.len());
+    let off = text.floor_char_boundary(off.min(text.len()));
     text[off..].find('\n').map(|i| off + i + 1).unwrap_or(text.len())
 }
 

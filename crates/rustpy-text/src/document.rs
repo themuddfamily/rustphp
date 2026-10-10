@@ -297,8 +297,11 @@ impl Document {
         }
         (start < end).then(|| TextRange::new(start, end))
     }
+    /// `offset` limited to the text and moved back to a character boundary
+    /// (a stale offset can point into a multi-byte character).
     pub fn clamp(&self, offset: TextSize) -> TextSize {
-        offset.min(self.len())
+        let off = usize::from(offset.min(self.len()));
+        TextSize::new(self.rope.char_to_byte(self.rope.byte_to_char(off)) as u32)
     }
     pub fn clamp_range(&self, range: TextRange) -> TextRange {
         TextRange::new(self.clamp(range.start()), self.clamp(range.end()))
@@ -454,6 +457,14 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clamp_moves_stale_offsets_to_character_boundaries() {
+        let d = Document::new("aé b");
+        assert_eq!(d.clamp(TextSize::new(2)), TextSize::new(1), "inside 'é'");
+        assert_eq!(d.clamp(TextSize::new(3)), TextSize::new(3));
+        assert_eq!(d.clamp(TextSize::new(99)), d.len());
+    }
+
     use super::*;
     use pretty_assertions::assert_eq;
 
