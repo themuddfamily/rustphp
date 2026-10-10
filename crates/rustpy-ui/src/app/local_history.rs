@@ -71,12 +71,18 @@ impl IdeApp {
     pub(super) fn snapshot(&mut self, i: usize, label: &str) {
         let Some(tab) = self.tabs.get(i) else { return };
         let Some(path) = tab.state.path.clone() else { return };
+        let text = tab.state.doc.text();
+        self.snapshot_text(&path, &text, label);
+    }
+
+    /// Stores `text` as a Local History snapshot of `path` — also for files
+    /// that are not open (before Replace in Files rewrites them on disk).
+    pub(super) fn snapshot_text(&self, path: &Path, text: &str, label: &str) {
         if path.starts_with("<typeshed>") {
             return;
         }
-        let text = tab.state.doc.text();
         let root = self.project.as_ref().map(|p| p.root.clone());
-        let dir = history_dir(root.as_deref(), &path);
+        let dir = history_dir(root.as_deref(), path);
         let entries = list_entries(&dir);
         if let Some(newest) = entries.first() {
             if std::fs::read_to_string(&newest.file).map(|t| t == text).unwrap_or(false) {
@@ -88,7 +94,7 @@ impl IdeApp {
         }
         let ts = chrono::Local::now().timestamp_millis();
         let safe_label: String = label.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
-        let _ = std::fs::write(dir.join(format!("{ts}_{safe_label}.txt")), &text);
+        let _ = std::fs::write(dir.join(format!("{ts}_{safe_label}.txt")), text);
         // Keep the newest 100 snapshots.
         for old in entries.iter().skip(99) {
             let _ = std::fs::remove_file(&old.file);

@@ -35,6 +35,7 @@ impl NavPoint {
 
 const BACK_LIMIT: usize = 100;
 const CHANGED_LIMIT: usize = 50;
+const VISITED_LIMIT: usize = 60;
 
 #[derive(Clone, Debug)]
 pub struct NavHistory {
@@ -44,13 +45,15 @@ pub struct NavHistory {
     current: Option<(NavPoint, u64)>,
     /// Places where text was edited, oldest first.
     changed: Vec<NavPoint>,
+    /// Every place left, oldest first, one entry per line (Recent Locations).
+    visited: Vec<NavPoint>,
     /// Caret moves of at least this many lines without an edit are navigation.
     pub jump_lines: usize,
 }
 
 impl Default for NavHistory {
     fn default() -> Self {
-        Self { back: Vec::new(), forward: Vec::new(), current: None, changed: Vec::new(), jump_lines: 10 }
+        Self { back: Vec::new(), forward: Vec::new(), current: None, changed: Vec::new(), visited: Vec::new(), jump_lines: 10 }
     }
 }
 
@@ -82,8 +85,18 @@ impl NavHistory {
 
     /// A new place: clears the forward history.
     fn record(&mut self, p: NavPoint) {
+        self.visit(p.clone());
         self.push_back(p);
         self.forward.clear();
+    }
+
+    /// Notes a place that was left (for Recent Locations).
+    fn visit(&mut self, p: NavPoint) {
+        self.visited.retain(|v| !v.same_line(&p));
+        self.visited.push(p);
+        if self.visited.len() > VISITED_LIMIT {
+            self.visited.remove(0);
+        }
     }
 
     fn push_back(&mut self, p: NavPoint) {
@@ -104,6 +117,7 @@ impl NavHistory {
                 continue;
             }
             if let Some(c) = current {
+                self.visit(c.clone());
                 if !self.forward.last().is_some_and(|f| f.same_line(&c)) {
                     self.forward.push(c);
                 }
@@ -121,6 +135,7 @@ impl NavHistory {
                 continue;
             }
             if let Some(c) = current {
+                self.visit(c.clone());
                 self.push_back(c);
             }
             self.current = None;
@@ -148,15 +163,10 @@ impl NavHistory {
         }
     }
 
-    /// Visited places for Recent Locations, most recent first, one per line.
+    /// Visited places for Recent Locations, most recently left first, one
+    /// per line (places reached by Back/Forward included).
     pub fn recent_places(&self) -> Vec<NavPoint> {
-        let mut out: Vec<NavPoint> = Vec::new();
-        for p in self.back.iter().rev() {
-            if !out.iter().any(|q| q.same_line(p)) {
-                out.push(p.clone());
-            }
-        }
-        out
+        self.visited.iter().rev().cloned().collect()
     }
 
     /// Edited places, most recent first.
@@ -179,20 +189,31 @@ impl NavHistory {
         self.back.iter_mut().for_each(shift);
         self.forward.iter_mut().for_each(shift);
         self.changed.iter_mut().for_each(shift);
+        self.visited.iter_mut().for_each(shift);
         if let Some((p, _)) = &mut self.current {
             shift(p);
         }
     }
 
-    /// Follows a file rename (or drops the file's places when `to` is `None`).
+    /// Follows a file or directory rename (or drops the places in it when `to` is `None`).
     pub fn rename_file(&mut self, from: &Path, to: Option<&Path>) {
-        for list in [&mut self.back, &mut self.forward, &mut self.changed] {
+        let moved = |p: &Path| -> Option<PathBuf> {
+            let rel = p.strip_prefix(from).ok()?;
+            let to = to?;
+            Some(if rel.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rel) })
+        };
+        for list in [&mut self.back, &mut self.forward, &mut self.changed, &mut self.visited] {
             match to {
-                Some(to) => list.iter_mut().filter(|p| p.path == from).for_each(|p| p.path = to.to_path_buf()),
-                None => list.retain(|p| p.path != from),
+                Some(_) => list.iter_mut().for_each(|p| {
+                    if let Some(n) = moved(&p.path) {
+                        p.path = n;
+                    }
+                }),
+                None => list.retain(|p| !p.path.starts_with(from)),
             }
         }
-        if self.current.as_ref().is_some_and(|(p, _)| p.path == from) {
+        // The editor reports the new path next: not a move to another file.
+        if self.current.as_ref().is_some_and(|(p, _)| p.path.starts_with(from)) {
             self.current = None;
         }
     }
@@ -267,6 +288,20 @@ mod tests {
     }
 
     #[test]
+    fn recent_places_include_places_left_by_back_and_forward() {
+        let mut h = NavHistory::default();
+        h.observe(p("a.py", 2), 1);
+        h.observe(p("a.py", 90), 1);
+        // Ctrl+End then Back: the end of the file is still a recent location.
+        assert_eq!(h.back(Some(p("a.py", 90)), |_| true), Some(p("a.py", 2)));
+        h.observe(p("a.py", 2), 1);
+        assert_eq!(h.recent_places(), vec![p("a.py", 90), p("a.py", 2)]);
+        // Forward again: the place left by Forward moves to the top.
+        assert_eq!(h.forward(Some(p("a.py", 2)), |_| true), Some(p("a.py", 90)));
+        assert_eq!(h.recent_places(), vec![p("a.py", 2), p("a.py", 90)], "one entry per line, most recent first");
+    }
+
+    #[test]
     fn explicit_jumps_are_recorded_however_short() {
         let mut h = NavHistory::default();
         h.observe(p("a.py", 10), 1);
@@ -308,6 +343,26 @@ mod tests {
         assert_eq!(h.recent_places()[1], p("c.py", 30));
         h.rename_file(Path::new("/p/c.py"), None);
         assert_eq!(h.recent_places(), vec![p("b.py", 40)]);
+    }
+
+    #[test]
+    fn renames_move_places_and_are_not_navigation() {
+        let mut h = NavHistory::default();
+        h.mark_jump(p("pkg/a.py", 4));
+        h.mark_jump(p("pkg/sub/b.py", 9));
+        h.mark_jump(p("pkgx.py", 1));
+        h.observe(p("pkg/a.py", 20), 3);
+        // The package directory is renamed while pkg/a.py is open.
+        h.rename_file(Path::new("/p/pkg"), Some(Path::new("/p/lib")));
+        assert_eq!(h.recent_places(), vec![p("pkgx.py", 1), p("lib/sub/b.py", 9), p("lib/a.py", 4)], "only paths inside the directory move");
+        // The editor now reports the new path: the old one is not recorded as a place left.
+        h.observe(p("lib/a.py", 20), 3);
+        assert_eq!(h.recent_places().len(), 3);
+        assert_eq!(h.back(Some(p("lib/a.py", 20)), |_| true), Some(p("pkgx.py", 1)));
+        // Deleting the directory drops every place inside it.
+        h.rename_file(Path::new("/p/lib"), None);
+        assert_eq!(h.recent_places(), vec![p("pkgx.py", 1)]);
+        assert!(!h.can_go_forward(), "lib/a.py:20 went with it");
     }
 
     #[test]

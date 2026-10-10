@@ -389,96 +389,101 @@ impl FindInFiles {
             });
             ui.separator();
             let mono = egui::FontId::monospace(12.5);
-            let preview_h = if self.context.is_some() { 110.0 } else { 0.0 };
-            let list_h = (ui.available_height() - preview_h).max(120.0);
-            egui::ScrollArea::vertical().id_salt("find_in_files_rows").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
-                let mut last_file: Option<&Path> = None;
-                for (idx, m) in self.results.matches.iter().enumerate() {
-                    if last_file != Some(m.path.as_path()) {
-                        let rel = m.path.strip_prefix(root).unwrap_or(&m.path).display().to_string();
-                        ui.horizontal(|ui| {
-                            if self.replace_mode {
-                                let all_on = !self.results.matches.iter().any(|o| o.path == m.path && self.skipped.contains(&(o.path.clone(), o.line, o.start)));
-                                let mut on = all_on;
-                                if ui.checkbox(&mut on, "").on_hover_text("Replace in this file").changed() {
-                                    for o in self.results.matches.iter().filter(|o| o.path == m.path) {
-                                        toggles.push((o.path.clone(), o.line, o.start, !on));
+            let context = self.context.clone();
+            // The code preview sits at the bottom and the result list takes the rest
+            // (laid out bottom-up so the window keeps its size).
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                if let Some((path, line, lines)) = &context {
+                    for (i, l) in lines.iter().rev() {
+                        let color = if i == line { theme.text } else { theme.text_dim };
+                        ui.label(egui::RichText::new(format!("{:>5}  {l}", i + 1)).font(mono.clone()).color(color));
+                    }
+                    let rel = path.strip_prefix(root).unwrap_or(path).display().to_string();
+                    ui.label(egui::RichText::new(format!("{rel}:{}  (double-click or Enter to open)", line + 1)).small().color(theme.text_dim));
+                    ui.separator();
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::ScrollArea::vertical().id_salt("find_in_files_rows").auto_shrink([false, false]).show(ui, |ui| {
+                        let mut last_file: Option<&Path> = None;
+                        for (idx, m) in self.results.matches.iter().enumerate() {
+                            if last_file != Some(m.path.as_path()) {
+                                let rel = m.path.strip_prefix(root).unwrap_or(&m.path).display().to_string();
+                                ui.horizontal(|ui| {
+                                    if self.replace_mode {
+                                        let all_on = !self.results.matches.iter().any(|o| o.path == m.path && self.skipped.contains(&(o.path.clone(), o.line, o.start)));
+                                        let mut on = all_on;
+                                        if ui.checkbox(&mut on, "").on_hover_text("Replace in this file").changed() {
+                                            for o in self.results.matches.iter().filter(|o| o.path == m.path) {
+                                                toggles.push((o.path.clone(), o.line, o.start, !on));
+                                            }
+                                        }
                                     }
-                                }
+                                    ui.label(egui::RichText::new(rel).strong().color(theme.text));
+                                });
+                                last_file = Some(m.path.as_path());
                             }
-                            ui.label(egui::RichText::new(rel).strong().color(theme.text));
-                        });
-                        last_file = Some(m.path.as_path());
-                    }
-                    let selected = idx == self.selected;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
-                    if selected {
-                        ui.painter().rect_filled(rect, 2.0, theme.selection_inactive_bg);
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp)) {
-                            resp.scroll_to_me(None);
+                            let selected = idx == self.selected;
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+                            if selected {
+                                ui.painter().rect_filled(rect, 2.0, theme.selection_inactive_bg);
+                                if ui.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp)) {
+                                    resp.scroll_to_me(None);
+                                }
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+                            }
+                            let mut x = rect.left() + 18.0;
+                            let y = rect.center().y;
+                            let skipped = self.skipped.contains(&(m.path.clone(), m.line, m.start));
+                            if self.replace_mode {
+                                let mut on = !skipped;
+                                let cb = ui.put(egui::Rect::from_center_size(egui::Pos2::new(x + 6.0, y), Vec2::splat(18.0)), egui::Checkbox::without_text(&mut on));
+                                if cb.changed() {
+                                    toggles.push((m.path.clone(), m.line, m.start, !on));
+                                }
+                                x += 20.0;
+                            }
+                            let line_no = format!("{:>5}  ", m.line + 1);
+                            let g = ui.fonts_mut(|f| f.layout_no_wrap(line_no.clone(), mono.clone(), theme.text_dim));
+                            ui.painter().galley(egui::Pos2::new(x, y - g.size().y / 2.0), g.clone(), theme.text_dim);
+                            x += g.size().x;
+                            let text = m.line_text.trim_start();
+                            let trimmed = m.line_text.len() - text.len();
+                            let (s, e) = (m.start.saturating_sub(trimmed).min(text.len()), m.end.saturating_sub(trimmed).min(text.len()));
+                            let (s, e) = if text.is_char_boundary(s) && text.is_char_boundary(e) { (s, e) } else { (0, 0) };
+                            let found = if theme.dark { Color32::from_rgb(0x32, 0x59, 0x3D) } else { Color32::from_rgb(0xE5, 0xF1, 0xE5) };
+                            let removed = if theme.dark { Color32::from_rgb(0x65, 0x3A, 0x3A) } else { Color32::from_rgb(0xF5, 0xD6, 0xD6) };
+                            let replacement = self.previews.get(idx).filter(|_| self.replace_mode && !skipped);
+                            let mut parts: Vec<(String, Option<Color32>, bool)> = vec![(text[..s].to_string(), None, false), (text[s..e].to_string(), Some(if replacement.is_some() { removed } else { found }), replacement.is_some())];
+                            if let Some(r) = replacement {
+                                parts.push((r.clone(), Some(found), false));
+                            }
+                            parts.push((text[e..].to_string(), None, false));
+                            for (piece, bg, strike) in parts {
+                                if piece.is_empty() {
+                                    continue;
+                                }
+                                let g = ui.fonts_mut(|f| f.layout_no_wrap(piece, mono.clone(), theme.text));
+                                let r = egui::Rect::from_min_size(egui::Pos2::new(x, rect.top() + 2.0), Vec2::new(g.size().x, 16.0));
+                                if let Some(bg) = bg {
+                                    ui.painter().rect_filled(r, 2.0, bg);
+                                }
+                                ui.painter().galley(egui::Pos2::new(x, y - g.size().y / 2.0), g.clone(), theme.text);
+                                if strike {
+                                    ui.painter().line_segment([egui::Pos2::new(r.left(), y), egui::Pos2::new(r.right(), y)], egui::Stroke::new(1.0, theme.text));
+                                }
+                                x += g.size().x;
+                            }
+                            if resp.clicked() {
+                                self.selected = idx;
+                            }
+                            if resp.double_clicked() {
+                                open_match = Some(idx);
+                            }
                         }
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
-                    }
-                    let mut x = rect.left() + 18.0;
-                    let y = rect.center().y;
-                    let skipped = self.skipped.contains(&(m.path.clone(), m.line, m.start));
-                    if self.replace_mode {
-                        let mut on = !skipped;
-                        let cb = ui.put(egui::Rect::from_center_size(egui::Pos2::new(x + 6.0, y), Vec2::splat(18.0)), egui::Checkbox::without_text(&mut on));
-                        if cb.changed() {
-                            toggles.push((m.path.clone(), m.line, m.start, !on));
-                        }
-                        x += 20.0;
-                    }
-                    let line_no = format!("{:>5}  ", m.line + 1);
-                    let g = ui.fonts_mut(|f| f.layout_no_wrap(line_no.clone(), mono.clone(), theme.text_dim));
-                    ui.painter().galley(egui::Pos2::new(x, y - g.size().y / 2.0), g.clone(), theme.text_dim);
-                    x += g.size().x;
-                    let text = m.line_text.trim_start();
-                    let trimmed = m.line_text.len() - text.len();
-                    let (s, e) = (m.start.saturating_sub(trimmed).min(text.len()), m.end.saturating_sub(trimmed).min(text.len()));
-                    let (s, e) = if text.is_char_boundary(s) && text.is_char_boundary(e) { (s, e) } else { (0, 0) };
-                    let found = if theme.dark { Color32::from_rgb(0x32, 0x59, 0x3D) } else { Color32::from_rgb(0xE5, 0xF1, 0xE5) };
-                    let removed = if theme.dark { Color32::from_rgb(0x65, 0x3A, 0x3A) } else { Color32::from_rgb(0xF5, 0xD6, 0xD6) };
-                    let replacement = self.previews.get(idx).filter(|_| self.replace_mode && !skipped);
-                    let mut parts: Vec<(String, Option<Color32>, bool)> = vec![(text[..s].to_string(), None, false), (text[s..e].to_string(), Some(if replacement.is_some() { removed } else { found }), replacement.is_some())];
-                    if let Some(r) = replacement {
-                        parts.push((r.clone(), Some(found), false));
-                    }
-                    parts.push((text[e..].to_string(), None, false));
-                    for (piece, bg, strike) in parts {
-                        if piece.is_empty() {
-                            continue;
-                        }
-                        let g = ui.fonts_mut(|f| f.layout_no_wrap(piece, mono.clone(), theme.text));
-                        let r = egui::Rect::from_min_size(egui::Pos2::new(x, rect.top() + 2.0), Vec2::new(g.size().x, 16.0));
-                        if let Some(bg) = bg {
-                            ui.painter().rect_filled(r, 2.0, bg);
-                        }
-                        ui.painter().galley(egui::Pos2::new(x, y - g.size().y / 2.0), g.clone(), theme.text);
-                        if strike {
-                            ui.painter().line_segment([egui::Pos2::new(r.left(), y), egui::Pos2::new(r.right(), y)], egui::Stroke::new(1.0, theme.text));
-                        }
-                        x += g.size().x;
-                    }
-                    if resp.clicked() {
-                        self.selected = idx;
-                    }
-                    if resp.double_clicked() {
-                        open_match = Some(idx);
-                    }
-                }
+                    });
+                });
             });
-            if let Some((path, line, lines)) = &self.context {
-                ui.separator();
-                let rel = path.strip_prefix(root).unwrap_or(path).display().to_string();
-                ui.label(egui::RichText::new(format!("{rel}:{}  (double-click or Enter to open)", line + 1)).small().color(theme.text_dim));
-                for (i, l) in lines {
-                    let color = if i == line { theme.text } else { theme.text_dim };
-                    ui.label(egui::RichText::new(format!("{:>5}  {l}", i + 1)).font(mono.clone()).color(color));
-                }
-            }
         });
         for (path, line, start, skip) in toggles {
             self.set_skipped(&path, line, start, skip);
@@ -806,5 +811,119 @@ pub fn scan_symbols(root: &Path) -> Vec<(String, String, PathBuf, usize)> {
     out
 }
 
-#[allow(dead_code)]
-fn _unused(_: &SearchMatch) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scratch project directory, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+            let dir = std::env::temp_dir().join(format!("rustpy-find-in-files-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            for (rel, text) in files {
+                let p = dir.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            }
+            Self(dir.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Runs a background search to the end, polling like the popup does each frame.
+    fn search(f: &mut FindInFiles, root: &Path, buffers: &dyn Fn(&Path) -> Option<String>) {
+        f.start(root, buffers);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while f.job.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the search never finished");
+            f.poll();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn found(f: &FindInFiles, root: &Path) -> Vec<(PathBuf, usize, usize)> {
+        f.results.matches.iter().map(|m| (m.path.strip_prefix(root).unwrap().to_path_buf(), m.line, m.start)).collect()
+    }
+
+    #[test]
+    fn background_search_reads_unsaved_buffers_and_skips_excluded_folders() {
+        let s = Scratch::new("buffers", &[("a.py", "needle = 1\n"), ("b.py", "x = 0\n"), ("gen/c.py", "needle()\n")]);
+        let root = s.0.clone();
+        let b = root.join("b.py");
+        let mut f = FindInFiles { query: "needle".into(), open_files: vec![b.clone()], excluded: vec![root.join("gen")], ..Default::default() };
+        // b.py has an unsaved needle on a line that is not on disk.
+        let buffers = |p: &Path| (p == b).then(|| "x = 0\ny = needle\n".to_string());
+        search(&mut f, &root, &buffers);
+        assert!(f.error.is_none(), "{:?}", f.error);
+        assert_eq!(found(&f, &root), vec![(PathBuf::from("a.py"), 0, 0), (PathBuf::from("b.py"), 1, 4)]);
+        assert_eq!(f.results.files_searched, 2, "the excluded folder is not walked");
+        assert!(!f.is_searching());
+    }
+
+    #[test]
+    fn a_new_search_cancels_the_one_still_running() {
+        let s = Scratch::new("cancel", &[("a.py", "needle\n")]);
+        let root = s.0.clone();
+        let none = |_: &Path| None;
+        let mut f = FindInFiles { query: "needle".into(), ..Default::default() };
+        f.start(&root, &none);
+        let first = f.job.as_ref().unwrap().control.clone();
+        f.query = "needl".into();
+        f.start(&root, &none);
+        assert!(first.is_cancelled(), "the previous search is told to stop");
+        assert!(!f.job.as_ref().unwrap().control.is_cancelled());
+        // An invalid pattern reports an error instead of searching.
+        f.options.regex = true;
+        f.query = "(".into();
+        f.start(&root, &none);
+        assert!(f.job.is_none() && f.error.is_some());
+    }
+
+    #[test]
+    fn replace_all_edits_the_editor_text_minus_unticked_occurrences() {
+        // open.py is open with unsaved text; its disk copy has other matches.
+        let s = Scratch::new("replace", &[("open.py", "foo foo foo foo\n"), ("closed.py", "foo = foo\n")]);
+        let root = s.0.clone();
+        let open = root.join("open.py");
+        let buffer = "foo\nbar(foo, foo)\n";
+        let buffers = |p: &Path| (p == open).then(|| buffer.to_string());
+        let mut f = FindInFiles { query: "foo".into(), replacement: "baz".into(), replace_mode: true, open_files: vec![open.clone()], ..Default::default() };
+        search(&mut f, &root, &buffers);
+        assert_eq!(f.results.matches.len(), 5, "3 in the buffer (not 4 on disk) + 2 in closed.py");
+        // Untick the second `foo` of `bar(foo, foo)`.
+        f.set_skipped(&open, 1, 9, true);
+        assert_eq!(f.included_count(), 4);
+        let edits: HashMap<PathBuf, Vec<(TextRange, String)>> = f.replace_edits(&buffers).into_iter().collect();
+        let ranges = |p: &Path| -> Vec<(std::ops::Range<usize>, String)> { edits[p].iter().map(|(r, t)| (usize::from(r.start())..usize::from(r.end()), t.clone())).collect() };
+        assert_eq!(ranges(&open), vec![(0..3, "baz".to_string()), (8..11, "baz".to_string())], "offsets are in the editor text");
+        assert_eq!(rustpy_search::apply_edits(buffer, &ranges(&open)), "baz\nbar(baz, foo)\n");
+        let closed = root.join("closed.py");
+        assert_eq!(rustpy_search::apply_edits("foo = foo\n", &ranges(&closed)), "baz = baz\n", "closed files use the disk text");
+        // Ticking it again brings it back.
+        f.set_skipped(&open, 1, 9, false);
+        assert_eq!(f.replace_edits(&buffers).iter().map(|(_, e)| e.len()).sum::<usize>(), 5);
+    }
+
+    #[test]
+    fn directory_scope_follows_the_folder_picked_in_the_project_view() {
+        let s = Scratch::new("dir", &[("src/a.py", "needle\n"), ("tests/test_a.py", "needle\n")]);
+        let root = s.0.clone();
+        let mut f = FindInFiles { current_dir: Some(root.join("src")), ..Default::default() };
+        f.open_in_directory(root.join("tests"), true, Some("needle".into()));
+        assert!(f.visible && f.replace_mode);
+        assert_eq!(f.scope, SearchScope::CurrentDirectory);
+        assert_eq!(f.search_root(&root), root.join("tests"));
+        search(&mut f, &root, &|_| None);
+        assert_eq!(found(&f, &root), vec![(PathBuf::from("tests/test_a.py"), 0, 0)]);
+        // A plain Find in Files goes back to the current file's directory.
+        f.open(false, None);
+        assert_eq!(f.search_root(&root), root.join("src"));
+    }
+}

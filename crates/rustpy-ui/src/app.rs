@@ -555,6 +555,10 @@ impl IdeApp {
                 }
             }
         }
+        if !ws.recent_files.is_empty() {
+            // Reopening the tabs moved each to the front: keep the saved most-recently-used order.
+            self.recent_files = ws.recent_files.clone();
+        }
         if let Some(active) = ws.active_file {
             if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(active.as_path())) {
                 self.active = Some(i);
@@ -1625,10 +1629,8 @@ impl IdeApp {
             0 => self.set_status(empty_msg),
             1 => self.navigate_to(&locs[0].path.clone(), locs[0].range),
             _ => {
-                let items: Vec<(String, String)> = locs.iter().map(|l| {
-                    let line = std::fs::read_to_string(&l.path).ok().map(|t| t[..usize::from(l.range.start()).min(t.len())].matches('\n').count() + 1).unwrap_or(0);
-                    (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", l.path.display(), line))
-                }).collect();
+                // Lines from the editor or analysis text: stubs are not on disk, unsaved text differs.
+                let items: Vec<(String, String)> = locs.iter().map(|l| (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", self.display_path(&l.path), self.location_line(&l.path, l.range.start())))).collect();
                 self.extract_candidates.clear();
                 self.location_choices = locs;
                 self.choice = Some(ChoicePopup { kind: ChoiceKind::Locations, title: "Choose Declaration".into(), items, selected: 0 });
@@ -1963,6 +1965,7 @@ impl IdeApp {
                                 t.state.path = Some(to.clone());
                             }
                         }
+                        self.nav.history.rename_file(&from, Some(&to));
                         touched += 1;
                     }
                 }
@@ -2822,6 +2825,7 @@ impl IdeApp {
             }
             ChoiceKind::Bookmarks => {
                 if let Some(b) = self.bookmarks.get(idx).cloned() {
+                    self.mark_nav_jump();
                     self.open_file(&b.path);
                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                         tab.state.go_to_line(b.line, None);
@@ -2943,6 +2947,7 @@ impl IdeApp {
             None => 0,
         };
         let b = sorted[idx].clone();
+        self.mark_nav_jump();
         self.open_file(&b.path);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
             tab.state.go_to_line(b.line, None);
@@ -2986,6 +2991,7 @@ impl IdeApp {
             }
         });
         if let Some((p, l)) = open {
+            self.mark_nav_jump();
             self.open_file(&p);
             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                 tab.state.go_to_line(l, None);
@@ -6144,6 +6150,7 @@ impl IdeApp {
             }
         });
         if let Some(r) = jump {
+            self.mark_nav_jump();
             let tab = &mut self.tabs[i];
             tab.state.reveal_offset(r.start());
             tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
@@ -6706,6 +6713,7 @@ impl IdeApp {
                     open = false;
                 }
                 if go {
+                    self.mark_nav_jump();
                     let mut parts = text.split(':');
                     let line = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
                     let col = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
@@ -6773,6 +6781,7 @@ impl IdeApp {
                     });
                 });
                 if let Some(r) = jump {
+                    self.mark_nav_jump();
                     let tab = &mut self.tabs[i];
                     tab.state.reveal_offset(r.start());
                     tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
@@ -7625,6 +7634,7 @@ impl IdeApp {
                                     t.state.path = Some(new_path.clone());
                                 }
                             }
+                            self.nav.history.rename_file(&path, Some(&new_path));
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
@@ -7665,6 +7675,7 @@ impl IdeApp {
                             for i in idxs.into_iter().rev() {
                                 self.close_tab(i);
                             }
+                            self.nav.history.rename_file(&path, None);
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
@@ -9302,8 +9313,8 @@ RustPy is a PyCharm-style IDE written in Rust. The workspace is organized as in 
 ## Navigation
 
 - `Shift Shift` Search Everywhere, `Ctrl+Shift+N` Go to File, `Ctrl+N` Go to Class, `Ctrl+Alt+Shift+N` Go to Symbol.
-- `Ctrl+B` Go to Declaration, `Ctrl+Alt+B` Implementations, `Ctrl+U` Super Method, `Ctrl+H` Type Hierarchy, `Ctrl+Alt+H` Call Hierarchy.
-- `Ctrl+E` Recent Files, `Ctrl+Shift+E` Recent Locations, `F11` Bookmarks.
+- `Ctrl+B` Go to Declaration (on a declaration it shows the usages, like `Ctrl+Alt+F7` Show Usages), `Ctrl+Shift+B` Type Declaration, `Ctrl+Shift+T` Go to Test, `Ctrl+Alt+B` Implementations, `Ctrl+U` Super Method, `Ctrl+H` Type Hierarchy, `Ctrl+Alt+H` Call Hierarchy.
+- `Ctrl+E` Recent Files, `Ctrl+Tab` Switcher, `Ctrl+Shift+E` Recent Locations, `Ctrl+Alt+←/→` Back/Forward, `F11` Bookmarks.
 
 ## Settings
 

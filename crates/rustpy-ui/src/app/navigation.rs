@@ -223,21 +223,20 @@ impl IdeApp {
         self.focus_editor = false;
     }
 
-    /// Lines of a file: the open editor, else the analysis copy (stubs), else the disk.
+    /// Lines of a file like the editor counts them (a trailing newline starts
+    /// an empty last line): the open editor, else the analysis copy (stubs),
+    /// else the disk.
     fn file_lines(&self, path: &Path) -> Vec<String> {
+        let split = |t: &str| -> Vec<String> { t.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).collect() };
         if let Some(t) = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)) {
-            return t.state.doc.text().lines().map(str::to_owned).collect();
+            return split(&t.state.doc.text());
         }
         if path.starts_with("<typeshed>") {
             if let Some(f) = self.project.as_ref().and_then(|p| p.analysis.file_for_path(path)) {
-                return f.text.lines().map(str::to_owned).collect();
+                return split(&f.text);
             }
         }
-        match std::fs::read_to_string(path) {
-            Ok(t) if t.is_empty() => vec![String::new()],
-            Ok(t) => t.lines().map(str::to_owned).collect(),
-            Err(_) => Vec::new(),
-        }
+        std::fs::read_to_string(path).map(|t| split(&t)).unwrap_or_default()
     }
 
     fn place_entry(&self, p: &NavPoint, cache: &mut HashMap<PathBuf, Vec<String>>) -> Option<PlaceEntry> {
@@ -339,16 +338,19 @@ impl IdeApp {
 
     // ----- Go to Declaration or Usages, Show Usages ------------------------------
 
-    /// 1-based line of `offset` in `path` (open editor, analysis copy or disk).
-    fn location_line(&self, path: &Path, offset: TextSize) -> usize {
+    /// 1-based line of `offset` in `path` (open editor, analysis copy — stubs
+    /// included — or disk).
+    pub(super) fn location_line(&self, path: &Path, offset: TextSize) -> usize {
         if let Some(t) = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)) {
             return t.state.doc.line_of(offset) + 1;
         }
         let text: Option<String> = self.project.as_ref().and_then(|p| p.analysis.file_for_path(path)).map(|f| f.text.to_string()).or_else(|| std::fs::read_to_string(path).ok());
-        text.map(|t| t[..usize::from(offset).min(t.len())].matches('\n').count() + 1).unwrap_or(1)
+        // Counted in bytes: the offset need not be a char boundary of a text that changed on disk.
+        text.map(|t| t.as_bytes()[..usize::from(offset).min(t.len())].iter().filter(|&&b| b == b'\n').count() + 1).unwrap_or(1)
     }
 
-    fn display_path(&self, path: &Path) -> String {
+    /// `path` relative to the project root when it is inside it.
+    pub(super) fn display_path(&self, path: &Path) -> String {
         match self.project.as_ref().and_then(|p| path.strip_prefix(&p.root).ok()) {
             Some(rel) => rel.display().to_string(),
             None => path.display().to_string(),
@@ -529,18 +531,20 @@ impl IdeApp {
 
     // ----- Find / Replace in Files ---------------------------------------------
 
-    /// Applies Replace in Files edits: open editors get one undoable step each
-    /// (with a local-history snapshot); closed files are rewritten on disk.
+    /// Applies Replace in Files edits: open editors get one undoable step each;
+    /// closed files are rewritten on disk. Either way the previous text is kept
+    /// as a Local History snapshot.
     pub(super) fn apply_file_edits(&mut self, edits: FileEdits, label: &str) {
         let analysis = self.project.as_ref().map(|p| p.analysis.clone());
-        let (mut count, mut files) = (0usize, 0usize);
+        let before = format!("Before {label}");
+        let (mut count, mut files, mut on_disk) = (0usize, 0usize, 0usize);
         for (path, file_edits) in edits {
             if file_edits.is_empty() {
                 continue;
             }
             let n = file_edits.len();
             if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
-                self.snapshot(i, &format!("Before {label}"));
+                self.snapshot(i, &before);
                 if self.tabs[i].state.apply_text_edits(file_edits, label) {
                     count += n;
                     files += 1;
@@ -549,9 +553,15 @@ impl IdeApp {
             }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let ranges: Vec<(std::ops::Range<usize>, String)> = file_edits.into_iter().map(|(r, s)| (usize::from(r.start())..usize::from(r.end()), s)).collect();
-            if std::fs::write(&path, rustpy_search::apply_edits(&text, &ranges)).is_ok() {
+            let new_text = rustpy_search::apply_edits(&text, &ranges);
+            if new_text == text {
+                continue;
+            }
+            self.snapshot_text(&path, &text, &before);
+            if std::fs::write(&path, new_text).is_ok() {
                 count += n;
                 files += 1;
+                on_disk += 1;
                 if let Some(a) = &analysis {
                     a.close_file(&path);
                 }
@@ -561,7 +571,8 @@ impl IdeApp {
             p.git_refreshed = -100.0;
             p.tree.invalidate_all();
         }
-        self.set_status(format!("Replaced {count} occurrence(s) in {files} file(s); Undo (Ctrl+Z) reverts open editors"));
+        let undo = if on_disk > 0 { format!("Undo (Ctrl+Z) reverts open editors, Local History the {on_disk} closed file(s)") } else { "Undo (Ctrl+Z) reverts it".to_string() };
+        self.set_status(format!("Replaced {count} occurrence(s) in {files} file(s); {undo}"));
     }
 
     /// Keeps Find in Files results in the Find tool window.

@@ -289,7 +289,7 @@ impl RecentFilesPopup {
                             }
                         }
                     });
-                    ui.separator();
+                    ui.add_space(10.0);
                     ui.vertical(|ui| {
                         egui::ScrollArea::vertical().id_salt("recent_files_rows").max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
                             for (row, &i) in self.shown.iter().enumerate() {
@@ -307,7 +307,7 @@ impl RecentFilesPopup {
                         });
                     });
                 });
-                ui.label(egui::RichText::new("↑↓ select · Enter open · Esc close").small().color(theme.text_dim));
+                ui.label(egui::RichText::new("Up/Down select · Enter open · Esc close").small().color(theme.text_dim));
             });
         });
         if !self.fresh && outcome.is_none() && pressed_outside(ctx, area.response.rect) {
@@ -424,7 +424,7 @@ impl SwitcherPopup {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Switcher").strong().color(theme.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let hint = if self.hold.any() { "Tab / Shift+Tab to move · release to open" } else { "↑↓ ←→ select · Enter open · Esc close" };
+                        let hint = if self.hold.any() { "Tab / Shift+Tab to move · release to open" } else { "Arrows select · Enter open · Esc close" };
                         ui.label(egui::RichText::new(hint).small().color(theme.text_dim));
                     });
                 });
@@ -439,7 +439,7 @@ impl SwitcherPopup {
                             }
                         }
                     });
-                    ui.separator();
+                    ui.add_space(10.0);
                     ui.vertical(|ui| {
                         ui.label(egui::RichText::new("Open Files").small().color(theme.text_dim));
                         egui::ScrollArea::vertical().id_salt("switcher_rows").max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {

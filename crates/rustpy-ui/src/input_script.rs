@@ -12,6 +12,8 @@
 //! up 600 137
 //! drag 320 96 600 137 [ctrl]   # press, interpolated moves, release
 //! key S ctrl               # key press + release (egui key names)
+//! hold ctrl                # keep modifiers held (e.g. Ctrl for Ctrl+Tab, Tab, …)
+//! release                  # release held modifiers
 //! type hello               # text input, one character per frame
 //! typefast hello           # the whole string in one event
 //! paste echo a\necho b     # clipboard paste (\n = newline)
@@ -102,6 +104,8 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                 out.push_back(Step::Button { pos: b, pressed: false, mods });
                 out.push_back(Step::Mods(Modifiers::NONE));
             }
+            "hold" => out.push_back(Step::Mods(parse_mods(&words[1..]))),
+            "release" => out.push_back(Step::Mods(Modifiers::NONE)),
             "key" => {
                 let name = words.get(1).ok_or_else(|| format!("line {}: key name missing", n + 1))?;
                 let key = Key::from_name(name).ok_or_else(|| format!("line {}: unknown key `{name}`", n + 1))?;
@@ -214,6 +218,22 @@ mod tests {
         assert_eq!(steps.back(), Some(&Step::Text("e".into())), "type sends one character per step");
         assert!(parse("bogus 1").is_err());
         assert_eq!(parse("paste a\\nb").unwrap()[0], Step::Paste("a\nb".into()));
+        let held = parse("hold ctrl\nkey Tab ctrl\nrelease").unwrap();
+        assert!(matches!(held[0], Step::Mods(m) if m.ctrl));
+        assert_eq!(held[2], Step::Mods(Modifiers::NONE));
+    }
+
+    #[test]
+    fn held_modifiers_stay_down_across_keys() {
+        let mut p = InputPlayer::new(parse("hold ctrl\nkey Tab ctrl\nrelease\nwait 0").unwrap());
+        let mut raw = RawInput { time: Some(0.0), ..Default::default() };
+        p.feed(&mut raw);
+        // Ctrl goes down and stays down: no release after the Tab press.
+        assert!(matches!(raw.events.first(), Some(Event::ModifiersChanged(m)) if m.ctrl));
+        assert!(!raw.events.iter().any(|e| matches!(e, Event::ModifiersChanged(m) if !m.ctrl)));
+        let mut raw = RawInput { time: Some(0.1), ..Default::default() };
+        p.feed(&mut raw);
+        assert_eq!(raw.events, vec![Event::ModifiersChanged(Modifiers::NONE)], "release lets go of Ctrl");
     }
 
     #[test]
