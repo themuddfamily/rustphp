@@ -146,7 +146,7 @@ fn unexpected_indent_inside_a_block_is_recovered() {
         let p = std::panic::catch_unwind(|| parse(src)).unwrap_or_else(|_| panic!("parser panicked on {src:?}"));
         assert_eq!(p.syntax_node().text().to_string(), src);
         // One error per over-indented level (`z` is over-indented again).
-        let expected = src.matches("\n        ").count().min(2).max(1);
+        let expected = src.matches("\n        ").count().clamp(1, 2);
         assert_eq!(p.errors().iter().filter(|e| e.message == "unexpected indent").count(), expected, "{:?}", p.errors());
     }
     // The over-indented statement is parsed as a statement; the block goes on.
