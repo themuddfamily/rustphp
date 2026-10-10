@@ -2766,6 +2766,14 @@ impl IdeApp {
     }
 
     /// Tab inside a template session: mirror the current variable and move to the next stop.
+    /// Whether the caret is inside the live-template variable being edited.
+    fn caret_in_template_variable(&self) -> bool {
+        let (Some(sess), Some(i)) = (&self.template_session, self.active) else { return false };
+        let Some(tab) = self.tabs.get(i).filter(|t| t.view.id == sess.tab_id) else { return false };
+        let caret = tab.state.primary().head();
+        sess.vars.get(sess.idx).is_some_and(|(_, ranges)| ranges.iter().any(|r| r.contains_inclusive(caret)))
+    }
+
     fn next_template_stop(&mut self) {
         self.sync_template_session();
         let Some(sess) = &mut self.template_session else { return };
@@ -2839,9 +2847,31 @@ impl IdeApp {
         match choice.kind {
             ChoiceKind::Surround => {
                 let tab = &self.tabs[i];
-                let k = tab.state.primary();
-                let range = k.range();
-                let selection = tab.state.doc.slice(range);
+                let doc = &tab.state.doc;
+                let mut range = tab.state.primary().range();
+                let mut selection = doc.slice(range);
+                // Whole lines: the template starts at the first line's indentation and
+                // the lines are passed dedented, so they nest one level deeper
+                // instead of keeping (and doubling) their own indentation.
+                let first = doc.line_of(range.start());
+                let mut last = doc.line_of(range.end());
+                if last > first && range.end() == doc.line_range(last).start() {
+                    last -= 1;
+                }
+                let first_text = doc.line_text(first);
+                let indent_len = first_text.len() - first_text.trim_start().len();
+                let whole_lines = range.start() <= doc.line_range(first).start() + TextSize::new(indent_len as u32) && (range.end() >= doc.line_range(last).end() || last < doc.line_of(range.end()));
+                if whole_lines && !first_text.trim().is_empty() {
+                    range = TextRange::new(doc.line_range(first).start() + TextSize::new(indent_len as u32), doc.line_range(last).end());
+                    selection = (first..=last)
+                        .map(|l| {
+                            let t = doc.line_text(l);
+                            let ws = t.len() - t.trim_start().len();
+                            t[ws.min(indent_len)..].to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
                 if let Some(t) = templates::surround_templates().into_iter().find(|t| &t.abbreviation == key) {
                     self.expand_template(&t, range, Some(selection));
                 }
@@ -4949,6 +4979,10 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        // Template stops must follow the edits of the last frame before keys use them.
+        if self.template_session.is_some() {
+            self.sync_template_session();
+        }
         // Double Shift → Search Everywhere.
         let shift_pressed = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::ShiftLeft | egui::Key::ShiftRight, pressed: true, repeat: false, modifiers, .. } if !modifiers.ctrl && !modifiers.alt)));
         if shift_pressed {
@@ -4984,7 +5018,13 @@ impl IdeApp {
             if consume(ui, egui::Key::Enter) {
                 self.accept_completion(false);
             } else if consume(ui, egui::Key::Tab) {
-                self.accept_completion(true);
+                // A typed live-template abbreviation (iter, super, main…) expands on
+                // Tab even with the lookup open, as in PyCharm.
+                self.completion.visible = false;
+                if !self.try_expand_abbreviation() {
+                    self.completion.visible = true;
+                    self.accept_completion(true);
+                }
             }
             if consume(ui, egui::Key::Escape) {
                 self.completion.visible = false;
@@ -5034,6 +5074,10 @@ impl IdeApp {
             if handled {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             }
+        } else if !self.completion.visible && self.caret_in_template_variable() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
+            // Enter finishes the variable being edited (like Tab), as in PyCharm.
+            self.next_template_stop();
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.template_session = None;
             self.sticky_highlights.clear();
