@@ -3911,11 +3911,7 @@ impl IdeApp {
             Replace => self.open_find_bar(true),
             FindNext => self.find_step(false),
             FindPrevious => self.find_step(true),
-            FindWordAtCaret => {
-                self.seed_find_query();
-                self.find.visible = true;
-                self.find_step(false);
-            }
+            FindWordAtCaret => self.find_word_at_caret(),
             GoToLine => self.dialog = Dialog::GoToLine(String::new()),
             NextTab => self.cycle_tab(1),
             PreviousTab => self.cycle_tab(-1),

@@ -173,6 +173,14 @@ impl IdeApp {
         }
     }
 
+    /// Find Word at Caret (Ctrl+F3): the word (or one-line selection) in the whole file.
+    pub(super) fn find_word_at_caret(&mut self) {
+        self.seed_find_query();
+        self.find.scope = None;
+        self.find.visible = true;
+        self.find_step(false);
+    }
+
     pub(super) fn find_step(&mut self, backwards: bool) {
         self.find_step_impl(backwards, false);
         self.find.remember_query();
