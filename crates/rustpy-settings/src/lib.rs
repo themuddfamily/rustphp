@@ -292,12 +292,24 @@ pub struct TerminalSettings {
     pub activate_virtualenv: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VcsSettings {
     /// Path to the git executable; empty = `git` on PATH.
     pub git_executable: String,
     pub confirm_before_push: bool,
+    /// Update Project / Pull: `"merge"` or `"rebase"`.
+    pub update_method: String,
+    /// Stash uncommitted changes around Update Project and restore them afterwards.
+    pub update_autostash: bool,
+    /// Update Project runs with the saved options instead of asking first.
+    pub update_dont_ask: bool,
+}
+
+impl Default for VcsSettings {
+    fn default() -> Self {
+        Self { git_executable: String::new(), confirm_before_push: false, update_method: "merge".into(), update_autostash: true, update_dont_ask: false }
+    }
 }
 
 /// Top-level IDE settings (stored once per user).
@@ -498,5 +510,14 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor": {"font_size": 15, "bogus": 1}, "future": true}"#).unwrap();
         assert_eq!(s.editor.font_size, 15.0);
         assert_eq!(s.editor.tab_size, 4);
+    }
+
+    #[test]
+    fn vcs_update_options_default_for_older_settings_files() {
+        let s: Settings = serde_json::from_str(r#"{"vcs": {"git_executable": "/usr/bin/git"}}"#).unwrap();
+        assert_eq!(s.vcs.git_executable, "/usr/bin/git");
+        assert_eq!((s.vcs.update_method.as_str(), s.vcs.update_autostash, s.vcs.update_dont_ask), ("merge", true, false));
+        let s: Settings = serde_json::from_str(r#"{"vcs": {"update_method": "rebase", "update_dont_ask": true}}"#).unwrap();
+        assert_eq!((s.vcs.update_method.as_str(), s.vcs.update_autostash, s.vcs.update_dont_ask), ("rebase", true, true));
     }
 }

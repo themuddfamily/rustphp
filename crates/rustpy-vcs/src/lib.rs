@@ -497,10 +497,21 @@ impl GitRepo {
         Ok(git2::Signature::now(&name, &email)?)
     }
 
-    /// Reverts a file to its HEAD content (Rollback).
+    /// Reverts a file to its HEAD content (Rollback). A renamed file is rolled
+    /// back as a whole: its old path comes back and the new one goes.
     pub fn rollback(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(old) = self.status().unwrap_or_default().into_iter().find(|e| e.path == path).and_then(|e| e.old_path) {
+            self.rollback_file(&old)?;
+        }
+        self.rollback_file(path)
+    }
+
+    fn rollback_file(&self, path: &Path) -> anyhow::Result<()> {
         match self.head_text(path) {
             Some(text) => {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
                 std::fs::write(path, text)?;
                 Ok(())
             }
@@ -754,6 +765,13 @@ mod tests {
         std::fs::rename(dir.path().join("c.py"), dir.path().join("d.py")).unwrap();
         r.commit(&[dir.path().join("c.py")], "rename again", false).unwrap();
         assert_eq!(head_paths(&r), vec!["d.py", "pkg/b.py"]);
+        assert!(r.status().unwrap().is_empty());
+        // Rolling back a rename restores the old file and removes the new one.
+        std::fs::rename(dir.path().join("pkg/b.py"), dir.path().join("e.py")).unwrap();
+        std::fs::remove_dir(dir.path().join("pkg")).unwrap();
+        r.rollback(&dir.path().join("e.py")).unwrap();
+        assert!(!dir.path().join("e.py").exists());
+        assert_eq!(std::fs::read_to_string(dir.path().join("pkg/b.py")).unwrap(), "b\n");
         assert!(r.status().unwrap().is_empty());
     }
 

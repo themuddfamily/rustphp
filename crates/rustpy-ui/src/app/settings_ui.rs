@@ -1172,6 +1172,22 @@ impl IdeApp {
             }
         });
         ui.checkbox(&mut self.settings.vcs.confirm_before_push, "Confirm before push");
+        ui.horizontal(|ui| {
+            ui.label("Update method");
+            let vcs = &mut self.settings.vcs;
+            let rebase = vcs.update_method == "rebase";
+            if ui.radio(!rebase, "Merge").clicked() {
+                vcs.update_method = "merge".into();
+            }
+            if ui.radio(rebase, "Rebase").clicked() {
+                vcs.update_method = "rebase".into();
+            }
+        });
+        ui.checkbox(&mut self.settings.vcs.update_autostash, "Stash local changes before Update Project and restore them afterwards");
+        let mut ask = !self.settings.vcs.update_dont_ask;
+        if ui.checkbox(&mut ask, "Show the Update Project dialog").changed() {
+            self.settings.vcs.update_dont_ask = !ask;
+        }
         if let Some(p) = &self.project {
             ui.label(egui::RichText::new(match &p.git { Some(_) => format!("Repository: {}", p.root.display()), None => "No Git repository in this project (Git › Enable Version Control Integration)".into() }).color(self.theme.text_dim).small());
         }

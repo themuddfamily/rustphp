@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use egui::{Color32, Sense, Vec2};
 use rustpy_vcs::{CommitFile, CommitInfo, FileStatus, GitRepo, StatusEntry};
 
+use crate::diff_view::SideBySide;
 use crate::theme::UiTheme;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -28,23 +29,46 @@ pub enum GitEvent {
     GenerateCommitMessage,
     /// Push the current branch (run in the background by the app).
     Push,
+    /// Pull: Update Project with merge or rebase (run in the background by the app).
+    Update,
+}
+
+/// "Create Tag…" prompt for a Log row.
+struct PendingTag {
+    target: String,
+    name: String,
+    message: String,
+    focus: bool,
 }
 
 pub struct GitPanel {
     /// Grammar hints under the commit message (Settings › Inspections › Grammar).
     pub check_grammar: bool,
     pub tab: GitTab,
-    /// Lane layout for the log (parallel to `log` when not filtered).
+    /// Lane layout for the log (`log` is built from the same rows).
     pub graph: Vec<rustpy_vcs::GraphCommit>,
     pub all_branches: bool,
     /// Log restricted to one file's history.
     pub log_filter: Option<PathBuf>,
+    /// Commits loaded into the Log ("Load more" raises it).
+    pub log_limit: usize,
+    /// Log filter text: matches summary, author and hash, case-insensitively.
+    pub log_query: String,
+    pending_tag: Option<PendingTag>,
     pub conflicts: Vec<PathBuf>,
     pub operation: Option<String>,
+    /// The operation whose prepared message (`MERGE_MSG`) was put in the message box, and that text.
+    prefilled: Option<(String, String)>,
     pub stashes: Vec<rustpy_vcs::StashEntry>,
     pub stash_message: String,
     pub stash_untracked: bool,
-    pub merge_message: String,
+    /// Git Branches: "New Branch from…" prompt `(start point, new name, checkout)`.
+    pub branch_from: Option<(String, String, bool)>,
+    /// Git Branches: a checkout refused because of local changes, offered as Smart Checkout.
+    pub blocked_checkout: Option<String>,
+    /// Local Changes preview as unified text instead of side by side.
+    pub unified_preview: bool,
+    local_diff: Option<SideBySide>,
     pub entries: Vec<StatusEntry>,
     pub checked: HashSet<PathBuf>,
     pub message: String,
@@ -62,8 +86,18 @@ pub struct GitPanel {
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, conflicts: Vec::new(), operation: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, merge_message: String::new(), entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, log_limit: LOG_PAGE, log_query: String::new(), pending_tag: None, conflicts: Vec::new(), operation: None, prefilled: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, branch_from: None, blocked_checkout: None, unified_preview: false, local_diff: None, entries: Vec::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true }
     }
+}
+
+/// Commits per Log page ("Load more" adds another page).
+const LOG_PAGE: usize = 300;
+
+/// Log filter: `query` (case-insensitive) in the summary, the author's name or
+/// email, or the hash.
+pub fn commit_matches(c: &CommitInfo, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    q.is_empty() || c.summary.to_lowercase().contains(&q) || c.author.to_lowercase().contains(&q) || c.email.to_lowercase().contains(&q) || c.id.contains(&q)
 }
 
 /// File status → text color (PyCharm "File Status Colors").
@@ -96,19 +130,45 @@ impl GitPanel {
         self.reload_log(repo);
         self.conflicts = repo.conflicts().unwrap_or_default();
         self.operation = repo.current_operation();
+        self.prefill_operation_message(repo);
         self.stashes = repo.stash_list().unwrap_or_default();
         self.last_refresh = now;
+    }
+
+    /// An interrupted merge/cherry-pick/revert offers its prepared message
+    /// (`MERGE_MSG`) in the empty message box, once per operation.
+    fn prefill_operation_message(&mut self, repo: &GitRepo) {
+        match &self.operation {
+            Some(op) if self.prefilled.as_ref().map(|(o, _)| o) != Some(op) => {
+                let text = repo.merge_message().filter(|_| self.message.trim().is_empty()).unwrap_or_default();
+                if !text.is_empty() {
+                    self.message = text.clone();
+                }
+                self.prefilled = Some((op.clone(), text));
+            }
+            Some(_) => {}
+            None => {
+                // Finished or aborted elsewhere: drop a message we put there.
+                if let Some((_, text)) = self.prefilled.take() {
+                    if !text.is_empty() && self.message == text {
+                        self.message.clear();
+                    }
+                }
+            }
+        }
     }
 
     fn reload_log(&mut self, repo: &GitRepo) {
         match &self.log_filter {
             Some(path) => {
-                self.log = repo.file_history(path, 300).unwrap_or_default();
+                self.log = repo.file_history(path, self.log_limit).unwrap_or_default();
                 self.graph.clear();
             }
             None => {
-                self.graph = repo.log_graph(300, self.all_branches).unwrap_or_default();
-                self.log = repo.log(300).unwrap_or_default();
+                // One walk feeds the rows and their lanes, so "All branches" lists
+                // every branch's commits and edges join adjacent rows.
+                self.graph = repo.log_graph(self.log_limit, self.all_branches).unwrap_or_default();
+                self.log = self.graph.iter().map(rustpy_vcs::GraphCommit::to_info).collect();
             }
         }
     }
@@ -153,12 +213,8 @@ impl GitPanel {
                         Err(e) => format!("{e}"),
                     }));
                 }
-                if ui.button("Pull").clicked() {
-                    events.push(GitEvent::Status(match repo.run_git(&["pull", "--ff-only"]) {
-                        Ok(o) => format!("Pull: {}", o.lines().last().unwrap_or("done")),
-                        Err(e) => format!("{e}"),
-                    }));
-                    events.push(GitEvent::FilesChanged);
+                if ui.button("Pull").on_hover_text("Update Project: fetch and merge or rebase the upstream branch").clicked() {
+                    events.push(GitEvent::Update);
                 }
                 if ui.button("Push").clicked() {
                     events.push(GitEvent::Push);
@@ -236,30 +292,59 @@ impl GitPanel {
                 }
             });
             ui.separator();
-            // Diff preview of the selected file.
+            // Diff preview of the selected file (HEAD on the left, working tree on the right).
             if let Some(sel) = self.selected_file.clone() {
-                ui.label(egui::RichText::new(sel.strip_prefix(&root).unwrap_or(&sel).display().to_string()).color(theme.text_dim).small());
-                egui::ScrollArea::both().id_salt("git_local_diff").auto_shrink([false, false]).show(ui, |ui| {
-                    diff_text_ui(ui, theme, &self.diff_text);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(sel.strip_prefix(&root).unwrap_or(&sel).display().to_string()).color(theme.text_dim).small());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.selectable_value(&mut self.unified_preview, true, "Unified");
+                        ui.selectable_value(&mut self.unified_preview, false, "Side-by-side");
+                    });
                 });
+                match &self.local_diff {
+                    Some(d) if !self.unified_preview => d.ui(ui, theme, egui::FontId::monospace(12.0), "HEAD", "Your version"),
+                    _ => {
+                        egui::ScrollArea::both().id_salt("git_local_diff").auto_shrink([false, false]).show(ui, |ui| {
+                            diff_text_ui(ui, theme, &self.diff_text);
+                        });
+                    }
+                }
             }
         });
         egui::ScrollArea::vertical().id_salt("git_changes").auto_shrink([false, false]).show(ui, |ui| {
             // Merge / rebase in progress and conflicts.
             if let Some(op) = self.operation.clone() {
                 egui::Frame::new().fill(theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(3).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(format!("{} in progress", capitalize(&op))).strong().color(theme.warning));
-                        if self.conflicts.is_empty() && op == "merge" {
-                            ui.add(egui::TextEdit::singleline(&mut self.merge_message).hint_text("Merge commit message").desired_width(220.0));
-                            if ui.button("Finish merge").clicked() {
-                                let msg = if self.merge_message.trim().is_empty() { "Merge".to_string() } else { self.merge_message.trim().to_string() };
-                                events.push(GitEvent::Status(match repo.finish_merge(&msg) {
-                                    Ok(id) => format!("Merge committed as {}", &id[..7.min(id.len())]),
-                                    Err(e) => e.to_string(),
-                                }));
+                        let continuable = matches!(op.as_str(), "merge" | "cherry-pick" | "revert" | "rebase");
+                        if continuable {
+                            let hint = if op == "rebase" { "Continue rebasing with the resolved changes" } else { "Commit the resolved changes with the message on the right" };
+                            let resp = ui.add_enabled(self.conflicts.is_empty(), egui::Button::new("Continue")).on_hover_text(hint).on_disabled_hover_text("Resolve the conflicts first");
+                            if resp.clicked() {
+                                match repo.continue_operation(self.message.trim()) {
+                                    Ok(out) if !out.conflicts.is_empty() => events.push(GitEvent::Status(format!("{} stopped again with {} conflict(s)", capitalize(&op), out.conflicts.len()))),
+                                    Ok(_) => {
+                                        events.push(GitEvent::Status(format!("{} finished", capitalize(&op))));
+                                        if self.prefilled.as_ref().is_some_and(|(_, t)| *t == self.message) || op != "rebase" {
+                                            self.message.clear();
+                                        }
+                                    }
+                                    Err(e) => events.push(GitEvent::Status(format!("Cannot continue: {e}"))),
+                                }
+                                events.push(GitEvent::FilesChanged);
                                 self.refresh(repo, now);
                             }
+                        }
+                        if op == "rebase" && ui.button("Skip").on_hover_text("Drop the commit the rebase stopped on").clicked() {
+                            events.push(GitEvent::Status(match repo.rebase_skip() {
+                                Ok(out) if !out.conflicts.is_empty() => format!("Rebase stopped again with {} conflict(s)", out.conflicts.len()),
+                                Ok(out) if out.stopped.is_some() => "Commit skipped".into(),
+                                Ok(_) => "Rebase finished".into(),
+                                Err(e) => format!("Cannot skip: {e}"),
+                            }));
+                            events.push(GitEvent::FilesChanged);
+                            self.refresh(repo, now);
                         }
                         if ui.button(egui::RichText::new("Abort").color(theme.error)).clicked() {
                             events.push(GitEvent::Status(match repo.abort_operation() {
@@ -268,6 +353,9 @@ impl GitPanel {
                             }));
                             events.push(GitEvent::FilesChanged);
                             self.refresh(repo, now);
+                        }
+                        if !self.conflicts.is_empty() && continuable {
+                            ui.label(egui::RichText::new("Resolve the conflicts below, then Continue").color(theme.text_dim).small());
                         }
                     });
                 });
@@ -330,7 +418,7 @@ impl GitPanel {
                 });
                 for i in idxs {
                     let e = &self.entries[i];
-                    let rel = e.path.strip_prefix(&root).unwrap_or(&e.path).display().to_string();
+                    let rel = change_label(e, &root);
                     let color = status_color(e.status, theme).unwrap_or(theme.text);
                     ui.horizontal(|ui| {
                         ui.add_space(16.0);
@@ -370,8 +458,11 @@ impl GitPanel {
             }
             if let Some(p) = select {
                 let current = std::fs::read_to_string(&p).unwrap_or_default();
-                let old = repo.head_text(&p).unwrap_or_default();
+                // A renamed file is compared with HEAD's copy under its old name.
+                let head_path = self.entries.iter().find(|e| e.path == p).and_then(|e| e.old_path.clone()).unwrap_or_else(|| p.clone());
+                let old = repo.head_text(&head_path).unwrap_or_default();
                 self.diff_text = unified_diff(&old, &current, &p.strip_prefix(&root).unwrap_or(&p).display().to_string());
+                self.local_diff = Some(SideBySide::new(&old, &current));
                 self.selected_file = Some(p);
             }
             if let Some(p) = open {
@@ -404,6 +495,10 @@ impl GitPanel {
                 }
             } else if ui.checkbox(&mut self.all_branches, "All branches").changed() {
                 self.reload_log(repo);
+            }
+            ui.add(egui::TextEdit::singleline(&mut self.log_query).hint_text("Filter: text, author or hash").desired_width(180.0));
+            if !self.log_query.is_empty() && ui.small_button("×").on_hover_text("Clear the filter").clicked() {
+                self.log_query.clear();
             }
             ui.separator();
             ui.label(egui::RichText::new(format!("Stashes ({})", self.stashes.len())).color(theme.text_dim));
@@ -462,6 +557,7 @@ impl GitPanel {
             }
             if let Some(p) = pick {
                 self.diff_text = repo.commit_file_diff(&id, &p).unwrap_or_default();
+                self.local_diff = None;
                 self.selected_file = Some(p);
             }
             if self.selected_file.is_some() && !self.diff_text.is_empty() {
@@ -471,14 +567,21 @@ impl GitPanel {
                 });
             }
         });
+        if self.pending_tag.is_some() {
+            self.tag_prompt(ui, repo, events);
+        }
         egui::ScrollArea::vertical().id_salt("git_log").auto_shrink([false, false]).show(ui, |ui| {
             let mut pick: Option<String> = None;
             let mut op: Option<(String, LogOp)> = None;
             let lane_w = 14.0;
-            let graph_w = if self.graph.is_empty() { 0.0 } else { (self.graph.iter().map(|g| g.lane_count).max().unwrap_or(1) as f32 * lane_w + 8.0).min(140.0) };
+            // A filtered list skips rows, so its lanes would not connect: no graph then.
+            let filtering = !self.log_query.trim().is_empty();
+            let graph_w = if self.graph.is_empty() || filtering { 0.0 } else { (self.graph.iter().map(|g| g.lane_count).max().unwrap_or(1) as f32 * lane_w + 8.0).min(140.0) };
             let lane_colors = [Color32::from_rgb(0x4A, 0x88, 0xC7), Color32::from_rgb(0x59, 0xA8, 0x69), Color32::from_rgb(0xC7, 0x7C, 0x3A), Color32::from_rgb(0xB0, 0x6A, 0xC9), Color32::from_rgb(0xC9, 0x5A, 0x5A), Color32::from_rgb(0x3A, 0xB0, 0xB0)];
-            let graph_by_id: std::collections::HashMap<&str, &rustpy_vcs::GraphCommit> = self.graph.iter().map(|g| (g.id.as_str(), g)).collect();
-            for c in &self.log {
+            let graph_by_id: std::collections::HashMap<&str, &rustpy_vcs::GraphCommit> = if filtering { Default::default() } else { self.graph.iter().map(|g| (g.id.as_str(), g)).collect() };
+            let mut shown = 0usize;
+            for c in self.log.iter().filter(|c| commit_matches(c, &self.log_query)) {
+                shown += 1;
                 let selected = self.selected_commit.as_deref() == Some(c.id.as_str());
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
                 if selected {
@@ -561,23 +664,68 @@ impl GitPanel {
             if let Some((id, op)) = op {
                 let short = id[..7.min(id.len())].to_string();
                 let result = match op {
-                    LogOp::Checkout => repo.checkout_commit(&id).map(|_| format!("Checked out {short} (detached HEAD)")),
-                    LogOp::CherryPick => repo.cherry_pick(&id).map(|c| if c.is_empty() { format!("Cherry-picked {short}") } else { format!("Cherry-pick of {short} has {} conflict(s)", c.len()) }),
-                    LogOp::Revert => repo.revert_commit(&id).map(|c| if c.is_empty() { format!("Reverted {short}") } else { format!("Revert of {short} has {} conflict(s)", c.len()) }),
-                    LogOp::Reset(mode) => repo.reset(&id, mode).map(|_| format!("Reset to {short}")),
                     LogOp::Tag => {
-                        let name = format!("tag-{short}");
-                        repo.create_tag(&name, None).map(|_| format!("Created tag {name} (rename it in the Branches dialog)"))
+                        self.pending_tag = Some(PendingTag { target: id.clone(), name: String::new(), message: String::new(), focus: true });
+                        None
                     }
+                    LogOp::Checkout => Some(repo.checkout_commit(&id).map(|_| format!("Checked out {short} (detached HEAD)"))),
+                    LogOp::CherryPick => Some(repo.cherry_pick(&id).map(|c| if c.is_empty() { format!("Cherry-picked {short}") } else { format!("Cherry-pick of {short} has {} conflict(s)", c.len()) })),
+                    LogOp::Revert => Some(repo.revert_commit(&id).map(|c| if c.is_empty() { format!("Reverted {short}") } else { format!("Revert of {short} has {} conflict(s)", c.len()) })),
+                    LogOp::Reset(mode) => Some(repo.reset(&id, mode).map(|_| format!("Reset to {short}"))),
                 };
-                events.push(GitEvent::Status(match result { Ok(m) => m, Err(e) => e.to_string() }));
-                events.push(GitEvent::FilesChanged);
-                self.refresh(repo, 0.0);
+                if let Some(result) = result {
+                    events.push(GitEvent::Status(match result { Ok(m) => m, Err(e) => e.to_string() }));
+                    events.push(GitEvent::FilesChanged);
+                    self.refresh(repo, 0.0);
+                }
             }
             if self.log.is_empty() {
                 ui.label(egui::RichText::new("No commits yet").color(theme.text_dim));
+            } else if shown == 0 {
+                ui.label(egui::RichText::new("No commits match the filter").color(theme.text_dim));
+            }
+            if self.log.len() >= self.log_limit {
+                ui.add_space(4.0);
+                if ui.button(format!("Load more (showing the latest {})", self.log.len())).clicked() {
+                    self.log_limit += LOG_PAGE;
+                    self.reload_log(repo);
+                }
             }
         });
+    }
+
+    /// Inline "Create Tag" prompt for the commit chosen in the Log.
+    fn tag_prompt(&mut self, ui: &mut egui::Ui, repo: &GitRepo, events: &mut Vec<GitEvent>) {
+        let Some(t) = self.pending_tag.as_mut() else { return };
+        let short = t.target[..7.min(t.target.len())].to_string();
+        let mut create = false;
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("New tag at {short}:")).strong());
+            let name = ui.add(egui::TextEdit::singleline(&mut t.name).hint_text("Tag name").desired_width(140.0));
+            if t.focus {
+                name.request_focus();
+                t.focus = false;
+            }
+            let message = ui.add(egui::TextEdit::singleline(&mut t.message).hint_text("Message (makes an annotated tag)").desired_width(220.0));
+            let enter = (name.lost_focus() || message.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            create = ui.add_enabled(!t.name.trim().is_empty(), egui::Button::new("Create Tag")).clicked() || (enter && !t.name.trim().is_empty());
+            cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        ui.separator();
+        if create {
+            let name = t.name.trim().to_string();
+            match repo.create_tag_at(&name, &t.target, Some(t.message.as_str())) {
+                Ok(()) => {
+                    events.push(GitEvent::Status(format!("Created tag '{name}' at {short}")));
+                    self.pending_tag = None;
+                    self.reload_log(repo);
+                }
+                Err(e) => events.push(GitEvent::Status(format!("Cannot create tag: {e}"))),
+            }
+        } else if cancel {
+            self.pending_tag = None;
+        }
     }
 }
 
@@ -588,6 +736,15 @@ enum LogOp {
     Revert,
     Reset(rustpy_vcs::ResetMode),
     Tag,
+}
+
+/// Row label of a local change: its path relative to `root`, `old → new` for a rename.
+pub fn change_label(e: &StatusEntry, root: &Path) -> String {
+    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+    match &e.old_path {
+        Some(old) => format!("{} → {}", rel(old), rel(&e.path)),
+        None => rel(&e.path),
+    }
 }
 
 fn capitalize(s: &str) -> String {
@@ -636,3 +793,106 @@ pub fn unified_diff(old: &str, new: &str, name: &str) -> String {
 
 /// Map used by the project tree for file colors.
 pub type StatusMap = HashMap<PathBuf, FileStatus>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh repository in a unique temporary directory (removed on drop).
+    struct TempRepo(PathBuf);
+
+    impl TempRepo {
+        fn new(name: &str) -> (TempRepo, GitRepo) {
+            let dir = std::env::temp_dir().join(format!("rustpy-vcs-panel-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = GitRepo::init(&dir).unwrap();
+            (TempRepo(dir), repo)
+        }
+
+        fn commit(&self, repo: &GitRepo, file: &str, text: &str, message: &str) -> String {
+            std::fs::write(self.0.join(file), text).unwrap();
+            repo.commit(&[self.0.join(file)], message, false).unwrap()
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn all_branches_log_lists_every_branch_in_graph_order() {
+        let (t, repo) = TempRepo::new("log");
+        t.commit(&repo, "a.py", "a\n", "initial");
+        let main = repo.current_branch().unwrap();
+        repo.create_branch("feature", true).unwrap();
+        t.commit(&repo, "f.py", "f\n", "feature only");
+        repo.checkout_branch(&main).unwrap();
+        t.commit(&repo, "m.py", "m\n", "main only");
+        let mut panel = GitPanel::default();
+        panel.refresh(&repo, 0.0);
+        assert_eq!(panel.log.len(), 2);
+        assert!(!panel.log.iter().any(|c| c.summary == "feature only"));
+        panel.all_branches = true;
+        panel.reload_log(&repo);
+        assert_eq!(panel.log.len(), 3);
+        assert!(panel.log.iter().any(|c| c.summary == "feature only"), "commits only on other branches are listed");
+        // Rows and lanes come from the same walk, so edges join adjacent rows.
+        let log_ids: Vec<&String> = panel.log.iter().map(|c| &c.id).collect();
+        let graph_ids: Vec<&String> = panel.graph.iter().map(|g| &g.id).collect();
+        assert_eq!(log_ids, graph_ids);
+        // Filter by text (any case), author and hash.
+        assert_eq!(panel.log.iter().filter(|c| commit_matches(c, "FEATURE")).count(), 1);
+        let author = panel.log[0].author.to_uppercase();
+        assert_eq!(panel.log.iter().filter(|c| commit_matches(c, &author)).count(), 3);
+        let first = panel.log[0].clone();
+        assert!(commit_matches(&first, &first.id[..8]));
+        assert!(!commit_matches(&first, "no such text"));
+        assert!(commit_matches(&first, "  "));
+        // Paging: the limit bounds the walk and "Load more" raises it.
+        panel.log_limit = 2;
+        panel.reload_log(&repo);
+        assert_eq!(panel.log.len(), 2);
+        panel.log_limit += LOG_PAGE;
+        panel.reload_log(&repo);
+        assert_eq!(panel.log.len(), 3);
+    }
+
+    #[test]
+    fn interrupted_cherry_pick_prefills_the_commit_message() {
+        let (t, repo) = TempRepo::new("prefill");
+        t.commit(&repo, "a.py", "1\n2\n3\n", "initial");
+        let main = repo.current_branch().unwrap();
+        repo.create_branch("feature", true).unwrap();
+        let picked = t.commit(&repo, "a.py", "1\ntheirs\n3\n", "Fix the second line");
+        repo.checkout_branch(&main).unwrap();
+        t.commit(&repo, "a.py", "1\nours\n3\n", "ours");
+        assert_eq!(repo.cherry_pick(&picked).unwrap().len(), 1);
+        let mut panel = GitPanel::default();
+        panel.refresh(&repo, 0.0);
+        assert_eq!(panel.operation.as_deref(), Some("cherry-pick"));
+        assert_eq!(panel.conflicts.len(), 1);
+        assert_eq!(panel.message, "Fix the second line");
+        // The user's edits are not overwritten by later refreshes.
+        panel.message = "Fix the second line (picked)".into();
+        panel.refresh(&repo, 3.0);
+        assert_eq!(panel.message, "Fix the second line (picked)");
+        // Aborting elsewhere drops an untouched prefilled message only.
+        panel.message = "Fix the second line".into();
+        repo.abort_operation().unwrap();
+        panel.refresh(&repo, 6.0);
+        assert_eq!(panel.operation, None);
+        assert!(panel.message.is_empty());
+    }
+
+    #[test]
+    fn renamed_changes_show_both_paths() {
+        let root = PathBuf::from("/p");
+        let e = StatusEntry { path: root.join("pkg/b.py"), status: FileStatus::Renamed, staged: false, old_path: Some(root.join("b.py")) };
+        assert_eq!(change_label(&e, &root), "b.py → pkg/b.py");
+        let e = StatusEntry { path: root.join("a.py"), status: FileStatus::Modified, staged: false, old_path: None };
+        assert_eq!(change_label(&e, &root), "a.py");
+    }
+}
