@@ -706,7 +706,10 @@ impl SearchEverywhere {
                 if enter {
                     activate = Some(self.selected);
                 }
-                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                // As tall as the results (up to 420 px): a size remembered from an
+                // earlier, shorter list must not clip it to two rows.
+                let rows_h = (self.items.len() as f32 * 24.0).min(420.0);
+                egui::ScrollArea::vertical().max_height(420.0).min_scrolled_height(rows_h).auto_shrink([false, true]).show(ui, |ui| {
                     for (idx, item) in self.items.iter().enumerate() {
                         let selected = idx == self.selected;
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
