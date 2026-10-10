@@ -44,6 +44,7 @@ rustpy-index = { path = "crates/rustpy-index" }
 rustpy-net = { path = "crates/rustpy-net" }
 rustpy-secrets = { path = "crates/rustpy-secrets" }
 rustpy-ui = { path = "crates/rustpy-ui" }
+rustpy-lsp = { path = "crates/rustpy-lsp" }
 
 anyhow = "1"
 thiserror = "2"
@@ -83,6 +84,9 @@ egui_extras = { version = "0.36", features = ["syntect"] }
 pretty_assertions = "1"
 insta = "1"
 tempfile = "3"
+lsp-server = "0.10"
+lsp-types = "0.97"
+url = "2"
 
 [profile.dev]
 opt-level = 1

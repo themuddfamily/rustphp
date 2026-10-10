@@ -32,5 +32,9 @@ fn main() -> anyhow::Result<()> {
     }
     // D-Bus (zbus: accessibility, the Secret Service keyring) logs every handshake at info.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose { "debug" } else { "info,zbus=warn,tracing=warn" })).target(env_logger::Target::Pipe(Box::new(Tee(file)))).init();
+    // `rustpy lsp`: language server for other editors over stdio (no window; logs stay off stdout).
+    if std::env::args().nth(1).as_deref() == Some("lsp") {
+        return rustpy_lsp::run_stdio();
+    }
     rustpy_ui::run(std::env::args().skip(1).collect())
 }

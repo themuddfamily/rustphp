@@ -1,0 +1,36 @@
+[package]
+name = "rustpy-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: Language Server Protocol server exposing the Python intelligence to other editors (`rustpy lsp`)"
+
+[dependencies]
+rustpy-core.workspace = true
+rustpy-text.workspace = true
+rustpy-syntax.workspace = true
+rustpy-semantic.workspace = true
+rustpy-format.workspace = true
+rustpy-search.workspace = true
+rustpy-highlight.workspace = true
+rustpy-settings.workspace = true
+rustpy-run.workspace = true
+rustpy-regex.workspace = true
+rustpy-spell.workspace = true
+rustpy-grammar.workspace = true
+rustpy-templates.workspace = true
+lsp-server.workspace = true
+lsp-types.workspace = true
+url.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+notify.workspace = true
+parking_lot.workspace = true
+rustc-hash.workspace = true
+log.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

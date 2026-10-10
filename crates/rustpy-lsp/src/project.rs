@@ -1,0 +1,244 @@
+//! The project model behind the analysis, built the way the IDE builds it
+//! (`IdeApp::open_project` / `apply_interpreter_paths`): workspace folders as
+//! content roots plus their marked Sources Roots, the interpreter's search
+//! paths, its version and `sys.platform`, and the project file list without
+//! Excluded folders.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use rustpy_semantic::module::ModuleResolver;
+use rustpy_semantic::Analysis;
+use rustpy_settings::Settings;
+
+use crate::config::InterpreterChoice;
+
+/// Roots and folders of the open workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectModel {
+    /// Workspace folders (content roots), in the client's order.
+    pub folders: Vec<PathBuf>,
+    /// Folders marked *Sources Root* in the IDE (`.rustpy/workspace.json`).
+    pub source_roots: Vec<PathBuf>,
+    /// Folders marked *Excluded* in the IDE.
+    pub excluded: Vec<PathBuf>,
+    /// The interpreter the IDE recorded for the first folder.
+    pub ide_interpreter: Option<PathBuf>,
+}
+
+impl ProjectModel {
+    pub fn new(folders: Vec<PathBuf>) -> Self {
+        let mut model = ProjectModel { folders: Vec::new(), ..Default::default() };
+        for f in folders {
+            if !model.folders.contains(&f) {
+                model.folders.push(f);
+            }
+        }
+        for (i, folder) in model.folders.iter().enumerate() {
+            let ws = rustpy_settings::Workspace::load(folder);
+            if i == 0 {
+                model.ide_interpreter = ws.interpreter.clone();
+            }
+            model.source_roots.extend(ws.source_roots.into_iter().filter(|r| r.is_dir()));
+            model.excluded.extend(ws.excluded_dirs);
+        }
+        model
+    }
+
+    /// Module search roots: content roots, then Sources Roots.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        let mut roots = self.folders.clone();
+        for r in &self.source_roots {
+            if !roots.contains(r) {
+                roots.push(r.clone());
+            }
+        }
+        roots
+    }
+
+    pub fn primary(&self) -> Option<&Path> {
+        self.folders.first().map(PathBuf::as_path)
+    }
+}
+
+/// What module resolution needs from an interpreter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterpreterInfo {
+    /// `Python 3.12 (venv)` style label for messages.
+    pub label: String,
+    pub path: Option<PathBuf>,
+    pub version: (u32, u32),
+    pub platform: String,
+    pub search_paths: Vec<PathBuf>,
+}
+
+impl InterpreterInfo {
+    fn from_probe(i: &rustpy_run::Interpreter) -> Self {
+        Self { label: i.label(), path: Some(i.path.clone()), version: i.major_minor(), platform: i.platform.clone(), search_paths: i.search_paths() }
+    }
+}
+
+/// A fresh analysis database for `model` (and the interpreter, when known).
+pub fn build_analysis(model: &ProjectModel, interp: Option<&InterpreterInfo>) -> Analysis {
+    let roots = model.roots();
+    let resolver = match interp {
+        Some(i) => ModuleResolver::new(roots, i.search_paths.clone(), i.version).with_platform(&i.platform),
+        None => ModuleResolver::new(roots, Vec::new(), (3, 12)),
+    };
+    Analysis::new(resolver)
+}
+
+/// Finds the interpreter for the project (slow: probing runs Python). The
+/// project's own environments are probed only when the IDE trusts the
+/// project (`trusted_projects`, Trusted Locations or `RUSTPY_TRUST_ALL`);
+/// otherwise an in-project virtual environment is still used for its
+/// `site-packages`, read from disk without running anything.
+pub fn discover_interpreter(model: &ProjectModel, choice: &InterpreterChoice, settings: &Settings) -> Option<InterpreterInfo> {
+    match choice {
+        InterpreterChoice::Disabled => None,
+        InterpreterChoice::Path(p) => match rustpy_run::interpreter::probe(p, "configured") {
+            Some(i) => Some(InterpreterInfo::from_probe(&i)),
+            None => {
+                log::warn!("lsp: cannot run the configured interpreter {}", p.display());
+                None
+            }
+        },
+        InterpreterChoice::Discover => {
+            let root = model.primary();
+            let trusted = root.is_some_and(|r| is_trusted(settings, r));
+            if !trusted {
+                if let Some(venv) = root.and_then(static_venv) {
+                    log::info!("lsp: project not trusted; using {} without running it", venv.label);
+                    return Some(venv);
+                }
+            }
+            let found = rustpy_run::discover_interpreters_with(root, trusted);
+            let preferred = model.ide_interpreter.as_ref().and_then(|p| found.iter().find(|i| &i.path == p));
+            let chosen = preferred.or_else(|| found.iter().find(|i| i.kind.contains("venv"))).or_else(|| found.first());
+            chosen.map(InterpreterInfo::from_probe)
+        }
+    }
+}
+
+/// Trust as the IDE decides it (never from anything inside the project).
+pub fn is_trusted(settings: &Settings, root: &Path) -> bool {
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    rustpy_settings::trust_all_from_env() || settings.is_project_trusted(&canonical) || settings.is_project_trusted(root)
+}
+
+/// An in-project virtual environment read from disk: `pyvenv.cfg` for the
+/// version and its `site-packages` directory.
+pub fn static_venv(root: &Path) -> Option<InterpreterInfo> {
+    for name in [".venv", "venv", "env", ".env"] {
+        let env = root.join(name);
+        let Ok(cfg) = std::fs::read_to_string(env.join("pyvenv.cfg")) else { continue };
+        let version = cfg.lines().find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            matches!(k.trim(), "version" | "version_info").then(|| {
+                let mut it = v.trim().split('.').filter_map(|p| p.parse::<u32>().ok());
+                (it.next().unwrap_or(3), it.next().unwrap_or(12))
+            })
+        });
+        let mut site = Vec::new();
+        for lib in ["lib", "lib64", "Lib"] {
+            let Ok(rd) = std::fs::read_dir(env.join(lib)) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.file_name().and_then(|n| n.to_str()) == Some("site-packages") {
+                    site.push(p);
+                } else if p.join("site-packages").is_dir() {
+                    site.push(p.join("site-packages"));
+                }
+            }
+        }
+        site.sort();
+        site.dedup();
+        let version = version.or_else(|| {
+            // `lib/python3.12/site-packages`
+            site.iter().find_map(|s| s.parent()?.file_name()?.to_str()?.strip_prefix("python")?.split_once('.').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+        });
+        let version = version.unwrap_or((3, 12));
+        return Some(InterpreterInfo { label: format!("Python {}.{} ({name}, not run)", version.0, version.1), path: None, version, platform: String::new(), search_paths: site });
+    }
+    None
+}
+
+/// The project's Python files (`.py`, `.pyi`) without Excluded folders,
+/// `.gitignore`d files and caches — the list Find Usages and Rename search.
+/// Walking a large tree is slow, so the list is cached until files are
+/// created or deleted (or for a short while when the client does not report that).
+pub struct ProjectFiles {
+    folders: Vec<PathBuf>,
+    excluded: Vec<PathBuf>,
+    cache: Mutex<Option<(Instant, Arc<Vec<PathBuf>>)>>,
+}
+
+const FILES_TTL: Duration = Duration::from_secs(10);
+
+impl ProjectFiles {
+    pub fn new(model: &ProjectModel) -> Self {
+        Self { folders: model.folders.clone(), excluded: model.excluded.clone(), cache: Mutex::new(None) }
+    }
+
+    pub fn get(&self) -> Arc<Vec<PathBuf>> {
+        let mut cache = self.cache.lock();
+        if let Some((at, files)) = &*cache {
+            if at.elapsed() < FILES_TTL {
+                return files.clone();
+            }
+        }
+        let mut out: Vec<PathBuf> = Vec::new();
+        for folder in &self.folders {
+            for p in rustpy_search::project_files_excluding(folder, &self.excluded) {
+                if matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")) {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        let files = Arc::new(out);
+        *cache = Some((Instant::now(), files.clone()));
+        files
+    }
+
+    /// Forgets the cached list (files were created, deleted or renamed).
+    pub fn invalidate(&self) {
+        *self.cache.lock() = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_venv_reads_version_and_site_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".venv");
+        std::fs::create_dir_all(env.join("lib/python3.11/site-packages")).unwrap();
+        std::fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\nversion = 3.11.4\n").unwrap();
+        let info = static_venv(dir.path()).unwrap();
+        assert_eq!(info.version, (3, 11));
+        assert_eq!(info.search_paths, vec![env.join("lib/python3.11/site-packages")]);
+        assert!(info.path.is_none());
+    }
+
+    #[test]
+    fn project_files_skip_excluded_and_non_python() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::write(root.join("main.py"), "").unwrap();
+        std::fs::write(root.join("pkg/mod.pyi"), "").unwrap();
+        std::fs::write(root.join("README.md"), "").unwrap();
+        std::fs::write(root.join("build/gen.py"), "").unwrap();
+        let mut model = ProjectModel::new(vec![root.clone()]);
+        model.excluded.push(root.join("build"));
+        let files = ProjectFiles::new(&model).get();
+        assert_eq!(*files, vec![root.join("main.py"), root.join("pkg/mod.pyi")]);
+    }
+}
