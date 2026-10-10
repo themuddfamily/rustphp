@@ -376,11 +376,21 @@ impl IdeApp {
                     Ok(()) => Ok(format!("{} forgotten", netsec::secret_label(&key))),
                     Err(e) => Err(format!("Cannot remove {}: {e}", netsec::secret_label(&key))),
                 });
-                // A forgotten secret is no longer this session's either.
-                if key == rustpy_secrets::AI_API_KEY {
-                    self.settings.ai.api_key.clear();
-                } else if key == rustpy_secrets::PROXY_PASSWORD {
-                    self.settings.http_proxy.password.clear();
+                // A forgotten secret is no longer this session's either (nor
+                // the Settings dialog's, which Cancel would put back).
+                let field: Option<fn(&mut Settings) -> &mut String> = match key.as_str() {
+                    rustpy_secrets::AI_API_KEY => Some(|s| &mut s.ai.api_key),
+                    rustpy_secrets::PROXY_PASSWORD => Some(|s| &mut s.http_proxy.password),
+                    _ => None,
+                };
+                if let Some(field) = field {
+                    field(&mut self.settings).clear();
+                    if let Some(snapshot) = &mut self.settings_ui.snapshot {
+                        field(&mut snapshot.settings).clear();
+                    }
+                    if key == rustpy_secrets::PROXY_PASSWORD {
+                        self.reconfigure_network();
+                    }
                 }
             }
             SafeOutcome::Message(m) => {
