@@ -119,9 +119,11 @@ impl FileBrowser {
 }
 
 /// `.gitignore` of a new project with Git: the environment, caches and the
-/// per-user RustPy files. `.rustpy/project.json` (content roots and folder
-/// marks) stays shareable, so teammates who clone get the same layout.
-pub(super) const NEW_PROJECT_GITIGNORE: &str = ".venv/\n__pycache__/\n*.pyc\n# RustPy: per-user files (project.json, the project structure, is shared)\n.rustpy/*\n!.rustpy/project.json\n";
+/// per-user RustPy files. The shared ones stay committable (as the
+/// `.rustpy/.gitignore` RustPy writes keeps them): `project.json` (content
+/// roots and folder marks, so teammates who clone get the same layout), the
+/// run configurations and the data sources.
+pub(super) const NEW_PROJECT_GITIGNORE: &str = ".venv/\n__pycache__/\n*.pyc\n# RustPy: per-user files; the project structure, run configurations and data sources are shared\n.rustpy/*\n!.rustpy/project.json\n!.rustpy/runConfigurations.json\n!.rustpy/dataSources.json\n";
 
 fn dirs_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
@@ -586,11 +588,37 @@ mod tests {
         let gitignore = builder.build().unwrap();
         let ignored = |path: &str, dir: bool| gitignore.matched_path_or_any_parents(Path::new("/p").join(path), dir).is_ignore();
         assert!(!ignored(".rustpy/project.json", false), "the project structure can be committed");
-        for per_user in [".rustpy/workspace.json", ".rustpy/deployment.json", ".rustpy/tasks.json"] {
+        for shared in rustpy_settings::project::SHARED_FILES {
+            assert!(!ignored(&format!(".rustpy/{shared}"), false), "{shared} can be shared with a team");
+        }
+        for per_user in [".rustpy/workspace.json", ".rustpy/deployment.json", ".rustpy/tasks.json", ".rustpy/http-history.log", ".rustpy/coverage/run.coverage"] {
             assert!(ignored(per_user, false), "{per_user}");
         }
         assert!(ignored(".venv", true));
         assert!(ignored("pkg/__pycache__/m.cpython-312.pyc", false));
         assert!(!ignored("main.py", false));
+    }
+
+    #[test]
+    fn the_rustpy_gitignore_keeps_only_the_shared_files_committable() {
+        // Written with the first project.json into an existing repository.
+        let dir = std::env::temp_dir().join(format!("rustpy-dir-gitignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        rustpy_settings::project::ProjectModel::default().save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(".rustpy/.gitignore")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut builder = ignore::gitignore::GitignoreBuilder::new("/p/.rustpy");
+        for line in text.lines() {
+            builder.add_line(None, line).unwrap();
+        }
+        let gitignore = builder.build().unwrap();
+        let ignored = |name: &str| gitignore.matched_path_or_any_parents(Path::new("/p/.rustpy").join(name), false).is_ignore();
+        for shared in rustpy_settings::project::SHARED_FILES.into_iter().chain([".gitignore"]) {
+            assert!(!ignored(shared), "{shared} can be shared with a team, as documented");
+        }
+        for per_user in ["workspace.json", "deployment.json", "tasks.json", "http-history.log", "console_history.txt", "runtime_types.json", "coverage/run.coverage", "a-file-of-a-later-version.json"] {
+            assert!(ignored(per_user), "{per_user} stays out of version control");
+        }
     }
 }

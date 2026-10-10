@@ -83,11 +83,19 @@ fn child_dirs(dir: &Path) -> Vec<PathBuf> {
 impl IdeApp {
     /// Project view › Mark Directory as (`None` unmarks the folder).
     pub(super) fn mark_directory(&mut self, dir: &Path, kind: Option<RootKind>) {
+        // After a load error the structure in memory is not the file's: when the
+        // file was fixed meanwhile (unnoticed), load it and mark on top of it;
+        // while it is still broken `apply_project_model` refuses the change.
+        if self.project_index.structure_error.is_some() && self.project.as_ref().is_some_and(|p| ProjectModel::try_load(&p.root).is_ok()) {
+            self.reload_project_structure();
+        }
         let Some(p) = &self.project else { return };
         let mut model = p.tree.model();
         let before = model.kind_of(dir);
         model.mark(dir, kind);
-        self.apply_project_model(model);
+        if !self.apply_project_model(model) {
+            return;
+        }
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
         match (kind, before) {
             (Some(k), _) => self.set_status(format!("Marked {name} as {}", k.label())),
@@ -98,21 +106,41 @@ impl IdeApp {
 
     /// Applies an edited structure: the Project view, `project.json`, import
     /// resolution and the file index (search, navigation and refactoring scope).
-    pub(super) fn apply_project_model(&mut self, model: ProjectModel) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+    /// Refused (false) while `project.json` cannot be read: saving would replace
+    /// what the user has to fix, such as both sides of a merge conflict.
+    pub(super) fn apply_project_model(&mut self, model: ProjectModel) -> bool {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return false };
+        let readable = match self.project_index.structure_error.clone() {
+            Some(e) => Err(e),
+            None => ProjectModel::check_replaceable(&root),
+        };
+        if let Err(e) = readable {
+            self.project_index.structure_error = Some(e.clone());
+            let actions = vec![("Open project.json".to_string(), crate::notifications::NotificationAction::OpenFile(ProjectModel::path_for(&root), None))];
+            self.notify(crate::notifications::NotificationKind::Error, "Project Structure", "The project structure was not changed", format!("{e}\nFix .rustpy/project.json (or delete it) first; RustPy does not overwrite it."), actions);
+            return false;
+        }
         if let Err(e) = model.save(&root) {
             self.notify_error("Project Structure", "Cannot save the project structure", format!("{}: {e}", ProjectModel::path_for(&root).display()));
         }
         self.use_project_model(model);
+        true
     }
 
-    /// The project opened: its structure from `project.json` (moved there from
-    /// `workspace.json` once). A file that cannot be read is reported; the
-    /// structure stays empty until it is fixed (it is reloaded when it changes).
+    /// The project opened: its structure from `project.json` (or the roots older
+    /// versions kept in `workspace.json`; nothing is written until the structure
+    /// changes). A file that cannot be read is reported; the structure stays
+    /// empty and cannot be changed until the file is fixed (it is reloaded when
+    /// it changes).
     pub(super) fn load_project_structure(&mut self, root: &Path) {
-        let model = match ProjectModel::load_migrating(root) {
-            Ok(model) => model,
+        let model = match ProjectModel::try_load_reporting(root) {
+            Ok((model, ignored)) => {
+                self.project_index.structure_error = None;
+                self.notify_ignored_content_roots(root, &ignored);
+                model
+            }
             Err(e) => {
+                self.project_index.structure_error = Some(e.clone());
                 self.notify_project_file_error(root, e);
                 ProjectModel::default()
             }
@@ -126,19 +154,37 @@ impl IdeApp {
     /// structure takes effect; our own saves change nothing.
     pub(super) fn reload_project_structure(&mut self) {
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
-        match ProjectModel::try_load(&root) {
-            Ok(model) if self.project.as_ref().is_some_and(|p| p.tree.model() != model) => {
-                self.use_project_model(model);
-                self.set_status("Project structure reloaded from .rustpy/project.json");
+        match ProjectModel::try_load_reporting(&root) {
+            Ok((model, ignored)) => {
+                let was_unreadable = self.project_index.structure_error.take().is_some();
+                if self.project.as_ref().is_some_and(|p| p.tree.model() != model) {
+                    self.notify_ignored_content_roots(&root, &ignored);
+                    self.use_project_model(model);
+                    self.set_status("Project structure reloaded from .rustpy/project.json");
+                } else if was_unreadable {
+                    self.set_status("Project structure: .rustpy/project.json can be read again");
+                }
             }
-            Ok(_) => {}
-            Err(e) => self.notify_project_file_error(&root, e),
+            Err(e) => {
+                self.project_index.structure_error = Some(e.clone());
+                self.notify_project_file_error(&root, e);
+            }
         }
     }
 
     fn notify_project_file_error(&mut self, root: &Path, error: String) {
         let actions = vec![("Open project.json".to_string(), crate::notifications::NotificationAction::OpenFile(ProjectModel::path_for(root), None))];
-        self.notify(crate::notifications::NotificationKind::Error, "Project Structure", "Cannot read the project structure", format!("{error}\nContent roots and folder marks apply again once the file is fixed."), actions);
+        self.notify(crate::notifications::NotificationKind::Error, "Project Structure", "Cannot read the project structure", format!("{error}\nContent roots and folder marks apply again once the file is fixed; until then RustPy does not change it."), actions);
+    }
+
+    /// Content roots of `project.json` that are not used (they contain the
+    /// project, lie inside it or overlap another content root).
+    fn notify_ignored_content_roots(&mut self, root: &Path, ignored: &[String]) {
+        if ignored.is_empty() {
+            return;
+        }
+        let actions = vec![("Open project.json".to_string(), crate::notifications::NotificationAction::OpenFile(ProjectModel::path_for(root), None))];
+        self.notify(crate::notifications::NotificationKind::Warning, "Project Structure", "Content roots ignored", format!("These content roots of .rustpy/project.json are not used:\n{}", ignored.join("\n")), actions);
     }
 
     /// Puts a structure into effect without saving it: the Project view, import
@@ -184,6 +230,15 @@ impl IdeApp {
             ui.label("Open a project first.");
             return;
         };
+        if let Some(e) = self.project_index.structure_error.clone() {
+            // Editing would replace a file the user has to fix (a merge conflict).
+            ui.label(egui::RichText::new(format!("The project structure cannot be read: {e}")).color(theme.error));
+            ui.label(egui::RichText::new("Fix .rustpy/project.json (or delete it) to edit the structure here; RustPy does not overwrite it.").color(theme.text_dim));
+            if ui.button("Reload").on_hover_text("Read .rustpy/project.json again").clicked() {
+                self.reload_project_structure();
+            }
+            return;
+        }
         ui.label(egui::RichText::new("Content roots and folder marks are saved in .rustpy/project.json, which you can commit so that everyone who clones the project gets the same layout. Changes apply at once.").color(theme.text_dim));
         let state_id = ui.id().with("project_structure_page");
         let mut st: PageState = ui.data_mut(|d| d.get_temp_mut_or_default::<PageState>(state_id).clone());

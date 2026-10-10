@@ -1219,19 +1219,19 @@ impl IdeApp {
         use notify::Watcher;
         self.fs_watcher = None;
         self.fs_events = None;
+        self.project_index.forget_watches();
         let (tx, rx) = crossbeam_channel::unbounded();
         match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
             let _ = tx.send(ev);
         }) {
-            Ok(mut w) => {
-                if w.watch(root, notify::RecursiveMode::Recursive).is_ok() {
+            Ok(mut w) => match w.watch(root, notify::RecursiveMode::Recursive) {
+                Ok(()) => {
                     self.fs_watcher = Some(w);
                     self.fs_events = Some(rx);
-                } else {
-                    log::warn!("cannot watch {}", root.display());
                 }
-            }
-            Err(e) => log::warn!("file watcher unavailable: {e}"),
+                Err(e) => self.note_unwatched(root, &e.to_string()),
+            },
+            Err(e) => self.note_unwatched(root, &format!("file watcher unavailable: {e}")),
         }
     }
 
@@ -3584,6 +3584,7 @@ impl IdeApp {
     }
 
     fn open_everywhere(&mut self, tab: EverywhereTab) {
+        self.refresh_unwatched_file_index();
         if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) {
             // Scanned on a worker thread (the popup refreshes when the symbols
             // arrive); open editors' current text wins over the disk.
@@ -3834,7 +3835,7 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_keyboard(&self) -> bool {
-        matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible && !self.git_panel.branch_popup
+        matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible && !self.git_panel.branch_popup && self.layout.exit_prompt.is_none()
     }
 
     fn save_workspace(&self) {
@@ -4128,6 +4129,7 @@ impl IdeApp {
                     p.tree.invalidate_all();
                     p.git_refreshed = -100.0;
                 }
+                self.refresh_project_files();
                 self.set_status("Synchronized with the file system");
             }
             InvalidateCaches => {
@@ -4141,6 +4143,7 @@ impl IdeApp {
                         t.state.synced_version = None;
                     }
                     self.apply_interpreter_paths();
+                    self.refresh_project_files();
                     self.set_status("Caches invalidated: analysis rebuilt");
                 }
             }
@@ -4794,6 +4797,8 @@ impl IdeApp {
                     self.focus_editor = true;
                 } else {
                     self.bottom = Some(BottomTool::Terminal);
+                    // Asked for explicitly: a shell may start even in safe mode.
+                    self.terminal_panel.set_auto_shell(true);
                     self.terminal_panel.request_focus();
                 }
             }
@@ -7255,41 +7260,24 @@ impl IdeApp {
             }
             Dialog::ConfirmClose { tab, then_exit } => {
                 let title = self.tabs.get(tab).map(|t| t.state.title()).unwrap_or_default();
-                let mut decision: Option<&str> = None;
+                let mut decision: Option<layout::CloseAnswer> = None;
                 egui::Window::new("Unsaved Changes").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                     ui.label(format!("Save changes to {title}?"));
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() {
-                            decision = Some("save");
+                            decision = Some(layout::CloseAnswer::Save);
                         }
                         if ui.button("Don't Save").clicked() {
-                            decision = Some("discard");
+                            decision = Some(layout::CloseAnswer::Discard);
                         }
                         if ui.button("Cancel").clicked() {
-                            decision = Some("cancel");
+                            decision = Some(layout::CloseAnswer::Cancel);
                         }
                     });
                 });
                 match decision {
-                    Some("save") => {
-                        if self.save_tab(tab) {
-                            self.close_tab(tab);
-                            if then_exit {
-                                // Next modified editor, or exit.
-                                self.request_exit();
-                            }
-                        }
-                    }
-                    Some("discard") => {
-                        if let Some(t) = self.tabs.get_mut(tab) {
-                            t.state.doc.mark_saved();
-                        }
-                        self.close_tab(tab);
-                        if then_exit {
-                            self.request_exit();
-                        }
-                    }
-                    Some(_) => {}
+                    // During an exit: the next modified editor, or exit.
+                    Some(answer) => self.answer_confirm_close(tab, then_exit, answer),
                     None => self.dialog = Dialog::ConfirmClose { tab, then_exit },
                 }
             }
@@ -8719,6 +8707,7 @@ impl eframe::App for IdeApp {
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
+                            self.refresh_project_files();
                         }
                         if ui.small_button("⊙").on_hover_text("Select Opened File").clicked() {
                             let ctx2 = ui.ctx().clone();

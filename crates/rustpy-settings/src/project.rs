@@ -15,10 +15,15 @@ use crate::{Workspace, PROJECT_DIR_NAME};
 
 pub const PROJECT_FILE: &str = "project.json";
 
-/// `.rustpy/.gitignore` written next to a new `project.json`: everything in
-/// `.rustpy` except the project structure is per-user (and may hold secrets,
-/// such as deployment passwords).
-const DIR_GITIGNORE: &str = "# Per-user RustPy files. project.json (content roots and folder marks) is meant\n# to be shared through version control.\n*\n!.gitignore\n!project.json\n";
+/// The files of `.rustpy` meant to be shared through version control: the
+/// project structure, run configurations and data sources.
+pub const SHARED_FILES: [&str; 3] = [PROJECT_FILE, "runConfigurations.json", "dataSources.json"];
+
+/// `.rustpy/.gitignore` written next to a new `project.json`: everything else
+/// in `.rustpy` is per-user (window layout, histories, coverage data, tasks)
+/// or may hold secrets (deployment passwords), including files added by later
+/// versions, so only the shared files are let through.
+const DIR_GITIGNORE: &str = "# RustPy: per-user files (layout, histories, coverage, deployment passwords).\n# Shared through version control: the project structure, run configurations\n# and data sources.\n*\n!.gitignore\n!project.json\n!runConfigurations.json\n!dataSources.json\n";
 
 /// What a directory is marked as (Project view › Mark Directory as).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -90,16 +95,30 @@ impl ProjectModel {
     }
 
     /// Reads `.rustpy/project.json`. Without one, the Sources roots and
-    /// excluded folders older builds kept in `workspace.json` are used. A file
-    /// that cannot be read or parsed (a merge conflict in the shared file) is an
-    /// error, so the IDE can tell the user instead of showing an empty structure.
+    /// excluded folders older builds kept in `workspace.json` are used (nothing
+    /// is written: `project.json` appears with the first change to the
+    /// structure). A file that cannot be read or parsed (a merge conflict in
+    /// the shared file) is an error, so the IDE can tell the user instead of
+    /// showing an empty structure. Content roots that must not be walked are
+    /// left out (see [`content_root_problem`]).
     pub fn try_load(project: &Path) -> Result<ProjectModel, String> {
+        Self::try_load_reporting(project).map(|(m, _)| m)
+    }
+
+    /// [`ProjectModel::try_load`], also returning why content roots were left out
+    /// (one message per root, for the user).
+    pub fn try_load_reporting(project: &Path) -> Result<(ProjectModel, Vec<String>), String> {
         let path = Self::path_for(project);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str::<ProjectModel>(&text).map(|m| m.resolved(project)).map_err(|e| format!("{} is not valid: {e}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::from_workspace(project)),
-            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        let mut model = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<ProjectModel>(&bytes).map(|m| m.resolved(project)).map_err(|e| format!("{} is not valid: {e}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::from_workspace(project),
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        let problems: Vec<String> = model.drop_invalid_content_roots(project).into_iter().map(|(root, why)| format!("{}: {why}", root.display())).collect();
+        for p in &problems {
+            log::warn!("{}: content root ignored: {p}", path.display());
         }
+        Ok((model, problems))
     }
 
     /// [`ProjectModel::try_load`]; an unreadable file gives an empty structure.
@@ -110,16 +129,19 @@ impl ProjectModel {
         })
     }
 
-    /// [`ProjectModel::try_load`], writing `project.json` when the roots came from
-    /// `workspace.json` (once, so they are not lost when that file stops listing them).
-    pub fn load_migrating(project: &Path) -> Result<ProjectModel, String> {
-        let model = Self::try_load(project)?;
-        if !Self::exists(project) && !model.is_empty() {
-            if let Err(e) = model.save(project) {
-                log::warn!("cannot write {}: {e}", Self::path_for(project).display());
-            }
+    /// Whether [`ProjectModel::save`] may replace the file on disk: it is missing
+    /// or valid. A file that does not parse (a merge conflict) holds what the
+    /// user has to merge by hand and is never overwritten.
+    pub fn check_replaceable(project: &Path) -> Result<(), String> {
+        let path = Self::path_for(project);
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<ProjectModel>(&bytes) {
+                Ok(_) => Ok(()),
+                Err(e) => Err(format!("{} is not valid ({e}); fix or delete it first, it was left unchanged", path.display())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
         }
-        Ok(model)
     }
 
     fn from_workspace(project: &Path) -> ProjectModel {
@@ -129,7 +151,9 @@ impl ProjectModel {
 
     /// Writes `project.json` (relative, sorted paths). The first time it also adds a
     /// `.rustpy/.gitignore` that keeps the per-user files out of version control.
+    /// An existing file that cannot be parsed is not replaced (an error).
     pub fn save(&self, project: &Path) -> anyhow::Result<()> {
+        Self::check_replaceable(project).map_err(anyhow::Error::msg)?;
         let path = Self::path_for(project);
         let dir = project.join(PROJECT_DIR_NAME);
         std::fs::create_dir_all(&dir)?;
@@ -185,6 +209,22 @@ impl ProjectModel {
             list.push(dir.to_path_buf());
             list.sort();
         }
+    }
+
+    /// Removes the content roots [`content_root_problem`] rejects (a shared or
+    /// hand-edited file); returns each with the reason. Of two overlapping roots
+    /// the first in the (sorted) list stays.
+    pub fn drop_invalid_content_roots(&mut self, project: &Path) -> Vec<(PathBuf, String)> {
+        let mut kept: Vec<PathBuf> = Vec::new();
+        let mut dropped = Vec::new();
+        for root in std::mem::take(&mut self.content_roots) {
+            match content_root_problem(project, &root, &kept) {
+                Some(why) => dropped.push((root, why)),
+                None => kept.push(root),
+            }
+        }
+        self.content_roots = kept;
+        dropped
     }
 
     /// Attaches a content root; false when it is already one.
@@ -246,6 +286,25 @@ impl ProjectModel {
     fn lists_mut(&mut self) -> [&mut Vec<PathBuf>; 7] {
         [&mut self.content_roots, &mut self.source_roots, &mut self.test_roots, &mut self.resource_roots, &mut self.template_dirs, &mut self.namespace_packages, &mut self.excluded]
     }
+}
+
+/// Why `root` cannot be a content root of `project` next to the content roots
+/// `others` (None when it can). Content roots are walked, searched and
+/// refactored with the project, so a root must lie outside the project
+/// directory (it is part of it already), must not contain it (`..` or `/`
+/// would pull in every sibling folder or the whole disk) and must not overlap
+/// another content root. Symbolic links are followed for folders that exist.
+pub fn content_root_problem(project: &Path, root: &Path, others: &[PathBuf]) -> Option<String> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let (project_real, root_real) = (real(project), real(root));
+    let inside = |a: &Path, b: &Path, a_real: &Path, b_real: &Path| a.starts_with(b) || a_real.starts_with(b_real);
+    if inside(root, project, &root_real, &project_real) {
+        return Some("it is inside the project directory, which is part of the project already".into());
+    }
+    if inside(project, root, &project_real, &root_real) {
+        return Some("it contains the project directory (every folder next to the project would be searched and refactored)".into());
+    }
+    others.iter().find(|o| *o != root && (inside(root, o, &root_real, &real(o)) || inside(o, root, &real(o), &root_real))).map(|o| format!("it overlaps the content root {}", o.display()))
 }
 
 /// `stored` (relative to `project`, or absolute) as an absolute, lexically
@@ -325,6 +384,9 @@ mod tests {
         assert!(!text.contains(&root.display().to_string()), "no absolute paths: {text}");
         let ignore = std::fs::read_to_string(root.join(".rustpy/.gitignore")).unwrap();
         assert!(ignore.contains("!project.json"));
+        for shared in SHARED_FILES {
+            assert!(ignore.lines().any(|l| l == format!("!{shared}")), "{shared} stays shareable: {ignore}");
+        }
 
         let loaded = ProjectModel::load(&root);
         assert_eq!(loaded, m);
@@ -336,24 +398,28 @@ mod tests {
     }
 
     #[test]
-    fn roots_move_from_workspace_json_once() {
+    fn roots_from_workspace_json_are_used_without_writing_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let ws = Workspace { source_roots: vec![root.join("src")], excluded_dirs: vec![root.join("vendor")], ..Default::default() };
         ws.save(&root).unwrap();
         assert!(!ProjectModel::exists(&root));
-        let m = ProjectModel::load_migrating(&root).unwrap();
+        let m = ProjectModel::try_load(&root).unwrap();
         assert_eq!(m.source_roots, vec![root.join("src")]);
         assert_eq!(m.excluded, vec![root.join("vendor")]);
-        assert!(ProjectModel::exists(&root), "migrated into project.json");
-        // workspace.json no longer lists the roots once they were moved.
+        // Opening an older project adds nothing to its folder (or repository).
+        assert!(!ProjectModel::exists(&root), "no project.json until the structure is changed");
+        assert!(!root.join(".rustpy/.gitignore").exists());
+        // The first change writes project.json; workspace.json then stops listing the roots.
+        m.save(&root).unwrap();
+        assert!(ProjectModel::exists(&root));
         let ws = Workspace { source_roots: Vec::new(), excluded_dirs: Vec::new(), ..Workspace::load(&root) };
         ws.save(&root).unwrap();
         assert!(!std::fs::read_to_string(Workspace::path_for(&root)).unwrap().contains("excluded_dirs"));
         assert_eq!(ProjectModel::load(&root), m);
         // A project without either file has an empty model and writes nothing.
         let empty = tempfile::tempdir().unwrap();
-        assert!(ProjectModel::load_migrating(empty.path()).unwrap().is_empty());
+        assert!(ProjectModel::try_load(empty.path()).unwrap().is_empty());
         assert!(!ProjectModel::exists(empty.path()));
     }
 
@@ -379,8 +445,56 @@ mod tests {
         std::fs::write(ProjectModel::path_for(&root), "<<<<<<< HEAD\n{\"source_roots\": [\"src\"]}\n=======\n").unwrap();
         let err = ProjectModel::try_load(&root).unwrap_err();
         assert!(err.contains("project.json is not valid"), "{err}");
-        assert!(ProjectModel::load_migrating(&root).is_err(), "nothing is migrated over a broken file");
         assert!(ProjectModel::load(&root).is_empty());
         assert!(std::fs::read_to_string(ProjectModel::path_for(&root)).unwrap().starts_with("<<<<<<<"), "the file is left for the user to fix");
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_never_replaced() {
+        // Both sides of a merge conflict, as a merge leaves them.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join(".rustpy")).unwrap();
+        let conflicted = "<<<<<<< HEAD\n{\"source_roots\": [\"src\"], \"content_roots\": [\"../a\"]}\n=======\n{\"excluded\": [\"vendor\"], \"content_roots\": [\"../b\"]}\n>>>>>>> theirs\n";
+        std::fs::write(ProjectModel::path_for(&root), conflicted).unwrap();
+        assert!(ProjectModel::check_replaceable(&root).unwrap_err().contains("left unchanged"));
+        let mut m = ProjectModel::default();
+        m.mark(&root.join("src"), Some(RootKind::Tests));
+        let err = m.save(&root).unwrap_err().to_string();
+        assert!(err.contains("not valid"), "{err}");
+        assert_eq!(std::fs::read_to_string(ProjectModel::path_for(&root)).unwrap(), conflicted, "both sides of the conflict are kept");
+        // Once fixed, saving works again.
+        std::fs::write(ProjectModel::path_for(&root), "{\"source_roots\": [\"src\"]}").unwrap();
+        assert!(ProjectModel::check_replaceable(&root).is_ok());
+        m.save(&root).unwrap();
+        assert_eq!(ProjectModel::load(&root).test_roots, vec![root.join("src")]);
+    }
+
+    #[test]
+    fn content_roots_that_contain_or_overlap_the_project_are_ignored_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("proj");
+        for d in ["proj/src", "shared/lib", "other"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(root.join(".rustpy")).unwrap();
+        // A committed (or hand-edited) file: the parent folder, the file-system
+        // root, the project itself, a folder inside it and two overlapping roots.
+        std::fs::write(ProjectModel::path_for(&root), r#"{"content_roots": ["..", "/", ".", "src", "../shared", "../shared/lib", "../other"]}"#).unwrap();
+        let (m, problems) = ProjectModel::try_load_reporting(&root).unwrap();
+        assert_eq!(m.content_roots, vec![base.join("other"), base.join("shared")], "{problems:?}");
+        assert_eq!(problems.len(), 5, "{problems:?}");
+        assert_eq!(problems.iter().filter(|p| p.contains("contains the project directory")).count(), 2, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("overlaps the content root")), "{problems:?}");
+        assert_eq!(ProjectModel::try_load(&root).unwrap(), m, "every load leaves them out");
+        assert_eq!(content_root_problem(&root, &base.join("other"), &[base.join("shared")]), None);
+        assert!(content_root_problem(&root, Path::new("/"), &[]).is_some());
+        // A symbolic link to an ancestor is caught too.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&base, base.join("other/up")).unwrap();
+            assert!(content_root_problem(&root, &base.join("other/up"), &[]).unwrap().contains("contains the project"));
+        }
     }
 }

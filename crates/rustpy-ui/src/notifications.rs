@@ -62,7 +62,7 @@ pub enum NotificationAction {
 
 /// Groups the IDE posts to (Settings › Appearance & Behavior › Notifications
 /// lists them even before they posted anything).
-pub const KNOWN_GROUPS: &[&str] = &["Background Tasks", "Docker", "External Tools", "Git", "Project Setup", "Project Structure", "Python Interpreter", "Python Packages", "Safe Mode", "Settings"];
+pub const KNOWN_GROUPS: &[&str] = &["Background Tasks", "Docker", "External Tools", "File Watcher", "Git", "Project Setup", "Project Structure", "Python Interpreter", "Python Packages", "Safe Mode", "Settings"];
 
 #[derive(Clone, Debug)]
 pub struct Notification {
