@@ -137,6 +137,11 @@ impl TestPanel {
     pub fn poll(&mut self) -> bool {
         let Some(run) = &mut self.run else { return false };
         let events = run.poll();
+        self.apply(events)
+    }
+
+    /// Applies runner events; returns true when there were any.
+    fn apply(&mut self, events: Vec<TestEvent>) -> bool {
         if events.is_empty() {
             return false;
         }
@@ -167,7 +172,13 @@ impl TestPanel {
                     }
                 }
                 TestEvent::Output(line, err) => self.output.push((line, err)),
-                TestEvent::Done(s) => self.summary = Some(s),
+                TestEvent::Done(s) => {
+                    // Nothing ran ("ERROR: not found", nothing collected): the output says why.
+                    if !s.is_success() && s.total() == 0 {
+                        self.show_output = true;
+                    }
+                    self.summary = Some(s);
+                }
                 TestEvent::Failed(e) => self.error = Some(e),
                 TestEvent::Exited(_) => {}
             }
@@ -259,7 +270,7 @@ impl TestPanel {
         let done = self.results.len();
         let planned = self.total_planned.max(done).max(1);
         let frac = if self.summary.is_some() { 1.0 } else { done as f32 / planned as f32 };
-        let bar_color = if self.results.values().any(|r| r.outcome.is_problem()) || self.error.is_some() { theme.error } else { theme.success };
+        let bar_color = if self.has_problems() { theme.error } else { theme.success };
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, theme.hover_bg);
         ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, 4.0)), 0.0, bar_color);
@@ -412,6 +423,12 @@ impl TestPanel {
         }
     }
 
+    /// Whether the run so far failed: a failed test, a runner error, or a
+    /// finished run that was not a success (one that ran no test included).
+    fn has_problems(&self) -> bool {
+        self.results.values().any(|r| r.outcome.is_problem()) || self.error.is_some() || self.summary.as_ref().is_some_and(|s| !s.is_success())
+    }
+
     fn summary_text(&self, theme: &UiTheme) -> (String, Color32) {
         if let Some(s) = &self.summary {
             let color = if s.is_success() { theme.success } else { theme.error };
@@ -516,4 +533,27 @@ fn find_node_mut<'a>(nodes: &'a mut [Node], id: &str) -> Option<&'a mut Node> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod run_status_tests {
+    use super::*;
+
+    /// QA: a gutter run of `file::method` (pytest: "ERROR: not found") showed
+    /// a green "no tests ran" and a green progress bar.
+    #[test]
+    fn a_run_that_found_no_test_is_red_and_shows_why() {
+        let theme = UiTheme::dark();
+        let mut panel = TestPanel::default();
+        panel.apply(vec![TestEvent::Output("ERROR: not found: tests/test_main.py::test_passes".into(), true), TestEvent::Done(Summary { duration: 0.02, exit_code: Some(4), ..Default::default() }), TestEvent::Exited(4)]);
+        assert!(panel.has_problems());
+        assert_eq!(panel.summary_text(&theme), ("no tests ran in 0.02s".to_string(), theme.error));
+        assert!(panel.show_output, "the output with pytest's error is shown");
+        // A passing run stays green and keeps the output as it was.
+        let mut panel = TestPanel::default();
+        panel.apply(vec![TestEvent::Done(Summary { passed: 1, exit_code: Some(0), ..Default::default() })]);
+        assert!(!panel.has_problems());
+        assert_eq!(panel.summary_text(&theme).1, theme.success);
+        assert!(!panel.show_output);
+    }
 }

@@ -929,9 +929,10 @@ impl IdeApp {
         }
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Quick List (Ctrl+Alt+Shift+Q):").strong());
-            let mut text = self.settings.quick_list.join(", ");
-            if ui.add(egui::TextEdit::singleline(&mut text).hint_text("action ids, comma separated, e.g. ReformatCode, OptimizeImports").desired_width(420.0)).changed() {
-                self.settings.quick_list = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            // Keeps a typed ',' (parsed_field.rs): rebuilding the text from the list dropped it.
+            let field = crate::parsed_field::singleline(ui, egui::Id::new("settings_quick_list"), &self.settings.quick_list.join(", "), |t| t.hint_text("action ids, comma separated, e.g. ReformatCode, OptimizeImports").desired_width(420.0));
+            if field.changed {
+                self.settings.quick_list = field.text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             }
         });
         ui.separator();

@@ -40,6 +40,13 @@ impl ProfilerPanel {
         self.run.as_ref().is_some_and(|r| r.is_running())
     }
 
+    /// Stops the running process (■ Stop here, Ctrl+F2, the toolbar ■).
+    pub fn stop(&mut self) {
+        if let Some(r) = &mut self.run {
+            r.stop();
+        }
+    }
+
     pub fn start(&mut self, run: ProfileRun) {
         self.log.clear();
         self.log.push((format!("$ {}", run.command_line), false));
@@ -55,11 +62,10 @@ impl ProfilerPanel {
         let mut changed = !lines.is_empty();
         self.log.extend(lines);
         if !run.is_running() {
+            // (An error is in `lines` already.)
             if let Some(r) = run.report() {
                 self.report = Some(r.clone());
                 self.show_log = false;
-            } else if let Some(e) = run.error() {
-                self.log.push((e.to_string(), true));
             }
             self.run = None;
             changed = true;
@@ -73,9 +79,7 @@ impl ProfilerPanel {
             if self.is_running() {
                 ui.label(egui::RichText::new("Profiling…").color(theme.warning));
                 if ui.button(egui::RichText::new("■ Stop").color(theme.error)).clicked() {
-                    if let Some(r) = &mut self.run {
-                        r.stop();
-                    }
+                    self.stop();
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
             } else if let Some(r) = &self.report {
@@ -170,5 +174,46 @@ impl ProfilerPanel {
             });
         });
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// QA: only the panel's own ■ stopped "Profile"; Ctrl+F2 and the
+    /// toolbar ■ now call [`ProfilerPanel::stop`] too.
+    #[test]
+    fn stop_ends_a_profile_run_with_one_message() {
+        let dir = std::env::temp_dir().join(format!("rustpy-profiler-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("loop.py"), "import time\nprint('tick', flush=True)\nwhile True:\n    time.sleep(0.05)\n").unwrap();
+        let mut cfg = rustpy_run::RunConfig::for_script(&dir.join("loop.py"));
+        cfg.interpreter = Some("python3".into());
+        let mut panel = ProfilerPanel::default();
+        let Ok(run) = rustpy_run::run_with_profiler(1, &cfg, None, &dir) else {
+            eprintln!("python3 not available; skipping");
+            return;
+        };
+        panel.start(run);
+        let wait = |panel: &mut ProfilerPanel, done: &dyn Fn(&ProfilerPanel) -> bool| {
+            let start = std::time::Instant::now();
+            while !done(panel) && start.elapsed() < std::time::Duration::from_secs(30) {
+                panel.poll();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        wait(&mut panel, &|p| p.log.iter().any(|(l, _)| l == "tick") || !p.is_running());
+        if !panel.log.iter().any(|(l, _)| l == "tick") {
+            eprintln!("python3 not available; skipping: {:?}", panel.log);
+            return;
+        }
+        assert!(panel.is_running(), "{:?}", panel.log);
+        panel.stop();
+        wait(&mut panel, &|p| !p.is_running());
+        assert!(!panel.is_running());
+        let stopped = panel.log.iter().filter(|(l, err)| *err && l.contains("stopped before")).count();
+        assert_eq!(stopped, 1, "{:?}", panel.log);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

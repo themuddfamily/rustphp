@@ -53,6 +53,11 @@ pub struct RunSession {
     pub console: ConsoleBuffer,
     output_bytes: usize,
     pub finished_at: Option<Instant>,
+    /// The configuration the session was started from, as stored (set by
+    /// the launcher; `None` for a bare command line). Rerun falls back to it
+    /// when the store no longer has the configuration, e.g. a temporary one
+    /// that newer runs evicted.
+    pub config: Option<RunConfig>,
     child: Option<Arc<Mutex<Child>>>,
     rx: Receiver<OutputChunk>,
     status_rx: Receiver<SessionStatus>,
@@ -130,7 +135,7 @@ impl RunSession {
         let command_line = std::iter::once(program.to_string_lossy().into_owned()).chain(args.iter().cloned()).map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a }).collect::<Vec<_>>().join(" ");
         let (tx, rx) = unbounded();
         let (status_tx, status_rx) = unbounded();
-        let mut session = RunSession { id, name: name.to_string(), command_line: command_line.clone(), started: Instant::now(), status: SessionStatus::Running, output: Vec::new(), console: ConsoleBuffer::default(), output_bytes: 0, finished_at: None, child: None, rx, status_rx, stdin: None };
+        let mut session = RunSession { id, name: name.to_string(), command_line: command_line.clone(), started: Instant::now(), status: SessionStatus::Running, output: Vec::new(), console: ConsoleBuffer::default(), output_bytes: 0, finished_at: None, config: None, child: None, rx, status_rx, stdin: None };
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(cwd).envs(env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]

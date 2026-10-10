@@ -25,6 +25,7 @@ mod project_dialogs;
 mod project_open;
 mod project_setup;
 mod refactor_ui;
+mod run_targets;
 mod save_ui;
 mod scratches_ui;
 mod settings_ui;
@@ -888,7 +889,9 @@ impl IdeApp {
         let Some(p) = &self.project else { return };
         let id = self.next_session_id;
         self.next_session_id += 1;
-        let session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &run_cfg, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &run_cfg, p.interpreter.as_ref(), &p.root) };
+        let mut session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &run_cfg, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &run_cfg, p.interpreter.as_ref(), &p.root) };
+        // Rerun needs it even after a newer run evicts the temporary configuration.
+        session.config = Some(cfg);
         self.run_panel.add_session(session);
         self.bottom = Some(BottomTool::Run);
     }
@@ -901,20 +904,8 @@ impl IdeApp {
             sel
         } else {
             match current {
-                Some(path) => {
-                    let is_test = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("test_") || n.ends_with("_test.py"));
-                    if is_test {
-                        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                        let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
-                        // Reuse a configuration for this target; never replace a stored one.
-                        match &self.project {
-                            Some(p) => p.run_configs.context_config_for_pytest(&rel.to_string_lossy(), None, &root),
-                            None => RunConfig::for_pytest(&rel.to_string_lossy(), &root),
-                        }
-                    } else {
-                        self.script_run_config(&path)
-                    }
-                }
+                // pytest for a test file (run_targets.rs).
+                Some(path) => self.context_config_for_file(&path),
                 None => {
                     self.set_status("Nothing to run: open a Python file or create a run configuration");
                     return;
@@ -947,7 +938,8 @@ impl IdeApp {
         let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
         let cfg = match (context, selected, current) {
             (false, Some(sel), _) => sel,
-            (_, _, Some(path)) => self.script_run_config(&path),
+            // Like Run: a test file is debugged under pytest (run_targets.rs).
+            (_, _, Some(path)) => self.context_config_for_file(&path),
             _ => {
                 self.set_status("Nothing to debug: open a Python file or create a run configuration");
                 return;
@@ -4591,7 +4583,7 @@ impl IdeApp {
             RunWithCoverage | ProfileRun => {
                 let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"));
                 let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
-                let Some(cfg) = selected.or_else(|| current.map(|p| RunConfig::for_script(&p))) else {
+                let Some(cfg) = selected.or_else(|| current.map(|p| self.context_config_for_file(&p))) else {
                     self.set_status("Nothing to run: open a Python file or create a run configuration");
                     return;
                 };
@@ -4697,17 +4689,8 @@ impl IdeApp {
             RunCellAndAdvance => self.run_cell_at_caret(true),
             Debug => self.debug_action(false),
             DebugContext => self.debug_action(true),
-            Stop => {
-                if self.test_panel.is_running() {
-                    self.test_panel.stop();
-                } else if self.debug.as_ref().is_some_and(|d| d.is_active()) {
-                    if let Some(d) = &mut self.debug {
-                        d.stop();
-                    }
-                } else {
-                    self.stop_action();
-                }
-            }
+            // Tests, debugger, coverage, profiler, Run tabs (run_targets.rs).
+            Stop => self.stop_running(),
             ToggleDebugView => self.toggle_bottom(BottomTool::Debug),
             ToggleLineBreakpoint => {
                 if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
@@ -5360,7 +5343,7 @@ impl IdeApp {
                 ui.label(egui::RichText::new(p.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).strong());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = self.run_panel.has_running() || self.debug.as_ref().is_some_and(|d| d.is_active()) || self.test_panel.is_running();
+                let running = self.stop_target().is_some();
                 if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■").color(if running { theme.error } else { theme.text_disabled }))).on_hover_text("Stop (Ctrl+F2)").clicked() {
                     let ctx2 = ui.ctx().clone();
                     self.handle_action(Action::Stop, &ctx2);
@@ -5708,9 +5691,10 @@ impl IdeApp {
                             self.handle_action(Action::RunDoctests, &ctx2);
                         } else if t.starts_with("def test_") || t.starts_with("async def test_") || t.starts_with("class Test") {
                             let name = t.trim_start_matches("async ").trim_start_matches("def ").trim_start_matches("class ").split(['(', ':']).next().unwrap_or("").to_string();
-                            let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
-                            let target = format!("{}::{}", rel.to_string_lossy(), name);
-                            let label = format!("pytest {name}");
+                            let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone()).to_string_lossy().into_owned();
+                            // With its enclosing classes: `file::Class::method` (run_targets.rs).
+                            let target = run_targets::test_node_id_at(&rel, &self.tabs[i].state.doc.text(), line).unwrap_or_else(|| format!("{rel}::{name}"));
+                            let label = format!("pytest {}", target.split_once("::").map_or(name.as_str(), |(_, n)| n).replace("::", "."));
                             let cfg = match &self.project {
                                 Some(p) => p.run_configs.context_config_for_pytest(&target, Some(&label), &root),
                                 None => RunConfig::for_pytest(&target, &root),
@@ -6204,10 +6188,13 @@ impl IdeApp {
                 for ev in events {
                     match ev {
                         RunPanelEvent::Rerun(id) => {
-                            let name = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone());
-                            let cfg = name.and_then(|n| self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == n).cloned()));
-                            if let Some(cfg) = cfg {
-                                self.run_config(cfg);
+                            // The stored configuration, else the tab's own one (evicted or deleted).
+                            let store = self.project.as_ref().map(|p| &p.run_configs);
+                            let cfg = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| (s.name.clone(), store.and_then(|st| st.config_for_rerun(&s.name, s.config.as_ref()))));
+                            match cfg {
+                                Some((_, Some(cfg))) => self.run_config(cfg),
+                                Some((name, None)) => self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists")),
+                                None => {}
                             }
                         }
                         RunPanelEvent::Stop(id) => {
@@ -6964,15 +6951,15 @@ impl IdeApp {
                 egui::Window::new("Run/Debug Configurations").collapsible(false).default_size([640.0, 420.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     let Some(p) = &mut self.project else { return };
                     ui.horizontal(|ui| {
+                        // New configurations never replace one ("Unnamed", "Unnamed (1)"…).
                         if ui.button("+ Python").clicked() {
-                            let n = p.run_configs.configs.len() + 1;
-                            p.run_configs.upsert(RunConfig { name: format!("Python {n}"), temporary: false, working_dir: Some(p.root.clone()), ..Default::default() });
+                            p.run_configs.add_new(RunConfig { temporary: false, working_dir: Some(p.root.clone()), ..Default::default() });
                             changed = true;
                         }
                         if ui.button("+ pytest").clicked() {
                             let mut c = RunConfig::for_pytest("", &p.root);
                             c.temporary = false;
-                            p.run_configs.upsert(c);
+                            p.run_configs.add_new(c);
                             changed = true;
                         }
                         let can_remove = p.run_configs.selected.is_some();
@@ -7003,16 +6990,24 @@ impl IdeApp {
                                 ui.label(egui::RichText::new("Select or add a configuration").color(theme.text_dim));
                                 return;
                             };
+                            let others: Vec<String> = p.run_configs.configs.iter().filter(|c| c.name != sel).map(|c| c.name.clone()).collect();
                             let Some(cfg) = p.run_configs.configs.iter_mut().find(|c| c.name == sel) else { return };
                             egui::Grid::new("run_cfg_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                                // Name and Environment keep what is typed while they have focus (parsed_field.rs).
                                 ui.label("Name:");
-                                let mut name = cfg.name.clone();
-                                if ui.add(egui::TextEdit::singleline(&mut name).desired_width(360.0)).changed() && !name.trim().is_empty() {
-                                    cfg.name = name.clone();
-                                    p.run_configs.selected = Some(name);
+                                let field = crate::parsed_field::singleline(ui, egui::Id::new("run_cfg_name"), &cfg.name, |t| t.desired_width(360.0));
+                                let problem = crate::parsed_field::config_name_problem(&field.text, &others);
+                                if field.changed && problem.is_none() {
+                                    cfg.name = field.text.trim().to_string();
+                                    p.run_configs.selected = Some(cfg.name.clone());
                                     changed = true;
                                 }
                                 ui.end_row();
+                                if let Some(problem) = problem {
+                                    ui.label("");
+                                    ui.label(egui::RichText::new(problem).color(theme.warning).small());
+                                    ui.end_row();
+                                }
                                 match &mut cfg.kind {
                                     RunConfigKind::Python { script } => {
                                         ui.label("Script path:");
@@ -7065,9 +7060,9 @@ impl IdeApp {
                                 changed |= ui.add(egui::TextEdit::singleline(&mut cfg.interpreter_options).desired_width(360.0)).changed();
                                 ui.end_row();
                                 ui.label("Environment (K=V;…):");
-                                let mut env = cfg.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";");
-                                if ui.add(egui::TextEdit::singleline(&mut env).desired_width(360.0)).changed() {
-                                    cfg.env = env.split(';').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+                                let field = crate::parsed_field::singleline(ui, egui::Id::new("run_cfg_env"), &crate::parsed_field::env_text(&cfg.env), |t| t.desired_width(360.0));
+                                if field.changed {
+                                    cfg.env = crate::parsed_field::parse_env_text(&field.text);
                                     changed = true;
                                 }
                                 ui.end_row();
