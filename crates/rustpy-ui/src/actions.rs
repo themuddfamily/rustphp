@@ -20,8 +20,13 @@ macro_rules! actions {
             pub fn id(self) -> &'static str {
                 match self { $( Action::$variant => $id ),* }
             }
-            /// Human readable text for menus and *Find Action*.
+            /// Human readable text for menus and *Find Action*, in the UI language
+            /// (the English text when it has no translation).
             pub fn text(self) -> &'static str {
+                rustpy_i18n::tr_static(self.english_text())
+            }
+            /// The English text: the translation key, also matched by *Find Action*.
+            pub fn english_text(self) -> &'static str {
                 match self { $( Action::$variant => $text ),* }
             }
             /// Default-keymap shortcuts as strings like `"Ctrl+Shift+Z"`.

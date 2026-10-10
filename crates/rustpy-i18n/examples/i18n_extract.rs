@@ -3,15 +3,18 @@
 //!
 //! ```text
 //! cargo run -p rustpy-i18n --example i18n_extract                  # summary + coverage
+//! cargo run -p rustpy-i18n --example i18n_extract -- --check       # same, exit 1 on gaps
 //! cargo run -p rustpy-i18n --example i18n_extract -- --list        # every string, by origin
 //! cargo run -p rustpy-i18n --example i18n_extract -- --missing ja  # JSON stub of what ja lacks
 //! ```
 //!
-//! The summary exits with status 1 when a complete locale (zh-CN, ja, ko, de,
-//! fr, es) misses a string; `cargo test -p rustpy-i18n` runs the same check.
-//! The `--missing` stub lists the untranslated strings with empty values (an
-//! empty translation falls back to English) ready to be filled in and merged
-//! into `locales/<code>.json`.
+//! The summary is a report: untranslated strings show in English, so gaps
+//! are listed but the exit status is 0. With `--check` it exits with status 1
+//! when `locales/en.json` or a complete locale (zh-CN, ja, ko, de, fr, es)
+//! misses a string (`cargo test -p rustpy-i18n -- --ignored` runs the same
+//! check). The `--missing` stub lists the untranslated strings with empty
+//! values (an empty translation falls back to English) ready to be filled in
+//! and merged into `locales/<code>.json`.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -47,11 +50,12 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("--check") => summary(&ui, true),
         Some(other) => {
-            eprintln!("unknown argument {other:?}; expected --list or --missing <locale>");
+            eprintln!("unknown argument {other:?}; expected --check, --list or --missing <locale>");
             ExitCode::FAILURE
         }
-        None => summary(&ui),
+        None => summary(&ui, false),
     }
 }
 
@@ -80,7 +84,7 @@ fn translated(code: &str) -> Result<HashSet<String>, String> {
         .collect())
 }
 
-fn summary(ui: &UiStrings) -> ExitCode {
+fn summary(ui: &UiStrings, check: bool) -> ExitCode {
     println!("Extracted from crates/rustpy-ui:");
     for (origin, strings) in ui.groups() {
         println!("  {:>4}  {origin}", strings.len());
@@ -128,9 +132,21 @@ fn summary(ui: &UiStrings) -> ExitCode {
             }
         }
     }
+    if !ui.untranslated.is_empty() {
+        println!(
+            "\nMenu bar literals shown without translation (wrap them in crate::i18n::tr_static):"
+        );
+        for s in &ui.untranslated {
+            println!("           - {s}");
+        }
+    }
     if failed {
-        println!("\nAdd the missing strings to locales/en.json and translate them in every complete locale");
-        println!("(`--missing <locale>` prints a JSON stub).");
+        println!(
+            "\nMissing strings show in English. Add them to locales/en.json and translate them in"
+        );
+        println!("every complete locale (`--missing <locale>` prints a JSON stub).");
+    }
+    if failed && check {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

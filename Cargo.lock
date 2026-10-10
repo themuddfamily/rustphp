@@ -3760,6 +3760,7 @@ dependencies = [
  "rustpy-grammar",
  "rustpy-highlight",
  "rustpy-http",
+ "rustpy-i18n",
  "rustpy-notebook",
  "rustpy-packages",
  "rustpy-regex",
@@ -3777,6 +3778,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar 3.2.0",
+ "skrifa",
  "ureq",
 ]
 

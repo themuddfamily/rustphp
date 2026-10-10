@@ -366,7 +366,9 @@ impl SearchEverywhere {
         if matches!(tab, EverywhereTab::All | EverywhereTab::Actions) {
             for a in Action::ALL {
                 let text = a.text();
-                if let Some(s) = rustpy_search::fuzzy_score(text, q) {
+                // In a translated UI the English name finds the action too.
+                let english = (text != a.english_text()).then(|| rustpy_search::fuzzy_score(a.english_text(), q)).flatten();
+                if let Some(s) = rustpy_search::fuzzy_score(text, q).max(english) {
                     let _ = keymap;
                     items.push(NavItem::Action { action: *a, score: s - if tab == EverywhereTab::All { 100 } else { 0 } });
                 }

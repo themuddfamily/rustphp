@@ -34,11 +34,14 @@ pub struct AppearanceSettings {
     /// switch (Quick Switch Scheme) brings a custom scheme back (empty = builtin).
     pub dark_scheme: String,
     pub light_scheme: String,
+    /// UI language: a locale code such as `zh-CN`, `ja` or `de`, or empty for the
+    /// system default (detected from `LC_ALL` / `LC_MESSAGES` / `LANG`).
+    pub language: String,
 }
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
-        Self { theme: "Dark".into(), ui_font_size: 13.0, show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false, dark_scheme: String::new(), light_scheme: String::new() }
+        Self { theme: "Dark".into(), ui_font_size: 13.0, show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false, dark_scheme: String::new(), light_scheme: String::new(), language: String::new() }
     }
 }
 
@@ -623,6 +626,35 @@ mod tests {
         assert_eq!(s.open_project_in(), OpenProjectIn::NewWindow);
         s.set_open_project_in(OpenProjectIn::CurrentWindow);
         assert_eq!(s.open_project_in(), OpenProjectIn::CurrentWindow);
+    }
+
+    #[test]
+    fn ui_language_round_trips_and_defaults_to_the_system_language() {
+        assert_eq!(Settings::default().appearance.language, "", "empty = system default");
+        // Files written before the setting existed keep the other appearance values.
+        let old: Settings = serde_json::from_str(r#"{"appearance": {"theme": "Light", "ui_font_size": 15}}"#).unwrap();
+        assert_eq!(old.appearance.language, "");
+        assert_eq!(old.appearance.theme, "Light");
+        let mut s = Settings::default();
+        s.appearance.language = "zh-CN".into();
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""language":"zh-CN""#), "{json}");
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.appearance.language, "zh-CN");
+        assert_eq!(back.appearance, s.appearance);
+    }
+
+    #[test]
+    fn ui_language_survives_a_save_and_load() {
+        let dir = std::env::temp_dir().join(format!("rustpy-settings-language-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let (mut s, mut base, _) = persist::load_from(&path);
+        s.appearance.language = "ja".into();
+        persist::save_to(&path, &s, &mut base).unwrap();
+        let (loaded, _, err) = persist::load_from(&path);
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(loaded.appearance.language, "ja");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

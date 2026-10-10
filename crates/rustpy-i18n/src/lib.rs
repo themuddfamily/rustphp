@@ -17,11 +17,13 @@
 //! empty string) falls back to the English source. Plural entries hold one
 //! form per CLDR category the locale uses ([`plural_categories`]).
 //! `locales/en.json` is the source catalog listing every translatable
-//! string; the tests extract the UI vocabulary from the `rustpy-ui`
-//! sources (action texts, main menus, tool window titles, settings pages)
-//! and fail when `en.json` or a complete locale misses one
-//! (`cargo run -p rustpy-i18n --example i18n_extract` reports coverage and
-//! prints JSON stubs of what a locale lacks).
+//! string. `cargo run -p rustpy-i18n --example i18n_extract` extracts the UI
+//! vocabulary from the `rustpy-ui` sources (action texts, menus, tool window
+//! titles, settings pages and every literal passed to `tr`, `tr_static`,
+//! `tr_fmt` or `tr_n`), reports what `en.json` or a locale lacks and prints
+//! JSON stubs of it. A gap is not an error: the string shows in English
+//! until it is translated (`-- --check` and
+//! `cargo test -p rustpy-i18n -- --ignored` fail on gaps).
 //!
 //! Complete locales: `zh-CN`, `ja`, `ko`, `de`, `fr`, `es`. `pt-BR` and `ru`
 //! may lag behind (new strings show in English).

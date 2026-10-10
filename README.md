@@ -52,7 +52,9 @@ cargo run --release -- /path/to/python/project
 Useful command-line options: `--open-file <file>` opens a file, `--verbose` enables debug
 logging, and `--welcome` starts on the welcome screen. Settings, logs and per-project files are
 described in [docs/configuration-directories.md](docs/configuration-directories.md); set
-`RUSTPY_CONFIG_DIR` to use a separate configuration directory.
+`RUSTPY_CONFIG_DIR` to use a separate configuration directory. The UI language follows the
+system locale (`LANG`); Settings › Appearance › Language picks another one. Chinese, Japanese
+and Korean need a system CJK font such as Noto Sans CJK (`fonts-noto-cjk`).
 
 Installers and portable builds: see [packaging/README.md](packaging/README.md) (AppImage, `.deb`,
 Inno Setup, macOS app bundle) and [WINDOWS.md](WINDOWS.md) for cross-building Windows binaries
@@ -77,6 +79,7 @@ The workspace is split into crates under [crates/](crates):
 | `rustpy-packages`, `rustpy-http`, `rustpy-db`, `rustpy-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
 | `rustpy-search`, `rustpy-templates`, `rustpy-regex`, `rustpy-grammar` | Find in files, live templates, regex injection, grammar checks |
 | `rustpy-ai` | AI Assistant backend (Anthropic Messages API, streaming) |
+| `rustpy-i18n` | UI translations (Simplified Chinese, Japanese, Korean, German, French, Spanish, Brazilian Portuguese, Russian), plural rules, system locale and CJK font lookup |
 | `rustpy-settings`, `rustpy-core` | Settings and project files, shared types |
 
 Checks run by CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):

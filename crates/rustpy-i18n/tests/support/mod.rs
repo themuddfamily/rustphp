@@ -1,21 +1,26 @@
 //! Shared by the catalog tests and `examples/i18n_extract.rs`:
 //!
 //! * extraction of the translatable UI vocabulary from the `rustpy-ui`
-//!   sources (action texts, main-menu names, tool window titles, settings
-//!   pages), read at run time so that a newly added action makes the
-//!   completeness test fail until every complete locale translates it;
+//!   sources (action texts, menus, tool window titles, settings pages and
+//!   every literal given to `tr`/`tr_static`/`tr_fmt`/`tr_n`), read at run
+//!   time so that the coverage report always reflects the current UI. A
+//!   string without a translation is shown in English, so a missing one is
+//!   reported, never a test failure (other work adds UI strings all the
+//!   time);
 //! * strict reading of the catalog files under `locales/` (file order kept,
 //!   duplicate keys rejected).
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, Visitor};
 use serde_json::Value;
 
-/// Locales whose catalogs must translate every source string.
+/// Locales meant to translate every source string (the coverage report
+/// lists what they lack; anything missing shows in English).
 pub const COMPLETE_LOCALES: &[&str] = &["zh-CN", "ja", "ko", "de", "fr", "es"];
 /// Locales that may be partial: missing strings fall back to English.
 pub const PARTIAL_LOCALES: &[&str] = &["pt-BR", "ru"];
@@ -299,14 +304,93 @@ pub fn const_strings(toks: &[Tok], name: &str) -> Vec<String> {
     found.unwrap_or_default()
 }
 
-/// Menus built by `fn menu_bar`: `ui.menu_button("Label", …)` calls at the
-/// outermost nesting level are the top-level menus, deeper ones submenus;
-/// `ui.checkbox(&mut …, "Label")` calls are menu toggles.
+/// The functions UI code translates a string literal with.
+const TR_FNS: &[&str] = &["tr", "tr_static", "tr_fmt", "tr_n"];
+
+/// The arguments of the call whose `(` is at `open`, as token ranges between
+/// top-level commas.
+fn call_args(toks: &[Tok], open: usize) -> Vec<Range<usize>> {
+    let close = closing(toks, open).min(toks.len());
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut start = open + 1;
+    for (j, t) in toks.iter().enumerate().take(close).skip(open + 1) {
+        match t {
+            Tok::Punct('(' | '[' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            Tok::Punct(',') if depth == 0 => {
+                args.push(start..j);
+                start = j + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < close {
+        args.push(start..close);
+    }
+    args
+}
+
+/// The text an argument spells out: a string literal (`"File"`, translated:
+/// `false`) or one wrapped in a translation call (`tr("File")`,
+/// `crate::i18n::tr_static("File")`, translated: `true`).
+fn literal_arg(arg: &[Tok]) -> Option<(String, bool)> {
+    match arg {
+        [Tok::Str(s)] => Some((s.clone(), false)),
+        [path @ .., Tok::Ident(f), Tok::Punct('('), Tok::Str(s), Tok::Punct(')')]
+            if matches!(f.as_str(), "tr" | "tr_static")
+                && path
+                    .iter()
+                    .all(|t| matches!(t, Tok::Ident(_) | Tok::Punct(':'))) =>
+        {
+            Some((s.clone(), true))
+        }
+        _ => None,
+    }
+}
+
+/// The literal text of argument `n` of the call whose `(` is at `open`.
+fn literal_arg_of(toks: &[Tok], open: usize, n: usize) -> Option<(String, bool)> {
+    let args = call_args(toks, open);
+    literal_arg(&toks[args.get(n)?.clone()])
+}
+
+/// `Type::new` at `i` (the `new`): the type name.
+fn type_before(toks: &[Tok], i: usize) -> Option<&str> {
+    if i >= 3 && is_punct(toks.get(i - 1), ':') && is_punct(toks.get(i - 2), ':') {
+        if let Some(Tok::Ident(name)) = toks.get(i - 3) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// A method call `.name(` at `i`.
+fn is_method_call(toks: &[Tok], i: usize) -> bool {
+    i > 0 && is_punct(toks.get(i - 1), '.') && is_punct(toks.get(i + 1), '(')
+}
+
+/// Strings of the main menu built by `fn menu_bar`.
+///
+/// `ui.menu_button("Label", …)` calls at the outermost nesting level are the
+/// top-level menus, deeper ones submenus; `ui.checkbox(&mut …, "Label")` and
+/// `egui::Checkbox::new(&mut …, "Label")` are menu toggles;
+/// `egui::Button::new("…")` and `ui.label("…")` are other menu items, and
+/// `.on_hover_text("…")` / `.on_disabled_hover_text("…")` their tooltips.
+/// Each label may be wrapped in `tr(…)` / `tr_static(…)`.
 #[derive(Debug, Default)]
 pub struct MenuStrings {
     pub menus: Vec<String>,
     pub submenus: Vec<String>,
     pub toggles: Vec<String>,
+    /// `Button::new("…")` and `ui.label("…")`.
+    pub labels: Vec<String>,
+    /// `on_hover_text("…")` and `on_disabled_hover_text("…")`.
+    pub hover_texts: Vec<String>,
+    /// Literals the menu bar shows untranslated: `Checkbox::new`,
+    /// `Button::new`, `label` and tooltip texts not wrapped in `tr(…)`. (The
+    /// menu bar translates the labels of `menu_button` and `checkbox` itself.)
+    pub untranslated: Vec<String>,
 }
 
 pub fn menu_strings(toks: &[Tok]) -> MenuStrings {
@@ -319,34 +403,113 @@ pub fn menu_strings(toks: &[Tok]) -> MenuStrings {
         return MenuStrings::default();
     };
     let close = closing(toks, open);
+    let mut out = MenuStrings::default();
     let mut depth = 0usize;
     let mut menus: Vec<(usize, String)> = Vec::new();
-    let mut toggles = Vec::new();
     for i in open..close {
-        match &toks[i] {
-            Tok::Punct('{') => depth += 1,
-            Tok::Punct('}') => depth = depth.saturating_sub(1),
-            Tok::Ident(name) if name == "menu_button" && is_punct(toks.get(i + 1), '(') => {
-                if let Some(Tok::Str(label)) = toks.get(i + 2) {
-                    menus.push((depth, label.clone()));
-                }
+        let name = match &toks[i] {
+            Tok::Punct('{') => {
+                depth += 1;
+                continue;
             }
-            Tok::Ident(name) if name == "checkbox" && is_punct(toks.get(i + 1), '(') => {
-                let end = closing(toks, i + 1);
-                if let Some(label) = string_literals(&toks[i + 1..end]).into_iter().next() {
-                    toggles.push(label);
-                }
+            Tok::Punct('}') => {
+                depth = depth.saturating_sub(1);
+                continue;
             }
-            _ => {}
+            Tok::Ident(name) if is_punct(toks.get(i + 1), '(') => name.as_str(),
+            _ => continue,
+        };
+        let method = is_method_call(toks, i);
+        let (label, list) = match name {
+            "menu_button" if method => match literal_arg_of(toks, i + 1, 0) {
+                Some((label, _)) => {
+                    menus.push((depth, label));
+                    continue;
+                }
+                None => continue,
+            },
+            "checkbox" if method => match literal_arg_of(toks, i + 1, 1) {
+                Some((label, _)) => {
+                    out.toggles.push(label);
+                    continue;
+                }
+                None => continue,
+            },
+            "new" if type_before(toks, i) == Some("Checkbox") => {
+                (literal_arg_of(toks, i + 1, 1), &mut out.toggles)
+            }
+            "new" if type_before(toks, i) == Some("Button") => {
+                (literal_arg_of(toks, i + 1, 0), &mut out.labels)
+            }
+            "label" if method => (literal_arg_of(toks, i + 1, 0), &mut out.labels),
+            "on_hover_text" | "on_disabled_hover_text" if method => {
+                (literal_arg_of(toks, i + 1, 0), &mut out.hover_texts)
+            }
+            _ => continue,
+        };
+        if let Some((label, translated)) = label {
+            if !translated {
+                out.untranslated.push(label.clone());
+            }
+            list.push(label);
         }
     }
     let top = menus.iter().map(|(d, _)| *d).min();
     let (outer, inner): (Vec<_>, Vec<_>) = menus.into_iter().partition(|(d, _)| Some(*d) == top);
-    MenuStrings {
-        menus: outer.into_iter().map(|(_, l)| l).collect(),
-        submenus: inner.into_iter().map(|(_, l)| l).collect(),
-        toggles,
+    out.menus = outer.into_iter().map(|(_, l)| l).collect();
+    out.submenus = inner.into_iter().map(|(_, l)| l).collect();
+    out
+}
+
+/// Submenu titles of the editor's context menu: the `ui.menu_button("…")`
+/// labels inside `….context_menu(…)` calls (`editor/view.rs`).
+pub fn context_menu_strings(toks: &[Tok]) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in 0..toks.len() {
+        if !(is_ident(toks.get(i), "context_menu") && is_method_call(toks, i)) {
+            continue;
+        }
+        let end = closing(toks, i + 1);
+        for j in i + 2..end {
+            if is_ident(toks.get(j), "menu_button") && is_method_call(toks, j) {
+                if let Some((label, _)) = literal_arg_of(toks, j + 1, 0) {
+                    out.push(label);
+                }
+            }
+        }
     }
+    out
+}
+
+/// String literals the UI code translates explicitly: the first argument of
+/// `tr("…")`, `tr_static("…")`, `tr_fmt("…", …)` and `tr_n("…", "…", n)` (with
+/// any path prefix such as `crate::i18n::`), the key of the catalog entry.
+pub fn tr_calls(toks: &[Tok]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        let Tok::Ident(name) = t else { continue };
+        let call = TR_FNS.contains(&name.as_str()) && is_punct(toks.get(i + 1), '(');
+        // Not a method `.tr(` of something else, nor the definition `fn tr(`.
+        let foreign = i > 0 && (is_punct(toks.get(i - 1), '.') || is_ident(toks.get(i - 1), "fn"));
+        if call && !foreign {
+            if let Some(Tok::Str(s)) = toks.get(i + 2) {
+                out.push(s.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The `.rs` files under `dir`, recursively, sorted.
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "rs"))
+        .map(walkdir::DirEntry::into_path)
+        .collect();
+    files.sort();
+    files
 }
 
 /// The translatable vocabulary of the IDE, by origin.
@@ -360,12 +523,24 @@ pub struct UiStrings {
     pub submenus: Vec<String>,
     /// `app.rs` `fn menu_bar`: check boxes inside menus.
     pub menu_toggles: Vec<String>,
+    /// `app.rs` `fn menu_bar`: other menu items (`Button::new`, `label`).
+    pub menu_labels: Vec<String>,
+    /// `app.rs` `fn menu_bar`: tooltips of menu items.
+    pub menu_hover_texts: Vec<String>,
+    /// `editor/view.rs` `context_menu`: submenus of the editor context menu.
+    pub context_menus: Vec<String>,
     /// `app.rs` `BottomTool::title`: tool window titles.
     pub tool_windows: Vec<String>,
     /// `settings_ui.rs` `SettingsPage::title`: settings page headers.
     pub settings_pages: Vec<String>,
     /// `settings_ui.rs` `TREE`: settings tree groups and pages.
     pub settings_tree: Vec<String>,
+    /// Every `src/**/*.rs`: literals passed to `tr`, `tr_static`, `tr_fmt`
+    /// and `tr_n`.
+    pub tr_calls: Vec<String>,
+    /// Menu bar literals shown without translation (see
+    /// [`MenuStrings::untranslated`]); not part of [`UiStrings::groups`].
+    pub untranslated: Vec<String>,
 }
 
 impl UiStrings {
@@ -375,35 +550,48 @@ impl UiStrings {
     }
 
     pub fn from_ui_crate(dir: &Path) -> Result<Self, String> {
-        let read = |rel: &str| {
-            let path = dir.join(rel);
-            std::fs::read_to_string(&path)
+        let read = |path: &Path| {
+            std::fs::read_to_string(path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))
         };
-        let actions = tokenize(&read("src/actions.rs")?);
-        let app = tokenize(&read("src/app.rs")?);
-        let settings = tokenize(&read("src/app/settings_ui.rs")?);
+        let actions = tokenize(&read(&dir.join("src/actions.rs"))?);
+        let app = tokenize(&read(&dir.join("src/app.rs"))?);
+        let settings = tokenize(&read(&dir.join("src/app/settings_ui.rs"))?);
+        let view = tokenize(&read(&dir.join("src/editor/view.rs"))?);
+        let mut tr = Vec::new();
+        for file in rust_files(&dir.join("src")) {
+            tr.extend(tr_calls(&tokenize(&read(&file)?)));
+        }
         let menu = menu_strings(&app);
         Ok(UiStrings {
             actions: action_texts(&actions),
             menus: menu.menus,
             submenus: menu.submenus,
             menu_toggles: menu.toggles,
+            menu_labels: menu.labels,
+            menu_hover_texts: menu.hover_texts,
+            context_menus: context_menu_strings(&view),
             tool_windows: fn_strings(&app, "BottomTool", "title"),
             settings_pages: fn_strings(&settings, "SettingsPage", "title"),
             settings_tree: const_strings(&settings, "TREE"),
+            tr_calls: dedup(tr),
+            untranslated: menu.untranslated,
         })
     }
 
-    pub fn groups(&self) -> [(&'static str, &[String]); 7] {
-        [
+    pub fn groups(&self) -> Vec<(&'static str, &[String])> {
+        vec![
             ("action texts (actions.rs)", &self.actions),
             ("top-level menus (app.rs menu_bar)", &self.menus),
             ("submenus (app.rs menu_bar)", &self.submenus),
             ("menu check boxes (app.rs menu_bar)", &self.menu_toggles),
+            ("menu items (app.rs menu_bar)", &self.menu_labels),
+            ("menu tooltips (app.rs menu_bar)", &self.menu_hover_texts),
+            ("editor context menu (editor/view.rs)", &self.context_menus),
             ("tool windows (BottomTool::title)", &self.tool_windows),
             ("settings pages (SettingsPage::title)", &self.settings_pages),
             ("settings tree (settings_ui.rs TREE)", &self.settings_tree),
+            ("tr() calls (src/**/*.rs)", &self.tr_calls),
         ]
     }
 
@@ -416,6 +604,15 @@ impl UiStrings {
             .filter(|s| seen.insert(*s))
             .collect()
     }
+}
+
+/// `strings` without repetitions, in first-seen order.
+fn dedup(strings: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    strings
+        .into_iter()
+        .filter(|s| seen.insert(s.clone()))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

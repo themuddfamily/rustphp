@@ -25,6 +25,7 @@ pub mod test_panel;
 pub mod editor;
 pub mod git_panel;
 pub mod history_store;
+pub mod i18n;
 pub mod project_tree;
 pub mod run_panel;
 pub mod search_ui;
@@ -86,6 +87,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         options,
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
+            i18n::init(&cc.egui_ctx, &settings.appearance.language);
             // Ctrl+Minus / Ctrl+Equals are folding shortcuts; the IDE zooms
             // through its own Increase/Decrease Font Size actions instead.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
