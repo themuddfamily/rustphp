@@ -62,15 +62,17 @@
 //! - **TextMate grammars**: `.tmLanguage.json` (or `.tmLanguage` property
 //!   lists) with a `scopeName`.
 //! - **External tools**: one command plus arguments with the IDE's macros
-//!   ([`TOOL_MACROS`]) and `$PluginDir$` (which may be quoted:
-//!   `"$PluginDir$/conf.toml"`; its paths, the program's too, are checked
-//!   after quote removal, as the shell reads them, and must stay inside the
-//!   plugin); other `$` uses and shell operators are
-//!   rejected, so the command the IDE shows is the one that runs. The IDE
-//!   runs every external tool through [`tool_script`], which passes macro
-//!   values that are not plain words to `sh` in variables (a file name is
-//!   never read as shell syntax). Tools run only when the user invokes them;
-//!   installing makes `$PluginDir$/…` programs executable.
+//!   ([`TOOL_MACROS`]) and `$PluginDir$`, written the way the IDE reads its
+//!   External Tools: whitespace separates arguments, `"…"` and `'…'` group
+//!   them, and there are no escapes (a backslash is just a character).
+//!   `$PluginDir$` may be quoted (`"$PluginDir$/conf.toml"`); its paths, the
+//!   program's too, are checked after quote removal, as the IDE reads them,
+//!   and must stay inside the plugin. Other `$` uses and shell operators are
+//!   rejected. The IDE runs a tool's program directly, without a shell, and
+//!   fills in the macros inside each argument, so it passes a file name on
+//!   as text and never reads it as a command (a program that runs its
+//!   arguments as code, such as `sh -c`, still can). Tools run only when the
+//!   user invokes them; installing makes `$PluginDir$/…` programs executable.
 //! - **File templates**: a text file; `${NAME}`-style placeholders can be filled
 //!   with [`FileTemplateContribution::render`].
 //!
@@ -88,13 +90,13 @@
 
 mod bundle;
 mod catalog;
+mod command;
 mod contrib;
 mod error;
 mod manifest;
 mod paths;
 mod registry;
 mod sha256;
-mod shell;
 mod version;
 
 pub use bundle::{pack_bundle, BUNDLE_EXTENSION, BUNDLE_FORMAT};
@@ -114,7 +116,6 @@ pub use manifest::{
 };
 pub use registry::{InstallOutcome, InstalledPlugin, PluginRegistry, PLUGINS_DIR, STATE_FILE};
 pub use sha256::{sha256_hex, to_hex, Sha256};
-pub use shell::tool_script;
 pub use version::{compare_versions, Version};
 
 /// The IDE version plugins are checked against (`min_ide_version`); all

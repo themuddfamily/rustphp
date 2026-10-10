@@ -6,9 +6,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::command::split_words;
 use crate::error::PluginError;
 use crate::paths::{is_windows_device_name, read_text_limited, safe_relative_path};
-use crate::shell::split_words;
 use crate::version::Version;
 
 /// The manifest's file name inside a plugin directory.
@@ -81,15 +81,17 @@ pub struct GrammarDecl {
 
 /// An entry for Tools › External Tools. It runs only when the user invokes it.
 ///
-/// `program`, `arguments` and `working_dir` may use the IDE's macros
-/// ([`TOOL_MACROS`]: `$FilePath$`, `$ProjectFileDir$`, …) plus `$PluginDir$`,
-/// the plugin's installation directory; any other `$` is rejected, so a tool
-/// cannot read environment variables. Shell operators (`;`, `|`, `&`, `>`,
-/// `<`, `` ` ``, `(`, `)`, `$(…)`) are rejected too, so the command line the
-/// IDE shows is exactly the one command that runs. That makes the command
-/// visible, not harmless: the program itself can do anything the user can
-/// (`sh -c '…'` or `python script.py` are single commands), like any tool the
-/// user adds by hand.
+/// `program` and `arguments` are written like the IDE's own External Tools:
+/// whitespace separates arguments, `"…"` and `'…'` group them, and there are
+/// no escapes. The IDE runs the program directly, without a shell. They and
+/// `working_dir` may use the IDE's macros ([`TOOL_MACROS`]: `$FilePath$`,
+/// `$ProjectFileDir$`, …) plus `$PluginDir$`, the plugin's installation
+/// directory; any other `$` is rejected. Shell operators (`;`, `|`, `&`,
+/// `>`, `<`, `` ` ``, `(`, `)`, `$(…)`) are rejected too, so the command line
+/// the IDE shows is the one command that runs, even when the program is a
+/// shell. That makes the command visible, not harmless: the program
+/// itself can do anything the user can (`sh -c '…'` or `python script.py` are
+/// single commands), like any tool the user adds by hand.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalToolDecl {
@@ -460,10 +462,11 @@ fn check_label(out: &mut Vec<String>, at: &str, field: &str, value: &str) {
 /// The macro that expands to the plugin's installation directory.
 pub(crate) const PLUGIN_DIR_MACRO: &str = "$PluginDir$";
 
-/// The macros a plugin tool may use (written `$Name$`): the ones the IDE
+/// The macros a plugin tool may use (written `$Name$`): macros the IDE
 /// expands in External Tools, plus `PluginDir`, which is replaced when the
-/// plugin loads. Anything else between `$` signs would reach the shell, which
-/// reads `$NAME` as an environment variable, so it is rejected.
+/// plugin loads. Anything else between `$` signs is rejected: the IDE would
+/// pass it on as written (`$HOME$`), and a shell, as a program, would read
+/// `$NAME` as an environment variable.
 pub const TOOL_MACROS: &[&str] = &[
     "FilePath",
     "FileDir",
@@ -475,8 +478,9 @@ pub const TOOL_MACROS: &[&str] = &[
     "PluginDir",
 ];
 
-/// Shell operators a plugin tool must not use: the IDE runs tools through a
-/// shell, so these would let a tool run more (or something else) than it shows.
+/// Shell operators a plugin tool must not use. The IDE runs a tool's program
+/// directly, so for most programs they are just text, but a tool whose
+/// program is a shell would run more (or something else) than it shows.
 const SHELL_OPERATORS: &[char] = &[';', '&', '|', '`', '<', '>', '(', ')'];
 
 /// Rejects shell operators, line breaks, `$` outside the [`TOOL_MACROS`] and
@@ -541,9 +545,10 @@ fn check_macro_path(text: &str) -> Result<(), String> {
     }
 }
 
-/// Checks a tool's program the way the shell reads it, after quote removal
-/// (`$PluginDir$/'..'/x` is `$PluginDir$/../x`): one word, either a command
-/// name on the `PATH` or a macro path that stays inside its directory.
+/// Checks a tool's program the way the IDE reads it, after quote removal
+/// (`$PluginDir$/'..'/x` is `$PluginDir$/../x`, and a backslash stays, which
+/// Windows reads as a separator): one word, either a command name on the
+/// `PATH` or a macro path that stays inside its directory.
 fn check_program(program: &str) -> Result<(), String> {
     check_command_text(program)?;
     let words = split_words(program)?;
@@ -580,7 +585,7 @@ fn check_tool(out: &mut Vec<String>, at: &str, t: &ExternalToolDecl) {
         Err(e) => out.push(format!("{at}.arguments: {e}")),
         Ok(words) => {
             // Paths below the plugin directory must stay inside it. The words are
-            // checked as the shell sees them, after quote removal, so
+            // checked as the IDE reads them, after quote removal, so
             // `"$PluginDir$"/..` is caught like `$PluginDir$/..`.
             for word in words {
                 let mut rest = word.as_str();
@@ -662,12 +667,12 @@ mod tests {
             "$HOME",
             "$$",
             "x $ y",
-            // Unknown `$NAME$` tokens would reach `sh` as `$NAME` plus a `$`.
+            // Unknown `$NAME$` tokens would reach the program as written.
             "$REVIEW_SECRET$ $HOME$",
             "$HOME$",
             "$filepath$",
             "$FilePath$$PATH$",
-            // An escaped macro is not expanded by the IDE but by the shell.
+            // Macros cannot be escaped: the IDE would expand it after the `\`.
             "\\$FilePath$",
         ] {
             assert!(
@@ -730,7 +735,7 @@ mod tests {
         assert!(problems("'unclosed $FilePath$")[0].contains("not closed"));
     }
 
-    /// The program is read as the shell reads it: `'..'` is `..` once the
+    /// The program is read as the IDE reads it: `'..'` is `..` once the
     /// quotes are gone, so it cannot name a file outside the plugin.
     #[test]
     fn programs_are_checked_after_quote_removal() {
@@ -780,6 +785,40 @@ mod tests {
         ] {
             assert_eq!(problems(ok), Vec::<String>::new(), "{ok:?}");
         }
+    }
+
+    /// The IDE reads a tool's command without escapes (Windows paths keep
+    /// their backslashes), and Windows reads `\` as a directory separator. A
+    /// check that removed backslashes like `sh` passed
+    /// `$PluginDir$/x\..\..\esc.bat` as the file `x....esc.bat`, while Windows
+    /// ran `<plugins>/../esc.bat`, outside the plugin.
+    #[test]
+    fn backslashes_in_plugin_paths_are_not_escapes() {
+        let problems = |program: &str, arguments: &str| {
+            let mut out = Vec::new();
+            let tool = ExternalToolDecl {
+                name: "T".into(),
+                program: program.into(),
+                arguments: arguments.into(),
+                ..ExternalToolDecl::default()
+            };
+            check_tool(&mut out, "t", &tool);
+            out
+        };
+        for (program, arguments) in [
+            ("$PluginDir$/x\\..\\..\\esc.bat", ""),
+            ("$PluginDir$/bin\\run.bat", ""),
+            ("echo", "--config=$PluginDir$/x\\..\\..\\c.toml"),
+            ("echo", "\"$PluginDir$/x\\..\\..\\c.toml\""),
+        ] {
+            let found = problems(program, arguments);
+            assert!(
+                found.iter().any(|p| p.contains("uses `\\`")),
+                "{program:?} {arguments:?}: {found:?}"
+            );
+        }
+        // Elsewhere a backslash is just a character (`\d+` for a regex).
+        assert_eq!(problems("rg", "\\d+ $FilePath$"), Vec::<String>::new());
     }
 
     #[test]

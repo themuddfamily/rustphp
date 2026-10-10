@@ -193,3 +193,106 @@ fn serve(mut stream: TcpStream, routes: &[Route], hits: &AtomicUsize, paths: &Mu
     let _ = stream.write_all(&body);
     let _ = stream.flush();
 }
+
+/// The words of an External Tools command as the IDE reads them (`rustpy-ui`,
+/// `external_tools::split_template`): whitespace separates, `"…"` and `'…'`
+/// group, there are no escapes. `(word, had quotes)`.
+pub fn ide_words(text: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let (mut quoted, mut started) = (false, false);
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                quoted = true;
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started {
+                    out.push((std::mem::take(&mut word), quoted));
+                    (quoted, started) = (false, false);
+                }
+            }
+            None => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        out.push((word, quoted));
+    }
+    out
+}
+
+/// `text` with the `$Name$` macros of `macros` filled in, in one pass (as the
+/// IDE does; unknown macros stay as written).
+fn expand_macros(text: &str, macros: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    'scan: while let Some(start) = rest.find('$') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        for (name, value) in macros {
+            if let Some(after) = rest.strip_prefix(&format!("${name}$")) {
+                out.push_str(value);
+                rest = after;
+                continue 'scan;
+            }
+        }
+        out.push('$');
+        rest = &rest[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Runs a contributed tool the way the IDE runs External Tools (`rustpy-ui`,
+/// `external_tools::build_invocation`, then the Run tool window): the words
+/// of [`ide_words`] with `macros` (`("FilePath", "/p/x.py")`) filled in inside
+/// each word, and the program started directly, without a shell. The program
+/// is one word when it starts with a quote, or has spaces and is not a file;
+/// otherwise it is taken as it is. (rustpy-ui's plugin_host tests run plugin
+/// tools through the IDE's own code.)
+#[cfg(unix)]
+pub fn run_like_the_ide(
+    tool: &rustpy_settings::ExternalTool,
+    macros: &[(&str, &str)],
+    cwd: &Path,
+) -> std::process::Output {
+    let template = tool.program.trim();
+    let whole = expand_macros(template, macros);
+    let mut args: Vec<String> = Vec::new();
+    let split = template.starts_with(['"', '\''])
+        || (!Path::new(&whole).is_file() && whole.split_whitespace().nth(1).is_some());
+    let program = if split {
+        let mut words = ide_words(template)
+            .into_iter()
+            .map(|(w, quoted)| (expand_macros(&w, macros), quoted));
+        let first = words.next().map(|(w, _)| w).unwrap_or_default();
+        args.extend(
+            words
+                .filter(|(w, quoted)| *quoted || !w.is_empty())
+                .map(|(w, _)| w),
+        );
+        first
+    } else {
+        whole
+    };
+    for (word, quoted) in ide_words(&tool.arguments) {
+        let value = expand_macros(&word, macros);
+        // An unquoted macro that expands to nothing disappears.
+        if quoted || !value.is_empty() {
+            args.push(value);
+        }
+    }
+    std::process::Command::new(&program)
+        .args(&args)
+        .current_dir(cwd)
+        .output()
+        .unwrap_or_else(|e| panic!("{program} {args:?}: {e}"))
+}

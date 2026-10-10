@@ -507,25 +507,18 @@ fn mode_of(path: &std::path::Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-/// Runs a tool the way rustpy-ui does: the `sh` script of
-/// [`rustpy_plugins::tool_script`] (`exec <program> <arguments>`) for a file `/p/x.py`.
+/// Runs a tool the way rustpy-ui does (the program directly, see
+/// [`common::run_like_the_ide`]) for a file `/p/x.py`, in `scratch`.
 #[cfg(unix)]
 fn run_like_the_ide(
     tool: &rustpy_settings::ExternalTool,
     scratch: &std::path::Path,
 ) -> std::process::Output {
-    let script = scratch.join("tool.sh");
-    let text = rustpy_plugins::tool_script(
-        &tool.program,
-        &tool.arguments,
+    common::run_like_the_ide(
+        tool,
         &[("FilePath", "/p/x.py"), ("ProjectFileDir", "/p")],
+        scratch,
     )
-    .unwrap();
-    fs::write(&script, text).unwrap();
-    std::process::Command::new("sh")
-        .arg(&script)
-        .output()
-        .unwrap()
 }
 
 /// Review finding (security): `fs::copy` kept setuid/setgid and
@@ -930,10 +923,10 @@ fn settings_bundles_leave_plugins_out() {
 /// so `$PluginDir$/'..'/'..'/esc.sh` passed as a file in a `'..'` folder of
 /// the plugin (and that file was made executable), while the shell ran
 /// `<plugins>/../esc.sh`, outside the plugin. Programs are checked as the
-/// shell reads them.
+/// IDE reads them, and run as they were checked.
 #[cfg(unix)]
 #[test]
-fn programs_are_checked_as_the_shell_reads_them() {
+fn programs_are_checked_as_the_ide_reads_them() {
     let src = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
     let mut registry = PluginRegistry::load(config.path());
@@ -956,16 +949,40 @@ fn programs_are_checked_as_the_shell_reads_them() {
         plugins_dir_entries(config.path())
     );
 
+    // The IDE keeps backslashes, which Windows reads as separators: a check
+    // that removed them like `sh` passed `x\..\..\esc.sh` as `x....esc.sh`.
+    let backslashes = write_plugin(
+        src.path(),
+        "backslashes",
+        json!({"id": "com.example.backslashes", "contributes": {"external_tools": [{"name": "Run", "program": "$PluginDir$/x\\..\\..\\esc.sh"}]}}),
+        &[("x....esc.sh", "#!/bin/sh\necho escaped\n")],
+    );
+    let err = registry.install_from_dir(&backslashes).unwrap_err();
+    assert!(err.to_string().contains("uses `\\`"), "{err}");
+    assert!(registry.plugins().is_empty());
+
     // Quotes that keep the program inside the plugin are fine: the file the
-    // shell runs is the one that was checked and made executable.
+    // IDE runs is the one that was checked and made executable, also when
+    // the quotes are inside the program (which the IDE does not remove there).
     let quoted = write_plugin(
         src.path(),
         "quoted",
-        json!({"id": "com.example.quoted", "contributes": {"external_tools": [{"name": "Run", "program": "\"$PluginDir$\"/bin/'run'.sh"}]}}),
+        json!({"id": "com.example.quoted", "contributes": {"external_tools": [
+            {"name": "Run", "program": "\"$PluginDir$\"/bin/'run'.sh"},
+            {"name": "Inner", "program": "$PluginDir$/bin/'run'.sh"}
+        ]}}),
         &[("bin/run.sh", "#!/bin/sh\necho quoted-ok\n")],
     );
     let outcome = registry.install_from_dir(&quoted).unwrap();
     assert_ne!(mode_of(&outcome.dir.join("bin/run.sh")) & 0o100, 0);
-    let out = run_like_the_ide(&registry.contributions().external_tools[0].tool, src.path());
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "quoted-ok\n");
+    for c in registry.contributions().external_tools {
+        let out = run_like_the_ide(&c.tool, src.path());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "quoted-ok\n",
+            "{}: {}",
+            c.tool.program,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
