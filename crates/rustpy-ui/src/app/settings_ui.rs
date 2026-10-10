@@ -21,6 +21,7 @@ pub(super) enum SettingsPage {
     ColorScheme,
     CodeStyle,
     InlayHints,
+    ReaderMode,
     Inspections,
     CodeCompletion,
     PythonTools,
@@ -55,6 +56,7 @@ impl SettingsPage {
             SettingsPage::ColorScheme => "Editor › Color Scheme › Python",
             SettingsPage::CodeStyle => "Editor › Code Style › Python",
             SettingsPage::InlayHints => "Editor › Inlay Hints",
+            SettingsPage::ReaderMode => "Editor › Reader Mode",
             SettingsPage::CodeCompletion => "Editor › General › Code Completion",
             SettingsPage::Intentions => "Editor › Intentions",
             SettingsPage::Refactoring => "Editor › Refactoring",
@@ -83,7 +85,7 @@ impl SettingsPage {
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance), ("HTTP Proxy", SettingsPage::HttpProxy), ("Passwords", SettingsPage::Passwords)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles)]),
+    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles), ("Reader Mode", SettingsPage::ReaderMode)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
@@ -251,6 +253,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 (e.tab_size, e.indent_size, e.use_tab_character, e.right_margin, e.detect_indents) = (0, 0, false, 0, false);
                 e.visual_guides.clear();
                 (e.inlay_parameter_hints, e.inlay_type_hints, e.rainbow_brackets) = (false, false, false);
+                e.reader_mode = Default::default();
                 e
             };
             strip(a) != strip(b)
@@ -259,6 +262,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ColorScheme => a.color_scheme != b.color_scheme || a.rainbow_brackets != b.rainbow_brackets || old.semantic_highlighting != new.semantic_highlighting,
         SettingsPage::CodeStyle => old.code_style != new.code_style || old.copyright != new.copyright || (a.tab_size, a.indent_size, a.use_tab_character, a.right_margin, &a.visual_guides, a.detect_indents) != (b.tab_size, b.indent_size, b.use_tab_character, b.right_margin, &b.visual_guides, b.detect_indents),
         SettingsPage::InlayHints => (a.inlay_parameter_hints, a.inlay_type_hints) != (b.inlay_parameter_hints, b.inlay_type_hints),
+        SettingsPage::ReaderMode => a.reader_mode != b.reader_mode,
         SettingsPage::Inspections => old.inspections != new.inspections,
         SettingsPage::CodeCompletion => old.completion != new.completion,
         SettingsPage::PythonTools => old.collect_runtime_types != new.collect_runtime_types || old.docstring_format != new.docstring_format,
@@ -695,6 +699,7 @@ impl IdeApp {
                     SettingsPage::ColorScheme => self.page_color_scheme(ui),
                     SettingsPage::CodeStyle => self.page_code_style(ui),
                     SettingsPage::InlayHints => self.page_inlay_hints(ui),
+                    SettingsPage::ReaderMode => self.page_reader_mode(ui),
                     SettingsPage::CodeCompletion => {
                         let c = &mut self.settings.completion;
                         ui.heading("Code Completion");
@@ -1138,6 +1143,7 @@ impl IdeApp {
         ui.checkbox(&mut e.show_right_margin, "Show right margin");
         ui.checkbox(&mut e.show_breadcrumbs, "Show breadcrumbs");
         ui.checkbox(&mut e.show_sticky_lines, "Show sticky lines");
+        ui.checkbox(&mut e.render_doc_comments, "Render documentation comments").on_hover_text("Show docstrings as formatted text. Toggle one with the gutter icon or Toggle Rendered View (Ctrl+Alt+Q); a caret in a docstring shows its source.");
         ui.heading("Smart Keys");
         ui.checkbox(&mut e.auto_indent, "Auto-indent on Enter");
         ui.checkbox(&mut e.auto_close_brackets, "Insert pair bracket");
@@ -1183,6 +1189,20 @@ impl IdeApp {
             }
         });
         ui.checkbox(&mut e.ensure_newline_at_eof, "Ensure every saved file ends with a line break");
+    }
+
+    fn page_reader_mode(&mut self, ui: &mut egui::Ui) {
+        let r = &mut self.settings.editor.reader_mode;
+        ui.heading("Reader Mode");
+        ui.checkbox(&mut r.enabled, "Use reader mode for library and read-only files");
+        ui.label(egui::RichText::new("Files in the interpreter's site-packages and standard library, bundled stubs and read-only files open in reader mode. The Reader Mode switch in the editor's top-right corner turns it off or on for one file.").color(self.theme.text_dim).small());
+        ui.add_space(6.0);
+        ui.add_enabled_ui(r.enabled, |ui| {
+            ui.label(egui::RichText::new("Show in reader mode").strong());
+            ui.checkbox(&mut r.render_docs, "Rendered documentation comments");
+            ui.checkbox(&mut r.show_warnings, "Warnings (errors are always shown)");
+            ui.checkbox(&mut r.increase_line_height, "Increased line height");
+        });
     }
 
     fn page_editor_font(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {

@@ -10,6 +10,7 @@ pub mod classes;
 pub mod completion2;
 pub mod completion_ctx;
 pub mod db;
+pub mod doc_blocks;
 pub mod docstrings;
 pub mod features;
 pub mod flow;

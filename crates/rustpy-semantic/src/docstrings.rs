@@ -60,17 +60,17 @@ pub struct ParsedDocstring {
 // Detection
 // ---------------------------------------------------------------------------
 
-static REST_FIELD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*:(param|parameter|arg|argument|key|keyword|kwarg|kwparam|type|return|returns|rtype|raise|raises|except|exception|ivar|var|cvar|attr|attribute|yield|yields|ytype)\b").unwrap());
-static EPY_FIELD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*@(param|type|return|rtype|raise|raises|except|exception|ivar|cvar|keyword|kwarg|attention|note|see|sort|summary|undocumented|yield|ytype)\b").unwrap());
-static GOOGLE_SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s*)(Args|Arguments|Parameters|Params|Keyword Args|Keyword Arguments|Kwargs|Other Parameters|Returns|Return|Yields|Yield|Raises|Raise|Except|Exceptions|Attributes|Example|Examples|Note|Notes|See Also|Todo|References|Warning|Warnings|Methods):\s*$").unwrap());
-static NUMPY_SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*(Parameters|Other Parameters|Returns|Yields|Raises|Warns|Attributes|Methods|Examples|Example|Notes|Note|See Also|References|Warnings)\s*$").unwrap());
+pub(crate) static REST_FIELD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*:(param|parameter|arg|argument|key|keyword|kwarg|kwparam|type|return|returns|rtype|raise|raises|except|exception|ivar|var|cvar|attr|attribute|yield|yields|ytype)\b").unwrap());
+pub(crate) static EPY_FIELD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*@(param|type|return|rtype|raise|raises|except|exception|ivar|cvar|keyword|kwarg|attention|note|see|sort|summary|undocumented|yield|ytype)\b").unwrap());
+pub(crate) static GOOGLE_SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s*)(Args|Arguments|Parameters|Params|Keyword Args|Keyword Arguments|Kwargs|Other Parameters|Returns|Return|Yields|Yield|Raises|Raise|Except|Exceptions|Attributes|Example|Examples|Note|Notes|See Also|Todo|References|Warning|Warnings|Methods):\s*$").unwrap());
+pub(crate) static NUMPY_SECTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*(Parameters|Other Parameters|Returns|Yields|Raises|Warns|Attributes|Methods|Examples|Example|Notes|Note|See Also|References|Warnings)\s*$").unwrap());
 static FIELD_LINE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\s*)[:@](\w+)(?:\s+([^:]+?))?\s*:\s?(.*)$").unwrap());
-static GOOGLE_ARG: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\*{0,2}[A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:\s*(.*)$").unwrap());
-static GOOGLE_RAISE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^([A-Za-z_][\w.]*)\s*:\s*(.*)$").unwrap());
+pub(crate) static GOOGLE_ARG: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\*{0,2}[A-Za-z_]\w*)\s*(?:\(([^)]*)\))?\s*:\s*(.*)$").unwrap());
+pub(crate) static GOOGLE_RAISE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^([A-Za-z_][\w.]*)\s*:\s*(.*)$").unwrap());
 static ROLE: Lazy<Regex> = Lazy::new(|| Regex::new(r":[a-zA-Z_.]+:`([^`]+)`").unwrap());
 static LINK: Lazy<Regex> = Lazy::new(|| Regex::new(r"`([^`<]+?)\s*<([^>]+)>`_").unwrap());
 
-fn is_underline(line: &str, ch: char) -> bool {
+pub(crate) fn is_underline(line: &str, ch: char) -> bool {
     let t = line.trim();
     t.len() >= 3 && t.chars().all(|c| c == ch)
 }
@@ -141,11 +141,7 @@ pub fn clean(doc: &str) -> Vec<String> {
     }
     let indent = lines.iter().skip(1).filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
     for l in lines.iter_mut().skip(1) {
-        if l.len() >= indent {
-            *l = l[indent..].to_string();
-        } else {
-            *l = l.trim_start().to_string();
-        }
+        *l = strip_indent(l, indent).to_string();
     }
     while lines.first().is_some_and(|l| l.trim().is_empty()) {
         lines.remove(0);
@@ -158,6 +154,20 @@ pub fn clean(doc: &str) -> Vec<String> {
 
 fn indent_of(l: &str) -> usize {
     l.len() - l.trim_start().len()
+}
+
+/// `l` without its first `n` bytes of leading whitespace. Never splits a
+/// character: indentation made of multi-byte whitespace (U+3000, …) is cut
+/// at a character boundary.
+fn strip_indent(l: &str, n: usize) -> &str {
+    let mut cut = 0;
+    for (i, c) in l.char_indices() {
+        if i >= n || !c.is_whitespace() {
+            break;
+        }
+        cut = i + c.len_utf8();
+    }
+    &l[cut..]
 }
 
 /// Summary (first paragraph) and the index of the first line after it.
@@ -360,7 +370,7 @@ fn section_entries(body: &[String]) -> Vec<(String, Vec<String>)> {
     entries
 }
 
-fn looks_like_type(s: &str) -> bool {
+pub(crate) fn looks_like_type(s: &str) -> bool {
     let s = s.trim();
     !s.is_empty() && !s.contains(' ') || s.chars().all(|c| c.is_alphanumeric() || " _.,[]|()".contains(c)) && s.split_whitespace().count() <= 3 && !s.ends_with('.')
 }
@@ -477,7 +487,7 @@ fn parse_google(lines: &[String], out: &mut ParsedDocstring) {
 
 fn dedent(lines: &[String]) -> String {
     let indent = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(0);
-    lines.iter().map(|l| if l.len() >= indent { l[indent..].to_string() } else { l.trim_start().to_string() }).collect::<Vec<_>>().join("\n")
+    lines.iter().map(|l| strip_indent(l, indent).to_string()).collect::<Vec<_>>().join("\n")
 }
 
 fn parse_numpy(lines: &[String], out: &mut ParsedDocstring) {
