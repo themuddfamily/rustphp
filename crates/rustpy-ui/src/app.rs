@@ -22,12 +22,14 @@ mod git_workflows;
 mod indent_status;
 mod index_ui;
 mod inplace_rename;
+mod install_package;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
 mod navigation;
 mod plugins_ui;
 mod netsec_ui;
+mod param_info;
 mod project_dialogs;
 mod project_open;
 mod project_setup;
@@ -1168,7 +1170,7 @@ impl IdeApp {
         let v = tab.state.doc.version();
         if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
             if let Some(file) = analysis.file_for_path(&path) {
-                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.import_fix_symbols().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect() };
+                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.import_fix_symbols().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect(), ..Default::default() };
                 let mut problems = inspections::inspect(&analysis, &file, &opts);
                 index_ui::add_library_import_fixes(&mut problems, &file, &self.everywhere.index);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
@@ -1183,10 +1185,6 @@ impl IdeApp {
                     let (diags, fixes) = spelling_diagnostics(&typos);
                     tab.state.extra_diagnostics.extend(diags);
                     tab.state.quick_fixes.extend(fixes);
-                }
-                // Docstring / signature mismatches (weak warnings).
-                for (range, message) in rustpy_semantic::docstrings::docstring_problems(&analysis, &file) {
-                    tab.state.extra_diagnostics.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message, code: "PyDocstring".into() });
                 }
                 // Regex injection errors.
                 let text = tab.state.doc.text();
@@ -2539,7 +2537,7 @@ impl IdeApp {
                 if !SAFE.iter().any(|c| code.starts_with(c)) {
                     continue;
                 }
-                let Some(fix) = p.fixes.first() else { continue };
+                let Some(fix) = p.primary_fix() else { continue };
                 if fix.edits.iter().any(|(r, _)| edits.iter().any(|(e, _)| e.intersect(*r).is_some_and(|x| !x.is_empty()) || e.start() == r.start())) {
                     continue;
                 }
@@ -3489,6 +3487,11 @@ impl IdeApp {
         if fix.title == "Insert documentation string stub" {
             self.generate_docstring();
             self.focus_editor = true;
+            return;
+        }
+        if let Some(dist) = inspections::install_package_target(&fix.title) {
+            let dist = dist.to_string();
+            self.install_package(&dist);
             return;
         }
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
@@ -5725,8 +5728,16 @@ impl IdeApp {
                 }
                 if let Some(info) = self.hover.info.clone().filter(|h| !h.signature.is_empty()) {
                     let theme = self.theme.clone();
+                    // The problems there head the popup (it covers the editor's problem tooltip).
+                    let problems = crate::editor::diag_style::messages_at(&self.tabs[i].state.diagnostics(), off);
                     egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.id().with("hover_doc"), egui::PopupAnchor::Pointer).show(|ui| {
                         ui.set_max_width(520.0);
+                        for m in &problems {
+                            ui.label(egui::RichText::new(m).color(theme.text));
+                        }
+                        if !problems.is_empty() {
+                            ui.separator();
+                        }
                         doc_ui(ui, &info, &theme);
                     });
                 }
@@ -5757,33 +5768,6 @@ impl IdeApp {
                 self.quick_doc = None;
             }
         }
-    }
-
-    fn draw_param_info(&mut self, ui: &mut egui::Ui, caret: Rect, h: &SignatureHelp) {
-        let theme = self.theme.clone();
-        let pos = Pos2::new(caret.left() - 8.0, caret.top() - 30.0);
-        egui::Area::new(ui.id().with("param_info")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
-                let mut job = egui::text::LayoutJob::default();
-                let font = egui::FontId::new(13.0, crate::theme::mono_family(false, false));
-                let bold = egui::FontId::new(13.0, crate::theme::mono_family(true, false));
-                let mut pos = 0usize;
-                let active = h.active.and_then(|a| h.params.get(a).copied());
-                if let Some((s, e)) = active {
-                    job.append(&h.label[..s], 0.0, egui::text::TextFormat { font_id: font.clone(), color: theme.text, ..Default::default() });
-                    job.append(&h.label[s..e], 0.0, egui::text::TextFormat { font_id: bold, color: theme.accent, background: theme.hover_bg, ..Default::default() });
-                    pos = e;
-                }
-                job.append(&h.label[pos..], 0.0, egui::text::TextFormat { font_id: font, color: theme.text, ..Default::default() });
-                ui.label(job);
-                if let Some(d) = &h.docstring {
-                    ui.label(egui::RichText::new(d).color(theme.text_dim).small());
-                }
-                if h.overloads > 1 {
-                    ui.label(egui::RichText::new(format!("+{} overloads", h.overloads - 1)).color(theme.text_dim).small());
-                }
-            });
-        });
     }
 
     fn draw_intentions(&mut self, ui: &mut egui::Ui, caret: Rect, fixes: &[QuickFix], selected: usize) {
@@ -8242,6 +8226,9 @@ impl eframe::App for IdeApp {
         self.poll_debug(&ctx);
         if self.packages_panel.poll() {
             ctx.request_repaint();
+        }
+        if self.packages_panel.take_packages_changed() {
+            self.packages_changed();
         }
         {
             let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();

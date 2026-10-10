@@ -100,6 +100,8 @@ pub enum HighlightTag {
     Rainbow4,
     Rainbow5,
     Rainbow6,
+    /// Unused imports and local variables (grayed out instead of underlined).
+    Unused,
 }
 
 /// A highlighted byte range.

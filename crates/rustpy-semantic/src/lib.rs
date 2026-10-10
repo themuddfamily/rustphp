@@ -3,6 +3,7 @@
 
 pub mod endpoints;
 pub mod runtime_types;
+pub mod call_help;
 pub mod calls;
 pub mod change_signature;
 pub mod classes;
@@ -11,11 +12,13 @@ pub mod completion_ctx;
 pub mod db;
 pub mod docstrings;
 pub mod features;
+pub mod flow;
 pub mod hierarchy;
 pub mod infer;
 pub mod inspections;
 pub mod intentions;
 pub mod module;
+pub mod narrow;
 pub mod refactor;
 pub mod refactor2;
 pub mod scope;

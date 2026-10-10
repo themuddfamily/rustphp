@@ -50,6 +50,8 @@ pub struct PackagesPanel {
     /// Set when a pip task finishes, to its exit code, for callers that started it
     /// with `adopt_task`.
     finished: Option<Option<i32>>,
+    /// A pip task succeeded since the last [`Self::take_packages_changed`].
+    packages_changed: bool,
 }
 
 impl PackagesPanel {
@@ -102,6 +104,19 @@ impl PackagesPanel {
     /// The exit code of the pip task that finished since the last call.
     pub fn take_finished(&mut self) -> Option<Option<i32>> {
         self.finished.take()
+    }
+
+    /// Installs `spec` (`name` or `name==version`) in the background; the
+    /// error message when pip cannot be started.
+    pub fn install(&mut self, spec: &str) -> Option<String> {
+        let Some(interp) = self.interpreter.clone() else { return Some("No Python interpreter configured for the project".into()) };
+        let args: Vec<String> = if self.allow_break_system { vec![rustpy_packages::BREAK_SYSTEM_PACKAGES.into()] } else { Vec::new() };
+        self.start_task(rustpy_packages::install(&interp, spec, &args))
+    }
+
+    /// Whether a pip task has changed the installed packages since the last call.
+    pub fn take_packages_changed(&mut self) -> bool {
+        std::mem::take(&mut self.packages_changed)
     }
 
     pub fn install_requirements(&mut self, path: &Path) -> Option<String> {
@@ -209,6 +224,7 @@ impl PackagesPanel {
                     Some(c) => format!("{label}: exited with code {c}"),
                     None => format!("{label}: stopped"),
                 });
+                self.packages_changed |= code == Some(0);
                 if rustpy_packages::is_externally_managed_error(&self.log) {
                     self.log.push("This interpreter is externally managed (PEP 668). Create a virtual environment, or enable 'Allow --break-system-packages' below.".into());
                 }

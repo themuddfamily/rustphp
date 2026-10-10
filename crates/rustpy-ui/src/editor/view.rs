@@ -321,6 +321,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         if highlighting {
             ui.ctx().request_repaint();
         }
+        // Unused imports and locals read gray instead of underlined.
+        let spans = if diagnostics.iter().any(|d| super::diag_style::look(d) == super::diag_style::Look::Unused) {
+            let ranges = super::diag_style::unused_ranges(&diagnostics, state.syntax());
+            super::diag_style::with_unused(spans, &ranges)
+        } else {
+            spans
+        };
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
@@ -548,8 +555,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
-        // ---- diagnostics: wavy underlines ---------------------------------------
+        // ---- diagnostics: wavy underlines (strike-through for deprecations) ----
         for d in &diagnostics {
+            let look = super::diag_style::look(d);
+            if look == super::diag_style::Look::Unused {
+                continue;
+            }
             let s = state.doc.offset_to_position(d.range.start());
             let e = state.doc.offset_to_position(d.range.end());
             let Some(ll) = layouts.iter().find(|l| l.line == s.line as usize) else { continue };
@@ -561,6 +572,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let mut x1 = if (p0.y - p1.y).abs() < 0.5 { p1.x } else { ll.galley.size().x };
             if x1 - x0 < char_w * 0.6 {
                 x1 = x0 + char_w;
+            }
+            if look == super::diag_style::Look::StrikeOut {
+                let y = ll.origin.y + p0.y + line_h * 0.55;
+                painter.line_segment([Pos2::new(ll.origin.x + x0, y), Pos2::new(ll.origin.x + x1, y)], Stroke::new(1.0, default_color));
+                continue;
             }
             let color = match d.severity {
                 rustpy_core::Severity::Error => rgb(cfg.scheme.editor.error_underline),

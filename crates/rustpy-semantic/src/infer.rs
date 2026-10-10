@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use rustpy_core::{FileId, TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
@@ -46,9 +46,40 @@ enum GuardKind {
     Return,
 }
 
+/// A computation in progress (see [`Inferer::enter`]).
+struct Frame {
+    /// Lowest depth of an unfinished computation whose result this one used
+    /// (a cut cycle or a provisional type); `usize::MAX` when none.
+    low: usize,
+    /// Provisional binding types that depend on this computation being unfinished.
+    dependents: Vec<(FileId, TextRange)>,
+}
+
+type GuardKey = (FileId, TextRange, GuardKind);
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many more binding types this thread may compute, so a
+    /// test catches runaway recomputation quickly instead of hanging.
+    pub(crate) static BINDING_BUDGET: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+pub static DBG_BINDINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DBG_EXPRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub struct Inferer<'a> {
     pub db: &'a Analysis,
-    guard: RefCell<FxHashSet<(FileId, TextRange, GuardKind)>>,
+    /// Computations in progress (cycle detection), with their depth: their
+    /// 1-based index in `frames`.
+    guard: RefCell<FxHashMap<GuardKey, usize>>,
+    /// One frame per computation in progress, innermost last.
+    frames: RefCell<Vec<Frame>>,
+    /// Binding types no unfinished computation contributed to.
+    binding_cache: RefCell<FxHashMap<(FileId, TextRange), Type>>,
+    /// Binding types computed inside a cycle, with the depth of the
+    /// unfinished computation they read (the cycle's head): they hold while
+    /// it runs and are dropped when it ends. Without them, every binding of
+    /// a loop-carried cycle would be recomputed in every order (exponential).
+    provisional: RefCell<FxHashMap<(FileId, TextRange), (usize, Type)>>,
     class_cache: RefCell<FxHashMap<ClassRef, Arc<ClassInfo>>>,
     mro_cache: RefCell<FxHashMap<ClassRef, Arc<Vec<ClassRef>>>>,
     sig_cache: RefCell<FxHashMap<FunctionRef, Arc<Signature>>>,
@@ -59,7 +90,7 @@ const BUILTIN_SPECIAL: &[&str] = &["Any", "Union", "Optional", "List", "Dict", "
 
 impl<'a> Inferer<'a> {
     pub fn new(db: &'a Analysis) -> Self {
-        Self { db, guard: RefCell::new(FxHashSet::default()), class_cache: RefCell::new(FxHashMap::default()), mro_cache: RefCell::new(FxHashMap::default()), sig_cache: RefCell::new(FxHashMap::default()), synth_cache: RefCell::new(FxHashMap::default()) }
+        Self { db, guard: RefCell::new(FxHashMap::default()), frames: RefCell::new(Vec::new()), binding_cache: RefCell::new(FxHashMap::default()), provisional: RefCell::new(FxHashMap::default()), class_cache: RefCell::new(FxHashMap::default()), mro_cache: RefCell::new(FxHashMap::default()), sig_cache: RefCell::new(FxHashMap::default()), synth_cache: RefCell::new(FxHashMap::default()) }
     }
 
     // ----- builtins helpers ---------------------------------------------------
@@ -181,14 +212,95 @@ impl<'a> Inferer<'a> {
 
     // ----- binding types -----------------------------------------------------
 
+    /// Starts the computation `key`. `false` when it is already in progress:
+    /// a cycle, which the caller cuts (usually with an unknown type).
+    fn enter(&self, key: GuardKey) -> bool {
+        let mut guard = self.guard.borrow_mut();
+        if let Some(&depth) = guard.get(&key) {
+            drop(guard);
+            self.note_cycle(depth);
+            return false;
+        }
+        let mut frames = self.frames.borrow_mut();
+        frames.push(Frame { low: usize::MAX, dependents: Vec::new() });
+        guard.insert(key, frames.len());
+        true
+    }
+
+    /// Ends the computation `key` started by [`Self::enter`]. Returns the
+    /// depth of the outermost unfinished computation its result used, when
+    /// that is an enclosing one (the result is then incomplete until it ends).
+    fn leave(&self, key: GuardKey) -> Option<usize> {
+        self.guard.borrow_mut().remove(&key);
+        let mut frames = self.frames.borrow_mut();
+        let depth = frames.len();
+        let frame = frames.pop()?;
+        if !frame.dependents.is_empty() {
+            let mut provisional = self.provisional.borrow_mut();
+            for k in &frame.dependents {
+                if provisional.get(k).is_some_and(|(head, _)| *head == depth) {
+                    provisional.remove(k);
+                }
+            }
+        }
+        if frame.low >= depth {
+            return None;
+        }
+        if let Some(parent) = frames.last_mut() {
+            parent.low = parent.low.min(frame.low);
+        }
+        Some(frame.low)
+    }
+
+    /// The depth of the computation of binding `id` when it is in progress.
+    pub(crate) fn binding_in_progress(&self, file: &FileInfo, id: BindingId) -> Option<usize> {
+        self.guard.borrow().get(&(file.id, file.scopes.binding(id).range, GuardKind::Binding)).copied()
+    }
+
+    /// Notes that the current computation used the unfinished result of the
+    /// one at `depth` (a cut cycle).
+    pub(crate) fn note_cycle(&self, depth: usize) {
+        if let Some(frame) = self.frames.borrow_mut().last_mut() {
+            frame.low = frame.low.min(depth);
+        }
+    }
+
     pub fn type_of_binding(&self, file: &Arc<FileInfo>, id: BindingId) -> Type {
-        let b = file.scopes.binding(id).clone();
+        let b = file.scopes.binding(id);
+        let cache_key = (file.id, b.range);
+        if let Some(t) = self.binding_cache.borrow().get(&cache_key) {
+            return t.clone();
+        }
+        let provisional = self.provisional.borrow().get(&cache_key).cloned();
+        if let Some((head, t)) = provisional {
+            self.note_cycle(head);
+            return t;
+        }
+        let b = b.clone();
         let key = (file.id, b.range, GuardKind::Binding);
-        if !self.guard.borrow_mut().insert(key) {
+        if !self.enter(key) {
             return Type::Unknown;
         }
+        crate::infer::DBG_BINDINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        BINDING_BUDGET.with(|left| {
+            assert!(left.get() > 0, "binding type computations over the test budget");
+            left.set(left.get() - 1);
+        });
         let ty = self.type_of_binding_inner(file, id, &b);
-        self.guard.borrow_mut().remove(&key);
+        match self.leave(key) {
+            // No cycle leads outside this computation: final.
+            None => {
+                self.binding_cache.borrow_mut().insert(cache_key, ty.clone());
+            }
+            // Read an enclosing unfinished computation: valid until it ends.
+            Some(head) => {
+                self.provisional.borrow_mut().insert(cache_key, (head, ty.clone()));
+                if let Some(frame) = self.frames.borrow_mut().get_mut(head - 1) {
+                    frame.dependents.push(cache_key);
+                }
+            }
+        }
         ty
     }
 
@@ -240,15 +352,30 @@ impl<'a> Inferer<'a> {
                 }
             }
             BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam => self.param_type(file, id, b),
-            BindingKind::Assignment | BindingKind::Walrus => match b.value {
-                Some(v) => self.widen(self.type_of_range(file, v)),
-                None => self.unpacked_target_type(file, b),
-            },
+            BindingKind::Assignment | BindingKind::Walrus => {
+                // `x: Optional[str] = None` declares more than its value shows.
+                if let Some(a) = b.annotation {
+                    let declared = self.annotation_type_range(file, a);
+                    if !declared.is_unknown() {
+                        return declared;
+                    }
+                }
+                match b.value {
+                    Some(v) => self.widen(self.type_of_range(file, v)),
+                    None => self.unpacked_target_type(file, b),
+                }
+            }
             BindingKind::Annotation => b.annotation.map(|a| self.annotation_type_range(file, a)).unwrap_or(Type::Unknown),
             BindingKind::AugAssignment => {
-                let ids = file.scopes.bindings_in(b.scope, &b.name);
-                let prev = ids.iter().rev().find(|x| file.scopes.binding(**x).range.start() < b.range.start() && file.scopes.binding(**x).is_definition()).copied();
-                prev.map(|p| self.type_of_binding(file, p)).unwrap_or(Type::Unknown)
+                let old = match self.aug_assign_read_type(file, b) {
+                    Some(t) => t,
+                    None => {
+                        let ids = file.scopes.bindings_in(b.scope, &b.name);
+                        let prev = ids.iter().rev().find(|x| file.scopes.binding(**x).range.start() < b.range.start() && file.scopes.binding(**x).is_definition()).copied();
+                        prev.map(|p| self.type_of_binding(file, p)).unwrap_or(Type::Unknown)
+                    }
+                };
+                self.aug_assign_result(file, b, old)
             }
             BindingKind::For | BindingKind::CompTarget => match b.value {
                 Some(v) => self.iter_type(&self.type_of_range(file, v)),
@@ -489,16 +616,20 @@ impl<'a> Inferer<'a> {
     }
 
     pub fn type_of_expr(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Type {
+        if self.frames.borrow().is_empty() {
+            self.settle_loop_variables(file, expr);
+        }
         let key = (file.id, expr.text_range(), GuardKind::Expr);
-        if !self.guard.borrow_mut().insert(key) {
+        if !self.enter(key) {
             return Type::Unknown;
         }
+        crate::infer::DBG_EXPRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let t = self.type_of_expr_inner(file, expr);
-        self.guard.borrow_mut().remove(&key);
+        self.leave(key);
         t
     }
 
-    fn scope_of(&self, file: &FileInfo, node: &SyntaxNode) -> ScopeId {
+    pub(crate) fn scope_of(&self, file: &FileInfo, node: &SyntaxNode) -> ScopeId {
         // Expressions in default values / decorators / base classes belong to the enclosing scope.
         let mut n = Some(node.clone());
         while let Some(cur) = n {
@@ -520,14 +651,8 @@ impl<'a> Inferer<'a> {
 
     fn type_of_expr_inner(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Type {
         match expr {
-            ast::Expr::Name(n) => {
-                let name = n.name_text();
-                let scope = self.scope_of(file, n.syntax());
-                match self.resolve_name(file, scope, &name) {
-                    Some(def) => self.type_of_binding(&def.file, def.binding),
-                    None => Type::Unknown,
-                }
-            }
+            // Flow-sensitive and narrowed (see narrow.rs).
+            ast::Expr::Name(n) => self.name_type(file, n),
             ast::Expr::Literal(l) => match l.kind() {
                 Some(SyntaxKind::INT_NUMBER) => {
                     let text = l.text();
@@ -623,6 +748,14 @@ impl<'a> Inferer<'a> {
                             }
                         }
                         _ => {}
+                    }
+                }
+                // `object.__new__(cls)` / `super().__new__(cls)` create a `cls` instance.
+                if let ast::Expr::Attribute(a) = &callee {
+                    if a.attr_text() == "__new__" {
+                        if let Some(Type::Class(cls, args)) = c.arg_list().and_then(|l| l.positional().next()).map(|first| self.type_of_expr(file, &first)) {
+                            return Type::Instance(cls, args);
+                        }
                     }
                 }
                 let (pos, kw) = self.call_args(file, c);
@@ -783,6 +916,38 @@ impl<'a> Inferer<'a> {
         Type::Unknown
     }
 
+    /// The value `x op= v` binds: `x.__iop__(v)`, else `x op v` (with the
+    /// reflected operator); `old`, the value read, when neither is known.
+    fn aug_assign_result(&self, file: &Arc<FileInfo>, b: &crate::scope::Binding, old: Type) -> Type {
+        use SyntaxKind as K;
+        if old.is_unknown() {
+            return old;
+        }
+        let Some(stmt) = node_with_range(&file.parse.syntax_node(), b.node_range, |n| n.kind() == K::AUG_ASSIGN_STMT) else { return old };
+        let Some(op) = stmt.children_with_tokens().filter_map(|e| e.into_token()).map(|t| t.kind()).find(|k| k.is_augmented_assign_op()) else { return old };
+        let (binary, inplace) = match op {
+            K::PLUS_EQ => (K::PLUS, "__iadd__"),
+            K::MINUS_EQ => (K::MINUS, "__isub__"),
+            K::STAR_EQ => (K::STAR, "__imul__"),
+            K::SLASH_EQ => (K::SLASH, "__itruediv__"),
+            K::SLASH_SLASH_EQ => (K::SLASH_SLASH, "__ifloordiv__"),
+            K::PERCENT_EQ => (K::PERCENT, "__imod__"),
+            K::STAR_STAR_EQ => (K::STAR_STAR, "__ipow__"),
+            K::AT_EQ => (K::AT, "__imatmul__"),
+            K::AMP_EQ => (K::AMP, "__iand__"),
+            K::PIPE_EQ => (K::PIPE, "__ior__"),
+            K::CARET_EQ => (K::CARET, "__ixor__"),
+            K::SHL_EQ => (K::SHL, "__ilshift__"),
+            K::SHR_EQ => (K::SHR, "__irshift__"),
+            _ => return old,
+        };
+        let Some(rhs) = b.value.map(|v| self.type_of_range(file, v)) else { return old };
+        let lhs = self.widen(old.clone());
+        let inplace_result = if matches!(lhs, Type::Union(_)) { None } else { self.dunder_call_checked(&lhs, inplace, std::slice::from_ref(&self.widen(rhs.clone()))).filter(|t| !t.is_unknown()) };
+        let result = inplace_result.unwrap_or_else(|| self.binary_op(binary, &lhs, &rhs));
+        if result.is_unknown() { old } else { self.widen(result) }
+    }
+
     fn dunder_call(&self, recv: &Type, name: &str, args: &[Type]) -> Option<Type> {
         let m = self.lookup_member(recv, name)?;
         if !m.is_callable() {
@@ -847,7 +1012,7 @@ impl<'a> Inferer<'a> {
 
     // ----- calls ------------------------------------------------------------------
 
-    fn call_args(&self, file: &Arc<FileInfo>, c: &ast::CallExpr) -> (Vec<Type>, Vec<(SmolStr, Type)>) {
+    pub(crate) fn call_args(&self, file: &Arc<FileInfo>, c: &ast::CallExpr) -> (Vec<Type>, Vec<(SmolStr, Type)>) {
         let mut pos = Vec::new();
         let mut kw = Vec::new();
         if let Some(args) = c.arg_list() {
@@ -1022,7 +1187,7 @@ impl<'a> Inferer<'a> {
         sigs.last().cloned().unwrap_or_else(|| Arc::new(Signature { params: vec![], ret: Type::Unknown, is_async: false, def: None, docstring: None, ret_inferred: false }))
     }
 
-    fn arguments_fit(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> bool {
+    pub(crate) fn arguments_fit(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> bool {
         let mut pos_iter = pos.iter();
         let has_varargs = sig.params.iter().any(|p| p.kind == ParamKind::VarArgs);
         for p in &sig.params {
@@ -1421,7 +1586,11 @@ impl<'a> Inferer<'a> {
                     // Strip ClassVar[...] wrapper handled in annotation_type.
                     return Some(t);
                 }
-                m.value.map(|v| self.widen(self.type_of_range(&file, v)))
+                match m.value {
+                    Some(v) => Some(self.widen(self.type_of_range(&file, v))),
+                    // Declared without a type (`__slots__` entries).
+                    None => (m.kind == MemberKind::InstanceVar).then_some(Type::Unknown),
+                }
             }
             MemberKind::NestedClass => Some(Type::Class(ClassRef { file: m.file, range: file.scopes.binding(m.binding?).node_range, name: m.name.clone() }, vec![])),
         }
@@ -1634,7 +1803,7 @@ impl<'a> Inferer<'a> {
         }
         let Some(body) = f.body() else { return Type::Unknown };
         let key = (file.id, f.text_range(), GuardKind::Return);
-        if !self.guard.borrow_mut().insert(key) {
+        if !self.enter(key) {
             return Type::Unknown;
         }
         let mut returns: Vec<Type> = Vec::new();
@@ -1671,7 +1840,7 @@ impl<'a> Inferer<'a> {
                 _ => {}
             }
         }
-        self.guard.borrow_mut().remove(&key);
+        self.leave(key);
         if !yields.is_empty() {
             let y = Type::union(yields);
             let r = if returns.is_empty() { Type::None } else { Type::union(returns) };
@@ -1700,11 +1869,11 @@ impl<'a> Inferer<'a> {
     /// Interprets `expr` as a type expression.
     pub fn annotation_type(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Type {
         let key = (file.id, expr.text_range(), GuardKind::Annotation);
-        if !self.guard.borrow_mut().insert(key) {
+        if !self.enter(key) {
             return Type::Unknown;
         }
         let t = self.annotation_type_inner(file, expr);
-        self.guard.borrow_mut().remove(&key);
+        self.leave(key);
         t
     }
 
