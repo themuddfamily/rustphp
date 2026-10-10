@@ -272,6 +272,22 @@ pub struct ExternalTool {
     pub show_console: bool,
 }
 
+/// Settings › Editor › TextMate Bundles entry: a TextMate bundle folder
+/// (`.tmbundle`), a VS Code extension folder (`package.json` + `syntaxes/`), a
+/// folder of either, or a single `.tmLanguage` / `.tmLanguage.json` grammar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextMateBundle {
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
+impl Default for TextMateBundle {
+    fn default() -> Self {
+        Self { path: PathBuf::new(), enabled: true }
+    }
+}
+
 /// Settings › Tools › File Watchers entry: runs a program when a matching file is saved.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -363,6 +379,9 @@ pub struct Settings {
     pub refactoring: RefactoringSettings,
     pub external_tools: Vec<ExternalTool>,
     pub file_watchers: Vec<FileWatcher>,
+    /// Settings › Editor › TextMate Bundles: grammars for languages without a
+    /// built-in highlighter, in priority order (later bundles win).
+    pub textmate_bundles: Vec<TextMateBundle>,
     /// Browser command for "Open in Browser" (empty = system default).
     pub browser: String,
     /// Semantic highlighting of local variables and parameters ("rainbow").
@@ -697,6 +716,20 @@ mod tests {
         assert_eq!(s.open_project_in(), OpenProjectIn::NewWindow);
         s.set_open_project_in(OpenProjectIn::CurrentWindow);
         assert_eq!(s.open_project_in(), OpenProjectIn::CurrentWindow);
+    }
+
+    #[test]
+    fn textmate_bundles_roundtrip_and_default_to_enabled() {
+        let mut s = Settings::default();
+        s.textmate_bundles.push(TextMateBundle { path: PathBuf::from("/b/rust"), enabled: false });
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.textmate_bundles, s.textmate_bundles);
+        // An entry without `enabled` (hand-written settings) is enabled.
+        let s: Settings = serde_json::from_str(r#"{"textmate_bundles": [{"path": "/b/go"}]}"#).unwrap();
+        assert_eq!(s.textmate_bundles, vec![TextMateBundle { path: PathBuf::from("/b/go"), enabled: true }]);
+        // Older settings files have no list.
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().textmate_bundles.is_empty());
     }
 
     #[test]

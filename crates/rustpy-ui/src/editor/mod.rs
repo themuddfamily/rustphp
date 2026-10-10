@@ -10,6 +10,7 @@ pub mod rich_copy;
 pub mod smart_keys;
 pub mod structure_moves;
 pub mod syntax_support;
+pub mod textmate;
 #[cfg(test)]
 mod tests;
 pub mod text_folding;

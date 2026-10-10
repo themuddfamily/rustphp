@@ -239,8 +239,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
 
         // ---- layout visible lines ---------------------------------------
-        let spans = state.highlight_spans().to_vec();
         let first_line = rows.get(first_row).copied().unwrap_or(0);
+        let last_line = rows.get(last_row.saturating_sub(1)).copied().unwrap_or(first_line);
+        let (spans, highlighting) = state.view_highlight_spans(first_line, last_line);
+        if highlighting {
+            ui.ctx().request_repaint();
+        }
         let mut span_idx = spans.partition_point(|s| s.range.end() <= state.doc.line_range(first_line).start());
         let mut layouts: Vec<LineLayout> = Vec::with_capacity(last_row.saturating_sub(first_row));
         let default_color = rgb(cfg.scheme.editor.foreground);
