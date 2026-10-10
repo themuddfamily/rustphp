@@ -143,7 +143,8 @@ impl Language {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Caret {
     pub sel: Selection,
-    /// Character column to aim for when moving up/down.
+    /// Character column to aim for when moving up/down (with soft wraps on:
+    /// the display column within a visual row).
     pub goal_column: Option<u32>,
 }
 
@@ -261,6 +262,9 @@ pub struct EditorState {
     pub auto_closers: Vec<TextSize>,
     /// Lines to scroll the view by (Ctrl+Up/Down); consumed by the view.
     pub pending_scroll_lines: i32,
+    /// How the view soft-wraps lines (set by the view each frame; `None` while
+    /// soft wraps are off): Up/Down then move by visual rows.
+    pub soft_wrap: Option<super::soft_wrap::SoftWrap>,
     /// Semantic diagnostics (unresolved references, …) computed by the app.
     pub extra_diagnostics: Vec<Diagnostic>,
     /// Inlay hints for `semantic_version` (sorted by offset).
@@ -299,7 +303,7 @@ pub struct EditorState {
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        let mut s = Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None, detected_indent: None, indent_override: None };
+        let mut s = Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, soft_wrap: None, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None, detected_indent: None, indent_override: None };
         s.redetect_indent();
         s
     }

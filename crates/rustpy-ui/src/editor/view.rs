@@ -201,6 +201,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let avail_pre = ui.available_rect_before_wrap();
     let soft_wrap = cfg.settings.soft_wrap;
     let wrap_cols = if soft_wrap { (((avail_pre.width() - gutter_w - 12.0) / char_w).floor() as usize).max(20) } else { usize::MAX };
+    // Caret movement (Up/Down by visual rows) follows the same wrapping.
+    state.soft_wrap = soft_wrap.then_some(super::soft_wrap::SoftWrap { cols: wrap_cols, tab_size });
     let rows_per_line: Option<Vec<u32>> = if soft_wrap {
         let version = state.doc.version();
         let cached = view.wrap_cache.as_ref().filter(|(v, c, _)| *v == version && *c == wrap_cols).map(|(_, _, r)| r.clone());
@@ -589,7 +591,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             let mut y = row_y(row);
             let x = match layouts.iter().find(|l| l.line == line) {
                 Some(ll) => {
-                    let pc = pos_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size);
+                    let pc = caret_pos_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size);
                     y = ll.origin.y + pc.y;
                     ll.origin.x + pc.x
                 }
@@ -610,7 +612,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let mut y = row_y(row);
                 let x = match layouts.iter().find(|l| l.line == line) {
                     Some(ll) => {
-                        let pc = pos_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size);
+                        let pc = caret_pos_of_col(ll, &state.doc.line_text(line), p.column as usize, tab_size);
                         y = ll.origin.y + pc.y;
                         ll.origin.x + pc.x
                     }
@@ -1224,11 +1226,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let last_visible = ((((new_top + viewport.height() - 2.0) / line_h).floor() as usize).saturating_sub(1)).clamp(first_visible, rows.len() - 1);
                 let caret = state.primary();
                 let pos = state.doc.offset_to_position(caret.head());
-                let goal = caret.goal_column.unwrap_or(pos.column);
-                let row = line_row(pos.line as usize).unwrap_or(0);
+                // With soft wraps the caret's own visual row counts, and the goal
+                // is its column within the row.
+                let (sub_row, x) = state.visual_row_col(caret.head()).unwrap_or((0, pos.column as usize));
+                let goal = caret.goal_column.unwrap_or(x as u32);
+                let row = line_row(pos.line as usize).unwrap_or(0) + sub_row;
                 let target_row = if row < first_visible { Some(first_visible) } else if row > last_visible { Some(last_visible) } else { None };
                 if let Some(r) = target_row {
-                    let off = state.doc.position_to_offset(Position::new(rows[r] as u32, goal));
+                    let off = state.offset_at_visual_row(rows[r], row_sub[r] as usize, goal as usize).unwrap_or_else(|| state.doc.position_to_offset(Position::new(rows[r] as u32, goal)));
                     state.set_carets(vec![Caret { sel: rustpy_text::Selection::caret(off), goal_column: Some(goal) }]);
                 }
             }
@@ -1377,19 +1382,17 @@ fn compute_rows_per_line(state: &EditorState, tab_size: usize, cols: usize) -> V
     for line in 0..n {
         let lr = state.doc.line_range(line);
         let text = state.doc.line_text(line);
-        let mut width = 0usize;
-        for c in text.chars() {
-            width += if c == '\t' { tab_size } else { 1 };
-        }
         while hi < hints.len() && hints[hi].offset < lr.start() {
             hi += 1;
         }
         let mut hj = hi;
+        let mut hint_chars = 0usize;
         while hj < hints.len() && hints[hj].offset <= lr.end() {
-            width += hints[hj].label.chars().count();
+            hint_chars += hints[hj].label.chars().count();
             hj += 1;
         }
-        out.push((width.max(1)).div_ceil(cols).max(1) as u32);
+        let width = super::soft_wrap::line_width(&text, hint_chars, tab_size);
+        out.push(super::soft_wrap::rows_for_width(width, cols) as u32);
     }
     out
 }
@@ -1426,6 +1429,21 @@ fn paint_text_range(painter: &egui::Painter, state: &EditorState, layouts: &[Lin
 
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
 fn pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 {
+    let r = ll.galley.pos_from_cursor(CCursor::new(display_col_of(ll, text, col, tab_size)));
+    Pos2::new(r.min.x, r.min.y)
+}
+
+/// Where a caret before source column `col` is drawn: like [`pos_of_col`],
+/// except that at a soft-wrap boundary the caret starts the next row (where
+/// typed text goes and where Down puts it) instead of ending the previous one.
+fn caret_pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 {
+    let cursor = CCursor { prefer_next_row: true, ..CCursor::new(display_col_of(ll, text, col, tab_size)) };
+    let r = ll.galley.pos_from_cursor(cursor);
+    Pos2::new(r.min.x, r.min.y)
+}
+
+/// Galley character index of source column `col` (tabs expanded, inlay hints before it).
+fn display_col_of(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> usize {
     let mut display_col = 0usize;
     let mut vis = 0usize;
     for c in text.chars().take(col) {
@@ -1438,8 +1456,7 @@ fn pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 
             display_col += len;
         }
     }
-    let r = ll.galley.pos_from_cursor(CCursor::new(display_col));
-    Pos2::new(r.min.x, r.min.y)
+    display_col
 }
 
 fn expand_tabs(text: &str, tab_size: usize) -> (String, Option<Vec<usize>>) {

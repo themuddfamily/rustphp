@@ -1,8 +1,8 @@
 //! The editor tab strip (roadmap §1.5 Tabs): context menu (close others / all /
 //! all but pinned / to the left / to the right, pin, split, copy path, select
 //! in project), pinned tabs first, distinguishing folder names for identical
-//! file names, horizontal scrolling with a list of hidden tabs, and drag to
-//! reorder (also into the other split group).
+//! file names, horizontal scrolling with a list of hidden tabs, drag to
+//! reorder (also into the other split group), closing tabs and Reopen Closed Tab.
 
 use super::*;
 
@@ -29,6 +29,35 @@ enum TabEvent {
     /// Drop the tab `id` next to tab `target` (after it when `after`), or at the
     /// end of `group` when there is no target.
     Move { id: egui::Id, target: Option<usize>, after: bool, group: u8 },
+}
+
+/// A closed editor tab that Reopen Closed Tab can bring back: the file and
+/// where its tab was (split group, position among that group's tabs).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ClosedTab {
+    pub path: PathBuf,
+    pub group: u8,
+    pub index: usize,
+}
+
+/// How many closed tabs Reopen Closed Tab remembers.
+const CLOSED_TABS_KEPT: usize = 50;
+
+/// A tab index after the tab at `removed` is gone (`None` when it was that tab).
+fn index_after_removal(index: Option<usize>, removed: usize) -> Option<usize> {
+    match index {
+        Some(j) if j == removed => None,
+        Some(j) if j > removed => Some(j - 1),
+        j => j,
+    }
+}
+
+/// The tab to show in `closed`'s group once it is closed, as an index into the
+/// remaining tabs (`groups`: every tab's split group before the close). Like
+/// PyCharm's default closing policy: the left neighbour, else the next tab.
+fn neighbour_after_close(groups: &[u8], closed: usize) -> Option<usize> {
+    let group = *groups.get(closed)?;
+    (0..closed).rev().find(|j| groups[*j] == group).or_else(|| (closed + 1..groups.len()).find(|j| groups[*j] == group).map(|j| j - 1))
 }
 
 /// Tab titles: the file names, and for a name that is open more than once the
@@ -75,6 +104,70 @@ fn tabs_to_close(tabs: &[(u8, bool)], group: u8, anchor: Option<usize>, side: Op
 }
 
 impl IdeApp {
+    /// Closes tab `i` without asking about unsaved changes and remembers it for
+    /// Reopen Closed Tab. Closing a background tab keeps the active editor
+    /// (PyCharm never switches files then); closing the tab a group shows
+    /// selects its left neighbour, else the next tab, and an emptied group hands
+    /// over to the other group's editor.
+    pub(super) fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let groups: Vec<u8> = self.tabs.iter().map(|t| t.group).collect();
+        let group = groups[i];
+        let shown = self.group_active_tab(group) == Some(i);
+        let index = groups[..i].iter().filter(|g| **g == group).count();
+        let tab = self.tabs.remove(i);
+        if let Some(path) = tab.state.path {
+            self.closed_tabs.push(ClosedTab { path, group, index });
+            if self.closed_tabs.len() > CLOSED_TABS_KEPT {
+                self.closed_tabs.remove(0);
+            }
+        }
+        self.detached = index_after_removal(self.detached, i);
+        let neighbour = if shown { neighbour_after_close(&groups, i) } else { None };
+        if let Some(j) = neighbour {
+            self.group_active[usize::from(group)] = Some(self.tabs[j].view.id);
+        }
+        self.active = match index_after_removal(self.active, i) {
+            Some(a) => Some(a),
+            None if self.tabs.is_empty() => None,
+            None => neighbour.or_else(|| self.group_active[usize::from(group ^ 1)].and_then(|id| self.tabs.iter().position(|t| t.view.id == id))).or(Some(0)),
+        };
+        self.focus_editor = true;
+    }
+
+    /// Reopen Closed Tab: the most recently closed file comes back where its
+    /// tab was (files deleted since are skipped).
+    pub(super) fn reopen_closed_tab(&mut self) {
+        while let Some(closed) = self.closed_tabs.pop() {
+            if !closed.path.starts_with("<typeshed>") && !closed.path.exists() {
+                continue;
+            }
+            let before = self.tabs.len();
+            self.open_file(&closed.path);
+            if self.tabs.len() > before {
+                if let Some(id) = self.active.and_then(|a| self.tabs.get(a)).map(|t| t.view.id) {
+                    let group = if self.split.is_some() { closed.group } else { 0 };
+                    let target = self.tabs.iter().enumerate().filter(|(_, t)| t.group == group && t.view.id != id).nth(closed.index).map(|(j, _)| j);
+                    self.move_tab(id, target, false, group);
+                }
+            }
+            return;
+        }
+    }
+
+    /// Drops every editor tab and everything that refers to tabs by index
+    /// (opening or closing a project): nothing of the old project can be
+    /// reopened or stay in a detached window.
+    pub(super) fn forget_all_tabs(&mut self) {
+        self.tabs.clear();
+        self.active = None;
+        self.detached = None;
+        self.closed_tabs.clear();
+        self.group_active = [None, None];
+    }
+
     /// Keeps pinned tabs first (stable within each group) and the active /
     /// detached tab indices pointing at the same editors.
     fn sort_pinned_first(&mut self) {
@@ -398,5 +491,147 @@ mod tests {
         assert_eq!(tabs_to_close(&tabs, 0, None, None, false), vec![1, 3, 4], "all but pinned");
         assert_eq!(tabs_to_close(&tabs, 0, None, None, true), vec![0, 1, 3, 4], "all");
         assert_eq!(tabs_to_close(&tabs, 1, None, None, true), vec![2]);
+    }
+
+    #[test]
+    fn indices_after_a_close() {
+        assert_eq!(index_after_removal(Some(2), 0), Some(1), "a tab right of the closed one shifts left");
+        assert_eq!(index_after_removal(Some(0), 1), Some(0));
+        assert_eq!(index_after_removal(Some(1), 1), None);
+        assert_eq!(index_after_removal(None, 0), None);
+        // Groups 0 0 1 0 1: the left neighbour in the same group, else the next one.
+        let groups = [0, 0, 1, 0, 1];
+        assert_eq!(neighbour_after_close(&groups, 3), Some(1));
+        assert_eq!(neighbour_after_close(&groups, 0), Some(0), "the next tab of group 0 (index 1) becomes index 0");
+        assert_eq!(neighbour_after_close(&groups, 4), Some(2));
+        assert_eq!(neighbour_after_close(&groups, 2), Some(3), "the next tab of group 1 (index 4) becomes index 3");
+        assert_eq!(neighbour_after_close(&[1, 0], 0), None, "the group is empty now");
+        assert_eq!(neighbour_after_close(&groups, 9), None);
+    }
+
+    /// Files `names` in a fresh directory (canonical paths, as `open_file` keeps them).
+    fn temp_files(tag: &str, names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
+        let dir = std::env::temp_dir().join(format!("rustpy-tabs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = names
+            .iter()
+            .map(|n| {
+                let p = dir.join(n);
+                std::fs::write(&p, format!("# {n}\n")).unwrap();
+                p.canonicalize().unwrap()
+            })
+            .collect();
+        (dir, paths)
+    }
+
+    /// An IDE without a project that has `paths` open (the last one active).
+    fn app_with(paths: &[PathBuf]) -> IdeApp {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.forget_all_tabs();
+        for p in paths {
+            app.open_file(p);
+        }
+        app
+    }
+
+    fn titles(app: &IdeApp) -> Vec<String> {
+        app.tabs.iter().map(|t| t.state.title()).collect()
+    }
+
+    fn active_title(app: &IdeApp) -> Option<String> {
+        app.active.and_then(|i| app.tabs.get(i)).map(|t| t.state.title())
+    }
+
+    #[test]
+    fn closing_a_background_tab_keeps_the_active_editor() {
+        let (dir, paths) = temp_files("background", &["main.py", "hints.py", "dnd.py", "extra.py"]);
+        let mut app = app_with(&paths[..3]);
+        assert_eq!(active_title(&app).as_deref(), Some("dnd.py"));
+        // The × of the first tab (a tab left of the active one).
+        app.request_close_tab(0);
+        assert_eq!(titles(&app), ["hints.py", "dnd.py"]);
+        assert_eq!(active_title(&app).as_deref(), Some("dnd.py"), "PyCharm never switches files when another tab closes");
+        // A tab right of the active one.
+        app.open_file(&paths[3]);
+        app.open_file(&paths[1]);
+        app.request_close_tab(2);
+        assert_eq!(titles(&app), ["hints.py", "dnd.py"]);
+        assert_eq!(active_title(&app).as_deref(), Some("hints.py"));
+        // Closing the active tab selects its left neighbour, the first one its right neighbour.
+        app.open_file(&paths[3]);
+        app.request_close_tab(2);
+        assert_eq!(active_title(&app).as_deref(), Some("dnd.py"));
+        app.active = Some(0);
+        app.request_close_tab(0);
+        assert_eq!(active_title(&app).as_deref(), Some("dnd.py"));
+        app.request_close_tab(0);
+        assert_eq!(app.active, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_tabs_in_split_groups_and_detached_windows() {
+        let (dir, paths) = temp_files("groups", &["a.py", "b.py", "c.py", "d.py"]);
+        let mut app = app_with(&paths);
+        app.split = Some(SplitDir::Horizontal);
+        app.tabs[2].group = 1;
+        app.tabs[3].group = 1;
+        app.active = Some(0);
+        app.group_active = [Some(app.tabs[0].view.id), Some(app.tabs[3].view.id)];
+        app.detached = Some(2);
+        // d.py is what group 1 shows: c.py takes its place, a.py stays active.
+        app.close_tab(3);
+        assert_eq!(active_title(&app).as_deref(), Some("a.py"));
+        assert_eq!(app.group_active_tab(1).map(|i| app.tabs[i].state.title()).as_deref(), Some("c.py"));
+        // The detached editor (c.py) keeps its window while other tabs close.
+        app.close_tab(0);
+        assert_eq!(active_title(&app).as_deref(), Some("b.py"));
+        assert_eq!(app.detached.map(|i| app.tabs[i].state.title()).as_deref(), Some("c.py"));
+        // Group 0 runs empty: group 1's editor becomes the active one.
+        app.close_tab(0);
+        assert_eq!(active_title(&app).as_deref(), Some("c.py"));
+        app.close_tab(0);
+        assert_eq!(app.detached, None, "closing the detached editor closes its window");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopen_closed_tab_after_close_other_tabs_restores_the_order() {
+        let (dir, paths) = temp_files("reopen", &["main.py", "hints.py", "dnd.py"]);
+        let mut app = app_with(&paths);
+        app.close_other_tabs(2);
+        assert_eq!(titles(&app), ["dnd.py"]);
+        app.reopen_closed_tab();
+        assert_eq!(titles(&app), ["hints.py", "dnd.py"]);
+        assert_eq!(active_title(&app).as_deref(), Some("hints.py"));
+        app.handle_action(Action::ReopenClosedTab, &egui::Context::default());
+        assert_eq!(titles(&app), ["main.py", "hints.py", "dnd.py"], "each tab comes back where it was");
+        assert_eq!(active_title(&app).as_deref(), Some("main.py"));
+        // Files deleted since are skipped; nothing left is a no-op.
+        app.close_tab(0);
+        app.close_tab(0);
+        std::fs::remove_file(&paths[1]).unwrap();
+        app.reopen_closed_tab();
+        assert_eq!(titles(&app), ["main.py", "dnd.py"]);
+        app.reopen_closed_tab();
+        assert_eq!(titles(&app), ["main.py", "dnd.py"]);
+        assert!(app.closed_tabs.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tabs_over_the_limit_can_be_reopened() {
+        let (dir, paths) = temp_files("limit", &["a.py", "b.py", "c.py"]);
+        let mut app = app_with(&[]);
+        app.settings.editor.tab_limit = 2;
+        app.detached = Some(1);
+        for p in &paths {
+            app.open_file(p);
+        }
+        assert_eq!(titles(&app), ["b.py", "c.py"]);
+        assert_eq!(app.closed_tabs.last().map(|c| c.path.clone()), Some(paths[0].clone()));
+        assert_eq!(app.detached.map(|i| app.tabs[i].state.title()).as_deref(), Some("b.py"), "the detached index follows its editor");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
