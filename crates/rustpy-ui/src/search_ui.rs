@@ -430,7 +430,8 @@ impl SearchEverywhere {
                     let name_query = name_query.trim();
                     if !name_query.is_empty() && !name_query.contains('/') {
                         for (p, s) in library.search_files(&|name: &str| rustpy_search::fuzzy_score(name, name_query), 40) {
-                            if !p.starts_with(root) {
+                            // Project sources on `sys.path` are found above already.
+                            if !self.index.project_files.as_ref().is_some_and(|f| f.contains(&p)) {
                                 items.push(NavItem::File { path: p, score: s - 10 });
                             }
                         }

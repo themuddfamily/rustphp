@@ -32,8 +32,12 @@ pub const SCHEMA_VERSION: u32 = 1;
 const END: [u8; 4] = *b"END\0";
 /// Largest header metadata accepted.
 const MAX_META: u32 = 1 << 20;
-/// Largest decompressed body accepted (4 GiB of index is a damaged file).
-const MAX_BODY: u64 = 4 << 30;
+/// Largest decompressed body accepted. Large environments (half a million
+/// symbols) take tens of MB; more is a damaged or hostile file (bundles are
+/// imported from anywhere), and is refused before it fills memory.
+const MAX_BODY: u64 = 512 << 20;
+/// Largest decompressed/compressed size ratio accepted.
+const MAX_RATIO: u64 = 64;
 
 /// Why a file could not be read as an index.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,8 +112,15 @@ pub fn decode(bytes: &[u8]) -> Result<SymbolIndex, FormatError> {
     let meta_len = check_header(head)? as usize;
     let meta_bytes = bytes.get(20..20 + meta_len).ok_or_else(|| damaged("truncated header"))?;
     let meta: IndexMeta = serde_json::from_slice(meta_bytes).map_err(|e| damaged(format!("header: {e}")))?;
+    let compressed = &bytes[20 + meta_len..];
+    // Index bodies compress 5–10×; zlib allows ~1000×. A small file that
+    // expands far beyond what an index would is refused early.
+    let limit = MAX_BODY.min((compressed.len() as u64).saturating_mul(MAX_RATIO).max(1 << 20));
     let mut body = Vec::new();
-    flate2::read::ZlibDecoder::new(&bytes[20 + meta_len..]).take(MAX_BODY).read_to_end(&mut body).map_err(|e| damaged(format!("body: {e}")))?;
+    flate2::read::ZlibDecoder::new(compressed).take(limit + 1).read_to_end(&mut body).map_err(|e| damaged(format!("body: {e}")))?;
+    if body.len() as u64 > limit {
+        return Err(damaged("body too large"));
+    }
     decode_body(meta, &body)
 }
 
@@ -370,6 +381,13 @@ mod tests {
             b[i] ^= 0x55;
             let _ = decode(&b);
         }
+        // A tiny file that decompresses to far more than an index would (a zip bomb).
+        let mut bomb = bytes[..body_start].to_vec();
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        z.write_all(&vec![0u8; 8 << 20]).unwrap();
+        bomb.extend(z.finish().unwrap());
+        assert!(bomb.len() < 64 << 10);
+        assert_eq!(decode(&bomb).err(), Some(FormatError::Damaged("body too large".into())));
     }
 
     #[test]

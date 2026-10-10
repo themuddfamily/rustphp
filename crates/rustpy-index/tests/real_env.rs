@@ -69,6 +69,17 @@ fn index_the_local_interpreter() {
         let hits = loaded.search(q, &SearchOptions::default(), &rustpy_search::fuzzy_score);
         eprintln!("fuzzy search {q:?}: {} hits in {:?}: {:?}", hits.len(), t.elapsed(), hits.iter().take(3).map(|h| format!("{}:{}.{}", h.module, h.container, h.name)).collect::<Vec<_>>());
     }
+    // What second-press completion asks (prefix + completion-style matching).
+    for q in ["s", "da", "sess", "json"] {
+        let t = Instant::now();
+        let c = loaded.import_candidates(q, &|n: &str| { let l = n.to_lowercase(); l.contains(q) }, 200);
+        eprintln!("completion candidates {q:?}: {} in {:?}", c.len(), t.elapsed());
+    }
+    for q in ["Path", "DataFrame", "Session", "missing_name"] {
+        let t = Instant::now();
+        let c = loaded.exact_import_candidates(q, 8);
+        eprintln!("exact {q:?}: {:?} in {:?}", c.iter().map(|c| c.module.as_str()).collect::<Vec<_>>(), t.elapsed());
+    }
     for q in ["dataf", "ndarr", "sess", "a", "json"] {
         let t = Instant::now();
         let c = loaded.import_candidates(q, &|n: &str| n.to_lowercase().contains(q), 200);

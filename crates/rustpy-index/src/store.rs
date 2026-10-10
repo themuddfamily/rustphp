@@ -22,6 +22,25 @@ use crate::index::{IndexKind, IndexMeta, SymbolIndex};
 /// File name extension of index files and bundles.
 pub const EXTENSION: &str = "rpidx";
 
+/// Temporary files of a save that never finished (the process was killed)
+/// are removed once they are this old (a younger one may still be written).
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Removes `*.rpidx.tmp-*` files in `dir` older than `age`.
+fn remove_stale_temp_files(dir: &Path, age: std::time::Duration) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let marker = format!(".{EXTENSION}.tmp-");
+    for e in rd.flatten() {
+        if !e.file_name().to_string_lossy().contains(&marker) {
+            continue;
+        }
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= age);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Why an index could not be loaded or saved.
 #[derive(Debug)]
 pub enum IndexError {
@@ -128,6 +147,9 @@ impl IndexStore {
         if let Err(e) = written {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
+        }
+        if let Some(dir) = path.parent() {
+            remove_stale_temp_files(dir, STALE_TEMP_AGE);
         }
         Ok(bytes.len() as u64)
     }
@@ -254,8 +276,14 @@ mod tests {
         assert_eq!(good.iter().map(|s| s.meta.label.as_str()).collect::<Vec<_>>(), vec!["Python 3.12", "proj"]);
         assert!(listed.iter().any(|s| s.error.is_some()));
         assert_eq!(store.disk_usage(), listed.iter().map(|s| s.size).sum::<u64>());
-        // No temporary files are left behind.
+        // No temporary files are left behind, and those of an interrupted save are cleaned up.
         assert!(std::fs::read_dir(store.dir().join("libraries")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".tmp-")));
+        let stale = store.dir().join("libraries/x.rpidx.tmp-1-0");
+        std::fs::write(&stale, b"half").unwrap();
+        remove_stale_temp_files(&store.dir().join("libraries"), std::time::Duration::from_secs(3600));
+        assert!(stale.exists(), "a recent one may still be written");
+        remove_stale_temp_files(&store.dir().join("libraries"), std::time::Duration::ZERO);
+        assert!(!stale.exists());
         store.delete(&lib).unwrap();
         assert!(!lib.exists());
         assert!(store.delete(Path::new("/etc/passwd")).is_err(), "only index files are deleted");
