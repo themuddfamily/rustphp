@@ -138,8 +138,15 @@ fn store_passwords(root: &Path, secrets: Vec<(String, Option<String>, bool)>, st
             Some(p) if save => rustpy_secrets::set(&key, p),
             Some(p) => rustpy_secrets::set_for_session(&key, p),
             // Cleared field: forget the stored password (only one this dialog had read).
-            None if stored.as_ref().is_some_and(|s| s.contains_key(&key)) => rustpy_secrets::delete(&key),
-            None => Ok(()),
+            None if save && stored.as_ref().is_some_and(|s| s.contains_key(&key)) => rustpy_secrets::delete(&key),
+            None if save => Ok(()),
+            // "Save password" off before the dialog had read the password: keep a
+            // stored one for this session only.
+            None => match rustpy_secrets::get(&key) {
+                Ok(Some(p)) => rustpy_secrets::set_for_session(&key, &p),
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            },
         };
         if let (Err(e), Some(p)) = (result, password) {
             kept.push((key, p, e.to_string()));
@@ -829,10 +836,23 @@ mod tests {
         let server = DeploymentConfig::load(dir.path()).unwrap().servers[0].clone();
         let ServerKind::Ftp { password, .. } = with_stored_password(server).kind else { panic!("ftp") };
         assert_eq!(password.as_deref(), Some("s3cret"));
+        // "Save password" off: usable this session, gone from storage — also when
+        // the dialog had not read the password yet (empty field).
+        for typed in [Some("s3cret".to_string()), None] {
+            rustpy_secrets::set(KEY, "s3cret").unwrap();
+            assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), typed.clone(), false)], None), JobResult::Done));
+            assert_eq!(rustpy_secrets::safe().get(KEY).unwrap(), None, "{typed:?}");
+            assert_eq!(rustpy_secrets::peek(KEY).as_deref(), Some("s3cret"), "{typed:?}");
+        }
         // A cleared field forgets the password the dialog had read.
+        rustpy_secrets::set(KEY, "s3cret").unwrap();
         let stored = HashMap::from([(KEY.to_string(), "s3cret".to_string())]);
         assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), None, true)], Some(stored)), JobResult::Done));
         assert_eq!(rustpy_secrets::get(KEY).unwrap(), None);
+        // An empty field the dialog never filled leaves the stored password alone.
+        rustpy_secrets::set(KEY, "kept").unwrap();
+        assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), None, true)], None), JobResult::Done));
+        assert_eq!(rustpy_secrets::safe().get(KEY).unwrap().as_deref(), Some("kept"));
         // A safe that refuses (locked master password): the password is kept in the file.
         let db = dir.path().join("safe");
         let locked = EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000);
