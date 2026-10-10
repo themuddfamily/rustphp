@@ -3,7 +3,8 @@
 //! A helper script (embedded, written to a temp directory on start) runs an
 //! interactive Python session and talks to the IDE over JSON lines:
 //!
-//! * requests on the helper's stdin: `exec`, `complete`, `vars`, `inspect`,
+//! * requests on the helper's stdin: `exec` (typed input, or a whole fragment
+//!   sent from the editor), `runfile`, `complete`, `vars`, `inspect`,
 //!   `startup`, `exit`;
 //! * responses on its stdout as lines prefixed with `##rustpy-console## `
 //!   (`stdout`/`stderr` chunks streamed during execution, `result`,
@@ -135,7 +136,15 @@ impl ConsoleSession {
         for (k, v) in &params.env {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("cannot start {}: {e}", params.interpreter.display()))?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                // No session will remove the helper copy.
+                let _ = std::fs::remove_file(&helper_path);
+                let _ = std::fs::remove_dir(&dir);
+                anyhow::bail!("cannot start {}: {e}", params.interpreter.display());
+            }
+        };
         let stdin = child.stdin.take();
         let (tx, rx) = crossbeam_channel::unbounded();
         if let Some(out) = child.stdout.take() {
@@ -172,8 +181,28 @@ impl ConsoleSession {
     }
 
     /// Executes `code` (statements and/or a trailing expression); returns the request id.
+    ///
+    /// Typed-input rules: an unfinished statement (a `def` header, or a block
+    /// not yet closed by a blank line) answers `more` and nothing runs.
     pub fn exec(&mut self, code: &str) -> u64 {
         self.request(serde_json::json!({ "op": "exec", "code": code }))
+    }
+
+    /// Executes `code` sent from the editor (selection, line, `#%%` cell) as one
+    /// fragment: it runs even when it ends with a compound statement, never
+    /// answers `more` (incomplete code is a `SyntaxError`), and the value of a
+    /// trailing expression is reported.
+    pub fn exec_fragment(&mut self, code: &str) -> u64 {
+        self.request(serde_json::json!({ "op": "exec", "code": code, "mode": "exec" }))
+    }
+
+    /// Runs a script in the console namespace (*Run File in Python Console*):
+    /// `__file__` and `sys.argv` (`[path, args…]`) are set for the run, `wdir`
+    /// becomes the working directory and `env` is applied to `os.environ`.
+    /// The variables the script defines stay in the console.
+    pub fn run_file(&mut self, path: &Path, args: &[String], wdir: Option<&Path>, env: &[(String, String)]) -> u64 {
+        let env: serde_json::Map<String, serde_json::Value> = env.iter().map(|(k, v)| (k.clone(), serde_json::Value::from(v.as_str()))).collect();
+        self.request(serde_json::json!({ "op": "runfile", "path": path.to_string_lossy(), "args": args, "wdir": wdir.map(|w| w.to_string_lossy()), "env": env }))
     }
 
     /// Requests completions for the dotted name ending at byte `cursor` of `code`.
@@ -386,5 +415,15 @@ mod tests {
         }
         let v: serde_json::Value = serde_json::from_str(r#"{"event":"bogus"}"#).unwrap();
         assert_eq!(protocol_event(&v), None);
+    }
+
+    #[test]
+    fn a_failed_start_leaves_no_helper_behind() {
+        // No other test in this binary starts a session, so the next helper directory is known.
+        let seq = HELPER_SEQ.load(Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("rustpy-console-{}-{seq}", std::process::id()));
+        let err = ConsoleSession::start(Path::new("/nonexistent/python-xyz"), &std::env::temp_dir(), &[], "").err().expect("no such interpreter");
+        assert!(err.to_string().contains("cannot start /nonexistent/python-xyz"), "{err}");
+        assert!(!dir.exists(), "{} was left behind", dir.display());
     }
 }

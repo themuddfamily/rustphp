@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod console_exec;
 mod editor_actions;
 mod local_history;
 #[cfg(test)]
@@ -853,14 +854,22 @@ impl IdeApp {
         }
     }
 
-    fn run_config(&mut self, mut cfg: RunConfig) {
+    fn run_config(&mut self, cfg: RunConfig) {
         if self.safe_mode {
             self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
             return;
         }
-        if !cfg.env.contains_key("PYTHONPATH") {
-            if let Some(pp) = self.pythonpath_for(&cfg) {
-                cfg.env.insert("PYTHONPATH".into(), pp);
+        if self.run_config_in_console(&cfg) {
+            return;
+        }
+        // The computed PYTHONPATH goes to the process only: the stored
+        // configuration keeps what the user entered, so 'Add content/source
+        // roots' follows later changes (and no absolute paths land in the
+        // shareable runConfigurations.json).
+        let mut run_cfg = cfg.clone();
+        if !run_cfg.env.contains_key("PYTHONPATH") {
+            if let Some(pp) = self.pythonpath_for(&run_cfg) {
+                run_cfg.env.insert("PYTHONPATH".into(), pp);
             }
         }
         if let rustpy_run::RunConfigKind::Pytest { target, keywords } = &cfg.kind {
@@ -880,7 +889,7 @@ impl IdeApp {
         let Some(p) = &self.project else { return };
         let id = self.next_session_id;
         self.next_session_id += 1;
-        let session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &cfg, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &cfg, p.interpreter.as_ref(), &p.root) };
+        let session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &run_cfg, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &run_cfg, p.interpreter.as_ref(), &p.root) };
         self.run_panel.add_session(session);
         self.bottom = Some(BottomTool::Run);
     }
@@ -898,9 +907,13 @@ impl IdeApp {
                     if is_test {
                         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                         let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
-                        RunConfig::for_pytest(&rel.to_string_lossy(), &root)
+                        // Reuse a configuration for this target; never replace a stored one.
+                        match &self.project {
+                            Some(p) => p.run_configs.context_config_for_pytest(&rel.to_string_lossy(), None, &root),
+                            None => RunConfig::for_pytest(&rel.to_string_lossy(), &root),
+                        }
                     } else {
-                        RunConfig::for_script(&path)
+                        self.script_run_config(&path)
                     }
                 }
                 None => {
@@ -935,7 +948,7 @@ impl IdeApp {
         let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
         let cfg = match (context, selected, current) {
             (false, Some(sel), _) => sel,
-            (_, _, Some(path)) => RunConfig::for_script(&path),
+            (_, _, Some(path)) => self.script_run_config(&path),
             _ => {
                 self.set_status("Nothing to debug: open a Python file or create a run configuration");
                 return;
@@ -1060,6 +1073,7 @@ impl IdeApp {
                 lines.push(idx);
             }
         }
+        lines.extend(crate::editor::console_code::cell_marker_lines(&doc_text));
         if lines.is_empty() && !doc_text.trim().is_empty() {
             // Script without a main guard: the first statement line.
             if let Some(first) = doc_text.lines().position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
@@ -4587,7 +4601,7 @@ impl IdeApp {
                 let id = self.next_session_id;
                 self.next_session_id += 1;
                 if action == RunWithCoverage {
-                    match rustpy_run::run_with_coverage(id, &cfg, interp.as_ref(), &root) {
+                    match rustpy_run::coverage::run_with_coverage_opts(id, &cfg, interp.as_ref(), &root, &self.coverage_panel.options()) {
                         Ok(run) => {
                             self.coverage_panel.start(run);
                             self.bottom = Some(BottomTool::Coverage);
@@ -4676,6 +4690,10 @@ impl IdeApp {
             Generate => self.open_generate(),
             Run => self.run_action(false),
             RunContext => self.run_action(true),
+            ExecuteInConsole => self.execute_selection_in_console(),
+            RunFileInConsole => self.run_file_in_console(),
+            RunCell => self.run_cell_at_caret(false),
+            RunCellAndAdvance => self.run_cell_at_caret(true),
             Debug => self.debug_action(false),
             DebugContext => self.debug_action(true),
             Stop => {
@@ -5249,6 +5267,10 @@ impl IdeApp {
             });
             ui.menu_button("Run", |ui| {
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun] {
+                    item(ui, &mut pending, a);
+                }
+                ui.separator();
+                for a in [Action::ExecuteInConsole, Action::RunFileInConsole, Action::RunCell, Action::RunCellAndAdvance] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5847,7 +5869,7 @@ impl IdeApp {
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
         self.update_blame(i);
         let annotations: Option<Vec<(String, u8, String)>> = self.blame.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, l)| l.clone());
-        let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2 })).collect();
+        let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2, rustpy_run::LineCoverage::Partial => 3 })).collect();
         let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
         let events;
         let keyboard = self.editor_keyboard();
@@ -5880,6 +5902,7 @@ impl IdeApp {
                 ViewEvent::GutterRun(line) if self.tabs[i].state.language == Language::Http => {
                     self.run_http_at(i, line);
                 }
+                ViewEvent::GutterRun(line) if crate::editor::console_code::is_cell_marker(&self.tabs[i].state.doc.line_text(line)) => self.run_cell(i, line, false),
                 ViewEvent::GutterRun(line) => {
                     let path = self.tabs[i].state.path.clone();
                     let line_text = self.tabs[i].state.doc.line_text(line);
@@ -5898,11 +5921,15 @@ impl IdeApp {
                         } else if t.starts_with("def test_") || t.starts_with("async def test_") || t.starts_with("class Test") {
                             let name = t.trim_start_matches("async ").trim_start_matches("def ").trim_start_matches("class ").split(['(', ':']).next().unwrap_or("").to_string();
                             let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
-                            let mut cfg = RunConfig::for_pytest(&format!("{}::{}", rel.to_string_lossy(), name), &root);
-                            cfg.name = format!("pytest {name}");
+                            let target = format!("{}::{}", rel.to_string_lossy(), name);
+                            let label = format!("pytest {name}");
+                            let cfg = match &self.project {
+                                Some(p) => p.run_configs.context_config_for_pytest(&target, Some(&label), &root),
+                                None => RunConfig::for_pytest(&target, &root),
+                            };
                             self.run_config(cfg);
                         } else {
-                            self.run_config(RunConfig::for_script(&path));
+                            self.run_config(self.script_run_config(&path));
                         }
                     }
                 }
@@ -6607,6 +6634,7 @@ impl IdeApp {
             BottomTool::Coverage => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                self.coverage_panel.python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone());
                 let events = self.coverage_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
@@ -6752,12 +6780,10 @@ impl IdeApp {
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                if !self.py_console.is_running() && !self.safe_mode {
-                    let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                    let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
-                    let mut env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
-                    env.push(("PYTHONPATH".into(), cwd.to_string_lossy().into_owned()));
-                    self.py_console.start(&python, &cwd, &env, &cwd);
+                // The first start waits for interpreter discovery, so the console
+                // runs the project's Python rather than the fallback.
+                let discovering = self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_some());
+                if !self.safe_mode && !discovering && self.py_console.take_start_request() && self.ensure_py_console() {
                     self.py_console.request_focus();
                 }
                 if self.safe_mode && !self.py_console.is_running() {
@@ -7256,6 +7282,9 @@ impl IdeApp {
                                 ui.label("");
                                 ui.horizontal(|ui| {
                                     changed |= ui.checkbox(&mut cfg.add_content_roots, "Add content roots to PYTHONPATH").changed();
+                                    if matches!(cfg.kind, RunConfigKind::Python { .. }) {
+                                        changed |= ui.checkbox(&mut cfg.run_with_console, "Run with Python Console").on_hover_text("Run the script in the Python Console (runfile) so its variables stay available").changed();
+                                    }
                                     let mut keep = !cfg.temporary;
                                     if ui.checkbox(&mut keep, "Store permanently").changed() {
                                         cfg.temporary = !keep;
@@ -8943,7 +8972,7 @@ impl eframe::App for IdeApp {
                         self.pending_copy = Some(path.display().to_string());
                         self.set_status(format!("Copied {}", path.display()));
                     }
-                    Some(TreeAction::Run(path)) => self.run_config(RunConfig::for_script(&path)),
+                    Some(TreeAction::Run(path)) => self.run_config(self.script_run_config(&path)),
                     Some(TreeAction::OpenInTerminal(dir)) => {
                         self.bottom = Some(BottomTool::Terminal);
                         let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
