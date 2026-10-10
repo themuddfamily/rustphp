@@ -3588,6 +3588,7 @@ dependencies = [
  "ignore",
  "rayon",
  "regex",
+ "rustpy-core",
  "serde",
  "tempfile",
 ]
@@ -3601,6 +3602,7 @@ dependencies = [
  "once_cell",
  "parking_lot",
  "pretty_assertions",
+ "rayon",
  "regex",
  "rustc-hash 2.1.3",
  "rustpy-core",
@@ -3775,6 +3777,7 @@ dependencies = [
  "chrono",
  "git2",
  "log",
+ "rustpy-core",
  "serde",
  "similar 3.2.0",
  "tempfile",

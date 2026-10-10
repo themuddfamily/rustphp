@@ -1,9 +1,11 @@
 //! Find Usages, Highlight Usages and Rename (roadmap §2.7, §2.8).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use rustpy_core::{TextRange, TextSize};
+use rayon::prelude::*;
+use rustpy_core::{Cancelled, ProgressReporter, TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
@@ -395,8 +397,18 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
 /// Find Usages across the project: the symbol's file plus every project
 /// file whose text mentions the name (then verified semantically).
 pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<Usage> {
+    find_usages_with_progress(db, file, offset, project_files, &ProgressReporter::new()).unwrap_or_default()
+}
+
+/// [`find_usages`] as a background task: project files are scanned in
+/// parallel (results keep the order of a sequential scan), the scan is
+/// reported to `progress`, and it stops with `Err(Cancelled)` once
+/// `progress` is cancelled. Only files whose text mentions the name are
+/// parsed.
+pub fn find_usages_with_progress(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], progress: &ProgressReporter) -> Result<Vec<Usage>, Cancelled> {
+    progress.check()?;
     let offset = crate::clamp_offset(file, offset);
-    let Some(sym) = symbol_at(db, file, offset) else { return Vec::new() };
+    let Some(sym) = symbol_at(db, file, offset) else { return Ok(Vec::new()) };
     let name = sym.name().to_string();
     let mut out = usages_of_in_file(db, &sym, file);
     let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
@@ -411,35 +423,58 @@ pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, projec
             out.extend(usages_of_in_file(db, &sym, &df));
         }
     }
-    // Local symbols (function scope) never escape their file, except
-    // parameters: keyword arguments name them at call sites anywhere.
-    let mut callee_names: Vec<String> = Vec::new();
-    if let Symbol::Name { def, .. } = &sym {
+    let Some(callee_names) = project_scope(&sym) else { return Ok(out) };
+    let candidates: Vec<&PathBuf> = project_files.iter().filter(|p| seen.insert((*p).clone()) && p.extension().and_then(|e| e.to_str()) == Some("py")).collect();
+    let total = candidates.len();
+    let scanned = AtomicUsize::new(0);
+    let per_file: Vec<Vec<Usage>> = candidates
+        .par_iter()
+        .map(|path| {
+            if progress.is_cancelled() {
+                return Vec::new();
+            }
+            let done = scanned.fetch_add(1, Ordering::Relaxed) + 1;
+            if done % 16 == 1 || done == total {
+                progress.set_step(done, total);
+                progress.set_details(path.display().to_string());
+            }
+            // Cheap text test before parsing: most files never mention the name.
+            let Some(text) = db.current_text(path) else { return Vec::new() };
+            if !text.contains(name.as_str()) {
+                return Vec::new();
+            }
+            if !callee_names.is_empty() && !callee_names.iter().any(|c| text.contains(c.as_str())) {
+                return Vec::new();
+            }
+            let Some(other) = db.file_for_path(path) else { return Vec::new() };
+            usages_of_in_file(db, &sym, &other)
+        })
+        .collect();
+    progress.check()?;
+    out.extend(per_file.into_iter().flatten());
+    Ok(out)
+}
+
+/// Which other project files Find Usages of `sym` searches: `None` when it
+/// stays in its own file (local symbols never escape their function), else
+/// the callee names a file must mention to be searched (empty: any file
+/// mentioning the name). Parameters are local too, except that keyword
+/// arguments name them at call sites anywhere.
+fn project_scope(sym: &Symbol) -> Option<Vec<String>> {
+    if let Symbol::Name { def, .. } = sym {
         let s = def.file.scopes.scope(def.binding().scope);
         if !matches!(s.kind, ScopeKind::Module | ScopeKind::Class) {
-            match keyword_param(def) {
-                Some(kp) => callee_names = kp.callee_names,
-                None => return out,
-            }
+            return keyword_param(def).map(|kp| kp.callee_names);
         }
     }
-    for path in project_files {
-        if !seen.insert(path.clone()) {
-            continue;
-        }
-        if path.extension().and_then(|e| e.to_str()) != Some("py") {
-            continue;
-        }
-        let Some(other) = db.file_for_path(path) else { continue };
-        if !other.text.contains(name.as_str()) {
-            continue;
-        }
-        if !callee_names.is_empty() && !callee_names.iter().any(|c| other.text.contains(c.as_str())) {
-            continue;
-        }
-        out.extend(usages_of_in_file(db, &sym, &other));
-    }
-    out
+    Some(Vec::new())
+}
+
+/// Whether Find Usages of the symbol at `offset` searches the project's other
+/// files. When it does not (a local variable), callers can skip listing them
+/// and run the search right away.
+pub fn searches_project(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> bool {
+    symbol_at(db, file, crate::clamp_offset(file, offset)).is_some_and(|sym| project_scope(&sym).is_some())
 }
 
 /// Text edits for renaming the symbol at `offset`, grouped by file.
@@ -485,6 +520,11 @@ pub fn check_rename_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) ->
 }
 
 pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf]) -> Result<RenameEdits, String> {
+    rename_with_progress(db, file, offset, new_name, project_files, &ProgressReporter::new())
+}
+
+/// [`rename`] with the usage search reported to (and cancelled through) `progress`.
+pub fn rename_with_progress(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf], progress: &ProgressReporter) -> Result<RenameEdits, String> {
     let offset = crate::clamp_offset(file, offset);
     if !rustpy_core::is_ident_start(new_name.chars().next().unwrap_or(' ')) || !new_name.chars().all(rustpy_core::is_ident_continue) {
         return Err(format!("'{new_name}' is not a valid Python identifier"));
@@ -501,7 +541,7 @@ pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &
             }
         }
     }
-    let usages = find_usages(db, file, offset, project_files);
+    let usages = find_usages_with_progress(db, file, offset, project_files, progress).map_err(|_| "Rename was cancelled".to_string())?;
     if usages.is_empty() {
         return Err("Cannot find a symbol to rename".into());
     }
@@ -679,6 +719,69 @@ mod tests {
         let in_other: Vec<&Usage> = u.iter().filter(|u| u.path == other).collect();
         assert_eq!(in_other.len(), 3, "{u:?}");
         assert!(in_other.iter().all(|u| u.line_text.contains("helper")), "{u:?}");
+    }
+
+    #[test]
+    fn project_search_is_ordered_and_parses_only_files_that_mention_the_name() {
+        let dir = tempdir::TempDir::new("rustpy-usages").unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("main.py"), "def helper():\n    return 1\n").unwrap();
+        let mut files = vec![root.join("main.py")];
+        for i in 0..40 {
+            let p = root.join(format!("m{i:02}.py"));
+            let src = if i % 2 == 0 { format!("from main import helper\n\nV{i} = helper() + helper()\n") } else { format!("W{i} = {i}\n") };
+            std::fs::write(&p, src).unwrap();
+            files.push(p);
+        }
+        // Listed out of order: results follow this order, file by file.
+        files.reverse();
+        let db = Analysis::for_project(root);
+        let f = db.file_for_path(&root.join("main.py")).unwrap();
+        let progress = ProgressReporter::new();
+        let u = find_usages_with_progress(&db, &f, TextSize::new(4), &files, &progress).unwrap();
+        assert_eq!(u.len(), 1 + 20 * 3, "the definition, plus an import and two calls per importer");
+        assert_eq!(u, find_usages(&db, &f, TextSize::new(4), &files), "deterministic");
+        let order: Vec<&PathBuf> = u.iter().map(|u| &u.path).fold(Vec::new(), |mut acc, p| {
+            if acc.last() != Some(&p) {
+                acc.push(p);
+            }
+            acc
+        });
+        let expected: Vec<&PathBuf> = std::iter::once(&files[40]).chain(files.iter().filter(|p| std::fs::read_to_string(p).unwrap().contains("helper") && !p.ends_with("main.py"))).collect();
+        assert_eq!(order, expected);
+        assert_eq!(progress.progress().2, Some(1.0));
+        // The 20 files without `helper` were read but never parsed into the cache.
+        let (cached, _) = db.cached_disk_files();
+        assert_eq!(cached, 21, "main.py and the 20 importers");
+    }
+
+    #[test]
+    fn only_symbols_visible_outside_their_file_search_the_project() {
+        let main = "def helper(count, *, scale=1):\n    local = count * scale\n    return local\n\nclass Box:\n    size = 1\n\nhelper(2, scale=3)\n";
+        let (db, paths) = setup(&[("main.py", main)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let at = |needle: &str| TextSize::new(main.find(needle).unwrap() as u32);
+        assert!(searches_project(&db, &f, at("helper")), "module-level function");
+        assert!(searches_project(&db, &f, at("Box")), "class");
+        assert!(searches_project(&db, &f, at("size")), "class attribute");
+        assert!(!searches_project(&db, &f, at("local =")), "local variable");
+        assert!(searches_project(&db, &f, at("scale=1")), "keyword parameter: call sites anywhere name it");
+        // Local searches need no project files and match a project-wide search.
+        assert_eq!(find_usages(&db, &f, at("local ="), &[]), find_usages(&db, &f, at("local ="), &paths));
+    }
+
+    #[test]
+    fn usage_search_and_rename_stop_when_cancelled() {
+        let main = "def helper():\n    return 1\n";
+        let other = "from main import helper\n\nhelper()\n";
+        let (db, paths) = setup(&[("main.py", main), ("other.py", other)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let cancelled = ProgressReporter::new();
+        cancelled.token().cancel();
+        assert_eq!(find_usages_with_progress(&db, &f, TextSize::new(4), &paths, &cancelled), Err(Cancelled));
+        assert_eq!(rename_with_progress(&db, &f, TextSize::new(4), "assist", &paths, &cancelled).unwrap_err(), "Rename was cancelled");
+        let live = ProgressReporter::new();
+        assert_eq!(rename_with_progress(&db, &f, TextSize::new(4), "assist", &paths, &live).unwrap(), rename(&db, &f, TextSize::new(4), "assist", &paths).unwrap());
     }
 
     #[test]

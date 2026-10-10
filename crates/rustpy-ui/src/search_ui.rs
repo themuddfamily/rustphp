@@ -2,10 +2,9 @@
 //! Everywhere (roadmap §2.7, §1.4).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 
 use egui::{Align2, Color32, Sense, Vec2};
+use rustpy_core::{ProgressReporter, TaskError, TaskHandle, TaskManager};
 use rustpy_search::{SearchMatch, SearchOptions, SearchResults};
 
 use crate::actions::{Action, Keymap};
@@ -60,8 +59,20 @@ pub struct FindInFiles {
     pub selected: usize,
     pub focus_query: bool,
     pub error: Option<String>,
-    cancel: Option<Arc<AtomicBool>>,
+    /// The search running in the background (results replace `results` when it ends).
+    pending: Option<PendingSearch>,
 }
+
+/// A Find in Files search running as a background task.
+struct PendingSearch {
+    /// `Err` for an invalid pattern.
+    handle: TaskHandle<Result<SearchResults, String>>,
+    /// The Open Files scope keeps only matches in these files.
+    only: Option<Vec<PathBuf>>,
+}
+
+/// Background task key: a new search cancels the previous one.
+pub const FIND_IN_FILES_TASK: &str = "find-in-files";
 
 
 impl FindInFiles {
@@ -77,16 +88,14 @@ impl FindInFiles {
         self.last_query.clear();
     }
 
+    /// Starts searching for the current query in the background (replacing
+    /// a search still running); the results arrive in [`FindInFiles::poll`].
     fn run(&mut self, root: &Path) {
-        if let Some(c) = &self.cancel {
-            c.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.cancel_search();
         self.error = None;
         if self.query.is_empty() {
             self.results = SearchResults::default();
         } else {
-            let cancel = Arc::new(AtomicBool::new(false));
-            self.cancel = Some(cancel.clone());
             let search_root: PathBuf = match self.scope {
                 SearchScope::CurrentDirectory => self.current_dir.clone().unwrap_or_else(|| root.to_path_buf()),
                 _ => root.to_path_buf(),
@@ -95,23 +104,71 @@ impl FindInFiles {
             if self.scope == SearchScope::Tests && options.file_mask.trim().is_empty() {
                 options.file_mask = "test_*.py, *_test.py, tests.py".into();
             }
-            match rustpy_search::find_in_files(&search_root, &self.query, &options, Some(cancel)) {
-                Ok(r) => self.results = r,
-                Err(e) => {
-                    self.error = Some(e);
-                    self.results = SearchResults::default();
-                }
-            }
+            let query = self.query.clone();
+            let title = format!("Find in Files: '{}'", crate::progress_ui::ellipsize(&query, 40));
+            let handle = TaskManager::global().task(title).exclusive(FIND_IN_FILES_TASK).spawn(move |progress| {
+                progress.set_text(format!("Searching for '{query}'"));
+                let result = rustpy_search::find_in_files_with_progress(&search_root, &query, &options, progress);
+                // A cancelled search returns what it found so far: nobody wants it.
+                progress.check()?;
+                Ok(result)
+            });
+            let only = (self.scope == SearchScope::OpenFiles).then(|| self.open_files.clone());
+            self.pending = Some(PendingSearch { handle, only });
         }
         self.last_query = self.query.clone();
         self.last_options = self.options.clone();
         self.selected = 0;
     }
 
+    /// Whether a search is running.
+    pub fn is_searching(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Stops the search in flight (its results are dropped).
+    pub fn cancel_search(&mut self) {
+        if let Some(p) = self.pending.take() {
+            p.handle.cancel();
+        }
+    }
+
+    /// Takes the results of a finished background search; true when they changed.
+    pub fn poll(&mut self) -> bool {
+        let Some(result) = self.pending.as_mut().and_then(|p| p.handle.try_result()) else { return false };
+        let only = self.pending.take().and_then(|p| p.only);
+        match result {
+            Ok(Ok(mut r)) => {
+                if let Some(open) = only {
+                    r.matches.retain(|m| open.iter().any(|p| p == &m.path));
+                }
+                self.results = r;
+                self.error = None;
+            }
+            Ok(Err(e)) => {
+                self.error = Some(e);
+                self.results = SearchResults::default();
+            }
+            Err(TaskError::Cancelled) => {}
+            Err(TaskError::Failed(e)) => {
+                self.error = Some(e);
+                self.results = SearchResults::default();
+            }
+        }
+        self.selected = 0;
+        true
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, root: &Path) -> Vec<NavEvent> {
         let mut events = Vec::new();
         if !self.visible {
             return events;
+        }
+        if self.poll() {
+            ctx.request_repaint();
+        }
+        if self.pending.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
         let mut open = true;
         let title = if self.replace_mode { "Replace in Files" } else { "Find in Files" };
@@ -174,7 +231,7 @@ impl FindInFiles {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.replacement).desired_width(420.0).hint_text("Replace with…"));
                     let n = self.results.matches.len();
-                    if ui.add_enabled(n > 0, egui::Button::new(format!("Replace All ({n})"))).clicked() {
+                    if ui.add_enabled(n > 0 && self.pending.is_none(), egui::Button::new(format!("Replace All ({n})"))).clicked() {
                         let mut files: Vec<PathBuf> = self.results.matches.iter().map(|m| m.path.clone()).collect();
                         files.dedup();
                         let mut total = 0;
@@ -192,10 +249,6 @@ impl FindInFiles {
             if self.query != self.last_query || self.options != self.last_options || self.scope != self.last_scope {
                 self.run(root);
                 self.last_scope = self.scope;
-                if self.scope == SearchScope::OpenFiles {
-                    let open = self.open_files.clone();
-                    self.results.matches.retain(|m| open.iter().any(|p| p == &m.path));
-                }
                 if !self.query.trim().is_empty() {
                     let q = self.query.clone();
                     self.history.retain(|h| h != &q);
@@ -206,8 +259,18 @@ impl FindInFiles {
             if let Some(e) = &self.error {
                 ui.label(egui::RichText::new(format!("Invalid pattern: {e}")).color(theme.error));
             }
-            let summary = if self.results.truncated { format!("{}+ matches in {} files (truncated)", self.results.matches.len(), self.results.files_searched) } else { format!("{} matches in {} files", self.results.matches.len(), self.results.files_searched) };
-            ui.label(egui::RichText::new(summary).color(theme.text_dim).small());
+            if let Some(p) = &self.pending {
+                // The previous results stay listed until the new ones arrive.
+                let (_, details, fraction) = p.handle.progress();
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(12.0));
+                    let pct = fraction.map(|f| format!(" {:.0}%", f * 100.0)).unwrap_or_default();
+                    ui.label(egui::RichText::new(format!("Searching…{pct} {}", crate::progress_ui::ellipsize(&details, 70))).color(theme.text_dim).small());
+                });
+            } else {
+                let summary = if self.results.truncated { format!("{}+ matches in {} files (truncated)", self.results.matches.len(), self.results.files_searched) } else { format!("{} matches in {} files", self.results.matches.len(), self.results.files_searched) };
+                ui.label(egui::RichText::new(summary).color(theme.text_dim).small());
+            }
             ui.separator();
             let mono = egui::FontId::monospace(12.5);
             let mut clicked: Option<(PathBuf, usize, usize)> = None;
@@ -263,6 +326,8 @@ impl FindInFiles {
         });
         if !open || close {
             self.visible = false;
+            // Nobody sees the results of a closed popup.
+            self.cancel_search();
         }
         events
     }
@@ -303,14 +368,16 @@ pub struct SearchEverywhere {
     last_tab: EverywhereTab,
     focus: bool,
     pub recent_files: Vec<PathBuf>,
-    /// Project symbols: (name, detail, path, line).
-    pub symbols: Vec<(String, String, PathBuf, usize)>,
+    /// Project symbols: (name, detail, path, line), shared with the project index.
+    pub symbols: std::sync::Arc<Vec<Symbol>>,
     pub symbols_scanned_at: f64,
+    /// The project index is being built: symbol results may be incomplete.
+    pub indexing: bool,
 }
 
 impl Default for SearchEverywhere {
     fn default() -> Self {
-        Self { visible: false, tab: EverywhereTab::All, query: String::new(), selected: 0, items: Vec::new(), last_query: "\u{0}".into(), last_tab: EverywhereTab::All, focus: false, recent_files: Vec::new(), symbols: Vec::new(), symbols_scanned_at: -1000.0 }
+        Self { visible: false, tab: EverywhereTab::All, query: String::new(), selected: 0, items: Vec::new(), last_query: "\u{0}".into(), last_tab: EverywhereTab::All, focus: false, recent_files: Vec::new(), symbols: Default::default(), symbols_scanned_at: -1000.0, indexing: false }
     }
 }
 
@@ -322,6 +389,13 @@ impl SearchEverywhere {
         self.last_query = "\u{0}".into();
         self.selected = 0;
         self.focus = true;
+    }
+
+    /// New results of the project index (an open popup lists them at once).
+    pub fn set_symbols(&mut self, symbols: std::sync::Arc<Vec<Symbol>>, scanned_at: f64) {
+        self.symbols = symbols;
+        self.symbols_scanned_at = scanned_at;
+        self.last_query = "\u{0}".into();
     }
 
     pub fn note_recent(&mut self, path: &Path) {
@@ -357,7 +431,7 @@ impl SearchEverywhere {
             }
         }
         if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) {
-            for (name, detail, path, line) in &self.symbols {
+            for (name, detail, path, line) in self.symbols.iter() {
                 if let Some(s) = rustpy_search::fuzzy_score(name, q) {
                     items.push(NavItem::Symbol { name: name.clone(), detail: detail.clone(), path: path.clone(), line: *line, score: s + 20 });
                 }
@@ -480,6 +554,9 @@ impl SearchEverywhere {
                     if self.items.is_empty() {
                         ui.label(egui::RichText::new("Nothing found").color(theme.text_dim));
                     }
+                    if self.indexing && matches!(self.tab, EverywhereTab::All | EverywhereTab::Symbols) {
+                        ui.label(egui::RichText::new("Indexing… symbols are listed once the project index is ready").color(theme.text_dim).small());
+                    }
                 });
                 if let Some(idx) = activate {
                     if let Some(item) = self.items.get(idx).cloned() {
@@ -507,14 +584,29 @@ fn badge(ui: &egui::Ui, x: f32, y: f32, text: &str, color: Color32) {
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, egui::FontId::proportional(9.5), Color32::WHITE);
 }
 
+/// A project symbol for Go to Symbol: `(name, detail, path, 0-based line)`.
+pub type Symbol = (String, String, PathBuf, usize);
+
 /// Collects class/function symbols from project Python files (for Go to Symbol).
-pub fn scan_symbols(root: &Path) -> Vec<(String, String, PathBuf, usize)> {
+pub fn scan_symbols(root: &Path) -> Vec<Symbol> {
+    scan_symbols_with_progress(root, &ProgressReporter::new())
+}
+
+/// [`scan_symbols`] as the project indexing task: reports the files done to
+/// `progress` and stops (with what it found so far) once it is cancelled.
+pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> Vec<Symbol> {
     let mut out = Vec::new();
-    for path in rustpy_search::project_files(root) {
-        if path.extension().and_then(|e| e.to_str()) != Some("py") {
-            continue;
+    progress.set_details("Scanning files…");
+    let files: Vec<PathBuf> = rustpy_search::project_files_with_progress(root, progress).into_iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py")).collect();
+    for (done, path) in files.iter().enumerate() {
+        if progress.is_cancelled() {
+            break;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        if done % 16 == 0 {
+            progress.set_step(done, files.len());
+            progress.set_details(path.strip_prefix(root).unwrap_or(path).display().to_string());
+        }
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
         if text.len() > 2 * 1024 * 1024 {
             continue;
         }

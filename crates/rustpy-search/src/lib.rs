@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rayon::prelude::*;
+use rustpy_core::ProgressReporter;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,18 +106,58 @@ fn is_text_file(path: &Path) -> bool {
 
 /// Lists project files (respecting .gitignore and skipping caches).
 pub fn project_files(root: &Path) -> Vec<PathBuf> {
+    walk_project(root, &|| false)
+}
+
+/// [`project_files`], stopping early (with the files found so far) once
+/// `progress` is cancelled.
+pub fn project_files_with_progress(root: &Path, progress: &ProgressReporter) -> Vec<PathBuf> {
+    walk_project(root, &|| progress.is_cancelled())
+}
+
+fn walk_project(root: &Path, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
     let walker = ignore::WalkBuilder::new(root).hidden(true).git_ignore(true).git_exclude(true).follow_links(false).max_depth(Some(24)).filter_entry(|e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n))).build();
-    walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).collect()
+    let mut out = Vec::new();
+    for entry in walker.flatten() {
+        if stop() {
+            break;
+        }
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            out.push(entry.into_path());
+        }
+    }
+    out
 }
 
 /// Searches `root` for `query` (parallel over files). `cancel` may be set to stop early.
 pub fn find_in_files(root: &Path, query: &str, opts: &SearchOptions, cancel: Option<Arc<AtomicBool>>) -> Result<SearchResults, String> {
+    let stop = || cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
+    search(root, query, opts, &stop, &|_, _, _| {})
+}
+
+/// Find in Files as a background task: reports the files searched to
+/// `progress` and stops early once it is cancelled (the partial results are
+/// returned; callers check `progress` before using them).
+pub fn find_in_files_with_progress(root: &Path, query: &str, opts: &SearchOptions, progress: &ProgressReporter) -> Result<SearchResults, String> {
+    progress.set_indeterminate();
+    progress.set_details("Collecting files…");
+    let step = |done: usize, total: usize, path: &Path| {
+        progress.set_step(done, total);
+        progress.set_details(path.strip_prefix(root).unwrap_or(path).display().to_string());
+    };
+    search(root, query, opts, &|| progress.is_cancelled(), &step)
+}
+
+/// How many files are searched between two progress updates.
+const PROGRESS_EVERY: usize = 32;
+
+fn search(root: &Path, query: &str, opts: &SearchOptions, stop: &(dyn Fn() -> bool + Sync), step: &(dyn Fn(usize, usize, &Path) + Sync)) -> Result<SearchResults, String> {
     if query.is_empty() {
         return Ok(SearchResults::default());
     }
     let re = build_regex(query, opts)?;
     let (inc, exc) = parse_mask(&opts.file_mask);
-    let files: Vec<PathBuf> = project_files(root)
+    let files: Vec<PathBuf> = walk_project(root, stop)
         .into_iter()
         .filter(|p| is_text_file(p))
         .filter(|p| {
@@ -128,12 +169,17 @@ pub fn find_in_files(root: &Path, query: &str, opts: &SearchOptions, cancel: Opt
         })
         .collect();
     let count = AtomicUsize::new(0);
+    let searched = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     let results: Mutex<Vec<SearchMatch>> = Mutex::new(Vec::new());
     let max = opts.max_results;
     files.par_iter().for_each(|path| {
-        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) || truncated.load(Ordering::Relaxed) {
+        if stop() || truncated.load(Ordering::Relaxed) {
             return;
+        }
+        let done = searched.fetch_add(1, Ordering::Relaxed) + 1;
+        if done % PROGRESS_EVERY == 1 || done == files.len() {
+            step(done, files.len(), path);
         }
         let Ok(bytes) = std::fs::read(path) else { return };
         if bytes.len() > 4 * 1024 * 1024 || bytes.iter().take(8000).any(|b| *b == 0) {
@@ -291,6 +337,27 @@ mod tests {
         assert_eq!(r.matches.len(), 3);
         assert_eq!(replace_in_file(&dir.path().join("notes.txt"), "hello", "bye", &SearchOptions::default()).unwrap(), 1);
         assert_eq!(std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "bye there\n");
+    }
+
+    #[test]
+    fn progress_reporting_search_matches_the_plain_one() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..100 {
+            std::fs::write(dir.path().join(format!("m{i}.py")), format!("value_{i} = {i}\nneedle = {i}\n")).unwrap();
+        }
+        let progress = ProgressReporter::new();
+        let r = find_in_files_with_progress(dir.path(), "needle", &SearchOptions::default(), &progress).unwrap();
+        let plain = find_in_files(dir.path(), "needle", &SearchOptions::default(), None).unwrap();
+        assert_eq!(r.matches, plain.matches);
+        assert_eq!((r.matches.len(), r.files_searched), (100, 100));
+        assert_eq!(progress.progress().2, Some(1.0), "the last file reports completion");
+        // Cancelled before it starts: nothing is searched.
+        let cancelled = ProgressReporter::new();
+        cancelled.token().cancel();
+        let r = find_in_files_with_progress(dir.path(), "needle", &SearchOptions::default(), &cancelled).unwrap();
+        assert!(r.matches.is_empty());
+        assert!(project_files_with_progress(dir.path(), &cancelled).is_empty());
+        assert_eq!(project_files_with_progress(dir.path(), &progress).len(), 100);
     }
 
     #[test]
