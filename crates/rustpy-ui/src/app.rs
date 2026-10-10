@@ -6031,8 +6031,16 @@ impl IdeApp {
                 }
                 if let Some(info) = self.hover.info.clone().filter(|h| !h.signature.is_empty()) {
                     let theme = self.theme.clone();
+                    // The problems there head the popup (it covers the editor's problem tooltip).
+                    let problems = crate::editor::diag_style::messages_at(&self.tabs[i].state.diagnostics(), off);
                     egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.id().with("hover_doc"), egui::PopupAnchor::Pointer).show(|ui| {
                         ui.set_max_width(520.0);
+                        for m in &problems {
+                            ui.label(egui::RichText::new(m).color(theme.text));
+                        }
+                        if !problems.is_empty() {
+                            ui.separator();
+                        }
                         doc_ui(ui, &info, &theme);
                     });
                 }

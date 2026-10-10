@@ -7,6 +7,7 @@
 mod batch2_tests;
 mod compat;
 mod create_from_usage;
+mod deprecation;
 mod naming;
 mod security;
 mod smells;
@@ -75,13 +76,15 @@ pub struct InspectionOptions {
     pub missing_docstrings: bool,
     /// Docstrings that disagree with the signature (`PyIncorrectDocstring`).
     pub incorrect_docstrings: bool,
+    /// Uses of `@deprecated` functions, classes and overloads (`PyDeprecation`).
+    pub deprecation: bool,
     /// Target interpreter version for compatibility checks.
     pub python_version: (u32, u32),
 }
 
 impl Default for InspectionOptions {
     fn default() -> Self {
-        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, incorrect_docstrings: true, python_version: (3, 12) }
+        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, incorrect_docstrings: true, deprecation: true, python_version: (3, 12) }
     }
 }
 
@@ -216,6 +219,9 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
     }
     if opts.missing_docstrings {
         naming::docstrings(file, &mut sink);
+    }
+    if opts.deprecation {
+        deprecation::run(db, file, &mut sink);
     }
     out.extend(sink.out);
     if opts.unused_imports && !file.is_package_init() {
