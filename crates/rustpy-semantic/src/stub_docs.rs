@@ -80,13 +80,44 @@ fn definitions(stmts: impl Iterator<Item = ast::Stmt>, out: &mut Vec<ast::Stmt>)
     }
 }
 
+/// Parse of an interpreter source file, cached by path and modification
+/// time (hover and Parameter Info ask for the same modules repeatedly).
+fn parsed_source(path: &std::path::Path) -> Option<rustpy_syntax::Parse> {
+    type Cache = std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, rustpy_syntax::Parse)>;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if let Some((t, p)) = cache.lock().ok()?.get(path) {
+        if *t == mtime {
+            return Some(p.clone());
+        }
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    // Parsed on its own: the module itself keeps resolving to its stub.
+    let parse = rustpy_syntax::parse(&text);
+    let mut c = cache.lock().ok()?;
+    if c.len() >= 128 {
+        c.clear();
+    }
+    c.insert(path.to_path_buf(), (mtime, parse.clone()));
+    Some(parse)
+}
+
+/// Whether the interpreter's Python source of `module` binds `name` at module
+/// level: names typeshed leaves out (`urllib.request.proxy_bypass_environment`,
+/// `socket._GLOBAL_DEFAULT_TIMEOUT`) still exist at run time.
+pub fn source_defines(db: &Analysis, module: &str, name: &str) -> bool {
+    let Some(path) = db.resolver.resolve_source(module) else { return false };
+    let Some(parse) = parsed_source(&path) else { return false };
+    let scopes = crate::scope::build(&parse);
+    !scopes.bindings_in(scopes.module_scope(), name).is_empty()
+}
+
 /// Docstring of `qualname` (empty: the module) in the Python source of
 /// `module` found on the interpreter's search paths.
 pub fn source_docstring(db: &Analysis, module: &str, qualname: &[String]) -> Option<String> {
     let path = db.resolver.resolve_source(module)?;
-    let text = std::fs::read_to_string(&path).ok()?;
-    // Parsed on its own: the module itself keeps resolving to its stub.
-    let parse = rustpy_syntax::parse(&text);
+    let parse = parsed_source(&path)?;
     let root = ast::Module::cast(parse.syntax_node())?;
     if qualname.is_empty() {
         return root.docstring().map(|d| d.value());

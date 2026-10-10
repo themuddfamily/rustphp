@@ -539,8 +539,9 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
         return out;
     }
     // Code under `if sys.version_info < ...` / `sys.platform` guards that cannot run
-    // on the target interpreter is not checked against its API.
-    let env = db.resolver.static_env();
+    // on the target interpreter is not checked against its API (both branches
+    // of `if TYPE_CHECKING:` are).
+    let env = db.resolver.static_env().for_user_code();
     let root = file.parse.syntax_node();
     let dead = |range: TextRange| match root.covering_element(range) {
         rustpy_syntax::rowan::NodeOrToken::Node(n) => crate::static_cond::in_dead_branch(&n, &env),
@@ -587,9 +588,10 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                     if is_assign_target {
                         continue;
                     }
-                    // Names a stub defines for another platform (`os.startfile` on Linux).
+                    // Names a stub defines for another platform (`os.startfile` on Linux),
+                    // or leaves out although the runtime module has them.
                     if let Type::Module(fid) = &base {
-                        if db.file(*fid).is_some_and(|m| defined_on_other_platform(db, &m, name_tok.text(), 0)) {
+                        if db.file(*fid).is_some_and(|m| defined_on_other_platform(db, &m, name_tok.text(), 0) || missing_from_stub(db, &m, name_tok.text())) {
                             continue;
                         }
                     }
@@ -634,7 +636,7 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                         for alias in imp.aliases() {
                             let name = alias.name();
                             let found = inf.resolve_in_module(&m, &name, 0).is_some() || m.module_name.as_ref().is_some_and(|mn| db.module(&format!("{mn}.{name}")).is_some()) || (m.module_name.is_none() && db.resolver.resolve_relative(&file.path, imp.level(), &if module.is_empty() { name.clone() } else { format!("{module}.{name}") }).is_some());
-                            if !found && !has_module_getattr(&m) && !defined_on_other_platform(db, &m, &name, 0) {
+                            if !found && !has_module_getattr(&m) && !defined_on_other_platform(db, &m, &name, 0) && !missing_from_stub(db, &m, &name) {
                                 if let Some(t) = alias.name_token() {
                                     out.push(Diagnostic::new(t.text_range(), Severity::Error, "PyUnresolvedReferences", format!("Cannot find reference '{}' in '{}'", name, imp.module_path())));
                                 }
@@ -648,6 +650,12 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
     }
     out.sort_by_key(|d| d.range.start());
     out
+}
+
+/// Whether `m` is a stub that leaves out `name` although the interpreter's
+/// source of the module defines it.
+fn missing_from_stub(db: &Analysis, m: &Arc<FileInfo>, name: &str) -> bool {
+    m.is_stub && m.module_name.as_deref().is_some_and(|module| crate::stub_docs::source_defines(db, module, name))
 }
 
 /// Whether stub `m` defines `name` for some other platform than the target

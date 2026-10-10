@@ -13,6 +13,9 @@ pub struct StaticEnv {
     pub python_version: (u32, u32),
     /// `sys.platform`: `linux`, `win32`, `darwin`, …
     pub platform: String,
+    /// Whether `TYPE_CHECKING` is true (stubs, as type checkers read them).
+    /// In user code both of its branches run somewhere, so it stays undecided.
+    pub type_checking: bool,
 }
 
 /// `platform` value that leaves `sys.platform` checks undecided.
@@ -21,12 +24,17 @@ const ANY_PLATFORM: &str = "*";
 impl StaticEnv {
     pub fn new(python_version: (u32, u32), platform: &str) -> Self {
         let platform = if platform.is_empty() { host_platform().to_string() } else { platform.to_string() };
-        Self { python_version, platform }
+        Self { python_version, platform, type_checking: true }
     }
 
     /// The same Python version on every platform (`sys.platform` checks stay undecided).
     pub fn any_platform(&self) -> Self {
-        Self { python_version: self.python_version, platform: ANY_PLATFORM.to_string() }
+        Self { platform: ANY_PLATFORM.to_string(), ..self.clone() }
+    }
+
+    /// For checking user code: `if TYPE_CHECKING:` / `else:` are both live.
+    pub fn for_user_code(&self) -> Self {
+        Self { type_checking: false, ..self.clone() }
     }
 
     fn platform_known(&self) -> bool {
@@ -69,8 +77,8 @@ pub fn eval(cond: &ast::Expr, env: &StaticEnv) -> Option<bool> {
                 None
             }
         }
-        ast::Expr::Name(n) if n.name_text() == "TYPE_CHECKING" => Some(true),
-        ast::Expr::Attribute(a) if a.attr_text() == "TYPE_CHECKING" => Some(true),
+        ast::Expr::Name(n) if n.name_text() == "TYPE_CHECKING" => env.type_checking.then_some(true),
+        ast::Expr::Attribute(a) if a.attr_text() == "TYPE_CHECKING" => env.type_checking.then_some(true),
         ast::Expr::Compare(c) => compare(c, env),
         ast::Expr::Call(call) => {
             // `sys.platform.startswith("linux")` / `.startswith(("linux", "darwin"))`.
@@ -310,6 +318,13 @@ mod tests {
         assert_eq!(cond("not (sys.version_info >= (3, 13))", (3, 12), "linux"), Some(true));
         assert_eq!(cond("TYPE_CHECKING", (3, 12), "linux"), Some(true));
         assert_eq!(cond("typing.TYPE_CHECKING", (3, 12), "linux"), Some(true));
+        // In user code both branches of `if TYPE_CHECKING:` are checked.
+        let user = StaticEnv::new((3, 12), "linux").for_user_code();
+        for src in ["TYPE_CHECKING", "not TYPE_CHECKING", "typing.TYPE_CHECKING"] {
+            let p = rustpy_syntax::parse_expression(src);
+            let e = p.syntax_node().children().find_map(ast::Expr::cast).unwrap();
+            assert_eq!(eval(&e, &user), None, "{src}");
+        }
         assert_eq!(cond("x > 1", (3, 12), "linux"), None);
         assert_eq!(cond("os.name == 'nt'", (3, 12), "linux"), None);
     }

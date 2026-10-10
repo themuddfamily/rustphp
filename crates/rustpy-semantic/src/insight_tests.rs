@@ -422,6 +422,30 @@ fn statically_dead_user_code_is_not_checked() {
 }
 
 #[test]
+fn names_typeshed_leaves_out_are_not_errors() {
+    let interp = interpreter();
+    // The runtime sources define names the stubs do not declare.
+    std::fs::write(interp.lib.join("socket.py"), "_GLOBAL_DEFAULT_TIMEOUT = object()\n").unwrap();
+    std::fs::create_dir_all(interp.lib.join("urllib")).unwrap();
+    std::fs::write(interp.lib.join("urllib/__init__.py"), "").unwrap();
+    std::fs::write(interp.lib.join("urllib/request.py"), "def proxy_bypass_environment(host, proxies=None):\n    pass\n").unwrap();
+    let db = analysis_for(&interp, (3, 12), "linux");
+    let src = "import socket\nfrom urllib.request import proxy_bypass_environment\nsocket._GLOBAL_DEFAULT_TIMEOUT\nfrom urllib.request import not_defined_anywhere\n";
+    let f = open(&db, &interp, src);
+    assert_eq!(messages(&db, &f), vec!["Cannot find reference 'not_defined_anywhere' in 'urllib.request'".to_string()]);
+}
+
+#[test]
+fn both_type_checking_branches_of_user_code_are_checked() {
+    let interp = interpreter();
+    let db = analysis_for(&interp, (3, 12), "linux");
+    let src = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import os\nelse:\n    undefined_name_here\nif not TYPE_CHECKING:\n    import not_a_module_xyz\n";
+    let f = open(&db, &interp, src);
+    let m = messages(&db, &f);
+    assert!(m.contains(&"Unresolved reference 'undefined_name_here'".to_string()) && m.contains(&"No module named 'not_a_module_xyz'".to_string()), "{m:?}");
+}
+
+#[test]
 fn stub_definitions_show_the_source_docstring() {
     let interp = interpreter();
     let db = analysis_for(&interp, (3, 12), "linux");

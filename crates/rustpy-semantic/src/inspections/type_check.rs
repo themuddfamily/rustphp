@@ -23,7 +23,7 @@ const SIGNATURE_PRESERVING: &[&str] = &["staticmethod", "classmethod", "abstract
 pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
     let inf = Inferer::new(db);
     let root = file.parse.syntax_node();
-    let env = db.resolver.static_env();
+    let env = if file.is_stub { db.resolver.static_env() } else { db.resolver.static_env().for_user_code() };
     for node in root.descendants() {
         // Version/platform branches that cannot run on the target interpreter.
         if matches!(node.kind(), SyntaxKind::CALL_EXPR | SyntaxKind::FUNC_DEF | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::ATTRIBUTE_EXPR) && crate::static_cond::in_dead_branch(&node, &env) {

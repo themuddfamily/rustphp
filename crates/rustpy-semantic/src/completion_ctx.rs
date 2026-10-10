@@ -229,7 +229,10 @@ pub fn override_completions(db: &Analysis, file: &Arc<FileInfo>, offset: TextSiz
 /// after the caret already starts with `(` (the caret then ends up before it).
 pub fn insert_text_for(item: &CompletionItem, insert_parentheses: bool, next_char: Option<char>) -> (String, Option<usize>) {
     let appended_parens = item.insert.strip_suffix("()").is_some_and(|name| name == item.label.as_str());
-    if appended_parens && (!insert_parentheses || next_char == Some('(')) {
+    // With `(` already after the caret only the name goes in: also for an
+    // override's `name(params):` when renaming an existing `def sa|(self):`.
+    let has_arguments = item.insert.strip_prefix(item.label.as_str()).is_some_and(|rest| rest.starts_with('('));
+    if (appended_parens && !insert_parentheses) || (has_arguments && next_char == Some('(')) {
         return (item.label.to_string(), None);
     }
     (item.insert.clone(), item.caret_offset)
@@ -240,6 +243,17 @@ mod tests {
     use super::*;
     use std::path::Path;
     use CompletionContext::*;
+
+    #[test]
+    fn override_completion_before_existing_parentheses_inserts_the_name() {
+        let item = CompletionItem { label: "save".into(), kind: CompletionKind::Method, detail: "Model".into(), insert: "save(self, commit=True):".into(), caret_offset: None, priority: 10 };
+        assert_eq!(insert_text_for(&item, true, Some('(')).0, "save");
+        assert_eq!(insert_text_for(&item, true, None).0, "save(self, commit=True):");
+        let call = CompletionItem { label: "run".into(), kind: CompletionKind::Function, detail: String::new(), insert: "run()".into(), caret_offset: Some(4), priority: 0 };
+        assert_eq!(insert_text_for(&call, true, Some('(')), ("run".into(), None));
+        assert_eq!(insert_text_for(&call, false, None), ("run".into(), None));
+        assert_eq!(insert_text_for(&call, true, None), ("run()".into(), Some(4)));
+    }
 
     /// Context at the `|` marker.
     fn ctx(marked: &str) -> CompletionContext {
