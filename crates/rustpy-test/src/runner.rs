@@ -219,8 +219,13 @@ impl Summary {
     pub fn total(&self) -> usize {
         self.passed + self.failed + self.skipped + self.errors
     }
+    /// Whether the run passed: no failures or errors, at least one test ran
+    /// (PyCharm: "No tests were found" is not a pass) and the runner exited
+    /// cleanly. pytest reports a target it cannot find ("ERROR: not found",
+    /// exit code 4) or a run that collected nothing (exit code 5) with zero
+    /// failures, so the counts alone would show such a run as passed.
     pub fn is_success(&self) -> bool {
-        self.failed == 0 && self.errors == 0
+        self.failed == 0 && self.errors == 0 && self.total() > 0 && self.exit_code.is_none_or(|c| c == 0)
     }
     /// `3 passed, 1 failed, 1 skipped in 0.12s`
     pub fn label(&self) -> String {
@@ -1105,6 +1110,43 @@ class SampleCase(unittest.TestCase):
         assert_eq!(s.label(), "3 passed, 1 failed, 1 skipped in 0.12s");
         assert_eq!(s.total(), 5);
         assert_eq!(Summary::default().label(), "no tests ran in 0.00s");
+    }
+
+    #[test]
+    fn a_run_that_ran_nothing_is_not_a_success() {
+        let passed = Summary { passed: 2, skipped: 1, exit_code: Some(0), ..Default::default() };
+        assert!(passed.is_success());
+        assert!(Summary { exit_code: None, ..passed.clone() }.is_success(), "runners that report no exit code");
+        assert!(!Summary { failed: 1, exit_code: Some(1), ..passed.clone() }.is_success());
+        // pytest: "ERROR: not found" (usage error) and "no tests collected".
+        assert!(!Summary { exit_code: Some(4), ..Default::default() }.is_success());
+        assert!(!Summary { exit_code: Some(5), ..Default::default() }.is_success());
+        assert!(!Summary { exit_code: Some(0), ..Default::default() }.is_success(), "unittest exits 0 when it ran nothing");
+        // Interrupted or crashed after some passes.
+        assert!(!Summary { exit_code: Some(2), ..passed }.is_success());
+    }
+
+    /// QA: the gutter ▶ of a method ran `file::method` (no class); pytest
+    /// answered "ERROR: not found" and the Tests window showed a green
+    /// "no tests ran". The class-qualified id runs the test.
+    #[test]
+    fn pytest_target_that_is_not_found_fails_the_run() {
+        let Some(py) = python() else { return };
+        if !pytest_available(&py) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("test_cls.py"), "import unittest\n\n\nclass TestExtra(unittest.TestCase):\n    def test_passes(self):\n        self.assertEqual(1 + 1, 2)\n").unwrap();
+        let mut run = TestRun::start(30, Framework::Pytest, &py, &root, &["test_cls.py::test_passes".into()], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        let done = done_of(&events);
+        assert_eq!((done.total(), done.exit_code), (0, Some(4)), "{events:#?}");
+        assert!(!done.is_success());
+        let mut run = TestRun::start(31, Framework::Pytest, &py, &root, &["test_cls.py::TestExtra::test_passes".into()], &[], &[]).unwrap();
+        let events = run_to_end(&mut run);
+        assert_eq!(results_of(&events), vec![("test_cls.py::TestExtra::test_passes".to_string(), Outcome::Passed)]);
+        assert!(done_of(&events).is_success(), "{events:#?}");
     }
 
     #[test]

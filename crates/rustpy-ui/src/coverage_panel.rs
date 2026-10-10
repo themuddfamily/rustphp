@@ -181,6 +181,13 @@ impl CoveragePanel {
         self.run.as_ref().is_some_and(|r| r.is_running())
     }
 
+    /// Stops the running process (■ Stop here, Ctrl+F2, the toolbar ■).
+    pub fn stop(&mut self) {
+        if let Some(r) = &mut self.run {
+            r.stop();
+        }
+    }
+
     /// Options for the next "Run with Coverage".
     pub fn options(&self) -> CoverageOptions {
         CoverageOptions { branch: self.branch }
@@ -249,11 +256,10 @@ impl CoveragePanel {
         changed |= !lines.is_empty();
         self.log.extend(lines);
         if !run.is_running() {
+            // (An error is in `lines` already.)
             if let Some(r) = run.report() {
                 self.report = Some(r.clone());
                 self.show_log = false;
-            } else if let Some(e) = run.error() {
-                self.log.push((e.to_string(), true));
             }
             self.run = None;
             changed = true;
@@ -326,9 +332,7 @@ impl CoveragePanel {
             if self.is_running() {
                 ui.label(egui::RichText::new("Running with coverage…").color(theme.warning));
                 if ui.button(egui::RichText::new("■ Stop").color(theme.error)).clicked() {
-                    if let Some(r) = &mut self.run {
-                        r.stop();
-                    }
+                    self.stop();
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
             } else if let Some(r) = &self.report {
@@ -566,5 +570,38 @@ mod tests {
         assert!(panel.options().branch);
         panel.branch = false;
         assert_eq!(panel.options(), CoverageOptions { branch: false });
+    }
+
+    /// QA: only the panel's own ■ stopped "Run with Coverage"; Ctrl+F2 and
+    /// the toolbar ■ now call [`CoveragePanel::stop`] too.
+    #[test]
+    fn stop_ends_a_coverage_run_with_one_message() {
+        let python = Path::new("python3");
+        if !rustpy_run::coverage_available(python) {
+            eprintln!("python3 with coverage not available; skipping");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustpy-coverage-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("loop.py"), "import time\nprint('tick', flush=True)\nwhile True:\n    time.sleep(0.05)\n").unwrap();
+        let mut cfg = rustpy_run::RunConfig::for_script(&dir.join("loop.py"));
+        cfg.interpreter = Some(python.to_path_buf());
+        let mut panel = CoveragePanel::default();
+        panel.start(rustpy_run::coverage::run_with_coverage_opts(1, &cfg, None, &dir, &panel.options()).expect("coverage starts"));
+        let wait = |panel: &mut CoveragePanel, done: &dyn Fn(&CoveragePanel) -> bool| {
+            let start = std::time::Instant::now();
+            while !done(panel) && start.elapsed() < std::time::Duration::from_secs(30) {
+                panel.poll();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        wait(&mut panel, &|p| p.log.iter().any(|(l, _)| l == "tick"));
+        assert!(panel.is_running(), "{:?}", panel.log);
+        panel.stop();
+        wait(&mut panel, &|p| !p.is_running());
+        assert!(!panel.is_running());
+        let stopped = panel.log.iter().filter(|(l, err)| *err && l.contains("stopped before")).count();
+        assert_eq!(stopped, 1, "{:?}", panel.log);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

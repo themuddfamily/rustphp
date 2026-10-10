@@ -127,6 +127,30 @@ impl RunConfigStore {
         Ok(())
     }
 
+    /// Adds `cfg` as a new configuration and selects it; returns its name.
+    /// Unlike [`upsert`](Self::upsert) it never replaces a configuration: a
+    /// name that is taken gets a ` (1)`, ` (2)`… suffix (the Run/Debug
+    /// Configurations dialog's "+" buttons).
+    pub fn add_new(&mut self, mut cfg: RunConfig) -> String {
+        cfg.name = self.unique_name(&cfg.name);
+        let name = cfg.name.clone();
+        self.configs.push(cfg);
+        self.selected = Some(name.clone());
+        name
+    }
+
+    /// The configuration a Run tab's Rerun starts. `name` is the tab's
+    /// name and `own` the configuration it was started with
+    /// ([`RunSession::config`](crate::RunSession::config)). The stored
+    /// configuration of that name while it runs the same target (it may have
+    /// been edited since), else `own`: a temporary configuration evicted by
+    /// newer runs, or a deleted one. That one runs as a temporary
+    /// configuration, so a deleted configuration is not stored for good again.
+    pub fn config_for_rerun(&self, name: &str, own: Option<&RunConfig>) -> Option<RunConfig> {
+        let stored = self.configs.iter().find(|c| c.name == name).filter(|c| own.is_none_or(|o| o.kind == c.kind));
+        stored.cloned().or_else(|| own.map(|o| RunConfig { temporary: true, ..o.clone() }))
+    }
+
     /// Adds or replaces a configuration by name and selects it.
     pub fn upsert(&mut self, cfg: RunConfig) {
         if let Some(existing) = self.configs.iter_mut().find(|c| c.name == cfg.name) {
@@ -337,5 +361,68 @@ mod context_tests {
         // Another target with a clashing name gets a unique name.
         let c = store.context_config_for_pytest("test_y.py", Some(&stored_name), root);
         assert_ne!(c.name, stored_name);
+    }
+
+    /// The Run/Debug Configurations dialog's "+ Python" / "+ pytest" add a
+    /// configuration each time and never overwrite one (QA: "+ Python" after
+    /// a removal replaced "Python 2" and lost its parameters).
+    #[test]
+    fn added_configurations_never_replace_existing_ones() {
+        let root = Path::new("/p");
+        let mut store = RunConfigStore::default();
+        let python = || RunConfig { working_dir: Some(root.to_path_buf()), ..Default::default() };
+        assert_eq!(store.add_new(python()), "Unnamed");
+        assert_eq!(store.add_new(python()), "Unnamed (1)");
+        store.configs[1].parameters = "--keep-me".into();
+        store.configs.remove(0);
+        assert_eq!(store.add_new(python()), "Unnamed");
+        assert_eq!(store.add_new(python()), "Unnamed (2)");
+        assert_eq!(store.configs.iter().find(|c| c.name == "Unnamed (1)").map(|c| c.parameters.as_str()), Some("--keep-me"));
+        let mut pytest = RunConfig::for_pytest("", root);
+        pytest.temporary = false;
+        assert_eq!(store.add_new(pytest.clone()), "pytest");
+        if let Some(RunConfigKind::Pytest { keywords, .. }) = store.configs.last_mut().map(|c| &mut c.kind) {
+            *keywords = "slow".into();
+        }
+        assert_eq!(store.add_new(pytest), "pytest (1)");
+        assert_eq!(store.selected.as_deref(), Some("pytest (1)"));
+        assert!(matches!(&store.configs.iter().find(|c| c.name == "pytest").map(|c| &c.kind), Some(RunConfigKind::Pytest { keywords, .. }) if keywords == "slow"));
+        let names: Vec<&str> = store.configs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Unnamed (1)", "Unnamed", "Unnamed (2)", "pytest", "pytest (1)"]);
+        // All of them are stored.
+        let dir = tempfile::tempdir().unwrap();
+        store.save(dir.path()).unwrap();
+        assert_eq!(RunConfigStore::load(dir.path()).configs.len(), 5);
+    }
+
+    fn script(name: &str, script: &str) -> RunConfig {
+        RunConfig { name: name.into(), kind: RunConfigKind::Python { script: PathBuf::from(script) }, temporary: true, ..Default::default() }
+    }
+
+    /// QA: after six context runs the first Run tab's temporary configuration
+    /// was evicted and Rerun did nothing.
+    #[test]
+    fn rerun_falls_back_to_the_tabs_own_configuration() {
+        let own = script("args", "/p/args.py");
+        let mut store = RunConfigStore::default();
+        store.upsert(own.clone());
+        for i in 0..5 {
+            store.upsert(script(&format!("s{i}"), &format!("/p/s{i}.py")));
+        }
+        assert!(store.configs.iter().all(|c| c.name != "args"), "evicted by newer runs");
+        // Evicted: the tab's own configuration runs (as a temporary one).
+        assert_eq!(store.config_for_rerun("args", Some(&own)), Some(own.clone()));
+        let deleted = RunConfig { temporary: false, ..own.clone() };
+        assert_eq!(store.config_for_rerun("args", Some(&deleted)), Some(own.clone()));
+        // Still stored, maybe edited: the stored one.
+        let edited = RunConfig { parameters: "--new".into(), ..own.clone() };
+        store.upsert(edited.clone());
+        assert_eq!(store.config_for_rerun("args", Some(&own)), Some(edited.clone()));
+        assert_eq!(store.config_for_rerun("args", None), Some(edited));
+        // The name now belongs to a configuration for another script.
+        store.configs.clear();
+        store.upsert(script("args", "/p/sub/args.py"));
+        assert_eq!(store.config_for_rerun("args", Some(&own)), Some(own));
+        assert_eq!(RunConfigStore::default().config_for_rerun("args", None), None);
     }
 }
