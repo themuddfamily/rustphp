@@ -877,6 +877,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let is_python = state.language == super::Language::Python;
         resp.context_menu(|ui| {
             let has_cells = is_python && state.doc.rope().lines().any(|l| l.chars().next() == Some('#') && super::console_code::is_cell_marker(&l.to_string()));
+            // Translates the submenu titles (action texts translate themselves).
+            let ui = &mut crate::i18n::LocalizedUi::new(ui);
             let mut run = |ui: &mut egui::Ui, a: Action| {
                 if ui.add(egui::Button::new(a.text()).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
                     if is_editor_action(a) && handle_editor_action(a, state, cfg.opts) {

@@ -12,6 +12,12 @@ pub const MONO_BOLD_ITALIC: &str = "rustphpMono-BoldItalic";
 
 /// Registers the bundled rustphp Mono faces and makes the monospace family use them.
 pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
+}
+
+/// The IDE's fonts: egui's defaults plus the bundled rustphp Mono faces (also first in
+/// the monospace family). `crate::i18n` appends CJK fallback fonts to every family.
+pub fn font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let faces: [(&str, &'static [u8]); 4] = [
         (MONO_REGULAR, include_bytes!("../assets/fonts/rustphpMono-Regular.ttf")),
@@ -26,7 +32,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
         mono.insert(0, MONO_REGULAR.to_owned());
     }
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 pub fn mono_family(bold: bool, italic: bool) -> FontFamily {
