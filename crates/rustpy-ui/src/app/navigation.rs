@@ -27,6 +27,7 @@ const TOOL_WINDOWS: &[(&str, Action)] = &[
     ("Git", Action::ToggleGitView),
     ("TODO", Action::ToggleTodoView),
     ("Services", Action::ToggleServicesView),
+    ("Notifications", Action::ToggleNotificationsView),
 ];
 
 /// What a row of a navigation chooser (`ChoiceKind::Nav`) does.
@@ -281,6 +282,7 @@ impl IdeApp {
             Action::ToggleGitView => Some(BottomTool::Git),
             Action::ToggleTodoView => Some(BottomTool::Todo),
             Action::ToggleServicesView => Some(BottomTool::Services),
+            Action::ToggleNotificationsView => Some(BottomTool::Notifications),
             _ => None,
         };
         if let Some(tool) = bottom {
@@ -300,7 +302,7 @@ impl IdeApp {
         };
         if let Some(l) = left {
             self.left_tool = l;
-            self.settings.appearance.show_tool_window_bars = true;
+            self.layout.left_visible = true;
         }
     }
 

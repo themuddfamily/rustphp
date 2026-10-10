@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
+use rustpy_settings::project::{ProjectModel, RootKind};
 
 use crate::actions::{Action, Keymap};
 use crate::theme::UiTheme;
@@ -44,9 +45,8 @@ pub enum TreeAction {
     OpenInTerminal(PathBuf),
     AddToGitignore(PathBuf),
     RevealInFiles(PathBuf),
-    MarkSourceRoot(PathBuf),
-    MarkExcluded(PathBuf),
-    Unmark(PathBuf),
+    /// Mark Directory as (`None` = unmark).
+    MarkAs(PathBuf, Option<RootKind>),
     /// Local History › Show History (a folder lists deleted files too).
     LocalHistory(PathBuf),
     /// Find (false) / Replace (true) in Files scoped to a directory.
@@ -159,6 +159,12 @@ pub struct ProjectTree {
     pub expanded: HashSet<PathBuf>,
     pub source_roots: HashSet<PathBuf>,
     pub excluded: HashSet<PathBuf>,
+    pub test_roots: HashSet<PathBuf>,
+    pub resource_roots: HashSet<PathBuf>,
+    pub template_dirs: HashSet<PathBuf>,
+    pub namespace_packages: HashSet<PathBuf>,
+    /// Content roots besides `root`, shown as further top-level nodes.
+    pub content_roots: Vec<PathBuf>,
     pub selected: Option<PathBuf>,
     pub show_hidden: bool,
     cache: HashMap<PathBuf, Vec<Entry>>,
@@ -186,9 +192,74 @@ const HIDDEN_DIRS: &[&str] = &[".git", "__pycache__", ".mypy_cache", ".pytest_ca
 
 impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
-        let mut t = Self { root: root.clone(), expanded: HashSet::new(), source_roots: HashSet::new(), excluded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None, vcs_status: HashMap::new(), scratches_dir: Some(crate::scratches::scratch_dir()), in_scratches: false, speed_search: None, speed_search_miss: false, scroll_to: None, focus_requested: false, page_rows: 10 };
+        let mut t = Self {
+            root: root.clone(),
+            expanded: HashSet::new(),
+            source_roots: HashSet::new(),
+            excluded: HashSet::new(),
+            test_roots: HashSet::new(),
+            resource_roots: HashSet::new(),
+            template_dirs: HashSet::new(),
+            namespace_packages: HashSet::new(),
+            content_roots: Vec::new(),
+            selected: None,
+            show_hidden: false,
+            cache: HashMap::new(),
+            reveal: None,
+            vcs_status: HashMap::new(),
+            scratches_dir: Some(crate::scratches::scratch_dir()),
+            in_scratches: false,
+            speed_search: None,
+            speed_search_miss: false,
+            scroll_to: None,
+            focus_requested: false,
+            page_rows: 10,
+        };
         t.expanded.insert(root);
         t
+    }
+
+    fn marks(&self, kind: RootKind) -> &HashSet<PathBuf> {
+        match kind {
+            RootKind::Sources => &self.source_roots,
+            RootKind::Tests => &self.test_roots,
+            RootKind::Resources => &self.resource_roots,
+            RootKind::Templates => &self.template_dirs,
+            RootKind::NamespacePackage => &self.namespace_packages,
+            RootKind::Excluded => &self.excluded,
+        }
+    }
+
+    /// How a directory is marked (Mark Directory as).
+    pub fn kind_of(&self, dir: &Path) -> Option<RootKind> {
+        RootKind::ALL.into_iter().find(|k| self.marks(*k).contains(dir))
+    }
+
+    /// Takes the content roots and folder marks of a project model.
+    pub fn set_model(&mut self, m: &ProjectModel) {
+        let set = |v: &[PathBuf]| v.iter().cloned().collect::<HashSet<PathBuf>>();
+        self.source_roots = set(&m.source_roots);
+        self.test_roots = set(&m.test_roots);
+        self.resource_roots = set(&m.resource_roots);
+        self.template_dirs = set(&m.template_dirs);
+        self.namespace_packages = set(&m.namespace_packages);
+        self.excluded = set(&m.excluded);
+        self.content_roots = m.content_roots.clone();
+    }
+
+    /// The content roots and folder marks shown, as a project model.
+    pub fn model(&self) -> ProjectModel {
+        let list = |s: &HashSet<PathBuf>| {
+            let mut v: Vec<PathBuf> = s.iter().cloned().collect();
+            v.sort();
+            v
+        };
+        ProjectModel { content_roots: self.content_roots.clone(), source_roots: list(&self.source_roots), test_roots: list(&self.test_roots), resource_roots: list(&self.resource_roots), template_dirs: list(&self.template_dirs), namespace_packages: list(&self.namespace_packages), excluded: list(&self.excluded) }
+    }
+
+    /// Directories imports resolve from: the root, content roots, Sources and Test Sources roots.
+    pub fn import_roots(&self) -> Vec<PathBuf> {
+        self.model().import_roots(&self.root)
     }
 
     pub fn invalidate(&mut self, dir: &Path) {
@@ -199,12 +270,20 @@ impl ProjectTree {
         self.cache.clear();
     }
 
+    /// The top-level node `path` is under: the project root or an extra content root.
+    fn top_of(&self, path: &Path) -> Option<PathBuf> {
+        std::iter::once(&self.root).chain(self.content_roots.iter()).filter(|r| path.starts_with(r)).max_by_key(|r| r.components().count()).cloned()
+    }
+
     pub fn reveal(&mut self, path: &Path) {
-        if path.starts_with(&self.root) {
+        if let Some(top) = self.top_of(path) {
             let mut p = path.parent();
             while let Some(dir) = p {
+                if !dir.starts_with(&top) {
+                    break;
+                }
                 self.expanded.insert(dir.to_path_buf());
-                if dir == self.root {
+                if dir == top {
                     break;
                 }
                 p = dir.parent();
@@ -445,6 +524,14 @@ impl ProjectTree {
         egui::ScrollArea::both().auto_shrink([false, false]).id_salt("project_tree").show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             self.row(ui, theme, &root, 0, &mut action, true, focused);
+            // Attached content roots outside the project directory are further top-level nodes.
+            for extra in self.content_roots.clone() {
+                if extra.starts_with(&root.path) {
+                    continue;
+                }
+                let name = extra.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| extra.display().to_string());
+                self.row(ui, theme, &Entry { path: extra, name, is_dir: true }, 0, &mut action, true, focused);
+            }
             if let Some(entry) = &scratches {
                 self.in_scratches = true;
                 self.row(ui, theme, entry, 0, &mut action, true, focused);
@@ -533,16 +620,14 @@ impl ProjectTree {
             ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), theme.text_dim, Stroke::NONE));
         }
         x += 14.0;
-        // Icon.
+        // Icon (a marked folder is tinted with its root color).
+        let kind = if entry.is_dir { self.kind_of(&entry.path) } else { None };
         let icon_rect = Rect::from_center_size(Pos2::new(x + 7.0, cy), Vec2::splat(13.0));
-        paint_icon(ui.painter(), icon_rect, entry, is_root, theme);
+        paint_icon(ui.painter(), icon_rect, entry, is_root, theme, kind.and_then(|k| root_kind_color(k, theme)));
         x += 20.0;
         let mut color = if selected && focused { Color32::WHITE } else if selected && !theme.dark { Color32::BLACK } else { theme.text };
-        if entry.is_dir && self.excluded.contains(&entry.path) {
-            color = theme.text_disabled;
-        }
-        if entry.is_dir && self.source_roots.contains(&entry.path) {
-            color = Color32::from_rgb(0x6E, 0xB8, 0x8A);
+        if let Some(c) = kind.map(|k| root_kind_color(k, theme).unwrap_or(theme.text_disabled)) {
+            color = c;
         }
         if let Some(st) = self.vcs_status.get(&entry.path) {
             if let Some(c) = crate::git_panel::status_color(*st, theme) {
@@ -673,20 +758,29 @@ impl ProjectTree {
             });
             if entry.is_dir && !is_root {
                 ui.menu_button("Mark Directory as", |ui| {
-                    let is_src = self.source_roots.contains(&entry.path);
-                    let is_exc = self.excluded.contains(&entry.path);
-                    if ui.selectable_label(is_src, "Sources Root").clicked() {
-                        *action = Some(if is_src { TreeAction::Unmark(entry.path.clone()) } else { TreeAction::MarkSourceRoot(entry.path.clone()) });
-                        ui.close();
+                    let current = self.kind_of(&entry.path);
+                    for kind in RootKind::ALL {
+                        let on = current == Some(kind);
+                        if ui.selectable_label(on, kind.label()).on_hover_text(root_kind_hint(kind)).clicked() {
+                            *action = Some(TreeAction::MarkAs(entry.path.clone(), if on { None } else { Some(kind) }));
+                            ui.close();
+                        }
                     }
-                    if ui.selectable_label(is_exc, "Excluded").clicked() {
-                        *action = Some(if is_exc { TreeAction::Unmark(entry.path.clone()) } else { TreeAction::MarkExcluded(entry.path.clone()) });
-                        ui.close();
+                    if let Some(kind) = current {
+                        ui.separator();
+                        if ui.button(format!("Unmark as {}", kind.label())).clicked() {
+                            *action = Some(TreeAction::MarkAs(entry.path.clone(), None));
+                            ui.close();
+                        }
                     }
                 });
             }
         });
-        resp.on_hover_text(entry.path.display().to_string());
+        let hover = match kind {
+            Some(k) => format!("{}\n{}", entry.path.display(), k.label()),
+            None => entry.path.display().to_string(),
+        };
+        resp.on_hover_text(hover);
 
         if entry.is_dir && expanded {
             let children = self.children(&entry.path);
@@ -726,9 +820,35 @@ fn take_tree_input(ui: &egui::Ui, keymap: &Keymap) -> Vec<TreeInput> {
     })
 }
 
-fn paint_icon(p: &egui::Painter, r: Rect, entry: &Entry, is_root: bool, theme: &UiTheme) {
+/// Name and folder color of a marked directory (None: dimmed, for Excluded).
+pub fn root_kind_color(kind: RootKind, theme: &UiTheme) -> Option<Color32> {
+    let (dark, light) = match kind {
+        RootKind::Sources => ((0x5E, 0x9C, 0xE6), (0x2D, 0x6C, 0xC0)),
+        RootKind::Tests => ((0x6E, 0xB8, 0x8A), (0x3C, 0x8C, 0x50)),
+        RootKind::Resources => ((0x4C, 0xB8, 0xB0), (0x1F, 0x8A, 0x80)),
+        RootKind::Templates => ((0xB0, 0x8C, 0xE0), (0x7A, 0x4F, 0xB0)),
+        RootKind::NamespacePackage => ((0x9A, 0xB4, 0xD0), (0x50, 0x6A, 0x88)),
+        RootKind::Excluded => return None,
+    };
+    let (r, g, b) = if theme.dark { dark } else { light };
+    Some(Color32::from_rgb(r, g, b))
+}
+
+/// What marking a directory does (tooltip in Mark Directory as).
+pub fn root_kind_hint(kind: RootKind) -> &'static str {
+    match kind {
+        RootKind::Sources => "Imports resolve from here; added to PYTHONPATH of runs",
+        RootKind::Tests => "Test code: imports resolve from here and Run All Tests runs it",
+        RootKind::Resources => "Data files (templates, static files, fixtures)",
+        RootKind::Templates => "Jinja2 / Django templates",
+        RootKind::NamespacePackage => "An implicit namespace package (PEP 420) without __init__.py",
+        RootKind::Excluded => "Left out of search, navigation, refactoring and the TODO list",
+    }
+}
+
+fn paint_icon(p: &egui::Painter, r: Rect, entry: &Entry, is_root: bool, theme: &UiTheme, tint: Option<Color32>) {
     if entry.is_dir {
-        let color = if is_root { Color32::from_rgb(0x59, 0xA8, 0x69) } else if theme.dark { Color32::from_rgb(0xAF, 0xB1, 0xB3) } else { Color32::from_rgb(0x6E, 0x6E, 0x6E) };
+        let color = if let Some(c) = tint { c } else if is_root { Color32::from_rgb(0x59, 0xA8, 0x69) } else if theme.dark { Color32::from_rgb(0xAF, 0xB1, 0xB3) } else { Color32::from_rgb(0x6E, 0x6E, 0x6E) };
         let body = Rect::from_min_max(Pos2::new(r.left(), r.top() + 3.0), r.max);
         p.rect_filled(body, 1.5, color);
         p.rect_filled(Rect::from_min_max(r.min, Pos2::new(r.left() + 6.0, r.top() + 4.0)), 1.0, color);
@@ -1007,5 +1127,29 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert!(!ProjectTree::has_focus(&ctx));
         assert_eq!(selected(&tree), "main.py");
+    }
+
+    #[test]
+    fn tree_holds_the_project_model() {
+        let root = PathBuf::from("/w/app");
+        let mut m = ProjectModel::default();
+        m.mark(&root.join("src"), Some(RootKind::Sources));
+        m.mark(&root.join("tests"), Some(RootKind::Tests));
+        m.mark(&root.join("assets"), Some(RootKind::Resources));
+        m.mark(&root.join("vendor"), Some(RootKind::Excluded));
+        m.add_content_root(Path::new("/w/shared"));
+        let mut t = ProjectTree::new(root.clone());
+        t.set_model(&m);
+        assert_eq!(t.model(), m);
+        assert_eq!(t.kind_of(&root.join("tests")), Some(RootKind::Tests));
+        assert_eq!(t.kind_of(&root.join("other")), None);
+        assert_eq!(t.import_roots(), vec![root.clone(), PathBuf::from("/w/shared"), root.join("src"), root.join("tests")]);
+        // Revealing a file in an attached content root expands that node only.
+        t.reveal(Path::new("/w/shared/pkg/mod.py"));
+        assert!(t.expanded.contains(Path::new("/w/shared/pkg")) && t.expanded.contains(Path::new("/w/shared")));
+        assert!(!t.expanded.contains(Path::new("/w")));
+        let theme = UiTheme::dark();
+        assert!(root_kind_color(RootKind::Excluded, &theme).is_none());
+        assert_ne!(root_kind_color(RootKind::Sources, &theme), root_kind_color(RootKind::Tests, &theme));
     }
 }

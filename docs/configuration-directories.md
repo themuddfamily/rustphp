@@ -8,7 +8,8 @@ folder and log directory (roadmap §8, "Configuration directories"):
 | Settings, templates, schemes, log, local history, generated scripts | the configuration directory: `$RUSTPY_CONFIG_DIR`, otherwise `~/.config/rustpy` on Linux | per user |
 | Window size and position | `app.ron` in the platform data directory; `RUSTPY_CONFIG_DIR` does not move it | per user |
 | Symbol indexes (interpreter libraries, projects, shared bundles) | `<config>/index` when `RUSTPY_CONFIG_DIR` is set, otherwise the platform cache directory (`~/.cache/rustpy/index` on Linux) | per user, rebuilt when missing |
-| Open files, run configurations, data sources, histories | `<project>/.rustpy/` | per project |
+| Open files, tool-window layout, run configurations, data sources, histories | `<project>/.rustpy/` | per project |
+| Content roots and folder marks (shareable through version control) | `<project>/.rustpy/project.json` | per project, shared |
 | Headless smoke tests | `/tmp/rustpy-smoke-config`, set by `scripts/smoke.sh` | per test run |
 
 RustPy needs none of these files to start. A missing file means defaults, and deleting the
@@ -70,7 +71,8 @@ the very same moment can still race.
 Every section has defaults and unknown keys are ignored, so an old or partial file still
 loads and new settings appear with their default values. A file that is not valid JSON, or
 has a value of the wrong type, is first copied to `settings.json.invalid-<unix time>` next to
-it; RustPy then starts with the defaults, says so in a dialog ("Settings Not Loaded"), and
+it; RustPy then starts with the defaults, says so in an error notification that stays until
+it is closed ("Settings not loaded", with a link that opens the saved copy), and
 replaces the file at its next save. A file broken while RustPy runs is copied the same way
 before it is overwritten.
 
@@ -83,8 +85,8 @@ Top-level keys:
   else the language of the message locale (the first of `LC_ALL`, `LC_MESSAGES` and `LANG`
   that is set), else English; as in gettext, `LANGUAGE` counts only when that locale is set
   and is not `C`. Only these environment variables are read, not the Windows or macOS
-  language settings, so there the default is usually English), and the not yet supported
-  navigation bar, compact mode and memory indicator switches;
+  language settings, so there the default is usually English), the memory indicator in the status bar, and the not yet supported
+  navigation bar and compact mode switches;
 - `editor`: font, color scheme name, tab and indent sizes, line numbers, whitespace, indent
   guides, right margin and visual guides, soft wrap, inlay hints, caret, folding and
   save-time cleanup;
@@ -95,7 +97,12 @@ Top-level keys:
 - `code_style`, `copyright`, `completion`, `refactoring`, `docstring_format` and
   `semantic_highlighting`;
 - `external_tools`, `file_watchers` and `browser`;
-- `recent_projects` (newest first, at most 25), `reopen_last_project`, `confirm_exit`,
+- `notifications`: `disabled_groups`, the notification groups whose balloons are turned off
+  ("Don't show again" on a balloon, or *Settings › Appearance & Behavior › Notifications*);
+  their notifications still go to the Notifications tool window;
+- `recent_projects` (newest first, at most 25), `reopen_last_project`, `confirm_exit` (ask
+  before exiting; RustPy always asks while run, debug, test, console or terminal sessions are
+  alive),
   `show_tips_on_startup`, and `open_project_in` (`ask`, `current` or `new`: where File ›
   Open, Recent Projects, Get from VCS and a dropped folder open a project while another one
   is open; *New Window* starts another RustPy process);
@@ -314,7 +321,8 @@ safe to delete.
 
 | File | Written by | Contents |
 |---|---|---|
-| `workspace.json` | the IDE, when another project is opened, every 30 seconds and on exit (`rustpy_settings::Workspace`) | open files (caret line and column, scroll line, pinned), the active file, expanded folders in the Project tree, tool window layout (Project, Structure and bottom panel visibility and sizes, the bottom tab), the project interpreter, line breakpoints, watches, bookmarks (line, mnemonic, description), recent files, Sources Roots, excluded directories and startup tasks. A `trusted` key written by older versions is ignored: trust lives in `settings.json`. In safe mode the recorded interpreter is kept as it is, because the project's own virtual environments are not probed until the project is trusted |
+| `workspace.json` | the IDE, when another project is opened, every 30 seconds and on exit (`rustpy_settings::Workspace`) | open files (caret line and column, scroll line, pinned), the active file, expanded folders in the Project tree, tool window layout (`tool_windows`: whether the left tool window is shown and which one, Project, Structure or Bookmarks, its width, the bottom tool window and its height, floating or maximized, and the tool window used last, for Jump to Last Tool Window), restored when the project opens, the project interpreter, line breakpoints, watches, bookmarks (line, mnemonic, description), recent files and startup tasks. Older versions also listed Sources Roots and excluded directories here; they are read (and kept) here until the project structure is first changed, which writes them to `project.json`. A `trusted` key written by older versions is ignored: trust lives in `settings.json`. In safe mode the recorded interpreter is kept as it is, because the project's own virtual environments are not probed until the project is trusted |
+| `project.json` | Mark Directory as, *Settings › Project › Project Structure* (`rustpy_settings::project::ProjectModel`) | the project structure: `content_roots` (folders attached to the project besides its directory), `source_roots`, `test_roots`, `resource_roots`, `template_dirs`, `namespace_packages` and `excluded`. Paths are relative to the project directory (`src`, `../shared`) unless they share no folder with it. Sources and Test Sources roots and content roots are import roots and go on `PYTHONPATH` of runs; Run All Tests runs the Test Sources roots; HTML and text files in Template Folders open as Jinja2 / Django templates; excluded folders are left out of Find in Files, Go to File, Search Everywhere, Find Usages, refactorings, Structural Search and the TODO list. Content roots are watched for new, deleted and renamed files like the project directory; a content root that contains the project directory (`..`, `/`), lies inside it or overlaps another content root is ignored with a warning. The file is reloaded when it changes on disk (a pull); one that cannot be parsed (a merge conflict) is reported and leaves the structure empty until it is fixed, and RustPy never overwrites it: Mark Directory as and the Project Structure page change nothing until then. Opening a project never writes this file; it is created when the structure is first changed |
 | `runConfigurations.json` | Run/Debug Configurations (`rustpy_run::RunConfigStore`) | `configs` and the `selected` configuration name; temporary configurations are not saved |
 | `dataSources.json` | Database tool window (`rustpy_db`) | an array of data sources: `{"name": …, "kind": {"type": "sqlite", "path": …}}` |
 | `http-history.log` | HTTP Client (`rustpy_http::history`) | one JSON object per executed request: `time` (Unix seconds), `name`, `method`, `url`, `status`, `elapsed_ms`, `size` and `error`. Requests marked `# @no-log` are not recorded; the tool window shows the newest 50 |
@@ -327,13 +335,20 @@ Notes:
   working directory if that looks like a project: it contains `.rustpy`, `.git`,
   `pyproject.toml`, `setup.py`, `requirements.txt`, `.idea` or a `*.py` file.
 - `.rustpy/` is hidden in the Project tool window, skipped by Find in Files and test
-  discovery, and ignored by the file watcher.
-- For version control, `workspace.json`, `http-history.log`, `console_history.txt` and
-  `coverage/` are personal state, while `runConfigurations.json` and `dataSources.json` can
-  be shared with a team. This repository ignores `/.rustpy/workspace.json`. When the New Project wizard runs
-  `git init`, the `.gitignore` it writes ignores all of `.rustpy/`.
+  discovery, and ignored by the file watcher, except that a change to `project.json` reloads
+  the project structure.
+- For version control, `workspace.json`, `http-history.log`, `console_history.txt`,
+  `coverage/`, `tasks.json`, `runtime_types.json` and `deployment.json` (which may hold
+  passwords) are personal state, while `project.json`, `runConfigurations.json` and
+  `dataSources.json` can be shared with a team. This repository ignores
+  `/.rustpy/workspace.json`. When the New Project wizard runs `git init`, the `.gitignore` it
+  writes ignores everything in `.rustpy/` except those three shared files. The first time
+  `project.json` is written, RustPy also adds a `.rustpy/.gitignore` that ignores everything
+  there except itself and the three shared files, so personal files (and files that later
+  versions add) stay out of version control.
 - A missing or unreadable file means defaults. An unreadable file is overwritten the next
-  time RustPy saves that file (`workspace.json` every 30 seconds, the others when they change).
+  time RustPy saves that file (`workspace.json` every 30 seconds, the others when they change),
+  except `project.json`, which is left for you to fix.
 
 ## Environment variables
 
@@ -383,10 +398,11 @@ Values of `--tool`:
 
 - tool windows: `git`, `gitlog` (the Git tool window's Log tab), `run`, `terminal`,
   `problems`, `debug`, `tests`, `packages`, `hierarchy`, `services`, `coverage`, `http`,
-  `database`, `diagram`, `profiler`, `todo` and `console` (the Python Console);
+  `database`, `diagram`, `profiler`, `todo`, `notifications` and `console` (the Python
+  Console);
 - `settings:<page>`: the Settings dialog on `keymap`, `font`, `scheme`, `templates`,
-  `interpreter`, `inspections`, `shared-indexes`, `proxy`, `passwords` or `certificates`
-  (any other value opens Appearance);
+  `interpreter`, `inspections`, `shared-indexes`, `proxy`, `passwords`, `certificates`,
+  `project-structure` or `notifications` (any other value opens Appearance);
 - `ssr:<pattern>`: Structural Search with the pattern filled in and searched;
 - `pyconsole:<code>`: start the Python Console with the project interpreter (or `python3`)
   and run the statements in `<code>`, separated by `;;`. A statement `table:<expr>` opens

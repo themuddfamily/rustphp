@@ -1,13 +1,15 @@
 //! RustPy IDE — settings schema and persistence (roadmap §5, §0.3).
 //!
 //! IDE-level settings live in the user's config directory; per-project state
-//! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent).
+//! lives in `<project>/.rustpy/workspace.json` (the `.idea` equivalent), and
+//! the shareable project structure in `<project>/.rustpy/project.json`.
 
 pub mod editorconfig;
 pub mod tasks;
 pub mod bundle;
 pub mod persist;
 pub mod network;
+pub mod project;
 
 use std::path::{Path, PathBuf};
 
@@ -533,6 +535,16 @@ pub struct Settings {
     /// File › Power Save Mode: no background code analysis, no completion
     /// popup while typing, no semantic highlighting.
     pub power_save_mode: bool,
+    pub notifications: NotificationSettings,
+}
+
+/// Appearance & Behavior › Notifications.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    /// Groups whose balloons are not shown ("Don't show again"); their
+    /// notifications still go to the Notifications tool window.
+    pub disabled_groups: Vec<String>,
 }
 
 /// Value of `Settings::open_project_in`.
@@ -672,9 +684,13 @@ pub struct Workspace {
     pub watches: Vec<String>,
     pub bookmarks: Vec<BookmarkState>,
     pub recent_files: Vec<PathBuf>,
-    /// Directories marked as Sources Root (added to PYTHONPATH and import resolution).
+    /// Older builds: directories marked as Sources Root. The project structure now
+    /// lives in the shareable `project.json` ([`project::ProjectModel`]); these are
+    /// only read to migrate it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub source_roots: Vec<PathBuf>,
-    /// Directories excluded from the project view, search and analysis.
+    /// Older builds: excluded directories (see `source_roots`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub excluded_dirs: Vec<PathBuf>,
     /// Run configurations started when the project opens (Startup Tasks); they
     /// only start once the project is trusted. Older files also have a `trusted`
@@ -798,20 +814,32 @@ pub struct OpenFileState {
     pub pinned: bool,
 }
 
+/// Which tool windows a project shows, restored when it opens again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolWindowLayout {
+    /// The left tool window (`left_tool`) is shown.
     pub project_visible: bool,
+    /// Width of the left tool window.
     pub project_width: f32,
+    /// The left tool window shows Structure (also see `left_tool`).
     pub structure_visible: bool,
     pub bottom_visible: bool,
     pub bottom_height: f32,
+    /// Title of the bottom tool window ("Terminal", "Run", "Git", …).
     pub bottom_tab: String,
+    /// Left tool window: "Project", "Structure" or "Bookmarks".
+    pub left_tool: String,
+    /// The bottom tool window floats in its own OS window.
+    pub bottom_floating: bool,
+    pub bottom_maximized: bool,
+    /// The tool window used last (View › Jump to Last Tool Window, F12).
+    pub last_tool: String,
 }
 
 impl Default for ToolWindowLayout {
     fn default() -> Self {
-        Self { project_visible: true, project_width: 260.0, structure_visible: false, bottom_visible: false, bottom_height: 220.0, bottom_tab: "Terminal".into() }
+        Self { project_visible: true, project_width: 260.0, structure_visible: false, bottom_visible: false, bottom_height: 300.0, bottom_tab: "Terminal".into(), left_tool: "Project".into(), bottom_floating: false, bottom_maximized: false, last_tool: String::new() }
     }
 }
 
@@ -1076,6 +1104,19 @@ mod tests {
         assert!(s.updates.check_automatically);
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.updates, s.updates);
+    }
+
+    #[test]
+    fn tool_window_layout_and_notifications_default_for_old_files() {
+        let ws: Workspace = serde_json::from_str(r#"{"tool_windows": {"project_visible": false, "bottom_tab": "Git", "bottom_visible": true}}"#).unwrap();
+        assert!(!ws.tool_windows.project_visible);
+        assert_eq!(ws.tool_windows.left_tool, "Project");
+        assert_eq!(ws.tool_windows.bottom_tab, "Git");
+        assert!(!ws.tool_windows.bottom_floating && ws.tool_windows.last_tool.is_empty());
+        let s: Settings = serde_json::from_str(r#"{"confirm_exit": true}"#).unwrap();
+        assert!(s.notifications.disabled_groups.is_empty());
+        let s: Settings = serde_json::from_str(r#"{"notifications": {"disabled_groups": ["Git"]}}"#).unwrap();
+        assert_eq!(s.notifications.disabled_groups, vec!["Git".to_string()]);
     }
 
     #[test]

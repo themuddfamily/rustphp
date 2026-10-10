@@ -176,6 +176,8 @@ impl IdeApp {
         }
         let was_safe = self.safe_mode;
         self.safe_mode = false;
+        // A Terminal held back in safe mode may start its shell now.
+        self.terminal_panel.set_auto_shell(true);
         if was_safe {
             self.rediscover_interpreters();
         }

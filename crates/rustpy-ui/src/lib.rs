@@ -26,6 +26,7 @@ pub mod diff_view;
 pub mod hierarchy_panel;
 pub mod markdown_view;
 pub mod netsec;
+pub mod notifications;
 pub mod packages_panel;
 pub mod parsed_field;
 pub mod plugin_host;

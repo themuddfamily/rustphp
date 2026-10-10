@@ -15,6 +15,7 @@ use rustpy_templates::{LiveTemplate, TemplateContext};
 pub(super) enum SettingsPage {
     #[default]
     Appearance,
+    Notifications,
     Keymap,
     EditorGeneral,
     EditorFont,
@@ -36,6 +37,7 @@ pub(super) enum SettingsPage {
     LiveTemplates,
     TextMateBundles,
     Interpreter,
+    ProjectStructure,
     Terminal,
     VersionControl,
     TrustedLocations,
@@ -53,6 +55,7 @@ impl SettingsPage {
     fn title(self) -> &'static str {
         tr_static(match self {
             SettingsPage::Appearance => "Appearance & Behavior › Appearance",
+            SettingsPage::Notifications => "Appearance & Behavior › Notifications",
             SettingsPage::Keymap => "Keymap",
             SettingsPage::EditorGeneral => "Editor › General",
             SettingsPage::EditorFont => "Editor › Font",
@@ -74,6 +77,7 @@ impl SettingsPage {
             SettingsPage::LiveTemplates => "Editor › Live Templates",
             SettingsPage::TextMateBundles => "Editor › TextMate Bundles",
             SettingsPage::Interpreter => "Project › Python Interpreter",
+            SettingsPage::ProjectStructure => "Project › Project Structure",
             SettingsPage::Terminal => "Tools › Terminal",
             SettingsPage::VersionControl => "Version Control › Git",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
@@ -90,10 +94,10 @@ impl SettingsPage {
 
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     // "Parent/Page" nests a page under a non-selectable "Parent" node.
-    ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance), ("System Settings/HTTP Proxy", SettingsPage::HttpProxy), ("System Settings/Passwords", SettingsPage::Passwords), ("System Settings/Updates", SettingsPage::Updates)]),
+    ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance), ("System Settings/HTTP Proxy", SettingsPage::HttpProxy), ("System Settings/Passwords", SettingsPage::Passwords), ("System Settings/Updates", SettingsPage::Updates), ("Notifications", SettingsPage::Notifications)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
     ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles), ("Reader Mode", SettingsPage::ReaderMode)]),
-    ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
+    ("Project", &[("Python Interpreter", SettingsPage::Interpreter), ("Project Structure", SettingsPage::ProjectStructure)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Python Debugger", SettingsPage::Debugger), ("Trusted Locations", SettingsPage::TrustedLocations)]),
     ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant), ("Shared Indexes", SettingsPage::SharedIndexes), ("Server Certificates", SettingsPage::ServerCertificates), ("Python External Documentation", SettingsPage::ExternalDocumentation)]),
@@ -152,7 +156,8 @@ pub(super) struct SettingsUi {
     pub template_draft: Option<LiveTemplate>,
     pub interpreter_input: String,
     pub venv_status: Option<String>,
-    pub venv_rx: Option<crossbeam_channel::Receiver<Result<(), String>>>,
+    /// Create virtual environment (.venv): (the environment's directory, result).
+    pub venv_rx: Option<crossbeam_channel::Receiver<(PathBuf, Result<(), String>)>>,
     pub message: Option<String>,
     /// Grammars of the TextMate bundles (Editor › TextMate Bundles).
     pub textmate: super::textmate_bundles::TextMateBundles,
@@ -290,7 +295,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Passwords => old.passwords != new.passwords,
         SettingsPage::ServerCertificates => old.certificates != new.certificates,
         SettingsPage::Updates => super::updates_ui::page_modified(old, new),
-        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::SharedIndexes => false,
+        SettingsPage::Notifications => old.notifications != new.notifications,
+        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::SharedIndexes | SettingsPage::ProjectStructure => false,
     }
 }
 
@@ -581,11 +587,16 @@ impl IdeApp {
         }
     }
 
-    /// Reports a `settings.json` that could not be loaded (it was backed up), once.
+    /// Reports a `settings.json` that could not be loaded (it was backed up), once,
+    /// as an error notification that stays until it is closed.
     pub(super) fn startup_notices(&mut self) {
+        self.notifications.set_disabled_groups(&self.settings.notifications.disabled_groups);
         if let Some(err) = Settings::take_load_error() {
-            let then = std::mem::replace(&mut self.dialog, Dialog::None);
-            self.dialog = Dialog::Notice { title: "Settings Not Loaded".into(), text: err.to_string(), then: Some(Box::new(then)) };
+            let actions = err.backup.iter().map(|b| ("Open the Saved Copy".to_string(), crate::notifications::NotificationAction::OpenFile(b.clone(), None))).collect();
+            self.notify(crate::notifications::NotificationKind::Error, "Settings", "Settings not loaded", err.to_string(), actions);
+            if let Some(id) = self.notifications.items().last().map(|n| n.id) {
+                self.notifications.set_sticky(id);
+            }
         }
     }
 
@@ -904,6 +915,8 @@ impl IdeApp {
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
                     SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
+                    SettingsPage::ProjectStructure => self.page_project_structure(ui),
+                    SettingsPage::Notifications => self.page_notifications(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
                     SettingsPage::VersionControl => self.page_vcs(ui),
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
@@ -1028,8 +1041,9 @@ impl IdeApp {
         ui.checkbox(&mut a.show_tool_window_bars, "Show tool window bars");
         ui.checkbox(&mut a.show_status_bar, "Show status bar");
         ui.checkbox(&mut a.show_main_toolbar, "Show main toolbar");
+        ui.checkbox(&mut a.show_memory_indicator, "Show memory indicator").on_hover_text("Memory used by RustPy, in the status bar");
         // Stored, but nothing reads them yet: shown disabled rather than pretending to work.
-        for (value, label) in [(&mut a.show_navigation_bar, "Show navigation bar"), (&mut a.compact_mode, "Compact mode"), (&mut a.show_memory_indicator, "Show memory indicator")] {
+        for (value, label) in [(&mut a.show_navigation_bar, "Show navigation bar"), (&mut a.compact_mode, "Compact mode")] {
             ui.add_enabled(false, egui::Checkbox::new(value, label)).on_disabled_hover_text("Not supported yet");
         }
         ui.add_space(8.0);
@@ -1659,7 +1673,7 @@ impl IdeApp {
                         Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
                         Err(e) => Err(e.to_string()),
                     };
-                    let _ = tx.send(res);
+                    let _ = tx.send((target, res));
                 });
                 self.settings_ui.venv_rx = Some(rx);
                 self.settings_ui.venv_status = Some("Creating .venv…".into());
@@ -1671,24 +1685,42 @@ impl IdeApp {
                 ui.label(st);
             }
         });
-        if let Some(rx) = &self.settings_ui.venv_rx {
-            if let Ok(res) = rx.try_recv() {
-                self.settings_ui.venv_rx = None;
-                match res {
-                    Ok(()) => {
-                        self.settings_ui.venv_status = Some("Virtual environment created".into());
-                        let py = root.join(".venv").join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-                        if let Some(i) = rustpy_run::interpreter::probe(&py, "venv") {
-                            if let Some(p) = &mut self.project {
-                                p.interpreters.insert(0, i.clone());
-                            }
-                            self.select_interpreter(i);
-                        }
-                    }
-                    Err(e) => self.settings_ui.venv_status = Some(format!("venv failed: {e}")),
+        self.poll_interpreter_venv(ui.ctx());
+    }
+
+    /// Create virtual environment (.venv): takes the result every frame, also
+    /// after the Settings dialog was closed. A failure becomes an error
+    /// notification; a new environment becomes the interpreter of the project
+    /// it was created in.
+    pub(super) fn poll_interpreter_venv(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.settings_ui.venv_rx else { return };
+        let (venv, res) = match rx.try_recv() {
+            Ok(done) => done,
+            Err(crossbeam_channel::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                return;
+            }
+            Err(crossbeam_channel::TryRecvError::Disconnected) => (PathBuf::new(), Err("the venv process stopped unexpectedly".to_string())),
+        };
+        self.settings_ui.venv_rx = None;
+        match res {
+            Ok(()) => {
+                self.settings_ui.venv_status = Some("Virtual environment created".into());
+                if !self.project.as_ref().is_some_and(|p| venv.parent() == Some(p.root.as_path())) {
+                    self.set_status(format!("Virtual environment created in {}", venv.display()));
+                    return;
                 }
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                let py = venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+                if let Some(i) = rustpy_run::interpreter::probe(&py, "venv") {
+                    if let Some(p) = &mut self.project {
+                        p.interpreters.insert(0, i.clone());
+                    }
+                    self.select_interpreter(i);
+                }
+            }
+            Err(e) => {
+                self.settings_ui.venv_status = Some(format!("venv failed: {e}"));
+                self.notify(crate::notifications::NotificationKind::Error, "Python Interpreter", "Creating the virtual environment failed", e, vec![("Configure Python Interpreter…".into(), crate::notifications::NotificationAction::OpenSettings("interpreter"))]);
             }
         }
     }

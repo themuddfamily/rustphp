@@ -28,6 +28,7 @@ mod indent_status;
 mod index_ui;
 mod inplace_rename;
 mod install_package;
+mod layout;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
@@ -35,10 +36,13 @@ mod navigation;
 mod plugins_ui;
 mod netsec_ui;
 mod param_info;
+mod notify_ui;
 mod project_dialogs;
+mod project_index;
 mod project_open;
 mod project_problems;
 mod project_setup;
+mod project_structure;
 mod refactor_ui;
 mod save_ui;
 mod scratches_ui;
@@ -255,12 +259,14 @@ enum BottomTool {
     PythonConsole,
     Git,
     Find,
+    Notifications,
 }
 
 impl BottomTool {
     /// The tool window title in the UI language.
     fn title(self) -> &'static str {
         crate::i18n::tr_static(match self {
+            BottomTool::Notifications => "Notifications",
             BottomTool::Terminal => "Terminal",
             BottomTool::Run => "Run",
             BottomTool::Problems => "Problems",
@@ -537,6 +543,12 @@ pub struct IdeApp {
     frame_count: u64,
     /// Background tasks, code analysis scheduling, Power Save Mode, freeze detector.
     bg: background::BackgroundState,
+    /// Balloons and the Notifications tool window.
+    notifications: crate::notifications::NotificationCenter,
+    /// Tool-window layout, view modes and the exit question.
+    layout: layout::LayoutState,
+    /// Project file index (excluded folders, content roots) and background scans.
+    project_index: project_index::ProjectIndex,
 }
 
 impl IdeApp {
@@ -544,7 +556,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -603,10 +615,8 @@ impl IdeApp {
         }
         self.breakpoints = crate::breakpoints::BreakpointStore::from_workspace(&ws);
         self.bookmarks = ws.bookmarks.iter().map(|b| Bookmark { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect();
-        if let Some(p) = &mut self.project {
-            p.tree.source_roots = ws.source_roots.iter().cloned().collect();
-            p.tree.excluded = ws.excluded_dirs.iter().cloned().collect();
-        }
+        self.load_project_structure(&root);
+        self.apply_interpreter_paths();
         self.recent_files = ws.recent_files.clone();
         self.tasks = Some(rustpy_settings::tasks::TaskStore::load(&root));
         self.safe_mode = !trusted;
@@ -633,6 +643,8 @@ impl IdeApp {
             }
         }
         self.start_indexing();
+        self.restore_tool_window_layout(&ws.tool_windows);
+        self.rebuild_file_index();
     }
 
     fn record_recent(&mut self, path: &Path) {
@@ -825,13 +837,13 @@ impl IdeApp {
         }
     }
 
-    /// Updates module resolution search paths from the selected interpreter.
+    /// Updates module resolution: the project's import roots (content, Sources and
+    /// Test Sources roots) and the selected interpreter's search paths.
     fn apply_interpreter_paths(&mut self) {
         let Some(p) = &self.project else { return };
-        let mut roots = vec![p.root.clone()];
-        roots.extend(p.tree.source_roots.iter().cloned());
+        let roots = p.tree.import_roots();
         // Stub `sys.version_info` / `sys.platform` branches follow the interpreter;
-        // source roots apply even without one.
+        // source and content roots apply even without one.
         let analysis = Analysis::new(code_insight::resolver_for(roots, p.interpreter.as_ref()));
         // Re-sync open files into the new database.
         let analysis = Arc::new(analysis);
@@ -859,13 +871,13 @@ impl IdeApp {
     /// Runs tests through the Test Runner tool window (pytest when available, unittest otherwise).
     fn run_tests(&mut self, targets: Vec<String>, keywords: &str) {
         if self.safe_mode {
-            self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
+            self.notify_safe_mode("Running tests");
             return;
         }
         self.save_all();
         let Some(p) = &self.project else { return };
         let Some(interp) = p.interpreter.as_ref().map(|i| i.path.clone()) else {
-            self.set_status("No Python interpreter configured");
+            self.notify_no_interpreter();
             return;
         };
         let root = p.root.clone();
@@ -885,15 +897,19 @@ impl IdeApp {
         }
     }
 
-    /// PYTHONPATH for runs: project root plus Sources Roots (when the configuration asks for them).
+    /// PYTHONPATH for runs: content roots plus Sources and Test Sources roots (when
+    /// the configuration asks for them).
     fn pythonpath_for(&self, cfg: &RunConfig) -> Option<String> {
         let p = self.project.as_ref()?;
         let mut parts: Vec<String> = Vec::new();
         if cfg.add_content_roots {
             parts.push(p.root.display().to_string());
+            parts.extend(p.tree.content_roots.iter().map(|r| r.display().to_string()));
         }
         if cfg.add_source_roots {
-            parts.extend(p.tree.source_roots.iter().map(|r| r.display().to_string()));
+            let mut roots: Vec<&PathBuf> = p.tree.source_roots.iter().chain(&p.tree.test_roots).collect();
+            roots.sort();
+            parts.extend(roots.into_iter().map(|r| r.display().to_string()));
         }
         if let Ok(existing) = std::env::var("PYTHONPATH") {
             if !existing.is_empty() {
@@ -1099,19 +1115,19 @@ impl IdeApp {
         use notify::Watcher;
         self.fs_watcher = None;
         self.fs_events = None;
+        self.project_index.forget_watches();
         let (tx, rx) = crossbeam_channel::unbounded();
         match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
             let _ = tx.send(ev);
         }) {
-            Ok(mut w) => {
-                if w.watch(root, notify::RecursiveMode::Recursive).is_ok() {
+            Ok(mut w) => match w.watch(root, notify::RecursiveMode::Recursive) {
+                Ok(()) => {
                     self.fs_watcher = Some(w);
                     self.fs_events = Some(rx);
-                } else {
-                    log::warn!("cannot watch {}", root.display());
                 }
-            }
-            Err(e) => log::warn!("file watcher unavailable: {e}"),
+                Err(e) => self.note_unwatched(root, &e.to_string()),
+            },
+            Err(e) => self.note_unwatched(root, &format!("file watcher unavailable: {e}")),
         }
     }
 
@@ -1131,12 +1147,19 @@ impl IdeApp {
                     if matches!(ev.kind, notify::EventKind::Access(_)) {
                         continue;
                     }
+                    if self.project_index.note_project_file(&ev.paths) {
+                        self.fs_dirty_since.get_or_insert(now);
+                    }
+                    let before = touched.len();
                     for p in ev.paths {
                         if p.components().any(|c| matches!(c.as_os_str().to_str(), Some(".git" | "__pycache__" | ".rustpy" | "target" | ".venv" | "venv"))) {
                             packages_changed |= code_insight::is_installed_package_entry(&p);
                             continue;
                         }
                         touched.push(p);
+                    }
+                    if touched.len() > before {
+                        self.project_index.note_fs_event(&ev.kind);
                     }
                 }
             }
@@ -1162,6 +1185,7 @@ impl IdeApp {
                     p.git_refreshed = -100.0;
                 }
                 self.symbol_indexes.files_changed();
+                self.after_fs_changes();
                 self.reconcile_external_changes();
             }
         }
@@ -1548,11 +1572,10 @@ impl IdeApp {
         self.focus_editor = true;
     }
 
-    /// Project files without folders marked Excluded (Find Usages, Rename, hierarchies, …).
+    /// Project files without folders marked Excluded, plus attached content
+    /// roots (Find Usages, Rename, hierarchies, …; see `project_index`).
     fn project_files(&self) -> Vec<PathBuf> {
-        let Some(p) = &self.project else { return Vec::new() };
-        let excluded: Vec<PathBuf> = p.tree.excluded.iter().cloned().collect();
-        rustpy_search::project_files_excluding(&p.root, &excluded)
+        self.scoped_project_files()
     }
 
     /// Navigates to a single location, or lists several in the Find tool window.
@@ -2357,7 +2380,7 @@ impl IdeApp {
     /// Runs an external tool (or file watcher command) in the Run tool window via a shell script.
     fn run_external(&mut self, name: &str, program: &str, arguments: &str, working_dir: &str, file: Option<&Path>, show_console: bool) {
         if self.safe_mode {
-            self.set_status("Safe mode: external tools are disabled until the project is trusted");
+            self.notify_safe_mode("Running external tools");
             return;
         }
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
@@ -2376,8 +2399,8 @@ impl IdeApp {
         let _ = std::fs::create_dir_all(&dir);
         let safe: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         let script = dir.join(format!("{safe}.sh"));
-        if std::fs::write(&script, text).is_err() {
-            self.set_status("Cannot write the tool script");
+        if let Err(e) = std::fs::write(&script, text) {
+            self.notify_error("External Tools", format!("Cannot run {name}"), format!("Cannot write {}: {e}", script.display()));
             return;
         }
         let cfg = RunConfig { name: name.to_string(), kind: rustpy_run::RunConfigKind::ShellScript { script }, working_dir: Some(cwd), temporary: true, ..Default::default() };
@@ -3417,6 +3440,7 @@ impl IdeApp {
     }
 
     fn open_everywhere(&mut self, tab: EverywhereTab) {
+        self.refresh_unwatched_file_index();
         // Wall-clock seconds (an idle UI renders few frames).
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         if let Some(p) = &self.project {
@@ -3494,7 +3518,8 @@ impl IdeApp {
         }
     }
 
-    fn push_tab(&mut self, state: EditorState) {
+    fn push_tab(&mut self, mut state: EditorState) {
+        self.apply_template_folders(&mut state);
         let id = egui::Id::new(("editor", self.next_tab_id));
         self.next_tab_id += 1;
         let limit = self.settings.editor.tab_limit.max(1);
@@ -3656,20 +3681,13 @@ impl IdeApp {
     /// popup that owns the keyboard is open (typing must not reach the
     /// document behind it).
     fn editor_keyboard(&self) -> bool {
-        matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible && !self.git_panel.branch_popup
-    }
-
-    /// File › Exit: asks about each editor with unsaved changes first.
-    fn request_exit(&mut self) {
-        match self.tabs.iter().position(|t| t.state.doc.is_modified()) {
-            Some(tab) => self.dialog = Dialog::ConfirmClose { tab, then_exit: true },
-            None => self.exit_requested = true,
-        }
+        matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible && !self.git_panel.branch_popup && self.layout.exit_prompt.is_none()
     }
 
     fn save_workspace(&self) {
         let Some(p) = &self.project else { return };
         let on_disk = Workspace::load(&p.root);
+        let legacy_roots = !rustpy_settings::project::ProjectModel::exists(&p.root);
         let mut ws = Workspace {
             open_files: self
                 .tabs
@@ -3681,7 +3699,7 @@ impl IdeApp {
                 .collect(),
             active_file: self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()),
             expanded_dirs: p.tree.expanded.iter().cloned().collect(),
-            tool_windows: Default::default(),
+            tool_windows: self.tool_window_layout(),
             // Keep the recorded choice while discovery runs and in safe mode (which
             // skips the project's own venvs); explicit picks go through select_interpreter.
             interpreter: if self.safe_mode || p.interpreter_rx.is_some() { on_disk.interpreter } else { p.interpreter.as_ref().map(|i| i.path.clone()) },
@@ -3689,8 +3707,9 @@ impl IdeApp {
             breakpoints: Vec::new(),
             watches: self.debug.as_ref().map(|d| d.watches.iter().map(|w| w.expression.clone()).collect()).unwrap_or_default(),
             bookmarks: self.bookmarks.iter().map(|b| rustpy_settings::BookmarkState { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect(),
-            source_roots: p.tree.source_roots.iter().cloned().collect(),
-            excluded_dirs: p.tree.excluded.iter().cloned().collect(),
+            // The project structure lives in project.json; listed here only until that file exists.
+            source_roots: if legacy_roots { p.tree.source_roots.iter().cloned().collect() } else { Vec::new() },
+            excluded_dirs: if legacy_roots { p.tree.excluded.iter().cloned().collect() } else { Vec::new() },
             startup_tasks: on_disk.startup_tasks,
             recent_files: self.recent_files.clone(),
             root: None,
@@ -3928,6 +3947,7 @@ impl IdeApp {
                 }
                 self.symbol_indexes.refresh_project(std::time::Duration::ZERO);
                 self.symbol_indexes.refresh_library(std::time::Duration::ZERO);
+                self.refresh_project_files();
                 self.set_status("Synchronized with the file system");
             }
             InvalidateCaches => {
@@ -3944,6 +3964,7 @@ impl IdeApp {
                     self.symbol_indexes.rebuild_project();
                     self.symbol_indexes.rebuild_library();
                     self.reindex();
+                    self.refresh_project_files();
             self.set_status("Caches invalidated: analysis rebuilt, symbol indexes rebuilding");
                 }
             }
@@ -4322,7 +4343,7 @@ impl IdeApp {
             SafeDelete => self.safe_delete_at_caret(),
             MoveRefactoring => self.move_refactoring(),
             ChangeSignature => self.open_change_signature(),
-            RunAllTests => self.run_tests(Vec::new(), ""),
+            RunAllTests => self.run_tests(self.default_test_targets(), ""),
             RunDoctests => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
                 match path {
@@ -4457,10 +4478,7 @@ impl IdeApp {
             ToggleBookmark => self.toggle_bookmark(None),
             ToggleBookmarkWithMnemonic => self.dialog = Dialog::BookmarkDescription { index: usize::MAX, text: String::new() },
             ShowBookmarks => self.open_bookmarks_popup(),
-            ToggleBookmarksView => {
-                self.left_tool = if self.left_tool == LeftTool::Bookmarks { LeftTool::Project } else { LeftTool::Bookmarks };
-                self.settings.appearance.show_tool_window_bars = true;
-            }
+            ToggleBookmarksView => self.toggle_left_tool(LeftTool::Bookmarks),
             NextBookmark | PreviousBookmark => self.cycle_bookmark(action == NextBookmark),
             Generate => self.open_generate(),
             Run => self.run_action(false),
@@ -4512,7 +4530,12 @@ impl IdeApp {
             ChooseRunConfiguration => self.open_run_chooser(false),
             ChooseDebugConfiguration => self.open_run_chooser(true),
             ToggleGitView | VcsPopup => self.toggle_bottom(BottomTool::Git),
-            Commit | ToggleCommitView => {
+            // Alt+0 shows or hides the Commit view (layout.rs); Ctrl+K always shows it.
+            ToggleCommitView => {
+                self.save_for_vcs();
+                self.toggle_commit_view();
+            }
+            Commit => {
                 self.save_for_vcs();
                 self.bottom = Some(BottomTool::Git);
                 self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
@@ -4532,29 +4555,32 @@ impl IdeApp {
             TogglePowerSaveMode => self.set_power_save_mode(!self.settings.power_save_mode),
             ShowBackgroundTasks => self.bg.tasks_popup = !self.bg.tasks_popup,
             ToggleRunView => self.toggle_bottom(BottomTool::Run),
-            ToggleStructureView => {
-                self.settings.appearance.show_tool_window_bars = true;
-                self.left_tool = if self.left_tool == LeftTool::Structure { LeftTool::Project } else { LeftTool::Structure };
-            }
+            ToggleStructureView => self.toggle_left_tool(LeftTool::Structure),
             ToggleProjectView => {
                 // Alt+1 activates the Project view (it takes the keyboard); in the focused view it hides it.
-                if self.left_tool == LeftTool::Project && self.settings.appearance.show_tool_window_bars && ProjectTree::has_focus(ctx) {
-                    self.settings.appearance.show_tool_window_bars = false;
+                if self.left_tool == LeftTool::Project && self.layout.left_visible && ProjectTree::has_focus(ctx) {
+                    self.layout.left_visible = false;
                     self.focus_editor = true;
                 } else {
                     self.left_tool = LeftTool::Project;
-                    self.settings.appearance.show_tool_window_bars = true;
+                    self.layout.left_visible = true;
                     if let Some(p) = &mut self.project {
                         p.tree.request_focus();
                     }
                 }
             }
+            JumpToLastToolWindow => self.jump_to_last_tool_window(),
+            ToggleNotificationsView => self.toggle_bottom(BottomTool::Notifications),
+            ToggleDistractionFree => self.toggle_view_mode(layout::ViewMode::DistractionFree, ctx),
+            TogglePresentationMode => self.toggle_view_mode(layout::ViewMode::Presentation, ctx),
             ToggleTerminal => {
                 if self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused {
                     self.bottom = None;
                     self.focus_editor = true;
                 } else {
                     self.bottom = Some(BottomTool::Terminal);
+                    // Asked for explicitly: a shell may start even in safe mode.
+                    self.terminal_panel.set_auto_shell(true);
                     self.terminal_panel.request_focus();
                 }
             }
@@ -4564,10 +4590,7 @@ impl IdeApp {
             }
             ToggleProblemsView => self.toggle_bottom(BottomTool::Problems),
             ToggleTodoView => self.toggle_bottom(BottomTool::Todo),
-            HideAllToolWindows => {
-                self.bottom = None;
-                self.settings.appearance.show_tool_window_bars = false;
-            }
+            HideAllToolWindows => self.hide_all_tool_windows(),
             ZoomIn => self.zoom += 1.0,
             ZoomOut => self.zoom -= 1.0,
             ZoomReset => self.zoom = 0.0,
@@ -4603,7 +4626,7 @@ impl IdeApp {
                         p.tree.request_focus();
                     }
                     self.left_tool = LeftTool::Project;
-                    self.settings.appearance.show_tool_window_bars = true;
+                    self.layout.left_visible = true;
                 }
             }
             other => {
@@ -4924,17 +4947,24 @@ impl IdeApp {
                     }
                 });
                 ui.menu_button("Tool Windows", |ui| {
-                    for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView, Action::ToggleEndpointsView, Action::ToggleAiAssistant] {
+                    for a in [Action::ToggleProjectView, Action::ToggleStructureView, Action::ToggleBookmarksView, Action::ToggleCommitView, Action::ToggleTerminal, Action::TogglePythonConsole, Action::TogglePythonPackages, Action::ToggleRunView, Action::ToggleDebugView, Action::ToggleProblemsView, Action::ToggleTodoView, Action::ToggleGitView, Action::ToggleServicesView, Action::ToggleEndpointsView, Action::ToggleNotificationsView, Action::ToggleAiAssistant] {
                         item(ui, &mut pending, a);
                     }
+                    ui.separator();
+                    item(ui, &mut pending, Action::JumpToLastToolWindow);
                 });
                 ui.menu_button("Appearance", |ui| {
                     ui.checkbox(&mut self.settings.appearance.show_tool_window_bars, "Tool Window Bars");
                     ui.checkbox(&mut self.settings.appearance.show_status_bar, "Status Bar");
+                    ui.checkbox(&mut self.settings.appearance.show_memory_indicator, crate::i18n::tr_static("Memory Indicator"));
                     ui.add_enabled(false, egui::Checkbox::new(&mut self.settings.appearance.show_navigation_bar, crate::i18n::tr_static("Navigation Bar"))).on_disabled_hover_text(crate::i18n::tr_static("Not supported yet"));
                     ui.separator();
                     for a in [Action::ToggleFullScreen, Action::ToggleDistractionFree, Action::TogglePresentationMode] {
-                        item(ui, &mut pending, a);
+                        // "Exit … Mode" while that mode is on.
+                        if ui.add(egui::Button::new(self.view_mode_menu_text(a)).shortcut_text(km.shortcut_text(a))).clicked() {
+                            pending.push(a);
+                            ui.close();
+                        }
                     }
                 });
                 ui.menu_button("Active Editor", |ui| {
@@ -5167,6 +5197,7 @@ impl IdeApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.status_bar_widgets(ui);
                 let tab_info = self.active.and_then(|i| self.tabs.get(i)).map(|tab| {
                     let pos = tab.state.primary_position();
                     let sel: usize = tab.state.carets.iter().map(|k| usize::from(k.range().len())).sum();
@@ -5862,12 +5893,10 @@ impl IdeApp {
     fn todo_view(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         let now = ui.input(|i| i.time);
-        if now - self.todo_refreshed > 15.0 {
-            self.todo_items = scan_todos(self.project.as_ref().map(|p| p.root.clone()));
-            self.todo_refreshed = now;
-        }
+        self.request_todo_scan(now);
+        let scanning = if self.todo_scan_running() { " (scanning…)" } else { "" };
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{} TODO item(s) in project", self.todo_items.len())).color(theme.text_dim));
+            ui.label(egui::RichText::new(format!("{} TODO item(s) in project{scanning}", self.todo_items.len())).color(theme.text_dim));
             if ui.small_button("⟳").clicked() {
                 self.todo_refreshed = -100.0;
             }
@@ -5902,9 +5931,12 @@ impl IdeApp {
 
     fn bottom_panel(&mut self, ui: &mut egui::Ui) {
         let Some(current) = self.bottom else { return };
+        // Fill the panel: egui shrinks a panel to short content (Git without a
+        // repository), and that height would be saved with the project's layout.
+        ui.set_min_height(ui.available_height());
         let theme = self.theme.clone();
         ui.horizontal(|ui| {
-            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Packages, BottomTool::Services, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo, BottomTool::Endpoints] {
+            for tool in [BottomTool::Terminal, BottomTool::PythonConsole, BottomTool::Run, BottomTool::Debug, BottomTool::Tests, BottomTool::Packages, BottomTool::Services, BottomTool::Git, BottomTool::Find, BottomTool::Problems, BottomTool::Todo, BottomTool::Endpoints, BottomTool::Notifications] {
                 if ui.selectable_label(current == tool, tool.title()).clicked() {
                     self.bottom = Some(tool);
                 }
@@ -5984,7 +6016,7 @@ impl IdeApp {
                             }
                         }
                         GitEvent::Status(m) => {
-                            self.set_status(m);
+                            self.report_git_status(m);
                             refresh = true;
                         }
                         GitEvent::FilesChanged => {
@@ -6211,7 +6243,7 @@ impl IdeApp {
                                 let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                                 let msg = match rustpy_docker::run(&program, &refs, std::time::Duration::from_secs(120)) {
                                     Ok(_) => format!("docker {label}: done"),
-                                    Err(e) => format!("docker {label}: {e}"),
+                                    Err(e) => format!("docker {label} failed: {e}"),
                                 };
                                 let _ = tx.send(msg);
                             });
@@ -6309,6 +6341,7 @@ impl IdeApp {
             BottomTool::Find => self.find_tool_view(ui),
             BottomTool::Problems => self.problems_view(ui),
             BottomTool::Todo => self.todo_view(ui),
+            BottomTool::Notifications => self.notifications_view(ui),
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 // The first start waits for interpreter discovery, so the console
@@ -6693,41 +6726,24 @@ impl IdeApp {
             }
             Dialog::ConfirmClose { tab, then_exit } => {
                 let title = self.tabs.get(tab).map(|t| t.state.title()).unwrap_or_default();
-                let mut decision: Option<&str> = None;
+                let mut decision: Option<layout::CloseAnswer> = None;
                 egui::Window::new("Unsaved Changes").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                     ui.label(format!("Save changes to {title}?"));
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() {
-                            decision = Some("save");
+                            decision = Some(layout::CloseAnswer::Save);
                         }
                         if ui.button("Don't Save").clicked() {
-                            decision = Some("discard");
+                            decision = Some(layout::CloseAnswer::Discard);
                         }
                         if ui.button("Cancel").clicked() {
-                            decision = Some("cancel");
+                            decision = Some(layout::CloseAnswer::Cancel);
                         }
                     });
                 });
                 match decision {
-                    Some("save") => {
-                        if self.save_tab(tab) {
-                            self.close_tab(tab);
-                            if then_exit {
-                                // Next modified editor, or exit.
-                                self.request_exit();
-                            }
-                        }
-                    }
-                    Some("discard") => {
-                        if let Some(t) = self.tabs.get_mut(tab) {
-                            t.state.doc.mark_saved();
-                        }
-                        self.close_tab(tab);
-                        if then_exit {
-                            self.request_exit();
-                        }
-                    }
-                    Some(_) => {}
+                    // During an exit: the next modified editor, or exit.
+                    Some(answer) => self.answer_confirm_close(tab, then_exit, answer),
                     None => self.dialog = Dialog::ConfirmClose { tab, then_exit },
                 }
             }
@@ -7869,7 +7885,7 @@ impl eframe::App for IdeApp {
         if self.settings_ui.snapshot.is_some() && !matches!(self.dialog, Dialog::Settings) {
             self.restore_settings_snapshot(&ctx);
         }
-        if ctx.input(|i| i.viewport().close_requested()) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.intercept_close(&ctx) {
             if let Some(i) = self.tabs.iter().position(|t| t.state.doc.is_modified()) {
                 if !self.exit_requested {
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -7908,6 +7924,7 @@ impl eframe::App for IdeApp {
 
         // Before shortcuts: modal certificate / master-password prompts own the keyboard.
         self.netsec_tick(&ctx);
+        self.layout_frame_start(&ctx);
         self.global_shortcuts(ui);
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
@@ -7919,6 +7936,8 @@ impl eframe::App for IdeApp {
         if self.packages_panel.take_packages_changed() {
             self.packages_changed();
         }
+        self.poll_failure_notifications(&ctx);
+        self.poll_project_index(&ctx);
         {
             let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
             if self.http_panel.poll(&root) {
@@ -7999,7 +8018,7 @@ impl eframe::App for IdeApp {
                 }
             }
             for m in done {
-                self.set_status(m);
+                self.report_background_result(m);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -8088,11 +8107,13 @@ impl eframe::App for IdeApp {
         self.poll_runtime_docs();
         self.sync_analysis(now);
 
-        egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
-        if self.settings.appearance.show_main_toolbar && self.project.is_some() {
+        if self.shows_menu_bar() {
+            egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
+        }
+        if self.settings.appearance.show_main_toolbar && self.project.is_some() && self.shows_chrome() {
             egui::Panel::top("main_toolbar").show(ui, |ui| self.main_toolbar(ui));
         }
-        if self.settings.appearance.show_status_bar {
+        if self.settings.appearance.show_status_bar && self.shows_chrome() {
             egui::Panel::bottom("status_bar").show(ui, |ui| self.status_bar(ui));
         }
         if let Some((crate::ai_panel::Redirect::CommitMessage, text)) = self.ai_panel.poll(ui.ctx()) {
@@ -8160,9 +8181,9 @@ impl eframe::App for IdeApp {
                 }
             }
         }
-        if self.settings.appearance.show_tool_window_bars && self.project.is_some() {
+        if self.layout.left_visible && self.project.is_some() {
             let theme = self.theme.clone();
-            egui::Panel::left("project_panel").resizable(true).default_size(260.0).min_size(140.0).show(ui, |ui| {
+            egui::Panel::left("project_panel").resizable(true).default_size(self.layout.left_width).min_size(140.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.selectable_label(self.left_tool == LeftTool::Project, egui::RichText::new(crate::i18n::tr_static("Project")).strong()).clicked() {
                         self.left_tool = LeftTool::Project;
@@ -8181,6 +8202,7 @@ impl eframe::App for IdeApp {
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
+                            self.refresh_project_files();
                         }
                         if ui.small_button("⊙").on_hover_text("Select Opened File").clicked() {
                             let ctx2 = ui.ctx().clone();
@@ -8259,36 +8281,7 @@ impl eframe::App for IdeApp {
                             }
                         }
                     }
-                    Some(TreeAction::MarkSourceRoot(path)) => {
-                        if let Some(p) = &mut self.project {
-                            p.tree.excluded.remove(&path);
-                            p.tree.source_roots.insert(path.clone());
-                        }
-                        self.save_workspace();
-                        self.apply_interpreter_paths();
-                        self.set_status(format!("Marked {} as Sources Root", path.display()));
-                    }
-                    Some(TreeAction::MarkExcluded(path)) => {
-                        let mut was_source_root = false;
-                        if let Some(p) = &mut self.project {
-                            was_source_root = p.tree.source_roots.remove(&path);
-                            p.tree.excluded.insert(path.clone());
-                        }
-                        self.save_workspace();
-                        if was_source_root {
-                            // Modules no longer resolve from it.
-                            self.apply_interpreter_paths();
-                        }
-                        self.set_status(format!("Excluded {}", path.display()));
-                    }
-                    Some(TreeAction::Unmark(path)) => {
-                        if let Some(p) = &mut self.project {
-                            p.tree.source_roots.remove(&path);
-                            p.tree.excluded.remove(&path);
-                        }
-                        self.save_workspace();
-                        self.apply_interpreter_paths();
-                    }
+                    Some(TreeAction::MarkAs(path, kind)) => self.mark_directory(&path, kind),
                     Some(TreeAction::RevealInFiles(path)) => {
                         let dir = if path.is_dir() { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or(path.clone()) };
                         let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
@@ -8308,6 +8301,7 @@ impl eframe::App for IdeApp {
         self.sync_tool_window_maximized();
         // A maximized docked tool window takes the editor's place.
         let editor_hidden = self.editor_behind_tool_window();
+        self.tool_window_stripe(ui);
         if self.bottom.is_some() {
             if self.floating_bottom {
                 let title = self.bottom.map(|t| t.title().to_string()).unwrap_or_default();
@@ -8331,11 +8325,12 @@ impl eframe::App for IdeApp {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| {
             if !editor_hidden {
-                self.editor_area(ui);
+                self.editor_area_for_view_mode(ui);
             }
         });
         self.draw_choice_popup(&ctx);
         self.dialogs(&ctx);
+        self.draw_exit_prompt(&ctx);
         self.background_ui(&ctx);
         {
             let theme = self.theme.clone();
@@ -8353,6 +8348,8 @@ impl eframe::App for IdeApp {
         }
         self.nav_popups(&ctx);
         self.launcher_ui(&ctx);
+        self.draw_notifications(&ctx);
+        self.layout_frame_end(&ctx);
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {
             self.run_on_start = false;
@@ -8402,6 +8399,8 @@ impl eframe::App for IdeApp {
                     "reader" => settings_ui::SettingsPage::ReaderMode,
                     "updates" => settings_ui::SettingsPage::Updates,
                     "debugger" => settings_ui::SettingsPage::Debugger,
+                    "project-structure" => settings_ui::SettingsPage::ProjectStructure,
+                    "notifications" => settings_ui::SettingsPage::Notifications,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;
@@ -8476,6 +8475,7 @@ impl eframe::App for IdeApp {
                 t if t.starts_with("pyconsole:") => Some(BottomTool::PythonConsole),
                 "todo" => Some(BottomTool::Todo),
                 "console" => Some(BottomTool::PythonConsole),
+                "notifications" => Some(BottomTool::Notifications),
                 _ => None,
             };
         }
@@ -8548,53 +8548,6 @@ impl eframe::App for IdeApp {
         self.save_workspace();
         let _ = self.settings_to_persist().save();
     }
-}
-
-/// Collects TODO/FIXME comments from project text files (respects .gitignore).
-/// Byte offset of the first TODO marker in `line` that stands as a word
-/// (case-insensitive): not inside `Mastodon`, `debug` or `HackerNews`.
-fn todo_marker(line: &str) -> Option<usize> {
-    let upper = line.to_ascii_uppercase();
-    let b = upper.as_bytes();
-    ["TODO", "FIXME", "XXX", "HACK"]
-        .iter()
-        .filter_map(|m| {
-            upper.match_indices(m).map(|(p, _)| p).find(|&p| (p == 0 || !b[p - 1].is_ascii_alphanumeric()) && b.get(p + m.len()).is_none_or(|c| !c.is_ascii_alphanumeric()))
-        })
-        .min()
-}
-
-fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
-    let Some(root) = root else { return Vec::new() };
-    let mut out = Vec::new();
-    let walker = ignore::WalkBuilder::new(&root).hidden(true).git_ignore(true).max_depth(Some(12)).build();
-    for entry in walker.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !matches!(ext, "py" | "pyi" | "md" | "txt" | "rst" | "toml" | "cfg" | "ini" | "yaml" | "yml" | "sh" | "js" | "ts" | "html" | "css") {
-            continue;
-        }
-        if path.components().any(|c| matches!(c.as_os_str().to_str(), Some("venv" | ".venv" | "node_modules" | "__pycache__" | "target"))) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else { continue };
-        for (i, line) in text.lines().enumerate() {
-            if let Some(pos) = todo_marker(line) {
-                let before = &line[..pos];
-                if before.contains('#') || before.contains("//") || before.contains("<!--") || ext != "py" {
-                    out.push((path.to_path_buf(), i, line[pos..].trim().to_string()));
-                }
-            }
-        }
-        if out.len() > 5000 {
-            break;
-        }
-    }
-    out.sort();
-    out
 }
 
 fn default_name_for(kind: &str) -> &'static str {

@@ -53,11 +53,18 @@ pub struct PackagesPanel {
     /// A pip task finished: installed packages may have changed (see
     /// `take_packages_changed`).
     packages_changed: bool,
+    /// The last pip task that exited with an error: (what it did, last output lines).
+    failure: Option<(String, String)>,
 }
 
 impl PackagesPanel {
     pub fn is_running(&self) -> bool {
         self.task.as_ref().is_some_and(|t| t.is_running())
+    }
+
+    /// A pip task that failed since the last call (for a notification).
+    pub fn take_failure(&mut self) -> Option<(String, String)> {
+        self.failure.take()
     }
 
     pub fn installed(&self) -> &[InstalledPackage] {
@@ -231,6 +238,10 @@ impl PackagesPanel {
                 self.packages_changed |= code == Some(0);
                 if rustpy_packages::is_externally_managed_error(&self.log) {
                     self.log.push("This interpreter is externally managed (PEP 668). Create a virtual environment, or enable 'Allow --break-system-packages' below.".into());
+                }
+                if code.is_some_and(|c| c != 0) {
+                    let tail: Vec<&str> = self.log.iter().rev().filter(|l| !l.trim().is_empty()).take(4).map(String::as_str).collect();
+                    self.failure = Some((label.to_string(), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
                 }
                 self.task = None;
                 self.refresh();

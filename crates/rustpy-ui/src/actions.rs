@@ -322,6 +322,7 @@ actions! {
     TogglePythonConsole => ("ActivatePythonConsoleToolWindow", "Python Console", []),
     TogglePythonPackages => ("ActivatePythonPackagesToolWindow", "Python Packages", []),
     ToggleTodoView => ("ActivateTODOToolWindow", "TODO", []),
+    ToggleNotificationsView => ("ActivateNotificationsToolWindow", "Notifications", []),
     ToggleBookmarksView => ("ActivateBookmarksToolWindow", "Bookmarks", ["Alt+Num2"]),
     HideAllToolWindows => ("HideAllWindows", "Hide All Tool Windows", ["Ctrl+Shift+F12"]),
     JumpToLastToolWindow => ("JumpToLastWindow", "Jump to Last Tool Window", ["F12"]),

@@ -122,6 +122,8 @@ pub struct TerminalPanel {
     pub focused: bool,
     want_focus: bool,
     auto_shell: bool,
+    /// Shown in the empty panel while `auto_shell` is off: why no shell was started.
+    idle_note: Option<String>,
     /// Shell override from settings (None = system default).
     pub shell: Option<String>,
     /// Custom command for the "+" button (None = default shell).
@@ -135,7 +137,7 @@ pub struct TerminalPanel {
 
 impl Default for TerminalPanel {
     fn default() -> Self {
-        Self { tabs: Vec::new(), active: 0, next_id: 0, focused: false, want_focus: false, auto_shell: true, shell: None, new_tab_command: None, pending_paste: None, last_modifiers: egui::Modifiers::NONE }
+        Self { tabs: Vec::new(), active: 0, next_id: 0, focused: false, want_focus: false, auto_shell: true, idle_note: None, shell: None, new_tab_command: None, pending_paste: None, last_modifiers: egui::Modifiers::NONE }
     }
 }
 
@@ -203,6 +205,22 @@ impl TerminalPanel {
     /// Whether the panel auto-opens a plain shell when empty.
     pub fn set_auto_shell(&mut self, auto: bool) {
         self.auto_shell = auto;
+        if auto {
+            self.idle_note = None;
+        }
+    }
+
+    /// Keeps the empty panel from starting a shell by itself (until
+    /// [`Self::set_auto_shell`] allows it again); `note` tells the user why and
+    /// that + starts one.
+    pub fn hold_shell(&mut self, note: impl Into<String>) {
+        self.auto_shell = false;
+        self.idle_note = Some(note.into());
+    }
+
+    /// Whether an empty panel starts a shell when it is shown.
+    pub fn auto_shell(&self) -> bool {
+        self.auto_shell
     }
 
     pub fn close(&mut self, idx: usize) {
@@ -265,7 +283,8 @@ impl TerminalPanel {
                 Some((title, prog, args)) => self.open_command(&title, &prog, &args, cwd, env),
                 None if self.auto_shell => self.open(cwd, env),
                 None => {
-                    ui.label(egui::RichText::new("No session. Press + to start one.").color(theme.text_dim));
+                    let note = self.idle_note.as_deref().unwrap_or("No session. Press + to start one.");
+                    ui.label(egui::RichText::new(note).color(if self.idle_note.is_some() { theme.warning } else { theme.text_dim }));
                     return;
                 }
             };

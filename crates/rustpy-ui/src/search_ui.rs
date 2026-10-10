@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Sense, Vec2};
 use rustpy_core::{ProgressReporter, TaskHandle, TaskManager, TextRange, TextSize};
-use rustpy_search::{SearchControl, SearchMatch, SearchOptions, SearchResults, SearchSources, SearchSummary};
+use rustpy_search::{FileIndex, ProjectScope, SearchControl, SearchMatch, SearchOptions, SearchResults, SearchSources, SearchSummary};
 
 use crate::actions::{Action, Keymap};
 use crate::symbol_index::{FoundSymbol, IndexSnapshot};
@@ -84,8 +84,10 @@ pub struct FindInFiles {
     pub current_dir: Option<PathBuf>,
     /// Directory chosen with *Find in Files…* in the Project view (Directory scope).
     pub directory: Option<PathBuf>,
-    /// Folders marked *Excluded*: never searched.
+    /// Folders marked *Excluded*: never searched (unless picked as the directory).
     pub excluded: Vec<PathBuf>,
+    /// The project's scope: its attached content roots are searched with the project.
+    project_scope: Option<ProjectScope>,
     pub history: Vec<String>,
     pub query: String,
     pub replacement: String,
@@ -163,6 +165,32 @@ impl FindInFiles {
         self.scope = SearchScope::CurrentDirectory;
     }
 
+    /// The project's scope (content roots, excluded folders), set by the
+    /// application every frame.
+    pub fn set_project_scope(&mut self, scope: Option<ProjectScope>) {
+        self.project_scope = scope;
+    }
+
+    /// What a search of the current scope walks besides its root: the
+    /// project's content roots (Project and Test files), and the excluded
+    /// folders it skips. A directory picked inside an excluded folder is
+    /// searched as picked.
+    fn walk_extent(&self, search_root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut excluded = self.excluded.clone();
+        let mut content_roots = Vec::new();
+        match self.scope {
+            SearchScope::Project | SearchScope::Tests => {
+                if let Some(scope) = self.project_scope.as_ref().filter(|s| s.root == search_root) {
+                    content_roots = scope.content_roots.clone();
+                    excluded.extend(scope.excluded.iter().filter(|x| !self.excluded.contains(x)).cloned());
+                }
+            }
+            SearchScope::CurrentDirectory => excluded.retain(|x| !search_root.starts_with(x)),
+            SearchScope::OpenFiles => {}
+        }
+        (content_roots, excluded)
+    }
+
     /// True while a search is waiting for the debounce or still running.
     pub fn is_searching(&self) -> bool {
         self.pending_since.is_some() || self.job.is_some()
@@ -229,8 +257,9 @@ impl FindInFiles {
         }
         let overrides: HashMap<PathBuf, String> = self.open_files.iter().filter_map(|p| buffer_text(p).map(|t| (p.clone(), t))).collect();
         let only = (self.scope == SearchScope::OpenFiles).then(|| self.open_files.clone());
-        let sources = SearchSources { overrides, excluded: self.excluded.clone(), only };
         let search_root = self.search_root(root);
+        let (content_roots, excluded) = self.walk_extent(&search_root);
+        let sources = SearchSources { overrides, excluded, only, content_roots };
         let control = Arc::new(SearchControl::default());
         let (tx, rx) = crossbeam_channel::unbounded();
         let query = self.query.clone();
@@ -743,11 +772,18 @@ pub struct SearchEverywhere {
     pub include_non_project: bool,
     last_include: bool,
     last_generation: u64,
+    /// Project file index and scope: Go to File results come from the cached list.
+    file_index: Option<FileIndex>,
+    project_scope: Option<ProjectScope>,
+    /// File index generation the items were computed with (a finished rebuild refreshes them).
+    file_index_generation: u64,
+    /// The file index was not built yet when the items were computed.
+    file_indexing: bool,
 }
 
 impl Default for SearchEverywhere {
     fn default() -> Self {
-        Self { visible: false, tab: EverywhereTab::All, query: String::new(), selected: 0, items: Vec::new(), last_query: "\u{0}".into(), last_tab: EverywhereTab::All, focus: false, recent_files: Vec::new(), symbols: Vec::new(), symbols_scanned_at: -1000.0, unsaved: Vec::new(), unsaved_paths: HashSet::new(), index: IndexSnapshot::default(), include_non_project: false, last_include: false, last_generation: 0 }
+        Self { visible: false, tab: EverywhereTab::All, query: String::new(), selected: 0, items: Vec::new(), last_query: "\u{0}".into(), last_tab: EverywhereTab::All, focus: false, recent_files: Vec::new(), symbols: Vec::new(), symbols_scanned_at: -1000.0, unsaved: Vec::new(), unsaved_paths: HashSet::new(), index: IndexSnapshot::default(), include_non_project: false, last_include: false, last_generation: 0, file_index: None, project_scope: None, file_index_generation: 0, file_indexing: false }
     }
 }
 
@@ -792,6 +828,12 @@ impl SearchEverywhere {
         listed.iter().filter(|s| !self.unsaved_paths.contains(&s.2)).chain(&self.unsaved)
     }
 
+    /// The project's file index and scope (set by the application every frame).
+    pub fn set_index(&mut self, index: FileIndex, scope: Option<ProjectScope>) {
+        self.file_index = Some(index);
+        self.project_scope = scope;
+    }
+
     pub fn note_recent(&mut self, path: &Path) {
         self.recent_files.retain(|p| p != path);
         self.recent_files.insert(0, path.to_path_buf());
@@ -802,6 +844,8 @@ impl SearchEverywhere {
         let q = self.query.trim();
         let mut items: Vec<NavItem> = Vec::new();
         let tab = self.tab;
+        self.file_indexing = false;
+        self.file_index_generation = self.file_index.as_ref().map(FileIndex::generation).unwrap_or(0);
         if q.is_empty() {
             if matches!(tab, EverywhereTab::All | EverywhereTab::Files) {
                 for p in &self.recent_files {
@@ -820,7 +864,18 @@ impl SearchEverywhere {
             return;
         }
         if matches!(tab, EverywhereTab::All | EverywhereTab::Files) {
-            for (p, s) in rustpy_search::find_files(root, q, 40) {
+            // Scored against the cached project list: no disk walk per keystroke.
+            let found = match (&self.file_index, &self.project_scope) {
+                (Some(index), Some(scope)) => match index.files_for(scope) {
+                    Some(files) => rustpy_search::find_files_among(&scope.root, &files, q, 40),
+                    None => {
+                        self.file_indexing = true;
+                        Vec::new()
+                    }
+                },
+                _ => rustpy_search::find_files(root, q, 40),
+            };
+            for (p, s) in found {
                 items.push(NavItem::File { path: p, score: s });
             }
             // Library files (Go to File with non-project items).
@@ -881,7 +936,8 @@ impl SearchEverywhere {
         if !self.visible {
             return events;
         }
-        if self.query != self.last_query || self.tab != self.last_tab || self.include_non_project != self.last_include || self.index.generation != self.last_generation {
+        let file_index_changed = self.file_index.as_ref().is_some_and(|i| i.generation() != self.file_index_generation);
+        if self.query != self.last_query || self.tab != self.last_tab || self.include_non_project != self.last_include || self.index.generation != self.last_generation || file_index_changed {
             let selected = self.selected;
             let same_query = self.query == self.last_query && self.tab == self.last_tab;
             self.rebuild(root, keymap);
@@ -895,6 +951,9 @@ impl SearchEverywhere {
             self.last_generation = self.index.generation;
             // The popup takes its new size in the next frame.
             ctx.request_repaint();
+        }
+        if self.file_indexing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
         let mut close = false;
         let width = 720.0;
@@ -1030,7 +1089,9 @@ impl SearchEverywhere {
                             activate = Some(idx);
                         }
                     }
-                    if self.items.is_empty() {
+                    if self.file_indexing {
+                        ui.label(egui::RichText::new("Indexing project files…").color(theme.text_dim));
+                    } else if self.items.is_empty() {
                         let can_widen = !self.include_non_project && !self.query.trim().is_empty() && self.tab != EverywhereTab::Actions && (self.index.library.is_some() || self.index.library_pending);
                         if can_widen {
                             ui.horizontal(|ui| {
@@ -1385,6 +1446,51 @@ mod tests {
             }
             assert!(!f.visible, "Escape closes the popup");
         }
+    }
+
+    #[test]
+    fn project_scope_searches_content_roots_and_a_picked_excluded_folder() {
+        let s = Scratch::new("scope", &[("app/src/a.py", "needle\n"), ("app/vendor/v.py", "needle\n"), ("shared/s.py", "needle\n"), ("other/o.py", "needle\n")]);
+        let root = s.0.join("app");
+        let scope = ProjectScope::new(&root).with_content_roots([s.0.join("shared")]).with_excluded([root.join("vendor")]);
+        let mut f = FindInFiles { query: "needle".into(), excluded: vec![root.join("vendor")], ..Default::default() };
+        f.set_project_scope(Some(scope));
+        search(&mut f, &root, &|_| None);
+        let files: Vec<PathBuf> = f.results.matches.iter().map(|m| m.path.clone()).collect();
+        assert_eq!(files, vec![root.join("src/a.py"), s.0.join("shared/s.py")], "content roots are searched, excluded folders are not");
+        // Test files: the content roots too, with the test file mask.
+        std::fs::write(s.0.join("shared/test_s.py"), "needle\n").unwrap();
+        f.scope = SearchScope::Tests;
+        search(&mut f, &root, &|_| None);
+        assert_eq!(found(&f, &s.0), vec![(PathBuf::from("shared/test_s.py"), 0, 0)]);
+        // An excluded folder picked in the Project view is searched as picked.
+        f.open_in_directory(root.join("vendor"), false, None);
+        search(&mut f, &root, &|_| None);
+        assert_eq!(found(&f, &root), vec![(PathBuf::from("vendor/v.py"), 0, 0)]);
+    }
+
+    #[test]
+    fn go_to_file_uses_the_cached_index() {
+        let s = Scratch::new("goto", &[("src/app.py", "def needle():\n    pass\n"), ("vendor/needle_lib.py", "class Needle:\n    needle = 1\n")]);
+        let root = s.0.clone();
+        let scope = ProjectScope::new(&root).with_excluded([root.join("vendor")]);
+        let index = FileIndex::new();
+        let mut se = SearchEverywhere::default();
+        se.set_index(index.clone(), Some(scope.clone()));
+        se.open(EverywhereTab::Files);
+        se.query = "needle".into();
+        se.rebuild(&root, &Keymap::default());
+        assert!(se.file_indexing && se.items.is_empty(), "no walk on the UI thread before the index exists");
+        index.rebuild_now(ProjectScope::new(&root));
+        assert_ne!(index.generation(), se.file_index_generation, "a finished build refreshes the popup");
+        se.rebuild(&root, &Keymap::default());
+        assert!(!se.file_indexing);
+        // The index was built before `vendor` was excluded: the popup still leaves it out.
+        let paths: Vec<PathBuf> = se.items.iter().filter_map(|i| if let NavItem::File { path, .. } = i { Some(path.clone()) } else { None }).collect();
+        assert!(paths.is_empty(), "{paths:?}");
+        se.query = "app".into();
+        se.rebuild(&root, &Keymap::default());
+        assert!(matches!(se.items.first(), Some(NavItem::File { path, .. }) if path.ends_with("src/app.py")));
     }
 
     #[test]
