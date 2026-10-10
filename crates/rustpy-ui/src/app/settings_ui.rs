@@ -81,6 +81,45 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
+impl SettingsUi {
+    /// Recording a shortcut (Change…) or looking one up (Find by shortcut).
+    pub(super) fn capturing_keys(&self) -> bool {
+        self.recording.is_some() || self.find_by_shortcut
+    }
+
+    /// One key press for the armed recorder: the recorded action gets the
+    /// chord (or a prompt when another action has it), or the chord becomes
+    /// the Find by shortcut filter. True once done (a lone modifier waits).
+    pub(super) fn record_key(&mut self, keymap: &mut Keymap, key: egui::Key, mods: egui::Modifiers) -> bool {
+        let pressed = recorder_key(key, mods);
+        if pressed == RecorderKey::Wait {
+            return false;
+        }
+        if let Some(action) = self.recording.take() {
+            match pressed {
+                RecorderKey::Remove => keymap.clear_action(action),
+                RecorderKey::Chord(chord) => match keymap.lookup(chord) {
+                    Some(owner) if owner != action => self.keymap_conflict = Some((action, chord, owner)),
+                    _ => {
+                        keymap.clear_action(action);
+                        keymap.bind(chord, action);
+                    }
+                },
+                RecorderKey::Cancel | RecorderKey::Wait => {}
+            }
+        } else {
+            // Find by shortcut: the chord becomes the filter; Esc gives up.
+            match pressed {
+                RecorderKey::Chord(chord) => self.keymap_filter = chord.to_string(),
+                RecorderKey::Remove => self.keymap_filter = "Backspace".into(),
+                RecorderKey::Cancel | RecorderKey::Wait => {}
+            }
+            self.find_by_shortcut = false;
+        }
+        true
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SettingsUi {
     pub page: SettingsPage,
@@ -123,9 +162,62 @@ pub(super) fn scaled_text_styles(ui_font_size: f32) -> std::collections::BTreeMa
     egui::Style::default().text_styles.into_iter().map(|(k, f)| (k, FontId::new(f.size * scale, f.family))).collect()
 }
 
-/// Shortcut overrides of `keymap` relative to the defaults, as stored in settings.
+/// Shortcut overrides of `keymap` relative to its preset, as stored in settings.
 fn custom_shortcuts_of(keymap: &Keymap) -> Vec<(String, Vec<String>)> {
     Action::ALL.iter().copied().filter(|a| !keymap.is_default(*a)).map(|a| (a.id().to_string(), keymap.shortcuts(a).iter().map(|c| c.to_string()).collect())).collect()
+}
+
+/// What the Keymap page's shortcut recorder makes of a key press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecorderKey {
+    /// A modifier on its own (Ctrl, Shift, …): the chord is not complete yet.
+    Wait,
+    /// Esc: stop recording.
+    Cancel,
+    /// Backspace: the action loses its shortcuts.
+    Remove,
+    Chord(KeyChord),
+}
+
+pub(super) fn recorder_key(key: egui::Key, mods: egui::Modifiers) -> RecorderKey {
+    use egui::Key::*;
+    match key {
+        ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight => RecorderKey::Wait,
+        Escape if mods.is_none() => RecorderKey::Cancel,
+        Backspace if mods.is_none() => RecorderKey::Remove,
+        _ => RecorderKey::Chord(KeyChord::new(key, mods)),
+    }
+}
+
+/// Takes this frame's keyboard input out of `input` for the shortcut
+/// recorder: key presses (winit reports Ctrl+C / Ctrl+X / Ctrl+V as
+/// clipboard events), with typed text and releases dropped.
+fn take_recorder_presses(input: &mut egui::InputState) -> Vec<(egui::Key, egui::Modifiers)> {
+    let ctrl = egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE };
+    let mut out = Vec::new();
+    input.events.retain(|e| match e {
+        egui::Event::Key { key, pressed, modifiers, .. } => {
+            if *pressed {
+                out.push((*key, *modifiers));
+            }
+            false
+        }
+        egui::Event::Copy => {
+            out.push((egui::Key::C, ctrl));
+            false
+        }
+        egui::Event::Cut => {
+            out.push((egui::Key::X, ctrl));
+            false
+        }
+        egui::Event::Paste(_) => {
+            out.push((egui::Key::V, ctrl));
+            false
+        }
+        egui::Event::Text(_) => false,
+        _ => true,
+    });
+    out
 }
 
 /// Whether `page` shows a value that differs between `old` and `new`.
@@ -257,7 +349,40 @@ def main(name: str = "world") -> None:
 "#;
 
 impl IdeApp {
-    /// Applies `settings.custom_shortcuts` on top of the default keymap.
+    /// Settings is modal (as in PyCharm): IDE shortcuts do not run under it.
+    pub(super) fn ide_shortcuts_blocked(&self) -> bool {
+        matches!(self.dialog, Dialog::Settings)
+    }
+
+    /// While Settings › Keymap records a shortcut (Change…) or looks one up
+    /// (Find by shortcut), every key press belongs to it, before global
+    /// shortcuts or any field see it: a chord bound to an IDE action is
+    /// recorded instead of run, and Esc ends only the recording. Returns
+    /// whether the recorder was armed.
+    pub(super) fn capture_shortcut_keys(&mut self, ctx: &egui::Context) -> bool {
+        if !matches!(self.dialog, Dialog::Settings) || !self.settings_ui.capturing_keys() {
+            return false;
+        }
+        let recording = self.settings_ui.recording.is_some();
+        for (key, mods) in ctx.input_mut(take_recorder_presses) {
+            if self.settings_ui.record_key(&mut self.keymap, key, mods) {
+                if recording {
+                    self.store_custom_shortcuts();
+                }
+                break;
+            }
+        }
+        true
+    }
+
+    /// Recording, looking up and conflict prompts end with the dialog.
+    fn end_shortcut_capture(&mut self) {
+        self.settings_ui.recording = None;
+        self.settings_ui.find_by_shortcut = false;
+        self.settings_ui.keymap_conflict = None;
+    }
+
+    /// Applies `settings.custom_shortcuts` on top of the keymap's preset.
     pub(super) fn apply_custom_shortcuts(&mut self) {
         for (id, chords) in &self.settings.custom_shortcuts {
             if let Some(action) = Keymap::action_by_id(id) {
@@ -294,6 +419,7 @@ impl IdeApp {
 
     /// Cancel: puts back everything the dialog changed in place.
     pub(super) fn restore_settings_snapshot(&mut self, ctx: &egui::Context) {
+        self.end_shortcut_capture();
         let Some(snap) = self.settings_ui.snapshot.take() else { return };
         self.settings = snap.settings;
         self.scheme = snap.scheme;
@@ -445,9 +571,12 @@ impl IdeApp {
         if self.settings_ui.snapshot.as_ref().is_some_and(|s| s.frame + 1 < self.frame_count) {
             self.restore_settings_snapshot(ctx);
         }
-        if self.settings_ui.snapshot.is_none() {
+        // Opening: the search field takes the keyboard (PyCharm), nothing is being recorded.
+        let opened = self.settings_ui.snapshot.is_none();
+        if opened {
             self.take_settings_snapshot();
             self.settings_ui.message = None;
+            self.end_shortcut_capture();
         }
         let frame = self.frame_count;
         let modified: Vec<SettingsPage> = match &self.settings_ui.snapshot {
@@ -462,7 +591,10 @@ impl IdeApp {
         let (mut ok, mut apply, mut cancel) = (false, false, false);
         egui::Window::new(tr_static("Settings")).id(egui::Id::new("Settings")).collapsible(false).resizable(true).default_size([900.0, 600.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text(format!("🔍 {}", tr_static("Search settings"))).desired_width(220.0));
+                let search = ui.add(egui::TextEdit::singleline(&mut self.settings_ui.search).hint_text(format!("🔍 {}", tr_static("Search settings"))).desired_width(220.0));
+                if opened {
+                    search.request_focus();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(self.settings_ui.page.title()).strong());
                 });
@@ -732,14 +864,14 @@ impl IdeApp {
             // Another dialog takes over (Add Remote Interpreter…): keep the edits.
             let _ = self.settings.save();
             self.settings_ui.snapshot = None;
-            self.settings_ui.recording = None;
+            self.end_shortcut_capture();
             self.dialog = d;
         } else if ok || cancel || !open {
             if !ok {
                 self.restore_settings_snapshot(ctx);
             }
             self.settings_ui.snapshot = None;
-            self.settings_ui.recording = None;
+            self.end_shortcut_capture();
             self.focus_editor = true;
         } else {
             self.dialog = Dialog::Settings;
@@ -859,10 +991,10 @@ impl IdeApp {
                 }
             });
             if let Some(n) = pick {
+                // The user's own changes carry over to the new preset (saved by Apply / OK).
                 self.settings.keymap = n.to_string();
                 self.keymap = Keymap::preset(n);
                 self.apply_custom_shortcuts();
-                let _ = self.settings.save();
             }
             ui.add(egui::TextEdit::singleline(&mut self.settings_ui.keymap_filter).hint_text("Filter actions").desired_width(200.0));
             if ui.selectable_label(self.settings_ui.find_by_shortcut, "Find by shortcut").on_hover_text("Press a shortcut to list the actions bound to it").clicked() {
@@ -873,16 +1005,9 @@ impl IdeApp {
                 self.settings.custom_shortcuts.clear();
             }
         });
+        // The keys themselves are taken by `capture_shortcut_keys` at the start of the frame.
         if self.settings_ui.find_by_shortcut {
-            ui.colored_label(theme.accent, "Press the shortcut to look up…");
-            let pressed = ui.input(|i| i.events.iter().find_map(|e| match e {
-                egui::Event::Key { key, pressed: true, modifiers, .. } if !matches!(key, egui::Key::Escape) => Some(KeyChord::new(*key, *modifiers)),
-                _ => None,
-            }));
-            if let Some(chord) = pressed {
-                self.settings_ui.keymap_filter = chord.to_string();
-                self.settings_ui.find_by_shortcut = false;
-            }
+            ui.colored_label(theme.accent, "Press the shortcut to look up (Esc cancels)…");
         }
         if let Some((action, chord, owner)) = self.settings_ui.keymap_conflict {
             ui.horizontal(|ui| {
@@ -899,33 +1024,6 @@ impl IdeApp {
         }
         if let Some(rec) = self.settings_ui.recording {
             ui.colored_label(theme.warning, format!("Press the new shortcut for \"{}\" (Esc cancels, Backspace removes)…", rec.text()));
-            let mut done = false;
-            ui.input(|i| {
-                for ev in &i.events {
-                    if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
-                        if matches!(key, egui::Key::Escape) {
-                            done = true;
-                        } else if matches!(key, egui::Key::Backspace) && modifiers.is_none() {
-                            self.keymap.clear_action(rec);
-                            done = true;
-                        } else {
-                            let chord = KeyChord::new(*key, *modifiers);
-                            match self.keymap.lookup(chord) {
-                                Some(owner) if owner != rec => self.settings_ui.keymap_conflict = Some((rec, chord, owner)),
-                                _ => {
-                                    self.keymap.clear_action(rec);
-                                    self.keymap.bind(chord, rec);
-                                }
-                            }
-                            done = true;
-                        }
-                    }
-                }
-            });
-            if done {
-                self.settings_ui.recording = None;
-                self.store_custom_shortcuts();
-            }
         }
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Quick List (Ctrl+Alt+Shift+Q):").strong());
@@ -970,12 +1068,8 @@ impl IdeApp {
             self.settings_ui.recording = Some(a);
         }
         if let Some(a) = reset {
-            self.keymap.clear_action(a);
-            for s in a.default_shortcuts() {
-                if let Some(c) = KeyChord::parse(s) {
-                    self.keymap.bind(c, a);
-                }
-            }
+            // Back to the preset's shortcut (VS Code's, not PyCharm's default, under VS Code).
+            self.keymap.reset_action(a);
             self.store_custom_shortcuts();
         }
     }
@@ -1578,6 +1672,94 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CTRL: egui::Modifiers = egui::Modifiers { ctrl: true, command: true, alt: false, shift: false, mac_cmd: false };
+
+    fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn the_recorder_waits_for_a_whole_chord() {
+        assert_eq!(recorder_key(egui::Key::ControlLeft, CTRL), RecorderKey::Wait, "a real keyboard sends Ctrl itself first");
+        assert_eq!(recorder_key(egui::Key::ShiftRight, egui::Modifiers::SHIFT), RecorderKey::Wait);
+        assert_eq!(recorder_key(egui::Key::AltLeft, egui::Modifiers::ALT), RecorderKey::Wait);
+        assert_eq!(recorder_key(egui::Key::E, CTRL), RecorderKey::Chord(KeyChord::parse("Ctrl+E").unwrap()));
+        assert_eq!(recorder_key(egui::Key::K, egui::Modifiers::NONE), RecorderKey::Chord(KeyChord::parse("K").unwrap()));
+        assert_eq!(recorder_key(egui::Key::Escape, egui::Modifiers::NONE), RecorderKey::Cancel);
+        assert_eq!(recorder_key(egui::Key::Backspace, egui::Modifiers::NONE), RecorderKey::Remove);
+        assert_eq!(recorder_key(egui::Key::Escape, egui::Modifiers::SHIFT), RecorderKey::Chord(KeyChord::parse("Shift+Escape").unwrap()));
+    }
+
+    #[test]
+    fn the_recorder_takes_every_key_press_and_the_typed_text() {
+        let mut input = egui::InputState::default();
+        let moved = egui::Event::PointerMoved(egui::Pos2::new(3.0, 4.0));
+        let released = egui::Event::Key { key: egui::Key::E, physical_key: None, pressed: false, repeat: false, modifiers: CTRL };
+        input.events = vec![press(egui::Key::ControlLeft, CTRL), press(egui::Key::E, CTRL), egui::Event::Text("e".into()), released, egui::Event::Copy, moved.clone()];
+        let presses = take_recorder_presses(&mut input);
+        assert_eq!(presses, [(egui::Key::ControlLeft, CTRL), (egui::Key::E, CTRL), (egui::Key::C, CTRL)], "winit reports Ctrl+C as a Copy event");
+        assert_eq!(input.events, [moved], "nothing else (fields, global shortcuts) sees the keys");
+    }
+
+    #[test]
+    fn recording_a_chord_an_ide_action_uses_asks_before_moving_it() {
+        let mut keymap = Keymap::default_keymap();
+        let mut ui = SettingsUi { recording: Some(Action::CloseProject), ..Default::default() };
+        assert!(ui.capturing_keys());
+        assert!(!ui.record_key(&mut keymap, egui::Key::ControlLeft, CTRL), "Ctrl alone waits for the rest of the chord");
+        assert_eq!(ui.recording, Some(Action::CloseProject));
+        assert!(ui.record_key(&mut keymap, egui::Key::E, CTRL));
+        assert_eq!(ui.recording, None);
+        assert_eq!(ui.keymap_conflict, Some((Action::CloseProject, KeyChord::parse("Ctrl+E").unwrap(), Action::RecentFiles)));
+        assert_eq!(keymap.lookup(KeyChord::parse("Ctrl+E").unwrap()), Some(Action::RecentFiles), "nothing moves before the prompt is answered");
+        // A free chord is recorded at once.
+        ui.recording = Some(Action::CloseProject);
+        assert!(ui.record_key(&mut keymap, egui::Key::K, egui::Modifiers { ctrl: true, command: true, alt: true, shift: true, mac_cmd: false }));
+        assert_eq!(keymap.shortcut_text(Action::CloseProject), "Ctrl+Alt+Shift+K");
+        assert!(!ui.capturing_keys());
+        // Esc ends the recording and changes nothing; Backspace removes the shortcut.
+        ui.recording = Some(Action::CloseProject);
+        assert!(ui.record_key(&mut keymap, egui::Key::Escape, egui::Modifiers::NONE));
+        assert_eq!((ui.recording, keymap.shortcut_text(Action::CloseProject).as_str()), (None, "Ctrl+Alt+Shift+K"));
+        ui.recording = Some(Action::CloseProject);
+        assert!(ui.record_key(&mut keymap, egui::Key::Backspace, egui::Modifiers::NONE));
+        assert!(keymap.shortcuts(Action::CloseProject).is_empty());
+    }
+
+    #[test]
+    fn find_by_shortcut_looks_up_any_chord_and_esc_gives_up() {
+        let mut keymap = Keymap::default_keymap();
+        let mut ui = SettingsUi { find_by_shortcut: true, keymap_filter: "old".into(), ..Default::default() };
+        assert!(ui.record_key(&mut keymap, egui::Key::E, CTRL));
+        assert_eq!((ui.keymap_filter.as_str(), ui.find_by_shortcut), ("Ctrl+E", false));
+        ui.find_by_shortcut = true;
+        assert!(ui.record_key(&mut keymap, egui::Key::Escape, egui::Modifiers::NONE));
+        assert_eq!((ui.keymap_filter.as_str(), ui.find_by_shortcut), ("Ctrl+E", false));
+        assert_eq!(keymap.lookup(KeyChord::parse("Ctrl+E").unwrap()), Some(Action::RecentFiles));
+    }
+
+    #[test]
+    fn custom_shortcuts_are_the_changes_to_the_active_preset() {
+        let mut keymap = Keymap::preset("VS Code");
+        assert!(custom_shortcuts_of(&keymap).is_empty(), "picking a preset is not a change");
+        keymap.clear_action(Action::CloseProject);
+        keymap.bind(KeyChord::parse("Ctrl+Alt+Shift+K").unwrap(), Action::CloseProject);
+        let custom = custom_shortcuts_of(&keymap);
+        assert_eq!(custom, [("CloseProject".to_string(), vec!["Ctrl+Alt+Shift+K".to_string()])]);
+        // Back on Default with the same overrides: only that change, Ctrl+P is Parameter Info again.
+        let mut default = Keymap::preset("Default");
+        for (id, chords) in &custom {
+            let action = Keymap::action_by_id(id).unwrap();
+            default.clear_action(action);
+            for c in chords {
+                default.bind(KeyChord::parse(c).unwrap(), action);
+            }
+        }
+        assert_eq!(custom_shortcuts_of(&default), custom);
+        assert_eq!(default.lookup(KeyChord::parse("Ctrl+P").unwrap()), Some(Action::ParameterInfo));
+        assert_eq!(default.lookup(KeyChord::parse("Ctrl+W").unwrap()), Some(Action::ExtendSelection));
+    }
 
     #[test]
     fn ui_font_size_does_not_compound() {

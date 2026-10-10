@@ -388,8 +388,14 @@ impl IdeApp {
             };
             let gp = &mut self.git_panel;
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut gp.new_branch_name).hint_text("New branch name").desired_width(220.0));
-                if ui.add_enabled(!gp.new_branch_name.trim().is_empty(), egui::Button::new("Create & Checkout")).clicked() {
+                // The name field has the keyboard (like the popup's field in PyCharm) and Enter in it creates the branch.
+                let field = ui.add(egui::TextEdit::singleline(&mut gp.new_branch_name).hint_text("New branch name").desired_width(220.0));
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !enter && gp.branch_from.is_none() && ui.memory(|m| m.focused().is_none()) {
+                    field.request_focus();
+                }
+                let named = !gp.new_branch_name.trim().is_empty();
+                if ui.add_enabled(named, egui::Button::new("Create & Checkout")).clicked() || (enter && named) {
                     op = Some(BranchOp::Create(gp.new_branch_name.trim().to_string()));
                 }
             });

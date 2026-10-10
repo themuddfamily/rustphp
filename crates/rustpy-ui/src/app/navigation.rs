@@ -365,7 +365,7 @@ impl IdeApp {
             _ => {
                 let items: Vec<(String, String)> = locs.iter().map(|l| (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", self.display_path(&l.path), self.location_line(&l.path, l.range.start())))).collect();
                 self.nav.choices = locs.into_iter().map(|l| NavChoice::Go(l.path, l.range)).collect();
-                self.choice = Some(ChoicePopup { kind: ChoiceKind::Nav, title: title.to_string(), items, selected: 0 });
+                self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, title.to_string(), items));
             }
         }
     }
@@ -405,7 +405,7 @@ impl IdeApp {
                 choices.push(NavChoice::UsagesInFindWindow);
                 self.nav.choices = choices;
                 self.nav.popup_usages = Some((format!("Usages of '{name}' ({})", all.len()), all));
-                self.choice = Some(ChoicePopup { kind: ChoiceKind::Nav, title: format!("Usages of '{name}' ({n})"), items, selected: 0 });
+                self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, format!("Usages of '{name}' ({n})"), items));
             }
         }
     }
@@ -466,7 +466,7 @@ impl IdeApp {
             0 => {
                 self.nav.create_test = Some((path.clone(), symbols.clone()));
                 self.nav.choices = vec![NavChoice::CreateTest];
-                self.choice = Some(ChoicePopup { kind: ChoiceKind::Nav, title: format!("No tests found for {name}"), items: vec![("Create New Test…".into(), self.display_path(&new_test))], selected: 0 });
+                self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, format!("No tests found for {name}"), vec![("Create New Test…".into(), self.display_path(&new_test))]));
             }
             1 => {
                 let t = &targets[0];
@@ -492,7 +492,7 @@ impl IdeApp {
                 }
                 self.nav.choices = choices;
                 let title = if is_test { format!("Choose Test Subject for {name}") } else { format!("Choose Test for {name}") };
-                self.choice = Some(ChoicePopup { kind: ChoiceKind::Nav, title, items, selected: 0 });
+                self.choice = Some(ChoicePopup::new(ChoiceKind::Nav, title, items));
             }
         }
     }

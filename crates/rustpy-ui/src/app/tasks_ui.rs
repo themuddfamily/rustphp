@@ -186,7 +186,7 @@ impl IdeApp {
             .collect();
         let ids: Vec<String> = store.recent_open().iter().map(|t| t.id.clone()).collect();
         self.task_choice_ids = ids;
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::SwitchTask, title: "Switch to Task".into(), items: rows, selected: 0 });
+        self.choice = Some(ChoicePopup::new(ChoiceKind::SwitchTask, "Switch to Task".into(), rows));
     }
 
     pub(super) fn open_load_context_popup(&mut self) {
@@ -206,7 +206,7 @@ impl IdeApp {
             return;
         }
         self.task_choice_ids = ids;
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::LoadContext, title: "Load Context".into(), items: rows, selected: 0 });
+        self.choice = Some(ChoicePopup::new(ChoiceKind::LoadContext, "Load Context".into(), rows));
     }
 
     /// Handles a pick from the Switch Task / Load Context popups.

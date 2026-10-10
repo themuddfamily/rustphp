@@ -449,6 +449,9 @@ pub struct Keymap {
     pub name: String,
     bindings: FxHashMap<KeyChord, Action>,
     by_action: FxHashMap<Action, Vec<KeyChord>>,
+    /// The preset's own shortcuts per action: what the user's changes are
+    /// measured against (custom shortcuts, Reset).
+    base: FxHashMap<Action, Vec<KeyChord>>,
 }
 
 /// Keymap presets layered over the Default keymap: `(name, json)` where the
@@ -474,6 +477,7 @@ impl Keymap {
             log::warn!("keymap preset {pname} is not valid JSON");
             return km;
         };
+        km.name = pname.to_string();
         if let Some(map) = v["bindings"].as_object() {
             for (id, shortcuts) in map {
                 let Some(action) = Self::action_by_id(id) else {
@@ -489,7 +493,7 @@ impl Keymap {
                 }
             }
         }
-        km.name = pname.to_string();
+        km.base = km.by_action.clone();
         km
     }
 
@@ -505,6 +509,7 @@ impl Keymap {
                 }
             }
         }
+        km.base = km.by_action.clone();
         km
     }
 
@@ -531,14 +536,28 @@ impl Keymap {
         Action::ALL.iter().copied().find(|a| a.id() == id)
     }
 
-    /// True when the action's shortcuts equal the defaults.
+    /// True when the action has its preset's shortcuts (the user did not change them).
     pub fn is_default(&self, action: Action) -> bool {
-        let defaults: Vec<KeyChord> = action.default_shortcuts().iter().filter_map(|s| KeyChord::parse(s)).collect();
-        let mut cur: Vec<KeyChord> = self.shortcuts(action).to_vec();
-        let mut d = defaults;
-        cur.sort_by_key(|c| c.to_string());
-        d.sort_by_key(|c| c.to_string());
-        cur == d
+        let sorted = |chords: &[KeyChord]| {
+            let mut v = chords.to_vec();
+            v.sort_by_key(|c| c.to_string());
+            v
+        };
+        sorted(self.shortcuts(action)) == sorted(self.preset_shortcuts(action))
+    }
+
+    /// The shortcuts `action` has in this keymap's preset.
+    pub fn preset_shortcuts(&self, action: Action) -> &[KeyChord] {
+        self.base.get(&action).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Reset: gives `action` its preset's shortcuts back (taking them from
+    /// any action they were moved to).
+    pub fn reset_action(&mut self, action: Action) {
+        self.clear_action(action);
+        for chord in self.preset_shortcuts(action).to_vec() {
+            self.bind(chord, action);
+        }
     }
 
     pub fn lookup(&self, chord: KeyChord) -> Option<Action> {
@@ -604,6 +623,31 @@ mod tests {
         assert_eq!(vs.lookup(KeyChord::parse("Ctrl+P").unwrap()), Some(Action::GoToFile));
         assert_eq!(vs.lookup(KeyChord::parse("F2").unwrap()), Some(Action::Rename));
         assert_eq!(Keymap::preset("").name, "Default");
+    }
+
+    #[test]
+    fn a_preset_is_its_own_default_and_reset_goes_back_to_it() {
+        let mut vs = Keymap::preset("VS Code");
+        // Picking a preset is not a user change.
+        let custom: Vec<Action> = Action::ALL.iter().copied().filter(|a| !vs.is_default(*a)).collect();
+        assert!(custom.is_empty(), "{custom:?}");
+        assert_eq!(vs.preset_shortcuts(Action::GoToFile), &[KeyChord::parse("Ctrl+P").unwrap()]);
+        // A change is measured against the preset ...
+        vs.clear_action(Action::CloseProject);
+        vs.bind(KeyChord::parse("Ctrl+Alt+Shift+K").unwrap(), Action::CloseProject);
+        let custom: Vec<Action> = Action::ALL.iter().copied().filter(|a| !vs.is_default(*a)).collect();
+        assert_eq!(custom, [Action::CloseProject]);
+        // ... and Reset restores the preset's binding, not PyCharm's default.
+        vs.bind(KeyChord::parse("Ctrl+P").unwrap(), Action::CloseProject);
+        assert!(!vs.is_default(Action::GoToFile), "Ctrl+P was moved away");
+        vs.reset_action(Action::GoToFile);
+        assert_eq!(vs.lookup(KeyChord::parse("Ctrl+P").unwrap()), Some(Action::GoToFile));
+        assert!(vs.is_default(Action::GoToFile));
+        vs.reset_action(Action::CloseProject);
+        assert!(vs.is_default(Action::CloseProject));
+        let def = Keymap::default_keymap();
+        assert!(Action::ALL.iter().all(|a| def.is_default(*a)));
+        assert_eq!(def.preset_shortcuts(Action::ParameterInfo), &[KeyChord::parse("Ctrl+P").unwrap()]);
     }
 
     #[test]
