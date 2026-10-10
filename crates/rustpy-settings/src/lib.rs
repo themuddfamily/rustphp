@@ -276,6 +276,17 @@ pub struct ExternalTool {
     pub show_console: bool,
 }
 
+/// Settings › Tools › Python External Documentation entry: the page External
+/// Documentation (Shift+F1) opens for symbols of `module` and its submodules.
+/// Placeholders: `{module.name}`, `{module.basename}`, `{element.name}`,
+/// `{element.qname}`, `{class.name}`, `{function.name}`, `{package}`, `{python.version}`.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExternalDocUrl {
+    pub module: String,
+    pub url: String,
+}
+
 /// Settings › Tools › File Watchers entry: runs a program when a matching file is saved.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -369,6 +380,8 @@ pub struct Settings {
     pub file_watchers: Vec<FileWatcher>,
     /// Browser command for "Open in Browser" (empty = system default).
     pub browser: String,
+    /// External Documentation URL patterns that override the built-in ones.
+    pub external_doc_urls: Vec<ExternalDocUrl>,
     /// Semantic highlighting of local variables and parameters ("rainbow").
     pub semantic_highlighting: bool,
     /// Action ids shown by the Quick List popup.

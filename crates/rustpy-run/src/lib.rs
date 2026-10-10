@@ -5,6 +5,7 @@ pub mod ansi;
 pub mod config;
 pub mod console_buffer;
 pub mod coverage;
+pub mod docs;
 pub mod interpreter;
 pub mod process;
 pub mod profile;

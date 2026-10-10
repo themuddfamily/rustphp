@@ -27,6 +27,7 @@ pub(super) enum SettingsPage {
     FileWatchers,
     StartupTasks,
     WebBrowsers,
+    ExternalDocumentation,
     AiAssistant,
     LiveTemplates,
     Interpreter,
@@ -53,6 +54,7 @@ impl SettingsPage {
             SettingsPage::FileWatchers => "Tools › File Watchers",
             SettingsPage::StartupTasks => "Tools › Startup Tasks",
             SettingsPage::WebBrowsers => "Tools › Web Browsers and Preview",
+            SettingsPage::ExternalDocumentation => "Tools › Python External Documentation",
             SettingsPage::PythonTools => "Tools › Python Integrated Tools",
             SettingsPage::AiAssistant => "Tools › AI Assistant",
             SettingsPage::Inspections => "Editor › Inspections",
@@ -73,7 +75,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
-    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant)]),
+    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("Python External Documentation", SettingsPage::ExternalDocumentation), ("AI Assistant", SettingsPage::AiAssistant)]),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
@@ -155,6 +157,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ExternalTools => old.external_tools != new.external_tools,
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
         SettingsPage::WebBrowsers => old.browser != new.browser,
+        SettingsPage::ExternalDocumentation => old.external_doc_urls != new.external_doc_urls,
         SettingsPage::AiAssistant => old.ai != new.ai,
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs,
@@ -683,6 +686,7 @@ impl IdeApp {
                         });
                         ui.label(egui::RichText::new("Tools → Open in Browser (Alt+F2) opens the current file with this command.").color(self.theme.text_dim).small());
                     }
+                    SettingsPage::ExternalDocumentation => self.page_external_documentation(ui),
                     SettingsPage::PythonTools => {
                         ui.heading("Debugger and code insight");
                         ui.checkbox(&mut self.settings.collect_runtime_types, "Collect run-time types information for code insight").on_hover_text("Runs Python scripts and modules under a profiler hook that records argument and return types into .rustpy/runtime_types.json; unannotated code then gets those types in completion, hints and inspections. Slows the program down while enabled.");

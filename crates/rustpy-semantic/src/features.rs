@@ -330,7 +330,11 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
             let expr = ast::Expr::cast(parent.clone())?;
             let attr = ast::AttributeExpr::cast(parent.clone())?;
             let base = attr.object().map(|o| inf.type_of_expr(file, &o));
-            let origin = base.as_ref().map(|b| b.to_string());
+            // `math.sqrt`: the module's name rather than its type (`module`).
+            let origin = base.as_ref().map(|b| match b {
+                Type::Module(m) => db.file(*m).and_then(|f| f.module_name.clone()).unwrap_or_else(|| b.to_string()),
+                other => other.to_string(),
+            });
             (inf.type_of_expr(file, &expr), origin)
         }
         SyntaxKind::FUNC_DEF => {

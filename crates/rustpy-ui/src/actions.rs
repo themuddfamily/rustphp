@@ -166,6 +166,7 @@ actions! {
     CodeCompletion => ("CodeCompletion", "Basic Completion", ["Ctrl+Space"]),
     ParameterInfo => ("ParameterInfo", "Parameter Info", ["Ctrl+P"]),
     QuickDocumentation => ("QuickJavaDoc", "Quick Documentation", ["Ctrl+Q"]),
+    ExternalDocumentation => ("ExternalJavaDoc", "External Documentation", ["Shift+F1"]),
     SurroundWith => ("SurroundWith", "Surround With…", ["Ctrl+Alt+T"]),
     RunAllTests => ("RunAllTests", "Run All Tests", []),
     RunDoctests => ("RunDoctests", "Run Doctests in Current File", []),

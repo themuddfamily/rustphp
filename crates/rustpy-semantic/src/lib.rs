@@ -2,6 +2,8 @@
 //! index, typeshed stubs and type inference (roadmap §2.2).
 
 pub mod endpoints;
+pub mod external_docs;
+pub mod runtime_docs;
 pub mod runtime_types;
 pub mod calls;
 pub mod change_signature;

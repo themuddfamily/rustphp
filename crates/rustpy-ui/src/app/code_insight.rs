@@ -58,7 +58,144 @@ pub(super) fn rename_fix_target(quick_fixes: &[(TextRange, Vec<QuickFix>)], care
     on_line
 }
 
+/// Documentation from the interpreter and on the web (roadmap §2.10): the
+/// interpreter's docstrings for builtins and compiled modules (dumped once per
+/// interpreter version in the background, cached in the configuration
+/// directory) and the External Documentation link of Quick Documentation.
+#[derive(Default)]
+pub(super) struct DocsState {
+    /// Interpreter (path, version) whose docstrings are loaded or loading.
+    for_interpreter: Option<(PathBuf, String)>,
+    docs: Option<Arc<rustpy_semantic::runtime_docs::RuntimeDocs>>,
+    pending: Option<crossbeam_channel::Receiver<rustpy_semantic::runtime_docs::RuntimeDocs>>,
+    /// External Documentation URL of the symbol shown by Quick Documentation.
+    pub(super) quick_doc_url: Option<String>,
+}
+
+/// Whether the interpreter at `path` lies inside the project at `root` (a
+/// committed virtual environment, never run before the project is trusted).
+fn inside_project(path: &Path, root: &Path) -> bool {
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    path.starts_with(root) || canonical(path).starts_with(canonical(root))
+}
+
 impl IdeApp {
+    /// Loads (or dumps) the docstrings of a newly selected interpreter in the
+    /// background, and gives them to every new analysis database.
+    pub(super) fn poll_runtime_docs(&mut self) {
+        let Some(p) = &self.project else { return };
+        if let Some(i) = &p.interpreter {
+            let known = self.docs.for_interpreter.as_ref().is_some_and(|(path, version)| *path == i.path && *version == i.version);
+            if !known {
+                self.docs.for_interpreter = Some((i.path.clone(), i.version.clone()));
+                self.docs.pending = None;
+                if rustpy_run::docs::supports(i) && !(self.safe_mode && inside_project(&i.path, &p.root)) {
+                    let (tx, rx) = crossbeam_channel::bounded(1);
+                    let interpreter = i.clone();
+                    let cache = Settings::config_dir().join("runtime_docs");
+                    std::thread::spawn(move || {
+                        if let Some(text) = rustpy_run::docs::load_or_dump(&interpreter, &cache) {
+                            let docs = rustpy_semantic::runtime_docs::RuntimeDocs::from_json(&text);
+                            log::info!("interpreter docstrings: {} entries for Python {}", docs.len(), interpreter.version);
+                            let _ = tx.send(docs);
+                        }
+                    });
+                    self.docs.pending = Some(rx);
+                }
+            }
+        }
+        if let Some(rx) = &self.docs.pending {
+            match rx.try_recv() {
+                Ok(docs) => {
+                    self.docs.docs = Some(Arc::new(docs));
+                    self.docs.pending = None;
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => self.docs.pending = None,
+                Err(crossbeam_channel::TryRecvError::Empty) => {}
+            }
+        }
+        if let (Some(docs), Some(p)) = (&self.docs.docs, &self.project) {
+            if !Arc::ptr_eq(&p.analysis.runtime_docs(), docs) {
+                p.analysis.set_runtime_docs(docs.clone());
+            }
+        }
+    }
+
+    /// The External Documentation page of the symbol at the caret.
+    pub(super) fn external_doc_url_at_caret(&self) -> Option<String> {
+        let i = self.active?;
+        let (analysis, file) = self.analysis_file(i)?;
+        let offset = self.tabs[i].state.primary().head();
+        let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12));
+        let patterns: Vec<(String, String)> = self.settings.external_doc_urls.iter().map(|u| (u.module.clone(), u.url.clone())).collect();
+        rustpy_semantic::external_docs::external_doc_url(&analysis, &file, offset, python, &patterns)
+    }
+
+    /// External Documentation (Shift+F1): the symbol's page in the browser.
+    pub(super) fn external_documentation(&mut self) {
+        match self.external_doc_url_at_caret() {
+            Some(url) => self.open_url(&url),
+            None => self.set_status("No external documentation for the symbol at the caret"),
+        }
+    }
+
+    /// Opens `url` with the browser of Settings › Tools › Web Browsers (the
+    /// system's default when none is set).
+    pub(super) fn open_url(&mut self, url: &str) {
+        let browser = self.settings.browser.trim().to_string();
+        let program = if !browser.is_empty() {
+            browser
+        } else if cfg!(target_os = "macos") {
+            "open".to_string()
+        } else if cfg!(windows) {
+            "cmd".to_string()
+        } else {
+            "xdg-open".to_string()
+        };
+        let mut command = std::process::Command::new(&program);
+        if cfg!(windows) && program == "cmd" {
+            command.args(["/C", "start", ""]);
+        }
+        match command.arg(url).spawn() {
+            Ok(_) => self.set_status(format!("Opened {url}")),
+            Err(e) => self.set_status(format!("Cannot open the browser ({program}): {e}")),
+        }
+    }
+
+    /// Settings › Tools › Python External Documentation: URL patterns per module.
+    pub(super) fn page_external_documentation(&mut self, ui: &mut egui::Ui) {
+        let dim = self.theme.text_dim;
+        ui.heading("Python External Documentation");
+        ui.label(egui::RichText::new("External Documentation (Shift+F1, and the link in Quick Documentation) opens the standard library on docs.python.org for the interpreter's version. Other packages use these URL patterns, matched by module or package prefix; packages without one open their PyPI page.").color(dim).small());
+        ui.label(egui::RichText::new("Placeholders: {module.name} {module.basename} {element.name} {element.qname} {class.name} {function.name} {package} {python.version}").color(dim).small());
+        ui.add_space(6.0);
+        if ui.button("+ Add pattern").clicked() {
+            self.settings.external_doc_urls.push(rustpy_settings::ExternalDocUrl { module: String::new(), url: "https://example.org/docs/{module.name}.{element.qname}.html".into() });
+        }
+        let mut remove: Option<usize> = None;
+        for (i, u) in self.settings.external_doc_urls.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut u.module).desired_width(140.0).hint_text("module"));
+                ui.add(egui::TextEdit::singleline(&mut u.url).desired_width(420.0).hint_text("URL pattern"));
+                if ui.button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.settings.external_doc_urls.remove(i);
+        }
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Built-in patterns (a pattern above for the same module takes precedence):").color(dim).small());
+        egui::Grid::new("builtin_doc_patterns").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+            for (module, url) in rustpy_semantic::external_docs::DEFAULT_PATTERNS {
+                ui.label(egui::RichText::new(*module).monospace());
+                ui.label(egui::RichText::new(*url).monospace().color(dim));
+                ui.end_row();
+            }
+        });
+    }
+
     /// The "Rename element" quick fix: Rename on the shadowing name.
     pub(super) fn rename_element_fix(&mut self) {
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };

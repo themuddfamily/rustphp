@@ -54,7 +54,7 @@ pub fn probe(path: &Path, kind: &str) -> Option<Interpreter> {
     Some(Interpreter { path: path.to_path_buf(), version, prefix, sys_path, is_venv, platform, kind: kind.to_string() })
 }
 
-fn run_with_timeout(path: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
+pub(crate) fn run_with_timeout(path: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     let mut child = Command::new(path).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     let start = std::time::Instant::now();
     loop {

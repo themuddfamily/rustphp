@@ -109,12 +109,13 @@ pub struct Analysis {
     files: RwLock<Files>,
     ids: FileIdAllocator,
     runtime_types: RwLock<Arc<crate::runtime_types::RuntimeTypes>>,
+    runtime_docs: RwLock<Arc<crate::runtime_docs::RuntimeDocs>>,
     clock: Instant,
 }
 
 impl Analysis {
     pub fn new(resolver: ModuleResolver) -> Self {
-        Self { resolver, files: RwLock::new(Files::default()), ids: FileIdAllocator::new(), runtime_types: RwLock::new(Arc::default()), clock: Instant::now() }
+        Self { resolver, files: RwLock::new(Files::default()), ids: FileIdAllocator::new(), runtime_types: RwLock::new(Arc::default()), runtime_docs: RwLock::new(Arc::default()), clock: Instant::now() }
     }
 
     /// Convenience: a project rooted at `root` targeting Python 3.12.
@@ -129,6 +130,15 @@ impl Analysis {
 
     pub fn runtime_types(&self) -> Arc<crate::runtime_types::RuntimeTypes> {
         self.runtime_types.read().clone()
+    }
+
+    /// Replaces the interpreter's docstrings (see `runtime_docs`).
+    pub fn set_runtime_docs(&self, docs: Arc<crate::runtime_docs::RuntimeDocs>) {
+        *self.runtime_docs.write() = docs;
+    }
+
+    pub fn runtime_docs(&self) -> Arc<crate::runtime_docs::RuntimeDocs> {
+        self.runtime_docs.read().clone()
     }
 
     /// Milliseconds on the database clock (never 0, which means "never checked").
