@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod debugger_ui;
 mod editor_actions;
 mod local_history;
 #[cfg(test)]
@@ -41,7 +42,7 @@ use crate::services_panel::{ProcessRow, ServicesEvent, ServicesInput, ServicesPa
 use rustpy_semantic::hierarchy;
 use crate::test_panel::{TestPanel, TestPanelEvent};
 use crate::git_panel::{GitEvent, GitPanel};
-use rustpy_debug::{Breakpoint, DebugSession};
+use rustpy_debug::DebugSession;
 use rustpy_templates::{self as templates, ExpandContext, LiveTemplate, TemplateContext};
 use crate::search_ui::{EverywhereTab, FindInFiles, NavEvent, SearchEverywhere};
 use crate::run_panel::{RunPanel, RunPanelEvent};
@@ -272,7 +273,9 @@ enum Dialog {
     FileStructure { query: String, selected: usize },
     Rename { name: String, error: Option<String> },
     EvaluateExpression(String),
-    Breakpoints,
+    Breakpoints(Box<crate::breakpoints::BreakpointsDialog>),
+    /// The popup of one breakpoint (right-click it, or Ctrl+Shift+F8 on its line).
+    EditBreakpoint(Box<crate::breakpoints::BreakpointPopup>),
     QuickDefinition { title: String, path: PathBuf, line: usize, text: String },
     ExtractMethod { range: TextRange, name: String, error: Option<String> },
     ChangeSignature(Box<signature_ui::ChangeSignatureState>),
@@ -364,8 +367,8 @@ pub struct IdeApp {
     /// Find Usages results shown in the Find tool window.
     usages: Vec<Usage>,
     usages_title: String,
-    /// Line breakpoints per file (1-based lines).
-    breakpoints: std::collections::HashMap<PathBuf, std::collections::BTreeSet<usize>>,
+    /// Line and exception breakpoints.
+    breakpoints: crate::breakpoints::BreakpointStore,
     debug: Option<DebugSession>,
     debug_panel: DebugPanel,
     test_panel: TestPanel,
@@ -501,7 +504,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -558,7 +561,7 @@ impl IdeApp {
             }
             p.tree.expanded.insert(root.clone());
         }
-        self.breakpoints = ws.breakpoints.iter().map(|(p, lines)| (p.clone(), lines.iter().copied().collect())).collect();
+        self.breakpoints = crate::breakpoints::BreakpointStore::from_workspace(&ws);
         self.bookmarks = ws.bookmarks.iter().map(|b| Bookmark { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect();
         if let Some(p) = &mut self.project {
             p.tree.source_roots = ws.source_roots.iter().cloned().collect();
@@ -900,20 +903,13 @@ impl IdeApp {
     }
 
     fn toggle_breakpoint(&mut self, path: &Path, line0: usize) {
-        let line = line0 + 1;
-        let set = self.breakpoints.entry(path.to_path_buf()).or_default();
-        if !set.remove(&line) {
-            set.insert(line);
-        }
-        let bps: Vec<Breakpoint> = set.iter().map(|l| Breakpoint { line: *l, condition: None, log_message: None, enabled: true, verified: false }).collect();
-        if let Some(d) = &mut self.debug {
-            d.set_breakpoints(path, bps);
-        }
+        self.breakpoints.toggle(path, line0 + 1);
+        self.sync_breakpoints(path);
         self.save_workspace();
     }
 
-    fn breakpoint_lines(&self, path: Option<&Path>) -> Vec<usize> {
-        path.and_then(|p| self.breakpoints.get(p)).map(|s| s.iter().map(|l| l.saturating_sub(1)).collect()).unwrap_or_default()
+    fn breakpoint_lines(&self, path: Option<&Path>) -> Vec<(usize, view::BpGlyph)> {
+        path.map(|p| self.breakpoints.glyphs(p, self.debug.as_ref())).unwrap_or_default()
     }
 
     /// Shift+F9: debug the selected configuration (or current file).
@@ -943,13 +939,13 @@ impl IdeApp {
         let _ = p.run_configs.save(&p.root);
         let root = p.root.clone();
         let interp = p.interpreter.clone();
-        let bps: std::collections::HashMap<PathBuf, Vec<Breakpoint>> = self.breakpoints.iter().map(|(p, lines)| (p.clone(), lines.iter().map(|l| Breakpoint { line: *l, condition: None, log_message: None, enabled: true, verified: false }).collect())).collect();
+        let setup = self.debug_launch_setup();
         if let Some(old) = &mut self.debug {
             old.stop();
         }
         let id = self.next_session_id;
         self.next_session_id += 1;
-        match DebugSession::launch(id, &cfg, interp.as_ref(), &root, bps, vec!["uncaught".into()]) {
+        match DebugSession::launch(id, &cfg, interp.as_ref(), &root, setup) {
             Ok(mut s) => {
                 let ws = Workspace::load(&root);
                 for w in ws.watches {
@@ -965,6 +961,7 @@ impl IdeApp {
 
     /// Polls the debug session and moves the editor to the execution point.
     fn poll_debug(&mut self, ctx: &egui::Context) {
+        self.debug_tick();
         let Some(d) = &mut self.debug else { return };
         let changed = d.poll();
         if d.is_active() {
@@ -2371,7 +2368,7 @@ impl IdeApp {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &[], breakpoints: &bp_lines, exec_line: None, bookmarks: &bm_lines, annotations: None, coverage: &[] };
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &[], breakpoints: &bp_lines, exec_line: None, inline_values: &[], bookmarks: &bm_lines, annotations: None, coverage: &[] };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
             });
         });
@@ -3804,7 +3801,7 @@ impl IdeApp {
     fn save_workspace(&self) {
         let Some(p) = &self.project else { return };
         let on_disk = Workspace::load(&p.root);
-        let ws = Workspace {
+        let mut ws = Workspace {
             open_files: self
                 .tabs
                 .iter()
@@ -3819,14 +3816,17 @@ impl IdeApp {
             // Keep the recorded choice while discovery runs and in safe mode (which
             // skips the project's own venvs); explicit picks go through select_interpreter.
             interpreter: if self.safe_mode || p.interpreter_rx.is_some() { on_disk.interpreter } else { p.interpreter.as_ref().map(|i| i.path.clone()) },
-            breakpoints: self.breakpoints.iter().filter(|(_, l)| !l.is_empty()).map(|(p, l)| (p.clone(), l.iter().copied().collect())).collect(),
+            // Breakpoints are filled in by `write_to` below.
+            breakpoints: Vec::new(),
             watches: self.debug.as_ref().map(|d| d.watches.iter().map(|w| w.expression.clone()).collect()).unwrap_or_default(),
             bookmarks: self.bookmarks.iter().map(|b| rustpy_settings::BookmarkState { path: b.path.clone(), line: b.line, mnemonic: b.mnemonic, description: b.description.clone() }).collect(),
             source_roots: p.tree.source_roots.iter().cloned().collect(),
             excluded_dirs: p.tree.excluded.iter().cloned().collect(),
             startup_tasks: on_disk.startup_tasks,
             recent_files: self.recent_files.clone(),
+            ..Default::default()
         };
+        self.breakpoints.write_to(&mut ws);
         if let Err(e) = ws.save(&p.root) {
             log::warn!("cannot save workspace: {e}");
         }
@@ -4687,7 +4687,7 @@ impl IdeApp {
                     }
                 }
             }
-            ViewBreakpoints => self.dialog = Dialog::Breakpoints,
+            ViewBreakpoints | RunToCursor | JumpToCursor | SmartStepInto | ShowExecutionPoint | QuickEvaluateExpression | ToggleTemporaryLineBreakpoint | MuteBreakpoints | RestartDebug => self.debugger_action(action),
             StepOver => {
                 if let Some(d) = &mut self.debug {
                     d.step_over();
@@ -4711,17 +4711,6 @@ impl IdeApp {
             EvaluateExpression => {
                 let seed = self.selected_text_seed().unwrap_or_default();
                 self.dialog = Dialog::EvaluateExpression(seed);
-            }
-            RunToCursor => {
-                if let (Some(tab), Some(d)) = (self.active.and_then(|i| self.tabs.get(i)), &mut self.debug) {
-                    if let Some(path) = tab.state.path.clone() {
-                        let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
-                        let mut bps = self.breakpoints.get(&path).cloned().unwrap_or_default();
-                        bps.insert(line);
-                        d.set_breakpoints(&path, bps.iter().map(|l| Breakpoint { line: *l, condition: None, log_message: None, enabled: true, verified: false }).collect());
-                        d.continue_();
-                    }
-                }
             }
             ChooseRunConfiguration | EditRunConfigurations => self.dialog = Dialog::RunConfigurations,
             ToggleGitView | VcsPopup => self.toggle_bottom(BottomTool::Git),
@@ -5027,6 +5016,9 @@ impl IdeApp {
             if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
                 continue; // the Run console has its own find bar
             }
+            if self.bottom == Some(BottomTool::Debug) && self.debug_panel.claims(action) {
+                continue; // F2 (Set Value) and Ctrl+Space (console completion) in the Debug window
+            }
             if terminal_focused && !matches!(action, Action::ToggleTerminal | Action::HideAllToolWindows | Action::ToggleProjectView | Action::Switcher | Action::SearchEverywhere | Action::FindAction | Action::Exit | Action::Settings | Action::Run | Action::Stop | Action::NextTab | Action::PreviousTab) {
                 continue; // let the shell see the key (Terminal → "Override IDE shortcuts")
             }
@@ -5219,7 +5211,7 @@ impl IdeApp {
                 });
             });
             ui.menu_button("Run", |ui| {
-                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun] {
+                for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::RestartDebug, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ToggleTemporaryLineBreakpoint, Action::ViewBreakpoints, Action::MuteBreakpoints, Action::StepOver, Action::StepInto, Action::SmartStepInto, Action::StepOut, Action::RunToCursor, Action::JumpToCursor, Action::ShowExecutionPoint, Action::Resume, Action::EvaluateExpression, Action::QuickEvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5733,6 +5725,7 @@ impl IdeApp {
             let keymap = self.keymap.clone();
             let tab_path = self.tabs[i].state.path.clone();
             let bp_lines = self.breakpoint_lines(tab_path.as_deref());
+            let inline_vals = self.debug_inline_values(i);
             let bm_lines = self.bookmark_lines(tab_path.as_deref());
             let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
             let run_lines = self.run_lines(i);
@@ -5742,7 +5735,7 @@ impl IdeApp {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: None, coverage: &[] };
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, inline_values: &inline_vals, bookmarks: &bm_lines, annotations: None, coverage: &[] };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
             }
@@ -5814,6 +5807,7 @@ impl IdeApp {
         let run_lines = self.run_lines(i);
         let tab_path = self.tabs[i].state.path.clone();
         let bp_lines = self.breakpoint_lines(tab_path.as_deref());
+        let inline_vals = self.debug_inline_values(i);
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
         self.update_blame(i);
         let annotations: Option<Vec<(String, u8, String)>> = self.blame.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, l)| l.clone());
@@ -5828,7 +5822,7 @@ impl IdeApp {
             let tab = &mut self.tabs[i];
             let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
             let bp_lines = bp_lines.clone();
-            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, bookmarks: &bm_lines, annotations: annotations.as_deref(), coverage: &coverage };
+            let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, inline_values: &inline_vals, bookmarks: &bm_lines, annotations: annotations.as_deref(), coverage: &coverage };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
         let ctx = ui.ctx().clone();
@@ -5846,6 +5840,7 @@ impl IdeApp {
                         }
                     }
                 }
+                ViewEvent::GutterContext(line) => self.open_breakpoint_popup(i, line, ctx.input(|inp| inp.pointer.hover_pos())),
                 ViewEvent::GutterRun(line) if self.tabs[i].state.language == Language::Http => {
                     self.run_http_at(i, line);
                 }
@@ -5962,6 +5957,8 @@ impl IdeApp {
         }
         // Hover documentation after the pointer rests on an identifier (not while a menu is open).
         let hovered = if egui::Popup::is_any_open(ui.ctx()) { None } else { hovered };
+        // While suspended, the debugger's value popup replaces the documentation.
+        let hovered = if self.debug_editor_hover(ui, i, hovered, now) { None } else { hovered };
         if self.hover.version != self.tabs[i].state.doc.version() {
             self.hover.info = None;
             self.hover.version = self.tabs[i].state.doc.version();
@@ -6450,6 +6447,16 @@ impl IdeApp {
                             }
                         }
                         DebugEvent::Status(m) => self.set_status(m),
+                        DebugEvent::Action(a) => {
+                            let ctx = ui.ctx().clone();
+                            self.handle_action(a, &ctx);
+                        }
+                        DebugEvent::Evaluate(expr) => {
+                            if let Some(d) = self.debug.as_mut().filter(|d| d.is_stopped() && !expr.is_empty()) {
+                                d.evaluate_dialog(&expr);
+                            }
+                            self.dialog = Dialog::EvaluateExpression(expr);
+                        }
                     }
                 }
             }
@@ -6823,8 +6830,7 @@ impl IdeApp {
                 let mut open = true;
                 let mut evaluate = false;
                 let theme = self.theme.clone();
-                let results: Vec<(String, String)> = self.debug.as_ref().map(|d| d.repl_results.clone()).unwrap_or_default();
-                egui::Window::new("Evaluate Expression").collapsible(false).resizable(true).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+                egui::Window::new("Evaluate Expression").collapsible(false).resizable(true).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut expr).desired_width(f32::INFINITY).hint_text("Expression"));
                     r.request_focus();
                     if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -6840,16 +6846,17 @@ impl IdeApp {
                         }
                     });
                     ui.separator();
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        for (kind, text) in results.iter().rev().take(20).collect::<Vec<_>>().into_iter().rev() {
-                            let (prefix, color) = if kind == "input" { ("> ", theme.accent) } else { ("", theme.text) };
-                            ui.label(egui::RichText::new(format!("{prefix}{text}")).monospace().color(color));
+                    // The result as an expandable tree (children load on demand).
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        if let Some(next) = self.evaluate_dialog_result(ui) {
+                            expr = next;
+                            evaluate = true;
                         }
                     });
                 });
                 if evaluate && !expr.trim().is_empty() {
                     if let Some(d) = &mut self.debug {
-                        d.evaluate_repl(expr.trim());
+                        d.evaluate_dialog(expr.trim());
                     }
                 }
                 if open {
@@ -6858,45 +6865,8 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Breakpoints => {
-                let mut open = true;
-                let theme = self.theme.clone();
-                let mut remove: Option<(PathBuf, usize)> = None;
-                let mut jump: Option<(PathBuf, usize)> = None;
-                let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                egui::Window::new("Breakpoints").collapsible(false).resizable(true).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    let mut any = false;
-                    for (path, lines) in &self.breakpoints {
-                        for l in lines {
-                            any = true;
-                            ui.horizontal(|ui| {
-                                if ui.small_button("×").clicked() {
-                                    remove = Some((path.clone(), *l));
-                                }
-                                let rel = path.strip_prefix(&root).unwrap_or(path).display().to_string();
-                                if ui.add(egui::Label::new(egui::RichText::new(format!("● {rel}:{l}")).color(theme.text)).sense(Sense::click())).clicked() {
-                                    jump = Some((path.clone(), *l));
-                                }
-                            });
-                        }
-                    }
-                    if !any {
-                        ui.label(egui::RichText::new("No breakpoints. Click the gutter or press Ctrl+F8 to add one.").color(theme.text_dim));
-                    }
-                });
-                if let Some((p, l)) = remove {
-                    self.toggle_breakpoint(&p, l - 1);
-                }
-                if let Some((p, l)) = jump {
-                    self.open_file(&p);
-                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                        tab.state.go_to_line(l, None);
-                    }
-                    self.focus_editor = true;
-                } else if open {
-                    self.dialog = Dialog::Breakpoints;
-                }
-            }
+            Dialog::Breakpoints(state) => self.breakpoints_dialog(ctx, state),
+            Dialog::EditBreakpoint(popup) => self.edit_breakpoint_dialog(ctx, *popup),
             Dialog::QuickDefinition { title, path, line, text } => {
                 let mut open = true;
                 let mut go = false;
@@ -8679,13 +8649,9 @@ impl eframe::App for IdeApp {
                                 Some(line)
                             }
                         };
-                        if let Some(set) = self.breakpoints.get_mut(&path) {
-                            let moved: std::collections::BTreeSet<usize> = set.iter().filter_map(|l| shift(*l)).collect();
-                            if moved != *set {
-                                *set = moved;
-                                if let Some(d) = &mut self.debug {
-                                    d.set_breakpoints(&path, set.iter().map(|l| Breakpoint { line: *l, condition: None, log_message: None, enabled: true, verified: false }).collect());
-                                }
+                        if self.breakpoints.shift_lines(&path, first_edit_line, delta) {
+                            if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
+                                self.breakpoints.sync(&path, d);
                             }
                         }
                         for b in self.bookmarks.iter_mut().filter(|b| b.path == path) {
@@ -8996,6 +8962,7 @@ impl eframe::App for IdeApp {
                     "templates" => settings_ui::SettingsPage::LiveTemplates,
                     "interpreter" => settings_ui::SettingsPage::Interpreter,
                     "inspections" => settings_ui::SettingsPage::Inspections,
+                    "debugger" => settings_ui::SettingsPage::Debugger,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;
@@ -9033,7 +9000,7 @@ impl eframe::App for IdeApp {
             if let Some(spec) = tool.strip_prefix("breakpoint:") {
                 if let Some((f, l)) = spec.rsplit_once(':') {
                     if let Ok(line) = l.parse::<usize>() {
-                        self.breakpoints.entry(PathBuf::from(f)).or_default().insert(line);
+                        self.breakpoints.set(Path::new(f), line, Default::default());
                     }
                 }
             }

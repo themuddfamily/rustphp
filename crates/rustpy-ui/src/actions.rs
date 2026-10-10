@@ -344,6 +344,13 @@ actions! {
     Resume => ("Resume", "Resume Program", ["F9"]),
     EvaluateExpression => ("EvaluateExpression", "Evaluate Expression…", ["Alt+F8"]),
     RunToCursor => ("RunToCursor", "Run to Cursor", ["Alt+F9"]),
+    SmartStepInto => ("SmartStepInto", "Smart Step Into", ["Shift+F7"]),
+    JumpToCursor => ("JumpToCursor", "Jump to Cursor", []),
+    ShowExecutionPoint => ("ShowExecutionPoint", "Show Execution Point", ["Alt+F10"]),
+    QuickEvaluateExpression => ("QuickEvaluateExpression", "Quick Evaluate Expression", ["Ctrl+Alt+F8"]),
+    ToggleTemporaryLineBreakpoint => ("ToggleTemporaryLineBreakpoint", "Toggle Temporary Line Breakpoint", ["Ctrl+Alt+Shift+F8"]),
+    MuteBreakpoints => ("XDebugger.MuteBreakpoints", "Mute Breakpoints", []),
+    RestartDebug => ("Rerun", "Rerun / Restart Debugger", ["Ctrl+F5"]),
     // ----- Git ---------------------------------------------------------------
     Commit => ("CheckinProject", "Commit…", ["Ctrl+K"]),
     Push => ("Vcs.Push", "Push…", ["Ctrl+Shift+K"]),
@@ -595,6 +602,10 @@ mod tests {
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+S").unwrap()), Some(Action::Save));
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+Z").unwrap()), Some(Action::Redo));
         assert_eq!(km.lookup(KeyChord::parse("Shift+F10").unwrap()), Some(Action::Run));
+        // PyCharm's debugger chords.
+        for (chord, action) in [("Shift+F7", Action::SmartStepInto), ("Alt+F10", Action::ShowExecutionPoint), ("Ctrl+Alt+F8", Action::QuickEvaluateExpression), ("Ctrl+Alt+Shift+F8", Action::ToggleTemporaryLineBreakpoint), ("Ctrl+F5", Action::RestartDebug), ("Alt+F9", Action::RunToCursor)] {
+            assert_eq!(km.lookup(KeyChord::parse(chord).unwrap()), Some(action), "{chord}");
+        }
         assert!(km.shortcuts(Action::Copy).len() >= 2);
         assert_eq!(km.lookup(KeyChord::parse("Alt+Num1").unwrap()), Some(Action::ToggleProjectView));
         // Every action id must be unique.

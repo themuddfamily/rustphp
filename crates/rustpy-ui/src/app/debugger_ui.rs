@@ -1,0 +1,429 @@
+//! Debugger wiring of the IDE (roadmap §3.3): line and exception breakpoints
+//! (edit popup, Breakpoints dialog, mute), session setup from the debugger
+//! settings, the stepping actions, and debugger values in the editor.
+
+use super::*;
+use crate::breakpoints::{properties_ui, BreakpointPopup, BreakpointsDialog, LineBp, Selection};
+use crate::debug_editor::hover_expression;
+use crate::editor::view::InlineValue;
+use rustpy_debug::{DebugOptions, LaunchSetup};
+use rustpy_settings::ExceptionClassState;
+
+impl IdeApp {
+    /// Sends the breakpoints of `path` and the global breakpoint settings to the session.
+    pub(super) fn sync_breakpoints(&mut self, path: &Path) {
+        if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
+            self.breakpoints.sync(path, d);
+        }
+    }
+
+    /// What a new debug session starts with: breakpoints and Settings › Python Debugger.
+    pub(super) fn debug_launch_setup(&self) -> LaunchSetup {
+        let s = &self.settings.debugger;
+        LaunchSetup { breakpoints: self.breakpoints.debug_map(), exceptions: self.breakpoints.debug_exceptions(), muted: self.breakpoints.muted, options: DebugOptions { just_my_code: s.just_my_code, show_return_value: s.show_return_values, gevent: s.gevent_compatible } }
+    }
+
+    /// Per frame: temporary breakpoints the session removed, its error messages,
+    /// and the locals behind the inline values.
+    pub(super) fn debug_tick(&mut self) {
+        let Some(d) = self.debug.as_mut() else { return };
+        let removed = d.take_removed_breakpoints();
+        let errors = d.take_errors();
+        self.debug_panel.inline.update(d);
+        for (path, line) in &removed {
+            self.breakpoints.remove(path, *line);
+        }
+        if !removed.is_empty() {
+            self.save_workspace();
+        }
+        if let Some(e) = errors.last() {
+            self.set_status(e.clone());
+        }
+    }
+
+    /// Path and 1-based caret line of the active editor.
+    fn caret_location(&self) -> Option<(PathBuf, usize)> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        let path = tab.state.path.clone()?;
+        Some((path, tab.state.doc.line_of(tab.state.primary().head()) + 1))
+    }
+
+    /// The debugger actions (Run menu, toolbar and shortcuts).
+    pub(super) fn debugger_action(&mut self, action: Action) {
+        let stopped = self.debug.as_ref().is_some_and(|d| d.is_stopped());
+        match action {
+            Action::RunToCursor | Action::JumpToCursor => {
+                let Some((path, line)) = self.caret_location() else { return };
+                match self.debug.as_mut() {
+                    Some(d) if stopped => {
+                        if action == Action::RunToCursor {
+                            d.run_to_cursor(&path, line);
+                        } else {
+                            d.jump_to_line(&path, line);
+                        }
+                    }
+                    _ => self.set_status(format!("{} needs a suspended debug session", action.text())),
+                }
+            }
+            Action::SmartStepInto => match self.debug.as_mut() {
+                Some(d) if stopped => {
+                    d.request_step_in_targets();
+                    self.debug_panel.smart_step = true;
+                    self.bottom = Some(BottomTool::Debug);
+                }
+                _ => self.set_status("Smart Step Into needs a suspended debug session"),
+            },
+            Action::ShowExecutionPoint => {
+                let Some(d) = self.debug.as_mut().filter(|d| d.is_stopped()) else {
+                    self.set_status("The program is not suspended");
+                    return;
+                };
+                if let Some(t) = d.stopped_thread().filter(|t| d.selected_thread != Some(*t)) {
+                    // The execution point shows once the thread's frames are loaded.
+                    d.select_thread(t);
+                    self.exec_point = None;
+                    return;
+                }
+                d.select_frame(0);
+                let Some((path, line)) = d.frames.first().and_then(|f| Some((f.path.clone()?, f.line))) else { return };
+                self.exec_point = Some((path.clone(), line));
+                if path.is_file() {
+                    self.open_file(&path);
+                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                        tab.state.go_to_line(line, None);
+                    }
+                    self.focus_editor = true;
+                }
+            }
+            Action::QuickEvaluateExpression => {
+                let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else { return };
+                let tab = &self.tabs[i];
+                let caret = tab.state.primary();
+                let expr = if caret.has_selection() {
+                    tab.state.doc.slice(caret.range()).trim().to_string()
+                } else {
+                    let pos = tab.state.doc.offset_to_position(caret.head());
+                    let text = tab.state.doc.line_text(pos.line as usize);
+                    let col = pos.column as usize;
+                    hover_expression(&text, col).or_else(|| hover_expression(&text, col.saturating_sub(1))).unwrap_or_default()
+                };
+                let anchor = tab.view.caret_screen_rect.map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(240.0, 240.0));
+                match self.debug.as_mut() {
+                    Some(d) if stopped && !expr.is_empty() => self.debug_panel.quick_evaluate(d, &expr, anchor),
+                    Some(_) if stopped => self.set_status("Select an expression or put the caret on a name to evaluate"),
+                    _ => self.set_status("Quick Evaluate needs a suspended debug session"),
+                }
+            }
+            Action::ToggleTemporaryLineBreakpoint => {
+                let Some((path, line)) = self.caret_location() else { return };
+                self.breakpoints.toggle_temporary(&path, line);
+                self.sync_breakpoints(&path);
+                self.save_workspace();
+            }
+            Action::MuteBreakpoints => {
+                self.breakpoints.muted = !self.breakpoints.muted;
+                if let Some(d) = self.debug.as_mut() {
+                    self.breakpoints.sync_global(d);
+                }
+                self.save_workspace();
+                self.set_status(if self.breakpoints.muted { "Breakpoints muted" } else { "Breakpoints unmuted" });
+            }
+            Action::RestartDebug => {
+                // Ctrl+F5 reruns what the Run window shows, else restarts the debug session.
+                let run_first = self.bottom == Some(BottomTool::Run) || self.debug.is_none();
+                let run_name = if run_first { self.run_panel.active_session_mut().map(|s| s.name.clone()) } else { None };
+                let run_cfg = run_name.and_then(|n| self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == n).cloned()));
+                if let Some(cfg) = run_cfg {
+                    self.run_config(cfg);
+                } else if let Some(cfg) = self.debug.as_ref().map(|d| d.config.clone()) {
+                    self.debug_config(cfg);
+                } else {
+                    self.set_status("Nothing to rerun");
+                }
+            }
+            Action::ViewBreakpoints => {
+                // On a breakpoint line: its popup first; pressed again: the dialog.
+                if let Dialog::EditBreakpoint(p) = &self.dialog {
+                    let selected = Some(Selection::Line(p.path.clone(), p.line));
+                    self.dialog = Dialog::Breakpoints(Box::new(BreakpointsDialog { selected, ..Default::default() }));
+                    return;
+                }
+                let at_caret = self.caret_location().filter(|(p, l)| self.breakpoints.get(p, *l).is_some());
+                match at_caret {
+                    Some((path, line)) => {
+                        let anchor = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.view.caret_screen_rect).map(|r| r.left_bottom() + Vec2::new(0.0, 6.0)).unwrap_or(Pos2::new(200.0, 200.0));
+                        self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup { path, line, anchor, focus_condition: true }));
+                    }
+                    None => self.dialog = Dialog::Breakpoints(Box::default()),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Right-click on a breakpoint glyph (`line0` is 0-based).
+    pub(super) fn open_breakpoint_popup(&mut self, tab: usize, line0: usize, pointer: Option<Pos2>) {
+        let Some(path) = self.tabs.get(tab).and_then(|t| t.state.path.clone()) else { return };
+        if self.breakpoints.get(&path, line0 + 1).is_none() {
+            return;
+        }
+        let anchor = pointer.map(|p| p + Vec2::new(8.0, 8.0)).unwrap_or(Pos2::new(200.0, 200.0));
+        self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup { path, line: line0 + 1, anchor, focus_condition: true }));
+    }
+
+    /// The breakpoint popup: edits apply immediately.
+    pub(super) fn edit_breakpoint_dialog(&mut self, ctx: &egui::Context, popup: BreakpointPopup) {
+        let Some(mut bp) = self.breakpoints.get(&popup.path, popup.line).cloned() else { return };
+        let theme = self.theme.clone();
+        let file = popup.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (mut open, mut remove, mut more, mut done, mut changed) = (true, false, false, false, false);
+        egui::Window::new(format!("{file}:{}", popup.line)).id(egui::Id::new("edit_breakpoint")).collapsible(false).resizable(false).fixed_pos(popup.anchor).open(&mut open).show(ctx, |ui| {
+            changed = properties_ui(ui, &mut bp, &theme, popup.focus_condition);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Remove").clicked() {
+                    remove = true;
+                }
+                if ui.button("More…").on_hover_text("All breakpoints and exception breakpoints (Ctrl+Shift+F8)").clicked() {
+                    more = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Done").clicked() {
+                        done = true;
+                    }
+                });
+            });
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) && ui.memory(|m| m.focused().is_some()) {
+                done = true;
+            }
+        });
+        if remove {
+            self.breakpoints.remove(&popup.path, popup.line);
+        } else if changed {
+            self.breakpoints.set(&popup.path, popup.line, bp);
+        }
+        if remove || changed {
+            self.sync_breakpoints(&popup.path);
+            self.save_workspace();
+        }
+        if more {
+            let selected = (!remove).then(|| Selection::Line(popup.path.clone(), popup.line));
+            self.dialog = Dialog::Breakpoints(Box::new(BreakpointsDialog { selected, ..Default::default() }));
+        } else if open && !remove && !done {
+            self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup { focus_condition: false, ..popup }));
+        } else {
+            self.focus_editor = true;
+        }
+    }
+
+    /// View Breakpoints: line breakpoints, exception breakpoints and mute.
+    pub(super) fn breakpoints_dialog(&mut self, ctx: &egui::Context, mut state: Box<BreakpointsDialog>) {
+        let theme = self.theme.clone();
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let before = self.breakpoints.clone();
+        let mut store = self.breakpoints.clone();
+        let mut open = true;
+        let mut jump: Option<(PathBuf, usize)> = None;
+        egui::Window::new("Breakpoints").collapsible(false).resizable(true).default_size([760.0, 440.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut store.muted, "Mute breakpoints").on_hover_text("No breakpoint suspends or logs while muted");
+                ui.separator();
+                ui.label("Exception class:");
+                let r = ui.add(egui::TextEdit::singleline(&mut state.new_exception).hint_text("e.g. ValueError").desired_width(160.0));
+                let add = ui.button("+ Add").on_hover_text("Add a Python exception breakpoint").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                let name = state.new_exception.trim().to_string();
+                if add && !name.is_empty() {
+                    let index = match store.exceptions.classes.iter().position(|c| c.name == name) {
+                        Some(i) => i,
+                        None => {
+                            store.exceptions.classes.push(ExceptionClassState { name, ..Default::default() });
+                            store.exceptions.classes.len() - 1
+                        }
+                    };
+                    state.selected = Some(Selection::Exception(index));
+                    state.new_exception.clear();
+                }
+                let removable = matches!(state.selected, Some(Selection::Line(..)) | Some(Selection::Exception(_)));
+                if ui.add_enabled(removable, egui::Button::new("Remove")).clicked() {
+                    match state.selected.take() {
+                        Some(Selection::Line(p, l)) => {
+                            store.remove(&p, l);
+                        }
+                        Some(Selection::Exception(i)) if i < store.exceptions.classes.len() => {
+                            store.exceptions.classes.remove(i);
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            ui.separator();
+            egui::Panel::left("breakpoints_list").resizable(true).default_size(340.0).min_size(220.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("breakpoints_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Python Line Breakpoints").strong());
+                    let all = store.all();
+                    if all.is_empty() {
+                        ui.label(egui::RichText::new("None. Click the gutter or press Ctrl+F8.").color(theme.text_dim));
+                    }
+                    for (path, line, bp) in all {
+                        ui.horizontal(|ui| {
+                            let mut enabled = bp.enabled;
+                            if ui.checkbox(&mut enabled, "").changed() {
+                                store.set(&path, line, LineBp { enabled, ..bp.clone() });
+                            }
+                            let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+                            let summary = bp.summary();
+                            let text = if summary.is_empty() { format!("{rel}:{line}") } else { format!("{rel}:{line}  ({summary})") };
+                            let sel = state.selected == Some(Selection::Line(path.clone(), line));
+                            let r = ui.selectable_label(sel, egui::RichText::new(text).color(if bp.enabled { theme.text } else { theme.text_dim }));
+                            if r.clicked() {
+                                state.selected = Some(Selection::Line(path.clone(), line));
+                            }
+                            if r.double_clicked() {
+                                jump = Some((path.clone(), line));
+                            }
+                        });
+                    }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Python Exception Breakpoints").strong());
+                    if ui.selectable_label(state.selected == Some(Selection::AnyException), "Any exception").clicked() {
+                        state.selected = Some(Selection::AnyException);
+                    }
+                    for i in 0..store.exceptions.classes.len() {
+                        ui.horizontal(|ui| {
+                            let c = &mut store.exceptions.classes[i];
+                            ui.checkbox(&mut c.enabled, "");
+                            if ui.selectable_label(state.selected == Some(Selection::Exception(i)), c.name.clone()).clicked() {
+                                state.selected = Some(Selection::Exception(i));
+                            }
+                        });
+                    }
+                });
+            });
+            match state.selected.clone() {
+                Some(Selection::Line(path, line)) => match store.get(&path, line).cloned() {
+                    Some(mut bp) => {
+                        ui.label(egui::RichText::new(format!("{}:{line}", path.strip_prefix(&root).unwrap_or(&path).display())).strong());
+                        if properties_ui(ui, &mut bp, &theme, false) {
+                            store.set(&path, line, bp);
+                        }
+                        ui.add_space(6.0);
+                        if ui.button("Go to Source").clicked() {
+                            jump = Some((path, line));
+                        }
+                    }
+                    None => {
+                        state.selected = None;
+                    }
+                },
+                Some(Selection::AnyException) => {
+                    ui.label(egui::RichText::new("Any exception").strong());
+                    let e = &mut store.exceptions;
+                    ui.checkbox(&mut e.on_raise, "On raise").on_hover_text("Suspend whenever an exception is raised, even if it is handled");
+                    ui.checkbox(&mut e.on_terminate, "On termination").on_hover_text("Suspend on exceptions that are not handled");
+                    ui.checkbox(&mut e.user_unhandled, "On exceptions not handled by user code");
+                    ui.label(egui::RichText::new("SystemExit, KeyboardInterrupt and GeneratorExit never suspend.").color(theme.text_dim).small());
+                }
+                Some(Selection::Exception(i)) if i < store.exceptions.classes.len() => {
+                    let c = &mut store.exceptions.classes[i];
+                    ui.horizontal(|ui| {
+                        ui.label("Exception class:");
+                        ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(220.0));
+                    });
+                    ui.checkbox(&mut c.enabled, "Enabled");
+                    ui.checkbox(&mut c.on_raise, "On raise");
+                    ui.checkbox(&mut c.on_terminate, "On termination");
+                    ui.label(egui::RichText::new("Subclasses match too. Use a module path for other classes, e.g. requests.HTTPError.").color(theme.text_dim).small());
+                }
+                _ => {
+                    ui.label(egui::RichText::new("Select a breakpoint to edit its properties.").color(theme.text_dim));
+                }
+            }
+        });
+        if store != before {
+            for path in before.paths_differing(&store) {
+                if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
+                    store.sync(&path, d);
+                }
+            }
+            if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
+                store.sync_global(d);
+            }
+            self.breakpoints = store;
+            self.save_workspace();
+        }
+        if let Some((p, l)) = jump {
+            self.open_file(&p);
+            if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+                tab.state.go_to_line(l, None);
+            }
+            self.focus_editor = true;
+        } else if open {
+            self.dialog = Dialog::Breakpoints(state);
+        }
+    }
+
+    /// Debugger values painted at the end of the lines of tab `i`.
+    pub(super) fn debug_inline_values(&self, i: usize) -> Vec<InlineValue> {
+        if !self.settings.debugger.inline_values {
+            return Vec::new();
+        }
+        let (Some(d), Some(tab)) = (self.debug.as_ref(), self.tabs.get(i)) else { return Vec::new() };
+        let Some(path) = tab.state.path.as_deref() else { return Vec::new() };
+        let doc = &tab.state.doc;
+        self.debug_panel.inline.values_for(d, path, |l| doc.line_text(l), doc.line_count())
+    }
+
+    /// The value popup under the mouse while suspended; true when it replaces
+    /// the documentation hover.
+    pub(super) fn debug_editor_hover(&mut self, ui: &egui::Ui, i: usize, hovered: Option<TextSize>, now: f64) -> bool {
+        let Some(d) = self.debug.as_mut() else { return false };
+        if !d.is_stopped() && self.debug_panel.value_popup.is_none() {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(i).filter(|t| t.state.language == Language::Python) else { return false };
+        let line = hovered.map(|off| {
+            let p = tab.state.doc.offset_to_position(off);
+            (tab.state.doc.line_text(p.line as usize), p.column as usize)
+        });
+        self.debug_panel.editor_hover(ui, &self.theme, d, line, now)
+    }
+
+    /// Settings › Build, Execution, Deployment › Python Debugger.
+    pub(super) fn page_debugger(&mut self, ui: &mut egui::Ui) {
+        let dim = self.theme.text_dim;
+        let s = &mut self.settings.debugger;
+        ui.heading("Stepping");
+        ui.checkbox(&mut s.just_my_code, "Do not step into library scripts").on_hover_text("debugpy \"justMyCode\": Step Into skips the standard library and site-packages. Breakpoints and exceptions in library files are ignored as well.");
+        ui.add_space(8.0);
+        ui.heading("Data views");
+        ui.checkbox(&mut s.show_return_values, "Show return values").on_hover_text("After stepping out of a function, its return value is listed with the variables");
+        ui.checkbox(&mut s.inline_values, "Show values inline").on_hover_text("Variable values at the end of executed lines in the editor while the program is suspended");
+        ui.add_space(8.0);
+        ui.heading("Compatibility");
+        ui.checkbox(&mut s.gevent_compatible, "Gevent compatible").on_hover_text("Sets GEVENT_SUPPORT=True for programs that use gevent monkey-patching");
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Stepping, return values and gevent apply to the next debug session; inline values update at once.").color(dim));
+    }
+
+    /// The Evaluate dialog's result tree; returns an expression to evaluate next.
+    pub(super) fn evaluate_dialog_result(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        let theme = self.theme.clone();
+        let d = self.debug.as_mut()?;
+        let result = d.dialog_result.clone()?;
+        let mut next = None;
+        match &result.result {
+            Ok(v) => {
+                let key = format!("d/{}", result.expression);
+                for ev in self.debug_panel.result_tree(ui, &theme, d, v, &key, result.epoch) {
+                    if let DebugEvent::Evaluate(e) = ev {
+                        next = Some(e);
+                    }
+                }
+            }
+            Err(e) => {
+                ui.label(egui::RichText::new(e.trim_end()).color(theme.error).monospace());
+            }
+        }
+        next
+    }
+}

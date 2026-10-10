@@ -375,6 +375,8 @@ pub struct Settings {
     pub docker_path: String,
     /// Run Python scripts/modules under the type collector (feeds code insight).
     pub collect_runtime_types: bool,
+    /// Settings › Build, Execution, Deployment › Python Debugger.
+    pub debugger: DebuggerSettings,
     /// Settings › Tools › AI Assistant.
     pub ai: AiSettings,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
@@ -512,6 +514,98 @@ pub struct Workspace {
     /// only start once the project is trusted. Older files also have a `trusted`
     /// flag here: it is ignored, because trust lives in the IDE settings.
     pub startup_tasks: Vec<String>,
+    /// Line breakpoints with their properties. `breakpoints` above keeps the plain
+    /// lines for older versions and is used when this list is empty.
+    pub line_breakpoints: Vec<LineBreakpointState>,
+    /// Python exception breakpoints (View Breakpoints › Python Exception Breakpoints).
+    pub exception_breakpoints: ExceptionBreakpointSettings,
+    /// Mute Breakpoints.
+    pub breakpoints_muted: bool,
+}
+
+/// Settings › Build, Execution, Deployment › Python Debugger.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DebuggerSettings {
+    /// Do not step into library scripts (debugpy `justMyCode`): Step Into skips
+    /// the standard library and site-packages; breakpoints and exceptions in
+    /// library files are ignored too.
+    pub just_my_code: bool,
+    /// Show the return values of functions after stepping out of them.
+    pub show_return_values: bool,
+    /// gevent compatible debugging (`GEVENT_SUPPORT=True`).
+    pub gevent_compatible: bool,
+    /// Show variable values at the end of executed lines while suspended.
+    pub inline_values: bool,
+}
+
+impl Default for DebuggerSettings {
+    fn default() -> Self {
+        Self { just_my_code: true, show_return_values: true, gevent_compatible: false, inline_values: true }
+    }
+}
+
+/// A line breakpoint as stored in the workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LineBreakpointState {
+    pub path: PathBuf,
+    /// 1-based line.
+    pub line: usize,
+    pub enabled: bool,
+    /// Suspend the program when hit (otherwise the breakpoint only logs).
+    pub suspend: bool,
+    /// Python expression that must be true for the breakpoint to fire.
+    pub condition: String,
+    /// "Evaluate and log" message; `{expr}` parts are evaluated.
+    pub log_message: String,
+    /// Log a "Breakpoint reached" message on every hit.
+    pub log_hit: bool,
+    /// Remove once hit.
+    pub temporary: bool,
+    /// Hit count condition such as `5`, `>= 3` or `% 2`.
+    pub hit_condition: String,
+}
+
+impl Default for LineBreakpointState {
+    fn default() -> Self {
+        Self { path: PathBuf::new(), line: 1, enabled: true, suspend: true, condition: String::new(), log_message: String::new(), log_hit: false, temporary: false, hit_condition: String::new() }
+    }
+}
+
+/// Python exception breakpoints.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExceptionBreakpointSettings {
+    /// Any exception: break when raised.
+    pub on_raise: bool,
+    /// Any exception: break when it terminates the program.
+    pub on_terminate: bool,
+    /// Any exception: break when user code does not handle it.
+    pub user_unhandled: bool,
+    pub classes: Vec<ExceptionClassState>,
+}
+
+impl Default for ExceptionBreakpointSettings {
+    fn default() -> Self {
+        Self { on_raise: false, on_terminate: true, user_unhandled: false, classes: Vec::new() }
+    }
+}
+
+/// An exception breakpoint for one class.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExceptionClassState {
+    pub name: String,
+    pub enabled: bool,
+    pub on_raise: bool,
+    pub on_terminate: bool,
+}
+
+impl Default for ExceptionClassState {
+    fn default() -> Self {
+        Self { name: String::new(), enabled: true, on_raise: false, on_terminate: true }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -623,6 +717,24 @@ mod tests {
         assert_eq!(s.open_project_in(), OpenProjectIn::NewWindow);
         s.set_open_project_in(OpenProjectIn::CurrentWindow);
         assert_eq!(s.open_project_in(), OpenProjectIn::CurrentWindow);
+    }
+
+    #[test]
+    fn debugger_settings_and_breakpoints_default_sensibly() {
+        let s: Settings = serde_json::from_str(r#"{"debugger": {"gevent_compatible": true}}"#).unwrap();
+        assert!(s.debugger.just_my_code && s.debugger.show_return_values && s.debugger.inline_values && s.debugger.gevent_compatible);
+        assert!(Settings::default().debugger.just_my_code, "Do not step into library scripts is on, as in PyCharm");
+        // Older workspaces only have plain breakpoint lines.
+        let ws: Workspace = serde_json::from_str(r#"{"breakpoints": [["/p/a.py", [3, 7]]]}"#).unwrap();
+        assert_eq!(ws.breakpoints, vec![(PathBuf::from("/p/a.py"), vec![3, 7])]);
+        assert!(ws.line_breakpoints.is_empty());
+        assert!(ws.exception_breakpoints.on_terminate && !ws.exception_breakpoints.on_raise && !ws.breakpoints_muted);
+        let ws: Workspace = serde_json::from_str(r#"{"line_breakpoints": [{"path": "/p/a.py", "line": 4, "condition": "x > 1"}], "exception_breakpoints": {"classes": [{"name": "ValueError"}]}}"#).unwrap();
+        let bp = &ws.line_breakpoints[0];
+        assert!(bp.enabled && bp.suspend && !bp.temporary, "missing flags keep their defaults: {bp:?}");
+        assert_eq!((bp.line, bp.condition.as_str()), (4, "x > 1"));
+        let class = &ws.exception_breakpoints.classes[0];
+        assert!(class.enabled && class.on_terminate && !class.on_raise);
     }
 
     #[test]
