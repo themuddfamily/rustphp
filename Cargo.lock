@@ -3951,6 +3951,7 @@ dependencies = [
  "skrifa",
  "tempfile",
  "ureq",
+ "which",
 ]
 
 [[package]]

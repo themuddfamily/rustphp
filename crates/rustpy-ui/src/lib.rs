@@ -17,6 +17,8 @@ pub mod deploy_ui;
 pub mod coverage_panel;
 pub mod db_panel;
 pub mod diagram_panel;
+pub mod breakpoints;
+pub mod debug_editor;
 pub mod debug_panel;
 pub mod http_panel;
 pub mod profiler_panel;

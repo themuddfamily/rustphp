@@ -67,6 +67,7 @@ skrifa = { version = "0.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+which.workspace = true
 
 # Finder "open documents" events (src/macos_open.rs).
 [target.'cfg(target_os = "macos")'.dependencies]

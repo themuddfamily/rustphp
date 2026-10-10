@@ -1,7 +1,8 @@
 //! A debug session: launches the debuggee under debugpy and drives the DAP
-//! state machine (breakpoints, stepping, frames, variables, watches).
+//! state machine (breakpoints, stepping, threads, frames, variables, watches,
+//! the debug console).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -9,10 +10,11 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use rustpy_run::{Interpreter, OutputChunk, OutputKind, RunConfig, RunSession};
+use rustpy_run::{Interpreter, OutputChunk, OutputKind, RunConfig};
 use serde_json::{json, Value};
 
 use crate::dap::{DapClient, Message};
+pub use crate::model::{apply_completion, breakpoint_rejection, completion_position, dap_breakpoints, debug_command, identifier_start, log_expression, Breakpoint, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugState {
@@ -21,15 +23,6 @@ pub enum DebugState {
     Stopped { thread_id: i64, reason: String, description: String },
     Terminated(Option<i32>),
     Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Breakpoint {
-    pub line: usize,
-    pub condition: Option<String>,
-    pub log_message: Option<String>,
-    pub enabled: bool,
-    pub verified: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,18 +59,62 @@ pub struct Watch {
     pub error: Option<String>,
 }
 
+/// An entry of the debug console's evaluation log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplEntry {
+    /// Code typed in the console.
+    Input(String),
+    /// Its result; `variables_reference != 0` can be expanded while suspended.
+    Value(Variable),
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplItem {
+    /// Number of `output` chunks printed before this entry: orders the console
+    /// chronologically with program output.
+    pub at: usize,
+    /// The suspension ([`DebugSession::stop_epoch`]) it belongs to.
+    pub epoch: u64,
+    pub entry: ReplEntry,
+}
+
+/// Result of an evaluation for the editor hover or the Evaluate dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalResult {
+    pub expression: String,
+    pub result: Result<Variable, String>,
+    /// The suspension it belongs to: child references are only valid then.
+    pub epoch: u64,
+}
+
+/// What a session starts with.
+#[derive(Clone, Debug, Default)]
+pub struct LaunchSetup {
+    pub breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
+    pub exceptions: ExceptionBreakpoints,
+    pub muted: bool,
+    pub options: DebugOptions,
+}
+
 #[derive(Debug)]
 enum Pending {
     Initialize,
     Attach,
-    SetBreakpoints(PathBuf),
+    /// The lines sent, in order.
+    SetBreakpoints(PathBuf, Vec<usize>),
     SetExceptionBreakpoints,
     ConfigurationDone,
     Threads,
-    StackTrace,
-    Scopes,
-    Variables(i64),
-    Evaluate(EvalTarget),
+    StackTrace { thread: i64, epoch: u64 },
+    Scopes { frame: i64, epoch: u64 },
+    Variables { reference: i64, epoch: u64 },
+    Evaluate(EvalTarget, u64),
+    SetVariable { reference: i64, name: String, epoch: u64 },
+    Completions { id: u64, text: String, cursor: usize, epoch: u64 },
+    StepInTargets(u64),
+    GotoTargets(usize),
+    Goto(usize),
     ExceptionInfo,
     Control,
     Disconnect,
@@ -85,16 +122,24 @@ enum Pending {
 
 #[derive(Debug, Clone)]
 enum EvalTarget {
-    Watch(usize),
-    Repl,
+    Watch(usize, String),
+    /// Debug console code.
+    Repl(String),
     Hover(String),
+    Dialog(String),
+    /// The log message of a suspending breakpoint.
+    Log,
 }
 
 pub struct DebugSession {
     pub id: u64,
     pub name: String,
+    /// The configuration being debugged (Restart runs it again).
+    pub config: RunConfig,
     pub state: DebugState,
     pub threads: Vec<(i64, String)>,
+    /// Thread whose frames are shown: the stopped thread unless another one was picked.
+    pub selected_thread: Option<i64>,
     pub frames: Vec<StackFrame>,
     pub selected_frame: usize,
     pub scopes: Vec<Scope>,
@@ -102,11 +147,22 @@ pub struct DebugSession {
     pub watches: Vec<Watch>,
     pub output: Vec<OutputChunk>,
     pub breakpoints: HashMap<PathBuf, Vec<Breakpoint>>,
-    pub repl_results: Vec<(String, String)>,
-    pub hover_result: Option<(String, Variable)>,
+    pub exceptions: ExceptionBreakpoints,
+    /// Mute Breakpoints: no line or exception breakpoint is active.
+    pub muted: bool,
+    pub options: DebugOptions,
+    /// Debug console evaluations, merged with `output` by [`ReplItem::at`].
+    pub repl: Vec<ReplItem>,
+    pub hover_result: Option<EvalResult>,
+    /// Result of the Evaluate Expression dialog.
+    pub dialog_result: Option<EvalResult>,
+    pub completions: Option<Completions>,
+    /// Calls Smart Step Into offers (answer to [`DebugSession::request_step_in_targets`]).
+    pub step_in_targets: Option<Vec<StepInTarget>>,
     /// `(exception id, description, details)` of the current exception stop.
     pub exception_info: Option<(String, String, String)>,
-    pub exception_breakpoints: Vec<String>,
+    /// Incremented on every suspension; variable references are only valid within one.
+    pub stop_epoch: u64,
     pub started: Instant,
     child: Option<Child>,
     client: Option<DapClient>,
@@ -115,6 +171,25 @@ pub struct DebugSession {
     initialized: bool,
     config_done: bool,
     bp_requests_in_flight: usize,
+    vars_in_flight: HashSet<i64>,
+    /// Run to Cursor target: an extra breakpoint until the next suspension.
+    run_to_cursor: Option<(PathBuf, usize)>,
+    /// DAP breakpoint id → where it was set (the line as the IDE knows it).
+    bp_ids: HashMap<i64, (PathBuf, usize)>,
+    /// `(path, line it was set on)` → the line debugpy put the breakpoint on, when
+    /// it moved it off a line without code. debugpy checks lines against the file
+    /// on disk, which may not be what the editor shows (unsaved edits), so the
+    /// breakpoint keeps its line until the IDE adopts the move.
+    adjusted: HashMap<(PathBuf, usize), usize>,
+    /// Breakpoints that suspended the program, handled once the frames are known.
+    pending_hits: Option<Vec<(PathBuf, usize)>>,
+    removed_breakpoints: Vec<(PathBuf, usize)>,
+    /// New entries of `adjusted`, `(path, from, to)`, for the IDE.
+    moved_breakpoints: Vec<(PathBuf, usize, usize)>,
+    errors: Vec<String>,
+    completion_seq: u64,
+    /// "Process finished with exit code N" was printed.
+    exit_reported: bool,
 }
 
 fn free_port() -> anyhow::Result<u16> {
@@ -122,26 +197,11 @@ fn free_port() -> anyhow::Result<u16> {
     Ok(l.local_addr()?.port())
 }
 
-/// The debuggee command for `cfg`: `python [opts] script args` becomes
-/// `python [opts] -Xfrozen_modules=off -m debugpy --listen 127.0.0.1:PORT
-/// --wait-for-client script args` (`-m module` targets stay `-m module`).
-/// Interpreter options (`-X dev`, `-O`) go before `-m debugpy`, whose own
-/// command line rejects them.
-pub fn debug_command(cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, port: u16) -> (PathBuf, Vec<String>, PathBuf, std::collections::BTreeMap<String, String>) {
-    let (program, args, cwd, env) = RunSession::command_for(cfg, interpreter, project_root);
-    let n = RunConfig::split_args(&cfg.interpreter_options).len().min(args.len());
-    let (options, target) = args.split_at(n);
-    let mut debug_args: Vec<String> = options.to_vec();
-    debug_args.extend(["-Xfrozen_modules=off".to_string(), "-m".into(), "debugpy".into(), "--listen".into(), format!("127.0.0.1:{port}"), "--wait-for-client".into()]);
-    debug_args.extend(target.iter().cloned());
-    (program, debug_args, cwd, env)
-}
-
 impl DebugSession {
     /// Launches `cfg` under `python -m debugpy --listen` and connects.
-    pub fn launch(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, breakpoints: HashMap<PathBuf, Vec<Breakpoint>>, exception_breakpoints: Vec<String>) -> anyhow::Result<DebugSession> {
+    pub fn launch(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, setup: LaunchSetup) -> anyhow::Result<DebugSession> {
         let port = free_port()?;
-        let (program, debug_args, cwd, env) = debug_command(cfg, interpreter, project_root, port);
+        let (program, debug_args, cwd, env) = debug_command(cfg, interpreter, project_root, port, &setup.options)?;
         let (tx, rx) = unbounded();
         let mut cmd = Command::new(&program);
         // A "Redirect input from" file replaces the console's input pipe.
@@ -155,7 +215,49 @@ impl DebugSession {
             spawn_reader(err, OutputKind::Stderr, tx.clone());
         }
         let command_line = std::iter::once(program.to_string_lossy().into_owned()).chain(debug_args.iter().cloned()).collect::<Vec<_>>().join(" ");
-        let mut session = DebugSession { id, name: cfg.name.clone(), state: DebugState::Starting, threads: Vec::new(), frames: Vec::new(), selected_frame: 0, scopes: Vec::new(), variables: HashMap::new(), watches: Vec::new(), output: vec![OutputChunk { kind: OutputKind::System, text: format!("{command_line}\n") }], breakpoints, repl_results: Vec::new(), hover_result: None, exception_info: None, exception_breakpoints, started: Instant::now(), child: Some(child), client: None, pending: HashMap::new(), stdio_rx: rx, initialized: false, config_done: false, bp_requests_in_flight: 0 };
+        let mut session = DebugSession {
+            id,
+            name: cfg.name.clone(),
+            config: cfg.clone(),
+            state: DebugState::Starting,
+            threads: Vec::new(),
+            selected_thread: None,
+            frames: Vec::new(),
+            selected_frame: 0,
+            scopes: Vec::new(),
+            variables: HashMap::new(),
+            watches: Vec::new(),
+            output: vec![OutputChunk { kind: OutputKind::System, text: format!("{command_line}\n") }],
+            breakpoints: setup.breakpoints,
+            exceptions: setup.exceptions,
+            muted: setup.muted,
+            options: setup.options,
+            repl: Vec::new(),
+            hover_result: None,
+            dialog_result: None,
+            completions: None,
+            step_in_targets: None,
+            exception_info: None,
+            stop_epoch: 0,
+            started: Instant::now(),
+            child: Some(child),
+            client: None,
+            pending: HashMap::new(),
+            stdio_rx: rx,
+            initialized: false,
+            config_done: false,
+            bp_requests_in_flight: 0,
+            vars_in_flight: HashSet::new(),
+            run_to_cursor: None,
+            bp_ids: HashMap::new(),
+            adjusted: HashMap::new(),
+            pending_hits: None,
+            removed_breakpoints: Vec::new(),
+            moved_breakpoints: Vec::new(),
+            errors: Vec::new(),
+            completion_seq: 0,
+            exit_reported: false,
+        };
         match DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(20)) {
             Ok(mut client) => {
                 let seq = client.request("initialize", json!({ "clientID": "rustpy", "clientName": "RustPy", "adapterID": "debugpy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true, "supportsVariablePaging": false, "supportsRunInTerminalRequest": false, "locale": "en" }))?;
@@ -188,14 +290,29 @@ impl DebugSession {
         !matches!(self.state, DebugState::Terminated(_) | DebugState::Failed(_))
     }
 
+    /// Whether code runs in the `repl` context (console, Evaluate dialog, log messages).
+    fn repl_evaluation_pending(&self) -> bool {
+        self.pending.values().any(|p| matches!(p, Pending::Evaluate(EvalTarget::Repl(_) | EvalTarget::Dialog(_) | EvalTarget::Log, _)))
+    }
+
     pub fn is_stopped(&self) -> bool {
         matches!(self.state, DebugState::Stopped { .. })
     }
 
-    fn stopped_thread(&self) -> Option<i64> {
+    /// The thread that reported the current suspension.
+    pub fn stopped_thread(&self) -> Option<i64> {
         match &self.state {
             DebugState::Stopped { thread_id, .. } => Some(*thread_id),
             _ => self.threads.first().map(|t| t.0),
+        }
+    }
+
+    /// The thread stepping acts on: the one shown in Frames once its frames are
+    /// loaded (as in PyCharm), else the stopped thread.
+    fn control_thread(&self) -> Option<i64> {
+        match self.selected_thread {
+            Some(t) if self.is_stopped() && !self.frames.is_empty() => Some(t),
+            _ => self.stopped_thread(),
         }
     }
 
@@ -222,17 +339,31 @@ impl DebugSession {
             changed = true;
             self.handle(m);
         }
-        if let Some(child) = &mut self.child {
-            if let Ok(Some(status)) = child.try_wait() {
-                if self.is_active() {
-                    let code = status.code();
-                    self.state = DebugState::Terminated(code);
-                    self.output.push(OutputChunk { kind: OutputKind::System, text: format!("\nProcess finished with exit code {}\n", code.unwrap_or(-1)) });
-                    changed = true;
-                }
+        let exit = if self.exit_reported { None } else { self.child.as_mut().and_then(|c| c.try_wait().ok().flatten()) };
+        if let Some(status) = exit {
+            // debugpy's `terminated` event has no exit code: the process has it.
+            self.exit_reported = true;
+            let code = status.code();
+            if self.is_active() || self.state == DebugState::Terminated(None) {
+                self.state = DebugState::Terminated(code);
             }
+            self.end_suspension();
+            self.output.push(OutputChunk { kind: OutputKind::System, text: format!("\nProcess finished with exit code {}\n", code.unwrap_or(-1)) });
+            changed = true;
         }
         changed
+    }
+
+    /// Forgets the frames and variables of the last suspension (resumed or ended).
+    fn end_suspension(&mut self) {
+        self.frames.clear();
+        self.scopes.clear();
+        self.variables.clear();
+        self.vars_in_flight.clear();
+        self.exception_info = None;
+        self.hover_result = None;
+        self.completions = None;
+        self.step_in_targets = None;
     }
 
     fn handle(&mut self, m: Message) {
@@ -244,22 +375,8 @@ impl DebugSession {
             Message::Response { request_seq, command, success, message, body } => {
                 let Some(pending) = self.pending.remove(&request_seq) else { return };
                 if !success {
-                    let msg = message.unwrap_or_else(|| body["error"]["format"].as_str().unwrap_or("request failed").to_string());
-                    match pending {
-                        Pending::Evaluate(EvalTarget::Watch(i)) => {
-                            if let Some(w) = self.watches.get_mut(i) {
-                                w.error = Some(msg);
-                                w.result = None;
-                            }
-                        }
-                        Pending::Evaluate(EvalTarget::Repl) => self.repl_results.push((command, msg)),
-                        Pending::Evaluate(EvalTarget::Hover(_)) => {}
-                        Pending::Initialize | Pending::Attach => {
-                            self.state = DebugState::Failed(msg.clone());
-                            self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{msg}\n") });
-                        }
-                        _ => self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{command}: {msg}\n") }),
-                    }
+                    let msg = message.filter(|m| !m.is_empty()).unwrap_or_else(|| body["error"]["format"].as_str().unwrap_or("request failed").to_string());
+                    self.handle_failure(pending, &command, msg);
                     return;
                 }
                 self.handle_response(pending, body);
@@ -283,13 +400,57 @@ impl DebugSession {
         }
     }
 
+    fn handle_failure(&mut self, pending: Pending, command: &str, msg: String) {
+        match pending {
+            Pending::Evaluate(target, epoch) => {
+                if epoch != self.stop_epoch {
+                    return;
+                }
+                match target {
+                    EvalTarget::Watch(i, expr) => {
+                        if let Some(w) = self.watches.get_mut(i).filter(|w| w.expression == expr) {
+                            w.error = Some(msg);
+                            w.result = None;
+                        }
+                    }
+                    EvalTarget::Repl(_) => self.push_repl(ReplEntry::Error(msg)),
+                    EvalTarget::Hover(expression) => self.hover_result = Some(EvalResult { expression, result: Err(msg), epoch }),
+                    EvalTarget::Dialog(expression) => self.dialog_result = Some(EvalResult { expression, result: Err(msg), epoch }),
+                    EvalTarget::Log => self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("Breakpoint log message: {msg}\n") }),
+                }
+            }
+            Pending::Initialize | Pending::Attach => {
+                self.state = DebugState::Failed(msg.clone());
+                self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{msg}\n") });
+            }
+            Pending::Variables { reference, epoch } => {
+                if epoch == self.stop_epoch {
+                    self.vars_in_flight.remove(&reference);
+                    self.variables.insert(reference, Vec::new());
+                }
+            }
+            Pending::SetVariable { name, .. } => self.errors.push(format!("Cannot set {name}: {msg}")),
+            Pending::Completions { .. } | Pending::StackTrace { .. } | Pending::Scopes { .. } => {}
+            Pending::StepInTargets(_) => {
+                self.step_in_targets = None;
+                self.errors.push(format!("Smart Step Into: {msg}"));
+            }
+            Pending::GotoTargets(line) | Pending::Goto(line) => self.errors.push(format!("Cannot jump to line {line}: {}", if msg == "request failed" { "the program must be suspended on a line of the top frame (step once, then retry)".to_string() } else { msg })),
+            Pending::SetBreakpoints(..) => {
+                self.bp_requests_in_flight = self.bp_requests_in_flight.saturating_sub(1);
+                self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{command}: {msg}\n") });
+                self.maybe_configuration_done();
+            }
+            _ => self.output.push(OutputChunk { kind: OutputKind::Stderr, text: format!("{command}: {msg}\n") }),
+        }
+    }
+
     fn handle_event(&mut self, event: &str, body: Value) {
         match event {
             "initialized" => {
                 self.initialized = true;
                 self.send_all_breakpoints();
-                let filters: Vec<String> = self.exception_breakpoints.clone();
-                self.request("setExceptionBreakpoints", json!({ "filters": filters }), Pending::SetExceptionBreakpoints);
+                self.send_exception_breakpoints();
                 self.maybe_configuration_done();
             }
             "stopped" => {
@@ -305,22 +466,41 @@ impl DebugSession {
                     self.state = DebugState::Running;
                     return;
                 }
-                self.state = DebugState::Stopped { thread_id, reason, description };
+                self.stop_epoch += 1;
+                self.state = DebugState::Stopped { thread_id, reason: reason.clone(), description };
+                self.selected_thread = Some(thread_id);
                 self.frames.clear();
                 self.scopes.clear();
                 self.variables.clear();
+                self.vars_in_flight.clear();
                 self.exception_info = None;
+                self.hover_result = None;
+                self.completions = None;
+                self.step_in_targets = None;
                 self.selected_frame = 0;
+                // Run to Cursor is over at the next suspension, wherever it is.
+                let run_to = self.run_to_cursor.take();
+                if let Some((path, _)) = &run_to {
+                    let path = path.clone();
+                    self.send_breakpoints_for(&path);
+                }
+                self.pending_hits = (reason == "breakpoint").then(|| {
+                    let ids = body["hitBreakpointIds"].as_array().cloned().unwrap_or_default();
+                    ids.iter().filter_map(Value::as_i64).filter_map(|id| self.bp_ids.get(&id).cloned()).filter(|hit| Some(hit) != run_to.as_ref()).collect()
+                });
                 if is_exception {
                     // Learn the exception type first: SystemExit/KeyboardInterrupt are auto-continued.
                     self.request("exceptionInfo", json!({ "threadId": thread_id }), Pending::ExceptionInfo);
                 } else {
                     self.request("threads", json!({}), Pending::Threads);
-                    self.request("stackTrace", json!({ "threadId": thread_id, "startFrame": 0, "levels": 100 }), Pending::StackTrace);
+                    self.request_stack_trace(thread_id);
                 }
             }
             "continued" => {
                 if self.is_active() {
+                    if self.is_stopped() {
+                        self.end_suspension();
+                    }
                     self.state = DebugState::Running;
                 }
             }
@@ -337,35 +517,45 @@ impl DebugSession {
                 }
             }
             "output" => {
+                // The debuggee's own stdout/stderr are read from our pipes (redirectOutput
+                // is off), so these come from the debugger: logpoint messages arrive as
+                // `stdout`, condition errors as `stderr`.
                 let text = body["output"].as_str().unwrap_or("").to_string();
                 let kind = match body["category"].as_str() {
+                    Some("telemetry") => return,
+                    Some("stdout") => OutputKind::Stdout,
                     Some("stderr") => OutputKind::Stderr,
-                    Some("console") | Some("important") => OutputKind::System,
-                    _ => OutputKind::Stdout,
+                    _ => OutputKind::System,
                 };
-                // Debuggee stdout/stderr are read from our pipes; only echo adapter messages.
-                if kind == OutputKind::System {
-                    self.output.push(OutputChunk { kind, text });
+                // While code runs in the `repl` context pydevd copies what it prints to
+                // these events, and it reaches the program's stdout (our pipe) as well.
+                if !matches!(kind, OutputKind::System) && self.repl_evaluation_pending() {
+                    return;
                 }
+                self.output.push(OutputChunk { kind, text });
             }
             "terminated" => {
                 if self.is_active() {
                     self.state = DebugState::Terminated(None);
                 }
+                self.end_suspension();
             }
             "exited" => {
-                let code = body["exitCode"].as_i64().map(|c| c as i32);
-                self.state = DebugState::Terminated(code);
-                self.output.push(OutputChunk { kind: OutputKind::System, text: format!("\nProcess finished with exit code {}\n", code.unwrap_or(-1)) });
+                // "Process finished" is reported when the process is gone (see `poll`).
+                self.state = DebugState::Terminated(body["exitCode"].as_i64().map(|c| c as i32));
+                self.end_suspension();
             }
             "breakpoint" => {
                 let bp = &body["breakpoint"];
-                if let (Some(path), Some(line)) = (bp["source"]["path"].as_str(), bp["line"].as_u64()) {
-                    if let Some(list) = self.breakpoints.get_mut(Path::new(path)) {
-                        if let Some(b) = list.iter_mut().find(|b| b.line == line as usize) {
-                            b.verified = bp["verified"].as_bool().unwrap_or(true);
-                        }
-                    }
+                let id = bp["id"].as_i64();
+                let reported = bp["source"]["path"].as_str().map(PathBuf::from).zip(bp["line"].as_u64().map(|l| l as usize));
+                let Some((path, line)) = id.and_then(|id| self.bp_ids.get(&id).cloned()).or_else(|| reported.clone()) else { return };
+                let rejection = breakpoint_rejection(bp);
+                // Verified once its module loaded, possibly on another line.
+                let actual = reported.filter(|(p, l)| *p == path && *l > 0 && rejection.is_none()).map_or(line, |(_, l)| l);
+                self.note_adjusted(&path, line, actual);
+                if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == line)) {
+                    b.verified = rejection.is_none();
                 }
             }
             _ => {}
@@ -375,19 +565,35 @@ impl DebugSession {
     fn handle_response(&mut self, pending: Pending, body: Value) {
         match pending {
             Pending::Initialize => {
-                self.request("attach", json!({ "justMyCode": false, "redirectOutput": false, "showReturnValue": true, "subProcess": false }), Pending::Attach);
+                let mut files: Vec<PathBuf> = self.breakpoints.iter().filter(|(_, list)| list.iter().any(|b| b.enabled)).map(|(p, _)| p.clone()).collect();
+                files.sort();
+                let args = self.options.attach_args(&files);
+                self.request("attach", args, Pending::Attach);
             }
             Pending::Attach => {
                 self.state = DebugState::Running;
                 self.maybe_configuration_done();
             }
-            Pending::SetBreakpoints(path) => {
+            Pending::SetBreakpoints(path, lines) => {
                 self.bp_requests_in_flight = self.bp_requests_in_flight.saturating_sub(1);
-                if let (Some(list), Some(result)) = (self.breakpoints.get_mut(&path), body["breakpoints"].as_array()) {
-                    for (b, r) in list.iter_mut().filter(|b| b.enabled).zip(result) {
-                        b.verified = r["verified"].as_bool().unwrap_or(false);
-                        if let Some(l) = r["line"].as_u64() {
-                            b.line = l as usize;
+                self.bp_ids.retain(|_, (p, _)| *p != path);
+                self.adjusted.retain(|(p, _), _| *p != path);
+                if let Some(result) = body["breakpoints"].as_array() {
+                    for (line, r) in lines.iter().zip(result) {
+                        let rejection = breakpoint_rejection(r);
+                        // debugpy moves a breakpoint on a line without code to one with code.
+                        let actual = r["line"].as_u64().map(|l| l as usize).filter(|l| *l > 0 && rejection.is_none()).unwrap_or(*line);
+                        self.note_adjusted(&path, *line, actual);
+                        if let Some(id) = r["id"].as_i64() {
+                            self.bp_ids.insert(id, (path.clone(), *line));
+                        }
+                        if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == *line)) {
+                            b.verified = rejection.is_none();
+                        }
+                        if rejection.is_some_and(|m| m.contains("excluded by filters")) {
+                            // A library file that got its first breakpoint after the launch.
+                            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            self.errors.push(format!("Breakpoint at {file}:{line} is in a library file: it takes effect from the next debug session (\"Do not step into library scripts\" is on)"));
                         }
                     }
                 }
@@ -404,7 +610,10 @@ impl DebugSession {
                     self.threads = arr.iter().map(|t| (t["id"].as_i64().unwrap_or(0), t["name"].as_str().unwrap_or("Thread").to_string())).collect();
                 }
             }
-            Pending::StackTrace => {
+            Pending::StackTrace { thread, epoch } => {
+                if epoch != self.stop_epoch || self.selected_thread != Some(thread) || !self.is_stopped() {
+                    return;
+                }
                 if let Some(arr) = body["stackFrames"].as_array() {
                     self.frames = arr
                         .iter()
@@ -417,9 +626,17 @@ impl DebugSession {
                     self.selected_frame = 0;
                     self.request_scopes();
                     self.refresh_watches();
+                    if Some(thread) == self.stopped_thread() {
+                        if let Some(hits) = self.pending_hits.take() {
+                            self.process_breakpoint_hits(hits);
+                        }
+                    }
                 }
             }
-            Pending::Scopes => {
+            Pending::Scopes { frame, epoch } => {
+                if epoch != self.stop_epoch || self.current_frame().map(|f| f.id) != Some(frame) {
+                    return;
+                }
                 if let Some(arr) = body["scopes"].as_array() {
                     self.scopes = arr.iter().map(|s| Scope { name: s["name"].as_str().unwrap_or("").to_string(), variables_reference: s["variablesReference"].as_i64().unwrap_or(0), expensive: s["expensive"].as_bool().unwrap_or(false) }).collect();
                     // Expand the first (Locals) scope eagerly.
@@ -429,23 +646,84 @@ impl DebugSession {
                     }
                 }
             }
-            Pending::Variables(reference) => {
+            Pending::Variables { reference, epoch } => {
+                if epoch != self.stop_epoch {
+                    return;
+                }
+                self.vars_in_flight.remove(&reference);
                 if let Some(arr) = body["variables"].as_array() {
                     let vars: Vec<Variable> = arr.iter().map(parse_variable).collect();
                     self.variables.insert(reference, vars);
                 }
             }
-            Pending::Evaluate(target) => {
+            Pending::Evaluate(target, epoch) => {
+                if epoch != self.stop_epoch {
+                    return;
+                }
                 let var = Variable { name: String::new(), value: body["result"].as_str().unwrap_or("").to_string(), type_name: body["type"].as_str().unwrap_or("").to_string(), variables_reference: body["variablesReference"].as_i64().unwrap_or(0), evaluate_name: None };
                 match target {
-                    EvalTarget::Watch(i) => {
-                        if let Some(w) = self.watches.get_mut(i) {
-                            w.result = Some(Variable { name: w.expression.clone(), ..var });
+                    EvalTarget::Watch(i, expr) => {
+                        if let Some(w) = self.watches.get_mut(i).filter(|w| w.expression == expr) {
+                            w.result = Some(Variable { name: expr.clone(), evaluate_name: Some(expr), ..var });
                             w.error = None;
                         }
                     }
-                    EvalTarget::Repl => self.repl_results.push(("result".into(), var.value)),
-                    EvalTarget::Hover(expr) => self.hover_result = Some((expr, var)),
+                    EvalTarget::Repl(code) => {
+                        // Statements (assignments, prints) have no value to show.
+                        if !(var.value.is_empty() && var.type_name.is_empty() && var.variables_reference == 0) {
+                            // Named after a one-line expression (its children evaluate from it).
+                            let name = if code.contains('\n') { String::new() } else { code.trim().to_string() };
+                            self.push_repl(ReplEntry::Value(Variable { evaluate_name: (!name.is_empty()).then(|| name.clone()), name, ..var }));
+                        }
+                    }
+                    EvalTarget::Hover(expression) => self.hover_result = Some(EvalResult { result: Ok(Variable { name: expression.clone(), evaluate_name: Some(expression.clone()), ..var }), expression, epoch }),
+                    EvalTarget::Dialog(expression) => self.dialog_result = Some(EvalResult { result: Ok(Variable { name: expression.clone(), evaluate_name: Some(expression.clone()), ..var }), expression, epoch }),
+                    EvalTarget::Log => {
+                        // `evaluate` answers with the repr of the string.
+                        let text = unquote_python_str(&var.value).unwrap_or(var.value);
+                        self.output.push(OutputChunk { kind: OutputKind::Stdout, text: format!("{text}\n") });
+                    }
+                }
+            }
+            Pending::SetVariable { reference, name, epoch } => {
+                if epoch != self.stop_epoch {
+                    return;
+                }
+                if let Some(v) = self.variables.get_mut(&reference).and_then(|vars| vars.iter_mut().find(|v| v.name == name)) {
+                    if let Some(value) = body["value"].as_str() {
+                        v.value = value.to_string();
+                    }
+                    if let Some(t) = body["type"].as_str() {
+                        v.type_name = t.to_string();
+                    }
+                    v.variables_reference = body["variablesReference"].as_i64().unwrap_or(0);
+                }
+                // Other views of the same objects (children, watches) may have changed too.
+                let refs: Vec<i64> = self.variables.keys().copied().filter(|r| *r != reference).collect();
+                for r in refs {
+                    self.refresh_variables(r);
+                }
+                self.refresh_watches();
+            }
+            Pending::Completions { id, text, cursor, epoch } => {
+                if epoch != self.stop_epoch || id != self.completion_seq {
+                    return;
+                }
+                let items = body["targets"].as_array().map(|a| a.iter().map(|t| CompletionItem { label: t["label"].as_str().unwrap_or("").to_string(), kind: t["type"].as_str().unwrap_or("").to_string() }).filter(|c| !c.label.is_empty()).collect()).unwrap_or_default();
+                self.completions = Some(Completions { id, text, cursor, items });
+            }
+            Pending::StepInTargets(epoch) => {
+                if epoch != self.stop_epoch {
+                    return;
+                }
+                let targets = body["targets"].as_array().map(|a| a.iter().filter_map(|t| Some(StepInTarget { id: t["id"].as_i64()?, label: t["label"].as_str().unwrap_or("").to_string() })).collect()).unwrap_or_default();
+                self.step_in_targets = Some(targets);
+            }
+            Pending::GotoTargets(line) => {
+                let target = body["targets"].as_array().and_then(|a| a.first()).and_then(|t| t["id"].as_i64());
+                match (target, self.control_thread()) {
+                    (Some(target), Some(thread)) if self.is_stopped() => self.request("goto", json!({ "threadId": thread, "targetId": target }), Pending::Goto(line)),
+                    _ => self.errors.push(format!("Cannot jump to line {line}")),
                 }
             }
             Pending::ExceptionInfo => {
@@ -462,10 +740,44 @@ impl DebugSession {
                 self.exception_info = Some((id, description, details));
                 if let DebugState::Stopped { thread_id, .. } = self.state {
                     self.request("threads", json!({}), Pending::Threads);
-                    self.request("stackTrace", json!({ "threadId": thread_id, "startFrame": 0, "levels": 100 }), Pending::StackTrace);
+                    self.request_stack_trace(thread_id);
                 }
             }
-            Pending::Control | Pending::Disconnect => {}
+            Pending::Goto(_) | Pending::Control | Pending::Disconnect => {}
+        }
+    }
+
+    /// Logs the messages of suspending breakpoints that were hit and removes
+    /// temporary ("Remove once hit") ones.
+    fn process_breakpoint_hits(&mut self, mut hits: Vec<(PathBuf, usize)>) {
+        if hits.is_empty() {
+            // No breakpoint ids in the event: the top frame tells where it stopped
+            // (on the line debugpy moved a breakpoint to, it stands for that one).
+            if let Some((path, line)) = self.frames.first().and_then(|f| Some((f.path.clone()?, f.line))) {
+                let set_on = self.adjusted.iter().find(|((p, _), to)| *p == path && **to == line).map_or(line, |((_, from), _)| *from);
+                hits.push((path, set_on));
+            }
+        }
+        let mut resend: Vec<PathBuf> = Vec::new();
+        for (path, line) in hits {
+            let Some(list) = self.breakpoints.get_mut(&path) else { continue };
+            let Some(idx) = list.iter().position(|b| b.line == line && b.enabled && b.suspend) else { continue };
+            let bp = list[idx].clone();
+            if bp.temporary {
+                list.remove(idx);
+                self.removed_breakpoints.push((path.clone(), line));
+                if !resend.contains(&path) {
+                    resend.push(path.clone());
+                }
+            }
+            if let (Some(msg), Some(frame)) = (bp.log_text(), self.frames.first()) {
+                let args = json!({ "expression": log_expression(msg), "frameId": frame.id, "context": "repl" });
+                let epoch = self.stop_epoch;
+                self.request("evaluate", args, Pending::Evaluate(EvalTarget::Log, epoch));
+            }
+        }
+        for p in resend {
+            self.send_breakpoints_for(&p);
         }
     }
 
@@ -479,58 +791,196 @@ impl DebugSession {
     }
 
     fn send_all_breakpoints(&mut self) {
-        let paths: Vec<PathBuf> = self.breakpoints.keys().cloned().collect();
+        let mut paths: Vec<PathBuf> = self.breakpoints.keys().cloned().collect();
+        if let Some((p, _)) = &self.run_to_cursor {
+            if !paths.contains(p) {
+                paths.push(p.clone());
+            }
+        }
         for p in paths {
             self.send_breakpoints_for(&p);
         }
     }
 
     fn send_breakpoints_for(&mut self, path: &Path) {
-        let list = self.breakpoints.get(path).cloned().unwrap_or_default();
-        let bps: Vec<Value> = list
-            .iter()
-            .filter(|b| b.enabled)
-            .map(|b| {
-                let mut v = json!({ "line": b.line });
-                if let Some(c) = &b.condition {
-                    v["condition"] = json!(c);
-                }
-                if let Some(l) = &b.log_message {
-                    v["logMessage"] = json!(l);
-                }
-                v
-            })
-            .collect();
+        let run_to = self.run_to_cursor.as_ref().filter(|(p, _)| p == path).map(|(_, l)| *l);
+        let (bps, lines) = match self.breakpoints.get(path) {
+            Some(list) => dap_breakpoints(list, self.muted, run_to),
+            None => dap_breakpoints(&[], self.muted, run_to),
+        };
         self.bp_requests_in_flight += 1;
-        self.request("setBreakpoints", json!({ "source": { "path": path.to_string_lossy() }, "breakpoints": bps }), Pending::SetBreakpoints(path.to_path_buf()));
+        self.request("setBreakpoints", json!({ "source": { "path": path.to_string_lossy() }, "breakpoints": bps }), Pending::SetBreakpoints(path.to_path_buf(), lines));
+    }
+
+    fn send_exception_breakpoints(&mut self) {
+        let args = self.exceptions.to_dap(self.muted);
+        self.request("setExceptionBreakpoints", args, Pending::SetExceptionBreakpoints);
     }
 
     /// Replaces the breakpoints of `path` (takes effect immediately when the session is live).
-    pub fn set_breakpoints(&mut self, path: &Path, bps: Vec<Breakpoint>) {
+    pub fn set_breakpoints(&mut self, path: &Path, mut bps: Vec<Breakpoint>) {
+        // Keep what the debugger reported for lines that stay; new ones count as
+        // accepted until it answers.
+        let old = self.breakpoints.get(path);
+        for b in &mut bps {
+            b.verified = old.and_then(|old| old.iter().find(|o| o.line == b.line)).is_none_or(|o| o.verified);
+        }
         self.breakpoints.insert(path.to_path_buf(), bps);
-        if self.initialized {
+        if self.initialized && self.is_active() {
             self.send_breakpoints_for(path);
         }
+    }
+
+    /// Replaces the exception breakpoints.
+    pub fn set_exception_breakpoints(&mut self, exceptions: ExceptionBreakpoints) {
+        if exceptions == self.exceptions {
+            return;
+        }
+        self.exceptions = exceptions;
+        if self.initialized && self.is_active() {
+            self.send_exception_breakpoints();
+        }
+    }
+
+    /// Mute Breakpoints: while muted no line or exception breakpoint suspends or logs.
+    pub fn set_muted(&mut self, muted: bool) {
+        if muted == self.muted {
+            return;
+        }
+        self.muted = muted;
+        if self.initialized && self.is_active() {
+            self.send_all_breakpoints();
+            self.send_exception_breakpoints();
+        }
+    }
+
+    /// Whether the live session's debugger accepts the breakpoint at `line` of
+    /// `path`: false once it rejected it, None without a live session.
+    pub fn is_verified(&self, path: &Path, line: usize) -> Option<bool> {
+        if !self.initialized || !self.is_active() {
+            return None;
+        }
+        self.breakpoints.get(path)?.iter().find(|b| b.line == line).map(|b| b.verified)
+    }
+
+    /// Temporary breakpoints removed after they were hit (drained by the IDE).
+    pub fn take_removed_breakpoints(&mut self) -> Vec<(PathBuf, usize)> {
+        std::mem::take(&mut self.removed_breakpoints)
+    }
+
+    /// Breakpoints the debugger put on another line than the one they were set on,
+    /// `(path, from, to)` (drained by the IDE). The session keeps knowing them by
+    /// `from` until the IDE adopts the move ([`DebugSession::adopt_moved_breakpoint`]):
+    /// debugpy checks the lines against the file on disk, which differs from the
+    /// editor's text after unsaved edits.
+    pub fn take_moved_breakpoints(&mut self) -> Vec<(PathBuf, usize, usize)> {
+        std::mem::take(&mut self.moved_breakpoints)
+    }
+
+    /// Records that the debugger put the breakpoint set at `from` on line `to`;
+    /// a new place of one of the IDE's breakpoints is reported to it.
+    fn note_adjusted(&mut self, path: &Path, from: usize, to: usize) {
+        let key = (path.to_path_buf(), from);
+        let before = self.adjusted.get(&key).copied().unwrap_or(from);
+        if to == from {
+            self.adjusted.remove(&key);
+            return;
+        }
+        self.adjusted.insert(key, to);
+        // Run to Cursor's own breakpoint is not the IDE's.
+        let ours = self.breakpoints.get(path).is_some_and(|list| list.iter().any(|b| b.line == from));
+        if to != before && ours {
+            self.moved_breakpoints.push((path.to_path_buf(), from, to));
+        }
+    }
+
+    /// The IDE keeps the breakpoint set at `from` of `path` on line `to`, where the
+    /// debugger moved it: from now on it is known by `to` (it merges into a
+    /// breakpoint already there). The debugger already has it there.
+    pub fn adopt_moved_breakpoint(&mut self, path: &Path, from: usize, to: usize) {
+        if let Some(list) = self.breakpoints.get_mut(path) {
+            if let Some(i) = list.iter().position(|b| b.line == from) {
+                if list.iter().any(|b| b.line == to) {
+                    list.remove(i);
+                } else {
+                    list[i].line = to;
+                }
+            }
+        }
+        self.adjusted.remove(&(path.to_path_buf(), from));
+        let rename = |p: &Path, line: &mut usize| {
+            if p == path && *line == from {
+                *line = to;
+            }
+        };
+        // Ids, hits not handled yet and requests still unanswered name it by `from`.
+        for (p, line) in self.bp_ids.values_mut() {
+            rename(p.as_path(), line);
+        }
+        for (p, line) in self.pending_hits.iter_mut().flatten() {
+            rename(p.as_path(), line);
+        }
+        for pending in self.pending.values_mut() {
+            if let Pending::SetBreakpoints(p, lines) = pending {
+                for line in lines.iter_mut() {
+                    rename(p.as_path(), line);
+                }
+            }
+        }
+    }
+
+    /// Problems to report to the user (drained by the IDE).
+    pub fn take_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.errors)
+    }
+
+    fn request_stack_trace(&mut self, thread: i64) {
+        let epoch = self.stop_epoch;
+        self.request("stackTrace", json!({ "threadId": thread, "startFrame": 0, "levels": 100 }), Pending::StackTrace { thread, epoch });
     }
 
     fn request_scopes(&mut self) {
         let Some(frame) = self.frames.get(self.selected_frame) else { return };
         let id = frame.id;
+        let epoch = self.stop_epoch;
         self.scopes.clear();
-        self.request("scopes", json!({ "frameId": id }), Pending::Scopes);
+        self.request("scopes", json!({ "frameId": id }), Pending::Scopes { frame: id, epoch });
     }
 
+    /// Loads the children of `reference` once (no-op while loaded or loading).
     pub fn request_variables(&mut self, reference: i64) {
-        if reference == 0 {
+        if reference == 0 || self.variables.contains_key(&reference) || self.vars_in_flight.contains(&reference) || !self.is_stopped() {
             return;
         }
-        self.request("variables", json!({ "variablesReference": reference }), Pending::Variables(reference));
+        self.refresh_variables(reference);
+    }
+
+    /// Loads the children of `reference` again.
+    fn refresh_variables(&mut self, reference: i64) {
+        self.vars_in_flight.insert(reference);
+        let epoch = self.stop_epoch;
+        self.request("variables", json!({ "variablesReference": reference }), Pending::Variables { reference, epoch });
+    }
+
+    /// Shows the frames of another suspended thread.
+    pub fn select_thread(&mut self, thread: i64) {
+        if !self.is_stopped() || self.selected_thread == Some(thread) {
+            return;
+        }
+        self.selected_thread = Some(thread);
+        self.frames.clear();
+        self.scopes.clear();
+        self.variables.clear();
+        self.vars_in_flight.clear();
+        self.selected_frame = 0;
+        self.request_stack_trace(thread);
     }
 
     pub fn select_frame(&mut self, idx: usize) {
         if idx < self.frames.len() {
             self.selected_frame = idx;
             self.variables.clear();
+            self.vars_in_flight.clear();
             self.request_scopes();
             self.refresh_watches();
         }
@@ -552,6 +1002,24 @@ impl DebugSession {
         }
     }
 
+    /// Changes a watch expression and evaluates it again.
+    pub fn set_watch_expression(&mut self, idx: usize, expr: &str) {
+        let Some(w) = self.watches.get_mut(idx) else { return };
+        if w.expression == expr {
+            return;
+        }
+        *w = Watch { expression: expr.to_string(), result: None, error: None };
+        self.evaluate_watch(idx);
+    }
+
+    /// Moves a watch one place up or down.
+    pub fn move_watch(&mut self, idx: usize, up: bool) {
+        let other = if up { idx.checked_sub(1) } else { Some(idx + 1) };
+        if let Some(j) = other.filter(|j| *j < self.watches.len() && idx < self.watches.len()) {
+            self.watches.swap(idx, j);
+        }
+    }
+
     fn refresh_watches(&mut self) {
         for i in 0..self.watches.len() {
             self.evaluate_watch(i);
@@ -561,36 +1029,112 @@ impl DebugSession {
     fn evaluate_watch(&mut self, i: usize) {
         let Some(frame) = self.frames.get(self.selected_frame) else { return };
         let (fid, expr) = (frame.id, self.watches[i].expression.clone());
-        self.request("evaluate", json!({ "expression": expr, "frameId": fid, "context": "watch" }), Pending::Evaluate(EvalTarget::Watch(i)));
+        let epoch = self.stop_epoch;
+        self.request("evaluate", json!({ "expression": expr, "frameId": fid, "context": "watch" }), Pending::Evaluate(EvalTarget::Watch(i, expr), epoch));
     }
 
-    /// Evaluates in the debug console; the result arrives in `repl_results`.
+    fn push_repl(&mut self, entry: ReplEntry) {
+        self.repl.push(ReplItem { at: self.output.len(), epoch: self.stop_epoch, entry });
+    }
+
+    /// Evaluates in the debug console; the result is appended to `repl`.
     pub fn evaluate_repl(&mut self, expr: &str) {
         let fid = self.frames.get(self.selected_frame).map(|f| f.id);
         let mut args = json!({ "expression": expr, "context": "repl" });
         if let Some(f) = fid {
             args["frameId"] = json!(f);
         }
-        self.repl_results.push(("input".into(), expr.to_string()));
-        self.request("evaluate", args, Pending::Evaluate(EvalTarget::Repl));
+        self.push_repl(ReplEntry::Input(expr.to_string()));
+        let epoch = self.stop_epoch;
+        self.request("evaluate", args, Pending::Evaluate(EvalTarget::Repl(expr.to_string()), epoch));
     }
 
+    /// Evaluates for the Evaluate Expression dialog (`dialog_result`).
+    pub fn evaluate_dialog(&mut self, expr: &str) {
+        let Some(frame) = self.frames.get(self.selected_frame) else { return };
+        let fid = frame.id;
+        let epoch = self.stop_epoch;
+        self.dialog_result = None;
+        self.request("evaluate", json!({ "expression": expr, "frameId": fid, "context": "repl" }), Pending::Evaluate(EvalTarget::Dialog(expr.to_string()), epoch));
+    }
+
+    /// Evaluates for the editor's value tooltip (`hover_result`).
     pub fn evaluate_hover(&mut self, expr: &str) {
         let Some(frame) = self.frames.get(self.selected_frame) else { return };
         let fid = frame.id;
-        self.request("evaluate", json!({ "expression": expr, "frameId": fid, "context": "hover" }), Pending::Evaluate(EvalTarget::Hover(expr.to_string())));
+        let epoch = self.stop_epoch;
+        self.request("evaluate", json!({ "expression": expr, "frameId": fid, "context": "hover" }), Pending::Evaluate(EvalTarget::Hover(expr.to_string()), epoch));
     }
 
+    /// Set Value: assigns `value` (a Python expression) to `name` in the container `reference`.
     pub fn set_variable(&mut self, reference: i64, name: &str, value: &str) {
-        self.request("setVariable", json!({ "variablesReference": reference, "name": name, "value": value }), Pending::Control);
-        self.request_variables(reference);
+        if !self.is_stopped() {
+            return;
+        }
+        let epoch = self.stop_epoch;
+        self.request("setVariable", json!({ "variablesReference": reference, "name": name, "value": value }), Pending::SetVariable { reference, name: name.to_string(), epoch });
+    }
+
+    /// Asks for debug console completions of `text` with the cursor at byte offset `cursor`;
+    /// the answer arrives in `completions`.
+    pub fn request_completions(&mut self, text: &str, cursor: usize) {
+        let Some(frame) = self.frames.get(self.selected_frame) else { return };
+        let fid = frame.id;
+        let (line, column) = completion_position(text, cursor);
+        self.completion_seq += 1;
+        let (id, epoch) = (self.completion_seq, self.stop_epoch);
+        self.completions = None;
+        self.request("completions", json!({ "text": text, "line": line, "column": column, "frameId": fid }), Pending::Completions { id, text: text.to_string(), cursor, epoch });
+    }
+
+    /// Smart Step Into: asks which calls of the current statement can be entered
+    /// (answer in `step_in_targets`).
+    pub fn request_step_in_targets(&mut self) {
+        let Some(frame) = self.frames.first() else { return };
+        let fid = frame.id;
+        self.step_in_targets = None;
+        let epoch = self.stop_epoch;
+        self.request("stepInTargets", json!({ "frameId": fid }), Pending::StepInTargets(epoch));
+    }
+
+    /// Steps into the call `target_id` of [`DebugSession::step_in_targets`].
+    pub fn step_into_target(&mut self, target_id: i64) {
+        self.step_in_targets = None;
+        let Some(t) = self.control_thread() else { return };
+        self.request("stepIn", json!({ "threadId": t, "targetId": target_id }), Pending::Control);
+        self.state = DebugState::Running;
+        self.end_suspension();
+    }
+
+    /// Jump to Cursor / Set Next Statement: continues the top frame at `line`
+    /// of `path` without running the code in between.
+    pub fn jump_to_line(&mut self, path: &Path, line: usize) {
+        if !self.is_stopped() {
+            return;
+        }
+        if self.frames.first().and_then(|f| f.path.as_deref()) != Some(path) {
+            self.errors.push("Jump to Cursor works only in the file of the current execution point (top frame)".into());
+            return;
+        }
+        self.request("gotoTargets", json!({ "source": { "path": path.to_string_lossy() }, "line": line }), Pending::GotoTargets(line));
+    }
+
+    /// Run to Cursor: resumes until `line` of `path` (or an earlier breakpoint);
+    /// the breakpoint it needs is removed at the next suspension.
+    pub fn run_to_cursor(&mut self, path: &Path, line: usize) {
+        if !self.is_stopped() {
+            return;
+        }
+        self.run_to_cursor = Some((path.to_path_buf(), line));
+        self.send_breakpoints_for(path);
+        self.continue_();
     }
 
     fn control(&mut self, command: &str) {
-        let Some(t) = self.stopped_thread() else { return };
+        let Some(t) = self.control_thread() else { return };
         self.request(command, json!({ "threadId": t }), Pending::Control);
         self.state = DebugState::Running;
-        self.frames.clear();
+        self.end_suspension();
     }
 
     pub fn continue_(&mut self) {
@@ -667,6 +1211,28 @@ impl Drop for DebugSession {
 
 fn parse_variable(v: &Value) -> Variable {
     Variable { name: v["name"].as_str().unwrap_or("").to_string(), value: v["value"].as_str().unwrap_or("").to_string(), type_name: v["type"].as_str().unwrap_or("").to_string(), variables_reference: v["variablesReference"].as_i64().unwrap_or(0), evaluate_name: v["evaluateName"].as_str().map(str::to_owned) }
+}
+
+/// The text of a Python `str` repr such as `'it\'s'` (None when `s` is not one).
+fn unquote_python_str(s: &str) -> Option<String> {
+    let q = s.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+    let inner = s.strip_prefix(q)?.strip_suffix(q)?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    Some(out)
 }
 
 fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, kind: OutputKind, tx: Sender<OutputChunk>) {
@@ -820,22 +1386,96 @@ mod tests {
         false
     }
 
-    #[test]
-    fn breakpoint_stop_variables_and_continue() {
-        let Ok(py) = which::which("python3") else { return };
+    /// python3 with debugpy installed (the debugpy tests are skipped without it).
+    fn python_with_debugpy() -> Option<PathBuf> {
+        let py = which::which("python3").ok()?;
         if Command::new(&py).args(["-c", "import debugpy"]).output().map(|o| !o.status.success()).unwrap_or(true) {
             eprintln!("debugpy not installed; skipping");
-            return;
+            return None;
         }
-        let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("prog.py");
-        std::fs::write(&script, "import sys\nx = 41\ny = x + 1\nprint('done', y)\nsys.exit(3)\n").unwrap();
+        Some(py)
+    }
+
+    fn setup(path: &Path, bps: Vec<Breakpoint>) -> LaunchSetup {
+        let mut map = HashMap::new();
+        if !bps.is_empty() {
+            map.insert(path.to_path_buf(), bps);
+        }
+        LaunchSetup { breakpoints: map, options: DebugOptions { just_my_code: false, ..Default::default() }, ..Default::default() }
+    }
+
+    fn launch_script(id: u64, py: &Path, dir: &Path, name: &str, code: &str, opts: &str, setup_fn: impl FnOnce(&Path) -> LaunchSetup) -> (DebugSession, PathBuf) {
+        let script = dir.join(name);
+        std::fs::write(&script, code).unwrap();
         let mut cfg = RunConfig::for_script(&script);
-        cfg.interpreter = Some(py);
-        let mut bps = HashMap::new();
-        bps.insert(script.clone(), vec![Breakpoint { line: 3, condition: None, log_message: None, enabled: true, verified: false }]);
-        let mut s = DebugSession::launch(1, &cfg, None, dir.path(), bps, vec!["uncaught".into()]).expect("launch");
-        assert!(wait_until(&mut s, |s| s.is_stopped(), 30), "did not stop: state={:?} output={}", s.state, s.output.iter().map(|c| c.text.as_str()).collect::<String>());
+        cfg.interpreter = Some(py.to_path_buf());
+        cfg.interpreter_options = opts.into();
+        let s = DebugSession::launch(id, &cfg, None, dir, setup_fn(&script)).expect("launch");
+        (s, script)
+    }
+
+    fn output_text(s: &DebugSession) -> String {
+        s.output.iter().map(|c| c.text.as_str()).collect()
+    }
+
+    fn top_line(s: &DebugSession) -> Option<usize> {
+        s.frames.first().map(|f| f.line)
+    }
+
+    fn local(s: &DebugSession, name: &str) -> Option<String> {
+        let r = s.scopes.first()?.variables_reference;
+        s.variables.get(&r)?.iter().find(|v| v.name == name).map(|v| v.value.clone())
+    }
+
+    /// "Do not step into library scripts" (justMyCode): Step Into skips library
+    /// code, while breakpoints set in library files before the launch still suspend.
+    #[test]
+    fn just_my_code_skips_library_code_but_keeps_its_breakpoints() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let (plain, marked) = (lib.join("plain.py"), lib.join("marked.py"));
+        std::fs::write(&plain, "def twice(v):\n    return v * 2\n").unwrap();
+        std::fs::write(&marked, "def thrice(v):\n    u = v * 3\n    return u\n").unwrap();
+        let script = dir.path().join("main.py");
+        std::fs::write(&script, format!("import sys\nsys.path.insert(0, {:?})\nimport plain, marked\na = plain.twice(1)\nb = marked.thrice(a)\nprint('result', a, b)\n", lib.to_string_lossy())).unwrap();
+        let mut cfg = RunConfig::for_script(&script);
+        cfg.interpreter = Some(py.clone());
+        // pydevd treats LIBRARY_ROOTS like site-packages.
+        cfg.env.insert("LIBRARY_ROOTS".into(), lib.to_string_lossy().into_owned());
+        let mut map = HashMap::new();
+        map.insert(script.clone(), vec![Breakpoint::new(4)]);
+        map.insert(marked.clone(), vec![Breakpoint::new(2)]);
+        let setup = LaunchSetup { breakpoints: map, options: DebugOptions::default(), ..Default::default() };
+        assert!(setup.options.just_my_code);
+        let mut s = DebugSession::launch(9, &cfg, None, dir.path(), setup).expect("launch");
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(4), 30), "state={:?} output={}", s.state, output_text(&s));
+        assert_eq!(s.is_verified(&marked, 2), Some(true), "the library file with a breakpoint counts as the user's code");
+        // A breakpoint added to another library file now is reported, and does not suspend.
+        s.set_breakpoints(&plain, vec![Breakpoint::new(2)]);
+        assert!(wait_until(&mut s, |s| s.is_verified(&plain, 2) == Some(false), 10), "{:?}", s.breakpoints.get(&plain));
+        let errors = s.take_errors();
+        assert!(errors.iter().any(|e| e.contains("plain.py:2") && e.contains("library file")), "{errors:?}");
+        // Step Into does not enter plain.twice (library code).
+        s.step_into();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && !s.frames.is_empty(), 15), "{:?}", s.state);
+        assert_eq!((s.frames[0].name.as_str(), top_line(&s)), ("<module>", Some(5)), "stepped into library code: {:?}", s.frames.first());
+        // The breakpoint in the library file suspends.
+        s.continue_();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && s.frames.first().is_some_and(|f| f.name == "thrice"), 15), "library breakpoint ignored: {:?} {:?} {}", s.state, s.frames.first(), output_text(&s));
+        assert_eq!(top_line(&s), Some(2));
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20), "{:?}", s.state);
+        assert!(output_text(&s).contains("result 2 6"), "{}", output_text(&s));
+    }
+
+    #[test]
+    fn breakpoint_stop_variables_and_continue() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = launch_script(1, &py, dir.path(), "prog.py", "import sys\nx = 41\ny = x + 1\nprint('done', y)\nsys.exit(3)\n", "", |p| setup(p, vec![Breakpoint::new(3)]));
+        assert!(wait_until(&mut s, |s| s.is_stopped(), 30), "did not stop: state={:?} output={}", s.state, output_text(&s));
         assert!(wait_until(&mut s, |s| !s.frames.is_empty() && !s.scopes.is_empty() && s.variables.values().any(|v| v.iter().any(|x| x.name == "x")), 15), "frames/vars missing");
         let top = &s.frames[0];
         assert_eq!(top.line, 3);
@@ -849,9 +1489,12 @@ mod tests {
         s.step_over();
         assert!(wait_until(&mut s, |s| s.is_stopped() && s.frames.first().map(|f| f.line == 4).unwrap_or(false), 15), "step over failed: {:?}", s.state);
         s.continue_();
-        assert!(wait_until(&mut s, |s| matches!(s.state, DebugState::Terminated(_)), 20), "did not terminate: {:?}", s.state);
-        let text: String = s.output.iter().map(|c| c.text.as_str()).collect();
-        assert!(text.contains("done 42"), "{text}");
+        assert!(s.frames.is_empty() && s.scopes.is_empty() && s.variables.is_empty(), "the suspension's frames and variables are gone once running");
+        // debugpy's `terminated` event has no exit code; the process's is used.
+        assert!(wait_until(&mut s, |s| s.state == DebugState::Terminated(Some(3)), 20), "did not terminate with the exit code: {:?}", s.state);
+        assert!(output_text(&s).contains("done 42"), "{}", output_text(&s));
+        s.poll();
+        assert_eq!(output_text(&s).matches("Process finished with exit code 3").count(), 1, "{}", output_text(&s));
     }
 
     #[test]
@@ -861,7 +1504,7 @@ mod tests {
         cfg.interpreter = Some(PathBuf::from("/usr/bin/python3"));
         cfg.interpreter_options = "-X dev -O".into();
         cfg.parameters = "--port 80".into();
-        let (program, args, _, _) = debug_command(&cfg, None, root, 5678);
+        let (program, args, _, _) = debug_command(&cfg, None, root, 5678, &DebugOptions::default()).unwrap();
         assert_eq!(program, PathBuf::from("/usr/bin/python3"));
         assert_eq!(args, vec!["-X", "dev", "-O", "-Xfrozen_modules=off", "-m", "debugpy", "--listen", "127.0.0.1:5678", "--wait-for-client", "/proj/app.py", "--port", "80"]);
         // A test configuration debugs `-m pytest <node id>`.
@@ -869,7 +1512,7 @@ mod tests {
         cfg.interpreter_options.clear();
         cfg.parameters.clear();
         cfg.working_dir = None;
-        let (_, args, _, _) = debug_command(&cfg, None, root, 1);
+        let (_, args, _, _) = debug_command(&cfg, None, root, 1, &DebugOptions::default()).unwrap();
         assert_eq!(args[5..], ["--wait-for-client", "-m", "pytest", "tests/test_a.py::TestK::test_x"]);
     }
 
@@ -887,7 +1530,7 @@ mod tests {
         cfg.interpreter = Some(py);
         cfg.interpreter_options = "-X dev".into();
         cfg.redirect_input = Some(PathBuf::from("input.txt"));
-        let mut s = DebugSession::launch(3, &cfg, None, dir.path(), HashMap::new(), vec!["uncaught".into()]).expect("launch");
+        let mut s = DebugSession::launch(3, &cfg, None, dir.path(), LaunchSetup::default()).expect("launch");
         let finished = wait_until(&mut s, |s| matches!(s.state, DebugState::Terminated(_) | DebugState::Failed(_)), 30);
         let text: String = s.output.iter().map(|c| c.text.as_str()).collect();
         assert!(finished, "state={:?} output={text}", s.state);
@@ -896,16 +1539,9 @@ mod tests {
 
     #[test]
     fn uncaught_exception_stops_with_info() {
-        let Ok(py) = which::which("python3") else { return };
-        if Command::new(&py).args(["-c", "import debugpy"]).output().map(|o| !o.status.success()).unwrap_or(true) {
-            return;
-        }
+        let Some(py) = python_with_debugpy() else { return };
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("boom.py");
-        std::fs::write(&script, "def f():\n    raise ValueError('bad')\nf()\n").unwrap();
-        let mut cfg = RunConfig::for_script(&script);
-        cfg.interpreter = Some(py);
-        let mut s = DebugSession::launch(2, &cfg, None, dir.path(), HashMap::new(), vec!["uncaught".into()]).expect("launch");
+        let (mut s, _) = launch_script(2, &py, dir.path(), "boom.py", "def f():\n    raise ValueError('bad')\nf()\n", "", |p| setup(p, vec![]));
         assert!(wait_until(&mut s, |s| s.is_stopped() && s.exception_info.is_some() && !s.frames.is_empty(), 30), "state={:?}", s.state);
         let (id, desc, _) = s.exception_info.clone().unwrap();
         assert!(id.contains("ValueError"), "{id}");
@@ -913,5 +1549,238 @@ mod tests {
         assert_eq!(s.frames[0].name, "f");
         s.stop();
         assert!(wait_until(&mut s, |s| !s.is_active(), 10));
+    }
+
+    /// Interpreter options used to end up after debugpy's switches, which it rejects.
+    #[test]
+    fn interpreter_options_reach_the_debuggee() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, _) = launch_script(3, &py, dir.path(), "flags.py", "import sys\nmode = sys.flags.dev_mode\nprint('dev', mode)\n", "-X dev -u", |p| setup(p, vec![Breakpoint::new(3)]));
+        assert!(wait_until(&mut s, |s| s.is_stopped() && local(s, "mode").is_some(), 30), "state={:?} output={}", s.state, output_text(&s));
+        assert_eq!(local(&s, "mode").as_deref(), Some("True"));
+        assert!(output_text(&s).lines().next().unwrap_or("").contains("-X dev -u -Xfrozen_modules=off -m debugpy"), "{}", output_text(&s));
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20));
+        assert!(output_text(&s).contains("dev True"), "{}", output_text(&s));
+    }
+
+    #[test]
+    fn set_value_completions_threads_and_console_order() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        // Stepping one thread resumes the others (debugpy's default), so the main
+        // thread keeps looping after the breakpoint instead of finishing the program.
+        let code = "import threading\nimport time\n\n\ndef worker():\n    n = 0\n    while not stop.is_set():\n        n += 1\n        time.sleep(0.01)\n\n\nstop = threading.Event()\nt = threading.Thread(target=worker, name='Worker-1')\nt.start()\ntime.sleep(0.2)\nitems = [1, 2, 3]\nprint('before', items)\nprint('after', items)\nwhile True:\n    time.sleep(0.01)\n";
+        let (mut s, _) = launch_script(4, &py, dir.path(), "threads.py", code, "", |p| setup(p, vec![Breakpoint::new(18)]));
+        assert!(wait_until(&mut s, |s| s.is_stopped() && local(s, "items").is_some() && s.threads.len() >= 2, 30), "state={:?} threads={:?} output={}", s.state, s.threads, output_text(&s));
+        assert!(wait_until(&mut s, |s| output_text(s).contains("before [1, 2, 3]"), 10), "{}", output_text(&s));
+        // Set Value, then watches and the variables reflect the new value.
+        s.add_watch("len(items)");
+        assert!(wait_until(&mut s, |s| s.watches[0].result.is_some(), 10));
+        assert_eq!(s.watches[0].result.as_ref().unwrap().value, "3");
+        let locals = s.scopes[0].variables_reference;
+        s.set_variable(locals, "items", "[7, 8]");
+        assert!(wait_until(&mut s, |s| local(s, "items").as_deref() == Some("[7, 8]") && s.watches[0].result.as_ref().is_some_and(|r| r.value == "2"), 10), "set value: {:?} {:?}", local(&s, "items"), s.watches[0]);
+        // Completions in the current frame.
+        s.request_completions("ite", 3);
+        assert!(wait_until(&mut s, |s| s.completions.is_some(), 10));
+        assert!(s.completions.as_ref().unwrap().items.iter().any(|c| c.label == "items"), "{:?}", s.completions);
+        s.request_completions("items.app", 9);
+        assert!(wait_until(&mut s, |s| s.completions.is_some(), 10));
+        assert!(s.completions.as_ref().unwrap().items.iter().any(|c| c.label == "append"), "{:?}", s.completions);
+        // Multi-line input completes on the cursor's line.
+        let multi = "first = 1\nitems.cou";
+        s.request_completions(multi, multi.len());
+        assert!(wait_until(&mut s, |s| s.completions.is_some(), 10));
+        assert!(s.completions.as_ref().unwrap().items.iter().any(|c| c.label == "count"), "{:?}", s.completions);
+        // The console log stays in order: input, result.
+        s.evaluate_repl("items + [9]");
+        assert!(wait_until(&mut s, |s| s.repl.iter().any(|r| matches!(&r.entry, ReplEntry::Value(v) if v.value == "[7, 8, 9]" && v.variables_reference != 0 && v.name == "items + [9]")), 10), "{:?}", s.repl);
+        s.evaluate_repl("undefined_name");
+        assert!(wait_until(&mut s, |s| s.repl.iter().any(|r| matches!(&r.entry, ReplEntry::Error(e) if e.contains("undefined_name"))), 10), "{:?}", s.repl);
+        // What console code prints shows once: pydevd also copies it to `output` events.
+        s.evaluate_repl("print('from-the-console')");
+        assert!(wait_until(&mut s, |s| output_text(s).contains("from-the-console") && !s.repl_evaluation_pending(), 10), "{}", output_text(&s));
+        std::thread::sleep(Duration::from_millis(300));
+        s.poll();
+        assert_eq!(output_text(&s).matches("from-the-console").count(), 1, "{}", output_text(&s));
+        assert!(matches!(s.repl[0].entry, ReplEntry::Input(_)) && s.repl.windows(2).all(|w| w[0].at <= w[1].at));
+        // Another thread: its own frames, and stepping acts on it.
+        let main = s.stopped_thread().unwrap();
+        let worker = s.threads.iter().find(|t| t.1 == "Worker-1").map(|t| t.0).expect("worker thread");
+        s.select_thread(worker);
+        assert!(wait_until(&mut s, |s| s.frames.first().is_some_and(|f| f.name == "worker"), 10), "{:?}", s.frames);
+        let line = top_line(&s).unwrap();
+        s.step_over();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && s.stopped_thread() == Some(worker) && s.frames.first().is_some_and(|f| f.name == "worker" && f.line != line), 15), "step on the worker: {:?} {:?}", s.state, s.frames.first());
+        s.select_thread(main);
+        assert!(wait_until(&mut s, |s| s.frames.first().is_some_and(|f| f.name == "<module>" && f.line >= 18), 10), "{:?}", s.frames.first());
+        s.continue_();
+        assert!(wait_until(&mut s, |s| output_text(s).contains("after [7, 8]"), 10), "the new value is used: {}", output_text(&s));
+        s.stop();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 10), "{:?}", s.state);
+    }
+
+    #[test]
+    fn conditional_log_and_temporary_breakpoints() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let code = "total = 0\nfor i in range(6):\n    total += i\n    print('i', i)\nprint('total', total)\nprint('end')\n";
+        let (mut s, script) = launch_script(5, &py, dir.path(), "loop.py", code, "", |p| {
+            let mut cond = Breakpoint::new(3);
+            // Would hold on every later iteration too: only "Remove once hit" stops it.
+            cond.condition = Some("i >= 2".into());
+            cond.temporary = true;
+            cond.log_message = Some("hit at {i}".into());
+            let mut logpoint = Breakpoint::new(4);
+            logpoint.suspend = false;
+            logpoint.log_message = Some("log total={total}".into());
+            let mut hits = Breakpoint::new(5);
+            hits.hit_condition = Some("1".into());
+            setup(p, vec![cond, logpoint, hits])
+        });
+        assert!(wait_until(&mut s, |s| s.is_stopped() && local(s, "i").is_some(), 30), "state={:?} output={}", s.state, output_text(&s));
+        assert_eq!(top_line(&s), Some(3));
+        assert_eq!(local(&s, "i").as_deref(), Some("2"), "the condition holds");
+        assert!(wait_until(&mut s, |s| output_text(s).contains("hit at 2\n"), 10), "a suspending breakpoint logs its message: {}", output_text(&s));
+        assert!(output_text(&s).contains("log total=0\n") && output_text(&s).contains("log total=1\n"), "logpoints: {}", output_text(&s));
+        // Removed once hit.
+        assert!(wait_until(&mut s, |s| !s.breakpoints[&script].iter().any(|b| b.line == 3), 10));
+        assert_eq!(s.take_removed_breakpoints(), vec![(script.clone(), 3)]);
+        s.continue_();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(5), 15), "next stop is the hit-count breakpoint: {:?} {:?}", s.state, s.frames.first());
+        assert!(output_text(&s).contains("log total=15\n"), "logpoints never suspend: {}", output_text(&s));
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20), "{:?}", s.state);
+    }
+
+    #[test]
+    fn exception_class_breakpoints_and_mute() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let code = "for exc in (KeyError, ValueError, ValueError):\n    try:\n        raise exc('x')\n    except Exception:\n        pass\nprint('end')\n";
+        let (mut s, _) = launch_script(6, &py, dir.path(), "exc.py", code, "", |p| {
+            let mut setup = setup(p, vec![]);
+            setup.exceptions.classes.push(ExceptionClassBreakpoint { name: "ValueError".into(), enabled: true, on_raise: true, on_terminate: false });
+            setup
+        });
+        assert!(wait_until(&mut s, |s| s.is_stopped() && s.exception_info.is_some(), 30), "state={:?} output={}", s.state, output_text(&s));
+        assert!(s.exception_info.as_ref().unwrap().0.contains("ValueError"), "{:?}", s.exception_info);
+        // Muted: the second ValueError does not stop.
+        s.set_muted(true);
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20), "muted breakpoints still stopped: {:?}", s.state);
+        assert!(output_text(&s).contains("end"));
+    }
+
+    #[test]
+    fn run_to_cursor_leaves_no_breakpoint_behind() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let code = "x = 0\nfor i in range(3):\n    x += 1\n    print('i', i)\nprint('end', x)\n";
+        let (mut s, script) = launch_script(7, &py, dir.path(), "rtc.py", code, "", |p| setup(p, vec![Breakpoint::new(1)]));
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(1), 30), "state={:?}", s.state);
+        s.run_to_cursor(&script, 4);
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(4), 15), "{:?} {:?}", s.state, s.frames.first());
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20), "stopped again at the Run to Cursor line: {:?} {:?}", s.state, s.frames.first());
+        assert!(output_text(&s).contains("end 3"));
+    }
+
+    #[test]
+    fn smart_step_into_and_jump_to_line() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let code = "def double(v):\n    return v * 2\n\n\ndef inc(v):\n    return v + 1\n\n\nmarker = 'a'\nmarker = 'b'\ntotal = double(inc(1))\nprint('total', total, marker)\n";
+        let (mut s, script) = launch_script(8, &py, dir.path(), "calls.py", code, "", |p| setup(p, vec![Breakpoint::new(10)]));
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(10), 30), "state={:?}", s.state);
+        // Jump over `marker = 'b'`.
+        s.jump_to_line(&script, 11);
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(11), 15), "jump: {:?} errors={:?}", s.frames.first(), s.errors);
+        s.jump_to_line(Path::new("/elsewhere.py"), 1);
+        assert_eq!(s.take_errors().len(), 1, "only within the current file");
+        // Smart Step Into `double` (not `inc`, which runs first).
+        s.request_step_in_targets();
+        assert!(wait_until(&mut s, |s| s.step_in_targets.is_some(), 10));
+        let targets = s.step_in_targets.clone().unwrap();
+        let double = targets.iter().find(|t| t.label.starts_with("double(")).unwrap_or_else(|| panic!("{targets:?}")).id;
+        s.step_into_target(double);
+        assert!(wait_until(&mut s, |s| s.is_stopped() && s.frames.first().is_some_and(|f| f.name == "double"), 15), "smart step into: {:?}", s.frames.first());
+        assert!(wait_until(&mut s, |s| local(s, "v").as_deref() == Some("2"), 10), "inc already ran: {:?}", local(&s, "v"));
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20), "{:?}", s.state);
+        assert!(output_text(&s).contains("total 4 a"), "{}", output_text(&s));
+    }
+
+    /// A breakpoint on a line without code: debugpy puts it on a line with code.
+    /// The session keeps knowing it by its own line (the editor's text may differ
+    /// from the file on disk) until the IDE adopts the move; hits match it either way.
+    #[test]
+    fn breakpoints_on_lines_without_code_move() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let code = "def f():\n    a = 1\n    # comment\n    return a + 1\n\n\nprint('f', f())\nprint('g', f())\n";
+        let (mut s, script) = launch_script(10, &py, dir.path(), "moved.py", code, "", |p| {
+            let mut bp = Breakpoint::new(3);
+            bp.log_message = Some("hit here".into());
+            setup(p, vec![bp])
+        });
+        assert!(wait_until(&mut s, |s| s.is_stopped() && !s.frames.is_empty(), 30), "state={:?} output={}", s.state, output_text(&s));
+        let moved = s.take_moved_breakpoints();
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        let (path, from, to) = moved[0].clone();
+        assert_eq!((path, from), (script.clone(), 3));
+        assert!(to == 2 || to == 4, "{to}");
+        assert_eq!(top_line(&s), Some(to), "it stops where the breakpoint went");
+        assert_eq!(s.breakpoints[&script].iter().map(|b| (b.line, b.verified)).collect::<Vec<_>>(), vec![(3, true)], "known by its own line until adopted");
+        assert!(wait_until(&mut s, |s| output_text(s).matches("hit here").count() == 1, 10), "the hit is matched: {}", output_text(&s));
+        s.adopt_moved_breakpoint(&script, 3, to);
+        assert_eq!(s.breakpoints[&script].iter().map(|b| (b.line, b.verified)).collect::<Vec<_>>(), vec![(to, true)]);
+        assert_eq!((s.is_verified(&script, to), s.is_verified(&script, 3)), (Some(true), None));
+        // The next hit is matched to the adopted line (its log message shows again).
+        s.continue_();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(to) && output_text(s).matches("hit here").count() == 2, 15), "{:?} {}", s.state, output_text(&s));
+        assert!(s.take_moved_breakpoints().is_empty());
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20), "{:?}", s.state);
+        assert!(output_text(&s).contains("f 2") && output_text(&s).contains("g 2"), "{}", output_text(&s));
+    }
+
+    /// The review's repro: debugpy checks breakpoint lines against the file on
+    /// disk. After two lines were typed at the top of the unsaved editor, the IDE
+    /// shifts its breakpoints 4 → 6 and 7 → 9; on disk those are a blank line and
+    /// past the end, so debugpy answers 4 and 8. The session reports that but keeps
+    /// the IDE's lines (it used to move them, and the IDE saved the wrong lines),
+    /// and a hit still names the IDE's line.
+    #[test]
+    fn unsaved_edits_keep_the_ides_breakpoint_lines() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let code = "def f():\n    a = 1\n    b = 2\n    return a + b\n\n\nprint(f())\nprint('end')\n";
+        let (mut s, script) = launch_script(11, &py, dir.path(), "edit.py", code, "", |p| setup(p, vec![Breakpoint::new(4), Breakpoint::new(7)]));
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(7), 30), "state={:?} output={}", s.state, output_text(&s));
+        assert!(s.take_moved_breakpoints().is_empty());
+        let mut temporary = Breakpoint::new(6);
+        temporary.temporary = true;
+        s.set_breakpoints(&script, vec![temporary, Breakpoint::new(9)]);
+        assert!(wait_until(&mut s, |s| s.bp_requests_in_flight == 0, 10));
+        assert_eq!(s.take_moved_breakpoints(), vec![(script.clone(), 6, 4), (script.clone(), 9, 8)], "what debugpy made of the lines on disk");
+        assert_eq!(s.breakpoints[&script].iter().map(|b| (b.line, b.verified)).collect::<Vec<_>>(), vec![(6, true), (9, true)], "the IDE's lines stay");
+        assert_eq!((s.is_verified(&script, 6), s.is_verified(&script, 4)), (Some(true), None));
+        // debugpy stops at 4 for the IDE's line 6: the temporary breakpoint is removed there.
+        s.continue_();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(4) && !s.removed_breakpoints.is_empty(), 15), "{:?} {:?}", s.state, s.frames.first());
+        assert_eq!(s.take_removed_breakpoints(), vec![(script.clone(), 6)]);
+        assert_eq!(s.breakpoints[&script].iter().map(|b| b.line).collect::<Vec<_>>(), vec![9]);
+        s.stop();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 10), "{:?}", s.state);
+    }
+
+    #[test]
+    fn python_reprs_are_unquoted() {
+        assert_eq!(unquote_python_str("'it\\'s\\n'").as_deref(), Some("it's\n"));
+        assert_eq!(unquote_python_str("\"a\"").as_deref(), Some("a"));
+        assert_eq!(unquote_python_str("42"), None);
     }
 }

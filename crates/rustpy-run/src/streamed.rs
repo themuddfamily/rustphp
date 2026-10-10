@@ -31,9 +31,9 @@ impl Exit {
 }
 
 /// The pieces of a Python command line produced by [`RunSession::command_for`],
-/// split so that `-m coverage run …` / the profiler runner can be inserted
-/// between the interpreter options and the target.
-pub(crate) struct PythonCommand {
+/// split so that `-m coverage run …`, the profiler runner or `-m debugpy …` can be
+/// inserted between the interpreter options and the target.
+pub struct PythonCommand {
     pub python: PathBuf,
     pub interpreter_options: Vec<String>,
     /// Everything after the interpreter options: `script args…` or `-m module args…`.
@@ -46,7 +46,7 @@ pub(crate) struct PythonCommand {
 
 impl PythonCommand {
     /// Splits the configuration's command; errors for non-Python configurations.
-    pub(crate) fn for_config(cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, feature: &str) -> anyhow::Result<PythonCommand> {
+    pub fn for_config(cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, feature: &str) -> anyhow::Result<PythonCommand> {
         if matches!(cfg.kind, RunConfigKind::ShellScript { .. }) {
             anyhow::bail!("{feature} is only available for Python run configurations");
         }
@@ -66,7 +66,7 @@ impl PythonCommand {
     }
 
     /// `python [opts] <inserted…> <target…>` rendered for display.
-    pub(crate) fn command_line(&self, inserted: &[String]) -> String {
+    pub fn command_line(&self, inserted: &[String]) -> String {
         std::iter::once(self.python.to_string_lossy().into_owned())
             .chain(self.interpreter_options.iter().cloned())
             .chain(inserted.iter().cloned())

@@ -239,13 +239,13 @@ impl IdeApp {
         let Some(p) = &self.project else { return };
         let root = p.root.clone();
         let interp = p.interpreter.clone();
-        let bps: std::collections::HashMap<PathBuf, Vec<Breakpoint>> = self.breakpoints.iter().map(|(p, lines)| (p.clone(), lines.iter().map(|l| Breakpoint { line: *l, condition: None, log_message: None, enabled: true, verified: false }).collect())).collect();
+        let setup = self.debug_launch_setup();
         if let Some(old) = &mut self.debug {
             old.stop();
         }
         let id = self.next_session_id;
         self.next_session_id += 1;
-        match DebugSession::launch(id, &launch, interp.as_ref(), &root, bps, vec!["uncaught".into()]) {
+        match DebugSession::launch(id, &launch, interp.as_ref(), &root, setup) {
             Ok(mut s) => {
                 let ws = Workspace::load(&root);
                 for w in ws.watches {

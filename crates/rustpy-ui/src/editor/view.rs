@@ -106,10 +106,12 @@ pub struct ViewConfig<'a> {
     pub run_lines: &'a [usize],
     /// VCS change markers (gutter bars).
     pub line_changes: &'a [rustpy_vcs::LineChange],
-    /// Lines (0-based) with breakpoints.
-    pub breakpoints: &'a [usize],
+    /// Lines (0-based) with breakpoints and how each is drawn.
+    pub breakpoints: &'a [(usize, BpGlyph)],
     /// Current execution line (0-based) while debugging.
     pub exec_line: Option<usize>,
+    /// Debugger values shown at the end of lines while suspended.
+    pub inline_values: &'a [InlineValue],
     /// Lines (0-based) with bookmarks and their mnemonic.
     pub bookmarks: &'a [(usize, Option<char>)],
     /// Git blame annotations per line (0-based): `(text, color band, tooltip)`.
@@ -135,6 +137,8 @@ pub enum ViewEvent {
     GutterClick(usize),
     /// The VCS change marker of a line was clicked (show the change popup).
     ChangeMarkerClick(usize),
+    /// The breakpoint of a line was right-clicked (edit its properties).
+    GutterContext(usize),
     /// Text was copied or cut to the clipboard.
     Copied(String),
     /// A paste larger than [`LARGE_PASTE_BYTES`] waits for confirmation.
@@ -181,6 +185,68 @@ mod change_bar_tests {
         assert!(hits_change_bar(fold_centre, right, false), "without a fold marker the target is wider");
         // Line numbers (right-aligned 18 px from the edge) still toggle breakpoints.
         assert!(!hits_change_bar(right - 18.0, right, false));
+    }
+}
+
+/// How a line breakpoint is drawn in the gutter.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BpGlyph {
+    Enabled,
+    Disabled,
+    /// Has a condition or hit count.
+    Conditional,
+    /// Logs without suspending.
+    Log,
+    /// Removed once hit.
+    Temporary,
+    /// The debugger did not accept it (e.g. no code on that line).
+    Unverified,
+    /// Mute Breakpoints is on.
+    Muted,
+}
+
+/// A debugger value painted after the end of a line (`x = 41`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineValue {
+    /// 0-based line.
+    pub line: usize,
+    pub text: String,
+    /// The value changed since the previous suspension.
+    pub changed: bool,
+}
+
+/// Paints a breakpoint glyph centred at `c`.
+fn paint_breakpoint(painter: &egui::Painter, c: Pos2, glyph: BpGlyph, gutter_bg: Color32) {
+    let red = Color32::from_rgb(0xDB, 0x5C, 0x5C);
+    let r = 5.5;
+    match glyph {
+        BpGlyph::Enabled => {
+            painter.circle_filled(c, r, red);
+        }
+        BpGlyph::Disabled => {
+            painter.circle_stroke(c, r - 0.5, Stroke::new(1.5, red));
+        }
+        BpGlyph::Muted => {
+            painter.circle_filled(c, r, Color32::from_rgb(0x9A, 0x9A, 0x9A));
+        }
+        BpGlyph::Log => {
+            painter.circle_filled(c, r, Color32::from_rgb(0xE8, 0xA8, 0x3C));
+        }
+        BpGlyph::Conditional => {
+            painter.circle_filled(c, r, red);
+            painter.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "?", FontId::proportional(9.0), Color32::WHITE);
+        }
+        BpGlyph::Temporary => {
+            painter.circle_filled(c, r, red);
+            painter.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "1", FontId::proportional(8.5), Color32::WHITE);
+        }
+        BpGlyph::Unverified => {
+            painter.circle_filled(c, r, red.gamma_multiply(0.45));
+            let d = 2.5;
+            let s = Stroke::new(1.3, gutter_bg);
+            painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], s);
+            painter.line_segment([c + Vec2::new(-d, d), c + Vec2::new(d, -d)], s);
+        }
     }
 }
 
@@ -641,6 +707,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
+        // ---- debugger values after the line end -----------------------------------
+        if !cfg.inline_values.is_empty() {
+            let dim = if cfg.theme.dark { Color32::from_rgb(0x8C, 0x9A, 0xA8) } else { Color32::from_rgb(0x6A, 0x73, 0x7D) };
+            let value_font = FontId::new(font_size * 0.92, mono_family(false, true));
+            for ll in &layouts {
+                let Some(v) = cfg.inline_values.iter().find(|v| v.line == ll.line) else { continue };
+                if matches!(fold_starts.get(&ll.line), Some((true, _))) {
+                    continue;
+                }
+                let Some(row) = ll.galley.rows.last() else { continue };
+                let r = row.rect();
+                let pos = Pos2::new(ll.origin.x + r.right() + char_w * 2.0, ll.origin.y + r.center().y);
+                painter.text(pos, Align2::LEFT_CENTER, &v.text, value_font.clone(), if v.changed { cfg.theme.accent } else { dim });
+            }
+        }
+
         // ---- diagnostics: wavy underlines (strike-through for deprecations) ----
         for d in &diagnostics {
             let look = super::diag_style::look(d);
@@ -816,8 +898,27 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let color = if is_current { rgb(cfg.scheme.editor.line_number_current) } else { rgb(cfg.scheme.editor.line_number) };
                 painter.text(Pos2::new(gutter_rect.right() - 18.0, y), Align2::RIGHT_CENTER, n.to_string(), num_font.clone(), color);
             }
-            if cfg.breakpoints.contains(&line) {
-                painter.circle_filled(Pos2::new(gutter_rect.left() + annotation_w + 9.0, y), 5.5, Color32::from_rgb(0xDB, 0x5C, 0x5C));
+            if let Some((_, glyph)) = cfg.breakpoints.iter().find(|(l, _)| *l == line) {
+                let c = Pos2::new(gutter_rect.left() + annotation_w + 9.0, y);
+                paint_breakpoint(&painter, c, *glyph, rgb(cfg.scheme.editor.gutter_background));
+                // The glyph takes its own clicks: click removes, right-click edits.
+                let r = ui.interact(Rect::from_center_size(c, Vec2::new(16.0, line_h)), view.id.with(("bp", line)), Sense::click());
+                if r.clicked() {
+                    events.push(ViewEvent::GutterClick(line));
+                }
+                if r.secondary_clicked() {
+                    events.push(ViewEvent::GutterContext(line));
+                }
+                let what = match glyph {
+                    BpGlyph::Enabled => "Line breakpoint",
+                    BpGlyph::Conditional => "Conditional breakpoint",
+                    BpGlyph::Log => "Logging breakpoint (does not suspend)",
+                    BpGlyph::Temporary => "Temporary breakpoint (removed once hit)",
+                    BpGlyph::Disabled => "Disabled breakpoint",
+                    BpGlyph::Unverified => "Breakpoint not accepted by the debugger",
+                    BpGlyph::Muted => "Breakpoints are muted",
+                };
+                r.on_hover_text(format!("{what}\nClick to remove, right-click to edit"));
             }
             if let Some((_, mnemonic)) = cfg.bookmarks.iter().find(|(l, _)| *l == line) {
                 let r = Rect::from_center_size(Pos2::new(gutter_rect.right() - 8.0, y), Vec2::new(11.0, 13.0));
@@ -836,7 +937,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 painter.add(egui::Shape::convex_polygon(tri.to_vec(), Color32::from_rgb(0xF0, 0xD0, 0x50), Stroke::NONE));
             }
             if cfg.run_lines.contains(&line) {
-                let has_bp = cfg.breakpoints.contains(&line);
+                let has_bp = cfg.breakpoints.iter().any(|(l, _)| *l == line);
                 let icon = Rect::from_center_size(Pos2::new(gutter_rect.left() + annotation_w + if has_bp { 22.0 } else { 9.0 }, y), Vec2::splat(12.0));
                 let r = ui.interact(icon, view.id.with(("run", line)), Sense::click());
                 let c = if r.hovered() { Color32::from_rgb(0x6C, 0xC6, 0x6C) } else { Color32::from_rgb(0x59, 0xA8, 0x69) };
@@ -906,7 +1007,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let Some(row) = line_row(r.first_line).filter(|row| (first_row..last_row).contains(row)) else { continue };
                 // The icon shows what is drawn: a caret inside or a fold shows the source.
                 let rendered = doc_at_line(r.first_line).is_some();
-                let x = gutter_rect.left() + annotation_w + if cfg.breakpoints.contains(&r.first_line) { 22.0 } else { 9.0 };
+                let x = gutter_rect.left() + annotation_w + if cfg.breakpoints.iter().any(|(l, _)| *l == r.first_line) { 22.0 } else { 9.0 };
                 let icon = Rect::from_center_size(Pos2::new(x, row_y(row) + line_h / 2.0), Vec2::new(9.0, 11.0));
                 let resp = ui.interact(icon.expand(2.0), view.id.with(("doc_toggle", r.first_line)), Sense::click());
                 if rendered || gutter_hovered || resp.hovered() {
