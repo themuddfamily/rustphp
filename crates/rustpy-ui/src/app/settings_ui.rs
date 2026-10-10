@@ -33,6 +33,7 @@ pub(super) enum SettingsPage {
     Terminal,
     VersionControl,
     TrustedLocations,
+    SharedIndexes,
     Plugins,
 }
 
@@ -61,6 +62,7 @@ impl SettingsPage {
             SettingsPage::Terminal => "Tools › Terminal",
             SettingsPage::VersionControl => "Version Control › Git",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
+            SettingsPage::SharedIndexes => "Tools › Shared Indexes",
             SettingsPage::Plugins => "Plugins",
         }
     }
@@ -73,7 +75,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
-    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant)]),
+    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant), ("Shared Indexes", SettingsPage::SharedIndexes)]),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
@@ -159,7 +161,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs,
         SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
-        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
+        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::SharedIndexes | SettingsPage::Plugins => false,
     }
 }
 
@@ -708,6 +710,7 @@ impl IdeApp {
                     SettingsPage::Terminal => self.page_terminal(ui),
                     SettingsPage::VersionControl => self.page_vcs(ui),
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
+                    SettingsPage::SharedIndexes => self.page_shared_indexes(ui),
                     SettingsPage::Plugins => self.page_plugins(ui),
                 }
             });

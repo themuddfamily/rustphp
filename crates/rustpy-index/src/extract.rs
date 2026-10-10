@@ -1,0 +1,616 @@
+//! Symbol extraction: what an index records about one Python file.
+//!
+//! Recorded are the module-level classes, functions, variables and imported
+//! names (including those inside module-level `if`/`try`/`with` blocks), the
+//! members of classes (methods, nested classes, class variables) and the
+//! module's `__all__`. Function bodies are not entered: local definitions are
+//! not part of a module's API, and PyCharm's Go to Symbol does not list them
+//! either.
+//!
+//! The result depends only on the file's text, never on its path, so it can be
+//! cached by content hash and shared between machines (see [`crate::store`]).
+
+use rustc_hash::FxHashMap;
+use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::{SyntaxKind, SyntaxNode};
+
+/// What kind of declaration a [`Symbol`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SymbolKind {
+    Class,
+    Function,
+    /// A function defined in a class body.
+    Method,
+    Variable,
+    /// A variable with an upper-case name (`MAX_SIZE = 3`).
+    Constant,
+    /// A module-level name bound by an import: a re-export candidate. For a
+    /// star import (`from m import *`) the name is `*`.
+    Import,
+}
+
+impl SymbolKind {
+    pub const ALL: [SymbolKind; 6] = [SymbolKind::Class, SymbolKind::Function, SymbolKind::Method, SymbolKind::Variable, SymbolKind::Constant, SymbolKind::Import];
+
+    /// The stable number stored in index files.
+    pub fn code(self) -> u8 {
+        match self {
+            SymbolKind::Class => 0,
+            SymbolKind::Function => 1,
+            SymbolKind::Method => 2,
+            SymbolKind::Variable => 3,
+            SymbolKind::Constant => 4,
+            SymbolKind::Import => 5,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<SymbolKind> {
+        SymbolKind::ALL.get(code as usize).copied()
+    }
+
+    /// Everything but imports: the symbol is declared in its file.
+    pub fn is_definition(self) -> bool {
+        self != SymbolKind::Import
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SymbolKind::Class => "class",
+            SymbolKind::Function => "function",
+            SymbolKind::Method => "method",
+            SymbolKind::Variable => "variable",
+            SymbolKind::Constant => "constant",
+            SymbolKind::Import => "import",
+        }
+    }
+}
+
+/// `from m import x as x` / `import m as m`: an explicit re-export (PEP 484).
+pub const FLAG_EXPLICIT_REEXPORT: u8 = 1;
+/// `async def`.
+pub const FLAG_ASYNC: u8 = 1 << 1;
+/// A method decorated with `@property` or `@cached_property`.
+pub const FLAG_PROPERTY: u8 = 1 << 2;
+/// Flags an extractor may set (the others are reserved for the in-memory index).
+pub const STORED_FLAGS: u8 = FLAG_EXPLICIT_REEXPORT | FLAG_ASYNC | FLAG_PROPERTY;
+
+/// One declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub name: String,
+    pub kind: SymbolKind,
+    /// `FLAG_*` bits.
+    pub flags: u8,
+    /// 0-based line of the declared name.
+    pub line: u32,
+    /// Index of the enclosing class in [`FileSymbols::symbols`].
+    pub parent: Option<u32>,
+    /// One-line summary: `(a, b=1) -> int` for functions, `(Base)` for
+    /// classes, `: int` for annotated variables, and for imports the module
+    /// imported from as written (`.core`, `pkg.mod`).
+    pub detail: String,
+    /// For `from m import x as y`: the imported name `x`; empty for
+    /// `import m as y` (the module itself) and for definitions.
+    pub origin: String,
+}
+
+/// A module's `__all__`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DunderAll {
+    pub names: Vec<String>,
+    /// Only string literals were seen, so `names` is the complete list
+    /// (`__all__ = core.__all__ + [...]` is not exact).
+    pub exact: bool,
+}
+
+/// Everything recorded for one file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileSymbols {
+    pub symbols: Vec<Symbol>,
+    pub dunder_all: Option<DunderAll>,
+}
+
+/// Generated files can be huge: at most this many symbols are kept per file.
+pub const MAX_SYMBOLS_PER_FILE: usize = 20_000;
+/// Details longer than this (in bytes) are cut with an ellipsis.
+pub const MAX_DETAIL: usize = 160;
+const MAX_CLASS_DEPTH: u32 = 12;
+
+/// Parses `text` and extracts its symbols.
+pub fn extract(text: &str) -> FileSymbols {
+    let parse = rustpy_syntax::parse(text);
+    extract_from(&parse.syntax_node(), text)
+}
+
+/// Extracts the symbols of an already parsed file (`root` is the module node of `text`).
+pub fn extract_from(root: &SyntaxNode, text: &str) -> FileSymbols {
+    let mut ex = Extractor { lines: line_starts(text), out: FileSymbols::default(), seen: FxHashMap::default() };
+    if let Some(module) = ast::Module::cast(root.clone()) {
+        ex.block(module.statements(), None, 0);
+    }
+    ex.out
+}
+
+fn line_starts(text: &str) -> Vec<u32> {
+    let mut starts = vec![0u32];
+    starts.extend(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i as u32 + 1));
+    starts
+}
+
+struct Extractor {
+    lines: Vec<u32>,
+    out: FileSymbols,
+    /// `(parent + 1, name)` -> index of the symbol already declared with that name in that scope.
+    seen: FxHashMap<(u32, String), u32>,
+}
+
+impl Extractor {
+    fn line_of(&self, offset: u32) -> u32 {
+        (self.lines.partition_point(|s| *s <= offset).max(1) - 1) as u32
+    }
+
+    /// Records a declaration. A name declared again in the same scope (a
+    /// conditional or overloaded definition, `f = wrap(f)`) keeps its first
+    /// declaration, except that a definition replaces an import of the same
+    /// name (`try: from _speedups import f` / `except ImportError: def f()`).
+    #[allow(clippy::too_many_arguments)]
+    fn push(&mut self, name: &str, kind: SymbolKind, flags: u8, offset: u32, parent: Option<u32>, detail: String, origin: String) -> Option<u32> {
+        if name.is_empty() || self.out.symbols.len() >= MAX_SYMBOLS_PER_FILE {
+            return None;
+        }
+        let symbol = Symbol { name: name.to_string(), kind, flags, line: self.line_of(offset), parent, detail, origin };
+        let key = (parent.map_or(0, |p| p + 1), name.to_string());
+        if let Some(&existing) = self.seen.get(&key) {
+            let old = &mut self.out.symbols[existing as usize];
+            if old.kind == SymbolKind::Import && kind.is_definition() {
+                *old = symbol;
+                return Some(existing);
+            }
+            return None;
+        }
+        let idx = self.out.symbols.len() as u32;
+        self.seen.insert(key, idx);
+        self.out.symbols.push(symbol);
+        Some(idx)
+    }
+
+    fn block(&mut self, stmts: impl Iterator<Item = ast::Stmt>, parent: Option<u32>, depth: u32) {
+        let module_level = parent.is_none();
+        for stmt in stmts {
+            if self.out.symbols.len() >= MAX_SYMBOLS_PER_FILE {
+                return;
+            }
+            match stmt {
+                ast::Stmt::FuncDef(f) => self.function(&f, parent),
+                ast::Stmt::ClassDef(c) => self.class(&c, parent, depth),
+                ast::Stmt::Assign(a) => {
+                    let targets = a.targets();
+                    if module_level && targets.iter().any(is_dunder_all) {
+                        self.set_all(a.value(), true);
+                    }
+                    for t in &targets {
+                        self.assign_target(t, parent, None);
+                    }
+                }
+                ast::Stmt::AnnAssign(a) => {
+                    let Some(target) = a.target() else { continue };
+                    if module_level && is_dunder_all(&target) {
+                        if let Some(v) = a.value() {
+                            self.set_all(Some(v), true);
+                        }
+                    } else {
+                        self.assign_target(&target, parent, a.annotation());
+                    }
+                }
+                ast::Stmt::AugAssign(a) if module_level => {
+                    if a.target().as_ref().is_some_and(is_dunder_all) && a.op().is_some_and(|t| t.text() == "+=") {
+                        self.set_all(a.value(), false);
+                    }
+                }
+                ast::Stmt::Expr(e) if module_level => self.dunder_all_call(e.expr()),
+                ast::Stmt::TypeAlias(t) => {
+                    if let Some(tok) = t.name() {
+                        self.push(tok.text(), SymbolKind::Variable, 0, tok.text_range().start().into(), parent, String::new(), String::new());
+                    }
+                }
+                ast::Stmt::Import(i) if module_level => self.import(&i),
+                ast::Stmt::ImportFrom(i) if module_level => self.import_from(&i),
+                ast::Stmt::If(i) => {
+                    if let Some(b) = i.body() {
+                        self.block(b.statements(), parent, depth);
+                    }
+                    for elif in i.elif_clauses() {
+                        if let Some(b) = elif.body() {
+                            self.block(b.statements(), parent, depth);
+                        }
+                    }
+                    if let Some(b) = i.else_clause().and_then(|e| e.body()) {
+                        self.block(b.statements(), parent, depth);
+                    }
+                }
+                ast::Stmt::Try(t) => {
+                    if let Some(b) = t.body() {
+                        self.block(b.statements(), parent, depth);
+                    }
+                    for clause in t.except_clauses() {
+                        if let Some(b) = clause.body() {
+                            self.block(b.statements(), parent, depth);
+                        }
+                    }
+                    if let Some(b) = t.else_clause().and_then(|e| e.body()) {
+                        self.block(b.statements(), parent, depth);
+                    }
+                    if let Some(b) = t.finally_clause().and_then(|e| e.body()) {
+                        self.block(b.statements(), parent, depth);
+                    }
+                }
+                ast::Stmt::With(w) => {
+                    if let Some(b) = w.body() {
+                        self.block(b.statements(), parent, depth);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn function(&mut self, f: &ast::FuncDef, parent: Option<u32>) {
+        let Some(tok) = f.name() else { return };
+        let kind = if parent.is_some() { SymbolKind::Method } else { SymbolKind::Function };
+        let mut flags = 0;
+        if f.is_async() {
+            flags |= FLAG_ASYNC;
+        }
+        if f.decorators().any(|d| d.name_text().is_some_and(|n| n == "property" || n.rsplit('.').next() == Some("cached_property"))) {
+            flags |= FLAG_PROPERTY;
+        }
+        let mut detail = f.params().map(|p| compact(p.syntax(), MAX_DETAIL)).unwrap_or_else(|| "()".to_string());
+        if let Some(ret) = f.return_annotation() {
+            detail.push_str(" -> ");
+            detail.push_str(&compact(ret.syntax(), MAX_DETAIL));
+        }
+        self.push(tok.text(), kind, flags, tok.text_range().start().into(), parent, cut(detail, MAX_DETAIL), String::new());
+    }
+
+    fn class(&mut self, c: &ast::ClassDef, parent: Option<u32>, depth: u32) {
+        let Some(tok) = c.name() else { return };
+        let detail = c.arguments().map(|a| compact(a.syntax(), MAX_DETAIL)).unwrap_or_default();
+        let Some(idx) = self.push(tok.text(), SymbolKind::Class, 0, tok.text_range().start().into(), parent, detail, String::new()) else { return };
+        if depth < MAX_CLASS_DEPTH {
+            if let Some(body) = c.body() {
+                self.block(body.statements(), Some(idx), depth + 1);
+            }
+        }
+    }
+
+    fn assign_target(&mut self, target: &ast::Expr, parent: Option<u32>, annotation: Option<ast::Expr>) {
+        match target.clone().unparen() {
+            ast::Expr::Name(n) => {
+                let Some(tok) = n.name_token() else { return };
+                let name = tok.text();
+                // `__slots__`, `__version__`, `__all__`: module plumbing, not API.
+                if is_dunder(name) {
+                    return;
+                }
+                let kind = if is_constant_name(name) { SymbolKind::Constant } else { SymbolKind::Variable };
+                let detail = annotation.map(|a| cut(format!(": {}", compact(a.syntax(), MAX_DETAIL)), MAX_DETAIL)).unwrap_or_default();
+                self.push(name, kind, 0, tok.text_range().start().into(), parent, detail, String::new());
+            }
+            ast::Expr::Tuple(t) => {
+                for e in t.elements() {
+                    self.assign_target(&e, parent, None);
+                }
+            }
+            ast::Expr::List(l) => {
+                for e in l.elements() {
+                    self.assign_target(&e, parent, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `import a.b as c` binds `c` (the module `a.b`); a plain `import a.b`
+    /// binds the top-level package and re-exports nothing, so it is skipped.
+    fn import(&mut self, stmt: &ast::ImportStmt) {
+        for a in stmt.aliases() {
+            let Some(alias) = a.alias() else { continue };
+            let name = alias.text();
+            if name.starts_with('_') {
+                continue;
+            }
+            let module = a.name();
+            let flags = if module == name { FLAG_EXPLICIT_REEXPORT } else { 0 };
+            self.push(name, SymbolKind::Import, flags, alias.text_range().start().into(), None, module, String::new());
+        }
+    }
+
+    fn import_from(&mut self, stmt: &ast::ImportFromStmt) {
+        let module = stmt.module_path();
+        if module == "__future__" || module.is_empty() {
+            return;
+        }
+        if stmt.is_star() {
+            let offset = stmt.syntax().text_range().start().into();
+            self.push("*", SymbolKind::Import, 0, offset, None, module, "*".to_string());
+            return;
+        }
+        for a in stmt.aliases() {
+            let orig = a.name();
+            let (name, tok) = match a.alias() {
+                Some(t) => (t.text().to_string(), Some(t)),
+                None => (orig.clone(), a.name_token()),
+            };
+            let Some(tok) = tok else { continue };
+            if name.starts_with('_') || orig.is_empty() {
+                continue;
+            }
+            let flags = if a.alias().is_some() && name == orig { FLAG_EXPLICIT_REEXPORT } else { 0 };
+            self.push(&name, SymbolKind::Import, flags, tok.text_range().start().into(), None, module.clone(), orig);
+        }
+    }
+
+    /// `__all__ = …` (`replace`) or `__all__ += …`.
+    fn set_all(&mut self, value: Option<ast::Expr>, replace: bool) {
+        let all = self.out.dunder_all.get_or_insert_with(|| DunderAll { names: Vec::new(), exact: true });
+        if replace {
+            all.names.clear();
+            all.exact = true;
+        }
+        match value {
+            Some(v) => {
+                if !collect_strings(v, &mut all.names) {
+                    all.exact = false;
+                }
+            }
+            None => all.exact = false,
+        }
+    }
+
+    /// `__all__.extend([...])`, `__all__.append("x")`, `__all__.remove("x")`.
+    fn dunder_all_call(&mut self, expr: Option<ast::Expr>) {
+        let Some(ast::Expr::Call(call)) = expr else { return };
+        let Some(ast::Expr::Attribute(attr)) = call.callee() else { return };
+        if !attr.object().as_ref().is_some_and(is_dunder_all) {
+            return;
+        }
+        let method = attr.attr_text();
+        let args: Vec<ast::Expr> = call.arg_list().map(|l| l.positional().collect()).unwrap_or_default();
+        let all = self.out.dunder_all.get_or_insert_with(|| DunderAll { names: Vec::new(), exact: true });
+        match (method.as_str(), args.as_slice()) {
+            ("extend", [arg]) => {
+                if !collect_strings(arg.clone(), &mut all.names) {
+                    all.exact = false;
+                }
+            }
+            ("append", [ast::Expr::String(s)]) => all.names.push(s.value()),
+            ("remove", [ast::Expr::String(s)]) => {
+                let v = s.value();
+                all.names.retain(|n| *n != v);
+            }
+            _ => all.exact = false,
+        }
+    }
+}
+
+/// Collects the string literals of a list/tuple display (or a sum of them);
+/// false when something else was seen.
+fn collect_strings(expr: ast::Expr, out: &mut Vec<String>) -> bool {
+    match expr.unparen() {
+        ast::Expr::List(l) => push_strings(l.elements(), out),
+        ast::Expr::Tuple(t) => push_strings(t.elements(), out),
+        ast::Expr::Binary(b) => {
+            let mut parts = ast::children::<ast::Expr>(b.syntax());
+            let (Some(l), Some(r)) = (parts.next(), parts.next()) else { return false };
+            let plus = b.syntax().children_with_tokens().filter_map(|e| e.into_token()).any(|t| t.kind() == SyntaxKind::PLUS);
+            let left = collect_strings(l, out);
+            let right = collect_strings(r, out);
+            plus && left && right
+        }
+        _ => false,
+    }
+}
+
+/// [`push_string`] for every element (all of them, even after a non-string).
+fn push_strings(elements: impl Iterator<Item = ast::Expr>, out: &mut Vec<String>) -> bool {
+    let mut ok = true;
+    for e in elements {
+        ok &= push_string(e, out);
+    }
+    ok
+}
+
+fn push_string(e: ast::Expr, out: &mut Vec<String>) -> bool {
+    match e.unparen() {
+        ast::Expr::String(s) => {
+            out.push(s.value());
+            true
+        }
+        _ => false,
+    }
+}
+
+fn is_dunder_all(e: &ast::Expr) -> bool {
+    matches!(e.clone().unparen(), ast::Expr::Name(n) if n.name_text() == "__all__")
+}
+
+fn is_dunder(name: &str) -> bool {
+    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}
+
+/// `MAX_SIZE`, `PI2`: upper case with at least one letter (a lone `_` or `T` is not a constant).
+pub fn is_constant_name(name: &str) -> bool {
+    name.len() > 1 && name.chars().any(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The text of `node` on one line: comments dropped, runs of whitespace and
+/// line breaks collapsed into one space (none just inside brackets or before
+/// a comma or colon), cut after `max` bytes.
+pub fn compact(node: &SyntaxNode, max: usize) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for tok in node.descendants_with_tokens().filter_map(|e| e.into_token()) {
+        let kind = tok.kind();
+        if kind.is_trivia() || matches!(kind, SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT) {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        let text = tok.text();
+        if pending_space && !out.ends_with(['(', '[', '{']) && !text.starts_with([')', ']', '}', ',', ':']) {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push_str(text);
+        if out.len() > max {
+            break;
+        }
+    }
+    cut(out, max)
+}
+
+/// `s` cut to at most `max` bytes (on a character boundary), with an ellipsis when cut.
+pub fn cut(mut s: String, max: usize) -> String {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max.saturating_sub('…'.len_utf8());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s.push('…');
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(fs: &FileSymbols) -> Vec<(String, SymbolKind, Option<u32>)> {
+        fs.symbols.iter().map(|s| (s.name.clone(), s.kind, s.parent)).collect()
+    }
+
+    fn find<'a>(fs: &'a FileSymbols, name: &str) -> &'a Symbol {
+        fs.symbols.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("{name} not in {:?}", names(fs)))
+    }
+
+    #[test]
+    fn module_level_declarations() {
+        let src = "\"\"\"Doc.\"\"\"\nimport os\nMAX_SIZE = 3\nname: str = 'x'\n\n@decorator\ndef compute(a, b=1, *args, c: int = 2, **kw) -> int:\n    def local():\n        pass\n    return a\n\nasync def fetch(url):\n    pass\n\nclass Widget(Base, metaclass=Meta):\n    \"\"\"A widget.\"\"\"\n    size = 1\n    LIMIT: int = 2\n\n    def __init__(self, x):\n        self.x = x\n\n    @property\n    def area(self):\n        return 1\n\n    class Inner:\n        def deep(self): ...\n\ntype Alias = list[int]\nfirst, (second, third) = 1, (2, 3)\n__version__ = '1.0'\n";
+        let fs = extract(src);
+        let got = names(&fs);
+        let widget = got.iter().position(|(n, _, _)| n == "Widget").unwrap() as u32;
+        let inner = got.iter().position(|(n, _, _)| n == "Inner").unwrap() as u32;
+        assert_eq!(
+            got,
+            vec![
+                ("MAX_SIZE".into(), SymbolKind::Constant, None),
+                ("name".into(), SymbolKind::Variable, None),
+                ("compute".into(), SymbolKind::Function, None),
+                ("fetch".into(), SymbolKind::Function, None),
+                ("Widget".into(), SymbolKind::Class, None),
+                ("size".into(), SymbolKind::Variable, Some(widget)),
+                ("LIMIT".into(), SymbolKind::Constant, Some(widget)),
+                ("__init__".into(), SymbolKind::Method, Some(widget)),
+                ("area".into(), SymbolKind::Method, Some(widget)),
+                ("Inner".into(), SymbolKind::Class, Some(widget)),
+                ("deep".into(), SymbolKind::Method, Some(inner)),
+                ("Alias".into(), SymbolKind::Variable, None),
+                ("first".into(), SymbolKind::Variable, None),
+                ("second".into(), SymbolKind::Variable, None),
+                ("third".into(), SymbolKind::Variable, None),
+            ]
+        );
+        let compute = find(&fs, "compute");
+        assert_eq!(compute.detail, "(a, b=1, *args, c: int = 2, **kw) -> int");
+        assert_eq!(compute.line, 6, "the line of the name, not of the decorator");
+        assert_eq!(find(&fs, "fetch").flags & FLAG_ASYNC, FLAG_ASYNC);
+        assert_eq!(find(&fs, "Widget").detail, "(Base, metaclass=Meta)");
+        assert_eq!(find(&fs, "area").flags & FLAG_PROPERTY, FLAG_PROPERTY);
+        assert_eq!(find(&fs, "name").detail, ": str");
+        assert_eq!(find(&fs, "LIMIT").detail, ": int");
+        assert!(fs.dunder_all.is_none());
+    }
+
+    #[test]
+    fn multi_line_signatures_are_compacted() {
+        let src = "def f(\n    a,  # the first\n    b: dict[str,\n            int] = {1 : 2},\n) -> tuple[\n    int, str\n]:\n    pass\n";
+        let fs = extract(src);
+        assert_eq!(find(&fs, "f").detail, "(a, b: dict[str, int] = {1: 2},) -> tuple[int, str]");
+        let long = format!("def g({}):\n    pass\n", (0..100).map(|i| format!("p{i}")).collect::<Vec<_>>().join(", "));
+        let g = extract(&long);
+        let detail = &find(&g, "g").detail;
+        assert!(detail.len() <= MAX_DETAIL && detail.ends_with('…'), "{detail}");
+    }
+
+    #[test]
+    fn conditional_definitions_and_duplicates() {
+        let src = "import sys\nif sys.version_info >= (3, 8):\n    def f(x): ...\nelse:\n    def f(x, y): ...\ntry:\n    from _speedups import fast\nexcept ImportError:\n    def fast(): ...\nwith ctx():\n    WIDTH = 1\nf = wrap(f)\nfor i in range(3):\n    LOOP = i\n";
+        let fs = extract(src);
+        assert_eq!(names(&fs), vec![("f".into(), SymbolKind::Function, None), ("fast".into(), SymbolKind::Function, None), ("WIDTH".into(), SymbolKind::Constant, None)]);
+        assert_eq!(find(&fs, "f").detail, "(x)", "the first definition is kept");
+        assert_eq!(find(&fs, "fast").line, 8, "a definition replaces the import of the same name");
+    }
+
+    #[test]
+    fn imports_record_reexport_candidates() {
+        let src = "from __future__ import annotations\nimport os\nimport numpy as np\nimport json as json\nfrom .core import Frame, Series as Series, _private\nfrom ..util import helper as h\nfrom pkg.sub import *\nfrom . import submodule\n";
+        let fs = extract(src);
+        let imports: Vec<(String, String, String, u8)> = fs.symbols.iter().map(|s| (s.name.clone(), s.detail.clone(), s.origin.clone(), s.flags)).collect();
+        assert_eq!(
+            imports,
+            vec![
+                ("np".into(), "numpy".into(), "".into(), 0),
+                ("json".into(), "json".into(), "".into(), FLAG_EXPLICIT_REEXPORT),
+                ("Frame".into(), ".core".into(), "Frame".into(), 0),
+                ("Series".into(), ".core".into(), "Series".into(), FLAG_EXPLICIT_REEXPORT),
+                ("h".into(), "..util".into(), "helper".into(), 0),
+                ("*".into(), "pkg.sub".into(), "*".into(), 0),
+                ("submodule".into(), ".".into(), "submodule".into(), 0),
+            ]
+        );
+        assert!(fs.symbols.iter().all(|s| s.kind == SymbolKind::Import));
+    }
+
+    #[test]
+    fn dunder_all_forms() {
+        let exact = extract("__all__ = ['a', \"b\"]\n__all__ += ('c',)\n__all__.extend(['d'])\n__all__.append('e')\n__all__.remove('a')\n");
+        assert_eq!(exact.dunder_all, Some(DunderAll { names: vec!["b".into(), "c".into(), "d".into(), "e".into()], exact: true }));
+        let sum = extract("__all__ = ['a'] + ['b']\n");
+        assert_eq!(sum.dunder_all, Some(DunderAll { names: vec!["a".into(), "b".into()], exact: true }));
+        let dynamic = extract("from .core import *\nfrom . import core\n__all__ = ['x'] + core.__all__\n");
+        assert_eq!(dynamic.dunder_all, Some(DunderAll { names: vec!["x".into()], exact: false }));
+        let annotated = extract("__all__: list[str] = ['z']\n");
+        assert_eq!(annotated.dunder_all, Some(DunderAll { names: vec!["z".into()], exact: true }));
+        let computed = extract("__all__ = [n for n in dir() if not n.startswith('_')]\n");
+        assert_eq!(computed.dunder_all, Some(DunderAll { names: vec![], exact: false }));
+        // Inside a class it is just a (dunder) class variable.
+        let in_class = extract("class C:\n    __all__ = ['q']\n");
+        assert!(in_class.dunder_all.is_none());
+        assert_eq!(names(&in_class), vec![("C".into(), SymbolKind::Class, None)]);
+    }
+
+    #[test]
+    fn broken_code_still_yields_symbols() {
+        let src = "def ok(a):\n    return a\n\ndef broken(:\n\nclass Fine:\n    def m(self): pass\n";
+        let fs = extract(src);
+        assert!(fs.symbols.iter().any(|s| s.name == "ok"));
+        assert!(fs.symbols.iter().any(|s| s.name == "Fine" && s.kind == SymbolKind::Class));
+        assert!(fs.symbols.iter().any(|s| s.name == "m" && s.kind == SymbolKind::Method));
+        // Non-ASCII names and an empty file.
+        let uni = extract("def größe(x):\n    pass\nπ = 3.14\n");
+        assert_eq!(names(&uni), vec![("größe".into(), SymbolKind::Function, None), ("π".into(), SymbolKind::Variable, None)]);
+        assert_eq!(extract(""), FileSymbols::default());
+    }
+
+    #[test]
+    fn helpers() {
+        assert!(is_constant_name("MAX_SIZE") && is_constant_name("PI2") && !is_constant_name("T") && !is_constant_name("_") && !is_constant_name("Value"));
+        assert_eq!(cut("abcdef".into(), 10), "abcdef");
+        assert_eq!(cut("ééééé".into(), 6), "é…");
+        for k in SymbolKind::ALL {
+            assert_eq!(SymbolKind::from_code(k.code()), Some(k));
+        }
+        assert_eq!(SymbolKind::from_code(6), None);
+    }
+}

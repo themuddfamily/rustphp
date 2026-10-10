@@ -9,7 +9,9 @@ use egui::{Align2, Color32, Sense, Vec2};
 use rustpy_search::{SearchMatch, SearchOptions, SearchResults};
 
 use crate::actions::{Action, Keymap};
+use crate::symbol_index::{FoundSymbol, IndexSnapshot};
 use crate::theme::UiTheme;
+use rustpy_index::{RootKind, SymbolKind};
 
 /// What a popup asks the application to do.
 pub enum NavEvent {
@@ -271,17 +273,77 @@ impl FindInFiles {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum EverywhereTab {
     All,
+    /// Go to Class.
+    Classes,
     Files,
     Symbols,
     Actions,
+}
+
+impl EverywhereTab {
+    /// The action whose shortcut, pressed again while the tab is shown,
+    /// toggles "Include non-project items" (as in PyCharm).
+    fn action(self) -> Option<Action> {
+        match self {
+            EverywhereTab::Classes => Some(Action::GoToClass),
+            EverywhereTab::Files => Some(Action::GoToFile),
+            EverywhereTab::Symbols => Some(Action::GoToSymbol),
+            EverywhereTab::All | EverywhereTab::Actions => None,
+        }
+    }
 }
 
 /// One row in Search Everywhere / Go to File / Recent Files.
 #[derive(Clone, Debug)]
 pub enum NavItem {
     File { path: PathBuf, score: i32 },
-    Symbol { name: String, detail: String, path: PathBuf, line: usize, score: i32 },
+    Symbol {
+        name: String,
+        detail: String,
+        path: PathBuf,
+        line: usize,
+        score: i32,
+        /// `None` for symbols found without an index (line scan).
+        kind: Option<SymbolKind>,
+        /// Enclosing classes (`Outer.Inner`), empty at module level.
+        container: String,
+        /// Shown on the right instead of the file path (library symbols:
+        /// module and library kind).
+        location: String,
+    },
     Action { action: Action, score: i32 },
+}
+
+/// Most symbols listed for one query.
+const SYMBOL_LIMIT: usize = 60;
+
+impl NavItem {
+    /// A row for an indexed symbol: project symbols rank above library ones
+    /// with the same match quality.
+    fn from_found(f: FoundSymbol) -> NavItem {
+        let h = f.hit;
+        let location = if f.library { format!("{} · {}", h.module, library_label(h.root_kind)) } else { String::new() };
+        NavItem::Symbol { name: h.name, detail: h.detail, path: h.path, line: h.line as usize, score: h.score + if f.library { 10 } else { 20 }, kind: Some(h.kind), container: h.container, location }
+    }
+}
+
+fn library_label(kind: RootKind) -> &'static str {
+    match kind {
+        RootKind::Stdlib => "stdlib",
+        RootKind::Site => "site-packages",
+        RootKind::Project | RootKind::Other => "library",
+    }
+}
+
+/// Badge letter and color of a symbol kind (`S` when unknown).
+fn symbol_badge(kind: Option<SymbolKind>) -> (&'static str, Color32) {
+    match kind {
+        Some(SymbolKind::Class) => ("C", Color32::from_rgb(0x59, 0xA8, 0x69)),
+        Some(SymbolKind::Function) => ("f", Color32::from_rgb(0xC7, 0x7C, 0x2E)),
+        Some(SymbolKind::Method) => ("m", Color32::from_rgb(0xC0, 0x56, 0x56)),
+        Some(SymbolKind::Variable | SymbolKind::Constant | SymbolKind::Import) => ("v", Color32::from_rgb(0x8E, 0x6C, 0xC2)),
+        None => ("S", Color32::from_rgb(0x59, 0xA8, 0x69)),
+    }
 }
 
 impl NavItem {
@@ -306,11 +368,17 @@ pub struct SearchEverywhere {
     /// Project symbols: (name, detail, path, line).
     pub symbols: Vec<(String, String, PathBuf, usize)>,
     pub symbols_scanned_at: f64,
+    /// The project and library symbol indexes (see `crate::symbol_index`).
+    pub index: IndexSnapshot,
+    /// "Include non-project items": library symbols and files too.
+    pub include_non_project: bool,
+    last_include: bool,
+    last_generation: u64,
 }
 
 impl Default for SearchEverywhere {
     fn default() -> Self {
-        Self { visible: false, tab: EverywhereTab::All, query: String::new(), selected: 0, items: Vec::new(), last_query: "\u{0}".into(), last_tab: EverywhereTab::All, focus: false, recent_files: Vec::new(), symbols: Vec::new(), symbols_scanned_at: -1000.0 }
+        Self { visible: false, tab: EverywhereTab::All, query: String::new(), selected: 0, items: Vec::new(), last_query: "\u{0}".into(), last_tab: EverywhereTab::All, focus: false, recent_files: Vec::new(), symbols: Vec::new(), symbols_scanned_at: -1000.0, index: IndexSnapshot::default(), include_non_project: false, last_include: false, last_generation: 0 }
     }
 }
 
@@ -355,11 +423,36 @@ impl SearchEverywhere {
             for (p, s) in rustpy_search::find_files(root, q, 40) {
                 items.push(NavItem::File { path: p, score: s });
             }
+            // Library files (Go to File with non-project items).
+            if self.include_non_project {
+                if let Some(library) = &self.index.library {
+                    let (name_query, _) = rustpy_search::split_line_suffix(q);
+                    let name_query = name_query.trim();
+                    if !name_query.is_empty() && !name_query.contains('/') {
+                        for (p, s) in library.search_files(&|name: &str| rustpy_search::fuzzy_score(name, name_query), 40) {
+                            if !p.starts_with(root) {
+                                items.push(NavItem::File { path: p, score: s - 10 });
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) {
-            for (name, detail, path, line) in &self.symbols {
-                if let Some(s) = rustpy_search::fuzzy_score(name, q) {
-                    items.push(NavItem::Symbol { name: name.clone(), detail: detail.clone(), path: path.clone(), line: *line, score: s + 20 });
+        if matches!(tab, EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols) {
+            let classes_only = tab == EverywhereTab::Classes;
+            if self.index.project.is_some() || (self.include_non_project && self.index.library.is_some()) {
+                items.extend(self.index.search(q, classes_only, self.include_non_project, SYMBOL_LIMIT, &rustpy_search::fuzzy_score).into_iter().map(NavItem::from_found));
+            }
+            // Until the project is indexed: the symbols found by a line scan
+            // (classes have no detail there).
+            if self.index.project.is_none() {
+                for (name, detail, path, line) in &self.symbols {
+                    if classes_only && !detail.is_empty() {
+                        continue;
+                    }
+                    if let Some(s) = rustpy_search::fuzzy_score(name, q) {
+                        items.push(NavItem::Symbol { name: name.clone(), detail: detail.clone(), path: path.clone(), line: *line, score: s + 20, kind: None, container: String::new(), location: String::new() });
+                    }
                 }
             }
         }
@@ -383,30 +476,56 @@ impl SearchEverywhere {
         if !self.visible {
             return events;
         }
-        if self.query != self.last_query || self.tab != self.last_tab {
+        if self.query != self.last_query || self.tab != self.last_tab || self.include_non_project != self.last_include || self.index.generation != self.last_generation {
+            let selected = self.selected;
+            let same_query = self.query == self.last_query && self.tab == self.last_tab;
             self.rebuild(root, keymap);
+            // New index data for the same query keeps the selected row.
+            if same_query {
+                self.selected = selected.min(self.items.len().saturating_sub(1));
+            }
             self.last_query = self.query.clone();
             self.last_tab = self.tab;
+            self.last_include = self.include_non_project;
+            self.last_generation = self.index.generation;
+            // The popup takes its new size in the next frame.
+            ctx.request_repaint();
         }
         let mut close = false;
         let width = 720.0;
         egui::Area::new(egui::Id::new("search_everywhere")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 80.0)).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.set_width(width);
+                // Pressing Go to Class / File / Symbol again toggles non-project
+                // items (not the press that opened the popup in this frame).
+                let again = !self.focus && self.tab.action().is_some_and(|tab_action| {
+                    ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } if keymap.lookup_key(*key, *physical_key, *modifiers) == Some(tab_action))))
+                });
+                if again {
+                    self.include_non_project = !self.include_non_project;
+                }
                 ui.horizontal(|ui| {
-                    for (t, label) in [(EverywhereTab::All, "All"), (EverywhereTab::Files, "Files"), (EverywhereTab::Symbols, "Symbols"), (EverywhereTab::Actions, "Actions")] {
+                    for (t, label) in [(EverywhereTab::All, "All"), (EverywhereTab::Classes, "Classes"), (EverywhereTab::Files, "Files"), (EverywhereTab::Symbols, "Symbols"), (EverywhereTab::Actions, "Actions")] {
                         if ui.selectable_label(self.tab == t, label).clicked() {
                             self.tab = t;
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.tab != EverywhereTab::Actions {
+                            let tip = match self.tab.action() {
+                                Some(a) => format!("Also search the interpreter's libraries (stdlib, site-packages); press {} again to toggle", keymap.shortcut_text(a)),
+                                None => "Also search the interpreter's libraries (stdlib, site-packages)".to_string(),
+                            };
+                            ui.checkbox(&mut self.include_non_project, "Include non-project items").on_hover_text(tip);
+                        }
                         ui.label(egui::RichText::new("Tab to switch · Esc to close").color(theme.text_dim).small());
                     });
                 });
                 let hint = match self.tab {
                     EverywhereTab::All => "Type to search files, symbols and actions (recent files shown by default)",
+                    EverywhereTab::Classes => "Type a class name (Class.member and module.Class work too)",
                     EverywhereTab::Files => "Type a file name, path/part or name:line",
-                    EverywhereTab::Symbols => "Type a class or function name",
+                    EverywhereTab::Symbols => "Type a class, function, method or variable name",
                     EverywhereTab::Actions => "Type an action name",
                 };
                 let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(f32::INFINITY).hint_text(hint).font(egui::FontId::proportional(15.0)));
@@ -426,19 +545,25 @@ impl SearchEverywhere {
                 }
                 if tab {
                     self.tab = match self.tab {
-                        EverywhereTab::All => EverywhereTab::Files,
+                        EverywhereTab::All => EverywhereTab::Classes,
+                        EverywhereTab::Classes => EverywhereTab::Files,
                         EverywhereTab::Files => EverywhereTab::Symbols,
                         EverywhereTab::Symbols => EverywhereTab::Actions,
                         EverywhereTab::Actions => EverywhereTab::All,
                     };
                     resp.request_focus();
                 }
+                if self.include_non_project && self.index.library_pending && self.tab != EverywhereTab::Actions {
+                    ui.label(egui::RichText::new("Indexing the interpreter's libraries… non-project results are incomplete").color(theme.text_dim).small());
+                }
                 ui.separator();
                 let mut activate: Option<usize> = None;
                 if enter {
                     activate = Some(self.selected);
                 }
-                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                // The popup lays out within last frame's size: without a
+                // minimum, a list that was short (or empty) could never grow.
+                egui::ScrollArea::vertical().max_height(420.0).min_scrolled_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
                     for (idx, item) in self.items.iter().enumerate() {
                         let selected = idx == self.selected;
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
@@ -456,16 +581,36 @@ impl SearchEverywhere {
                         match item {
                             NavItem::File { path, .. } => {
                                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                let dir = path.parent().and_then(|d| d.strip_prefix(root).ok()).map(|d| d.display().to_string()).unwrap_or_default();
+                                // Files outside the project (libraries) show their whole directory.
+                                let dir = path.parent().map(|d| d.strip_prefix(root).map(|r| r.display().to_string()).unwrap_or_else(|_| d.display().to_string())).unwrap_or_default();
+                                let dir = elide_start(ui, &dir, &egui::FontId::proportional(12.0), rect.width() * 0.6);
                                 badge(ui, rect.left() + 12.0, y, "F", Color32::from_rgb(0x3E, 0x7C, 0xB8));
                                 ui.painter().text(egui::Pos2::new(rect.left() + 28.0, y), Align2::LEFT_CENTER, name, egui::FontId::proportional(13.5), fg);
                                 ui.painter().text(egui::Pos2::new(rect.right() - 8.0, y), Align2::RIGHT_CENTER, dir, egui::FontId::proportional(12.0), dim);
                             }
-                            NavItem::Symbol { name, detail, path, .. } => {
-                                badge(ui, rect.left() + 12.0, y, "S", Color32::from_rgb(0x59, 0xA8, 0x69));
-                                ui.painter().text(egui::Pos2::new(rect.left() + 28.0, y), Align2::LEFT_CENTER, format!("{name}{detail}"), egui::FontId::proportional(13.5), fg);
-                                let rel = path.strip_prefix(root).unwrap_or(path).display().to_string();
-                                ui.painter().text(egui::Pos2::new(rect.right() - 8.0, y), Align2::RIGHT_CENTER, rel, egui::FontId::proportional(12.0), dim);
+                            NavItem::Symbol { name, detail, path, kind, container, location, .. } => {
+                                let (letter, color) = symbol_badge(*kind);
+                                badge(ui, rect.left() + 12.0, y, letter, color);
+                                // Right: the file (project) or module and library (non-project).
+                                let right = if location.is_empty() { path.strip_prefix(root).unwrap_or(path).display().to_string() } else { location.clone() };
+                                let small = egui::FontId::proportional(12.0);
+                                let right = elide_start(ui, &right, &small, rect.width() * 0.45);
+                                let right = ui.painter().layout_no_wrap(right, small.clone(), dim);
+                                let right_x = rect.right() - 8.0 - right.size().x;
+                                ui.painter().galley(egui::Pos2::new(right_x, y - right.size().y / 2.0), right, dim);
+                                // Left: name, signature and enclosing class, clipped before the right part.
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(name, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(13.5), color: fg, ..Default::default() });
+                                if !detail.is_empty() {
+                                    job.append(detail, 0.0, egui::TextFormat { font_id: small.clone(), color: dim, ..Default::default() });
+                                }
+                                if !container.is_empty() {
+                                    job.append(&format!("  in {container}"), 0.0, egui::TextFormat { font_id: small.clone(), color: dim, ..Default::default() });
+                                }
+                                let left = ui.painter().layout_job(job);
+                                let x = rect.left() + 28.0;
+                                let clip = egui::Rect::from_min_max(egui::Pos2::new(x, rect.top()), egui::Pos2::new((right_x - 12.0).max(x + 80.0), rect.bottom()));
+                                ui.painter().with_clip_rect(clip).galley(egui::Pos2::new(x, y - left.size().y / 2.0), left, fg);
                             }
                             NavItem::Action { action, .. } => {
                                 badge(ui, rect.left() + 12.0, y, "A", Color32::from_rgb(0x9E, 0x88, 0x0D));
@@ -478,7 +623,17 @@ impl SearchEverywhere {
                         }
                     }
                     if self.items.is_empty() {
-                        ui.label(egui::RichText::new("Nothing found").color(theme.text_dim));
+                        let can_widen = !self.include_non_project && !self.query.trim().is_empty() && self.tab != EverywhereTab::Actions && (self.index.library.is_some() || self.index.library_pending);
+                        if can_widen {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Nothing found in the project.").color(theme.text_dim));
+                                if ui.link("Include non-project items").clicked() {
+                                    self.include_non_project = true;
+                                }
+                            });
+                        } else {
+                            ui.label(egui::RichText::new("Nothing found").color(theme.text_dim));
+                        }
                     }
                 });
                 if let Some(idx) = activate {
@@ -499,6 +654,18 @@ impl SearchEverywhere {
         }
         events
     }
+}
+
+/// `text` shortened at its start (`…/lib/python3.12`) to fit `max_width`.
+fn elide_start(ui: &egui::Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
+    let width = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
+    if width <= max_width || text.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let keep = ((chars.len() as f32 * max_width / width) as usize).saturating_sub(1).max(1).min(chars.len());
+    let tail: String = chars[chars.len() - keep..].iter().collect();
+    format!("…{tail}")
 }
 
 fn badge(ui: &egui::Ui, x: f32, y: f32, text: &str, color: Color32) {

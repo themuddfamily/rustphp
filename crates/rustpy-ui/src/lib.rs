@@ -28,6 +28,7 @@ pub mod history_store;
 pub mod project_tree;
 pub mod run_panel;
 pub mod search_ui;
+pub mod symbol_index;
 pub mod terminal_panel;
 pub mod text_selection;
 pub mod theme;
