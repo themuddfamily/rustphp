@@ -25,6 +25,7 @@ mod settings_ui;
 mod signature_ui;
 mod structural_ui;
 mod tasks_ui;
+mod tools_ui;
 
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
@@ -330,6 +331,8 @@ enum Dialog {
     ResolveConflict { path: PathBuf, ours: String, theirs: String, base: String, diff: crate::diff_view::SideBySide },
     CompareBranch { branch: String, diffs: Vec<rustpy_vcs::FileDiff>, selected: usize },
     CompareFilePick(Box<FileBrowser>),
+    /// External Tools: the value of `$Prompt$` before the tool runs.
+    ToolPrompt(Box<tools_ui::ToolPromptState>),
 }
 
 pub struct IdeApp {
@@ -2432,56 +2435,6 @@ impl IdeApp {
                 self.set_status(format!("Docstring stub inserted ({})", fmt.label()));
             }
             None => self.set_status("Place the caret inside a function without a docstring (or with missing parameters)"),
-        }
-    }
-
-    /// Expands `$FilePath$`-style macros of External Tools / File Watchers.
-    fn expand_macros(&self, text: &str, file: Option<&Path>) -> String {
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let line = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.doc.line_of(t.state.primary().head()) + 1).unwrap_or(1);
-        let interp_dir = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).and_then(|i| i.path.parent().map(|d| d.display().to_string())).unwrap_or_default();
-        let f = file.map(|p| p.to_path_buf()).unwrap_or_default();
-        text.replace("$FilePath$", &f.display().to_string())
-            .replace("$FileDir$", &f.parent().map(|d| d.display().to_string()).unwrap_or_default())
-            .replace("$FileNameWithoutExtension$", &f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-            .replace("$FileName$", &f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-            .replace("$ProjectFileDir$", &root.display().to_string())
-            .replace("$LineNumber$", &line.to_string())
-            .replace("$PyInterpreterDirectory$", &interp_dir)
-    }
-
-    /// Runs an external tool (or file watcher command) in the Run tool window via a shell script.
-    fn run_external(&mut self, name: &str, program: &str, arguments: &str, working_dir: &str, file: Option<&Path>, show_console: bool) {
-        if self.safe_mode {
-            self.set_status("Safe mode: external tools are disabled until the project is trusted");
-            return;
-        }
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let program = self.expand_macros(program, file);
-        let args = self.expand_macros(arguments, file);
-        let cwd = self.expand_macros(working_dir, file);
-        let cwd = if cwd.trim().is_empty() { root.clone() } else { PathBuf::from(cwd.trim()) };
-        let dir = Settings::config_dir().join("tools");
-        let _ = std::fs::create_dir_all(&dir);
-        let safe: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-        let script = dir.join(format!("{safe}.sh"));
-        if std::fs::write(&script, format!("#!/bin/sh\nexec {program} {args}\n")).is_err() {
-            self.set_status("Cannot write the tool script");
-            return;
-        }
-        let cfg = RunConfig { name: name.to_string(), kind: rustpy_run::RunConfigKind::ShellScript { script }, working_dir: Some(cwd), temporary: true, ..Default::default() };
-        let prev = self.bottom;
-        self.run_config(cfg);
-        if !show_console {
-            self.bottom = prev;
-        }
-    }
-
-    fn run_file_watchers(&mut self, path: &Path) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let watchers: Vec<rustpy_settings::FileWatcher> = self.settings.file_watchers.iter().filter(|w| w.enabled && rustpy_settings::editorconfig::glob_match(&w.pattern, &name)).cloned().collect();
-        for w in watchers {
-            self.run_external(&format!("File watcher: {}", w.name), &w.program, &w.arguments, "", Some(path), false);
         }
     }
 
@@ -5245,14 +5198,11 @@ impl IdeApp {
                         item(ui, &mut pending, a);
                     }
                 });
-                let tools = self.settings.external_tools.clone();
-                if !tools.is_empty() {
+                let groups = crate::external_tools::grouped(&self.settings.external_tools);
+                if !groups.is_empty() {
                     ui.menu_button("External Tools", |ui| {
-                        for t in tools {
-                            if ui.button(&t.name).clicked() {
-                                self.pending_tool = Some(t.clone());
-                                ui.close();
-                            }
+                        if let Some(name) = crate::external_tools::tools_menu(ui, &groups) {
+                            self.pending_tool = self.settings.external_tools.iter().find(|t| t.name == name).cloned();
                         }
                     });
                 }
@@ -6336,13 +6286,7 @@ impl IdeApp {
                 let events = self.run_panel.ui(ui, &theme, mono);
                 for ev in events {
                     match ev {
-                        RunPanelEvent::Rerun(id) => {
-                            let name = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone());
-                            let cfg = name.and_then(|n| self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == n).cloned()));
-                            if let Some(cfg) = cfg {
-                                self.run_config(cfg);
-                            }
-                        }
+                        RunPanelEvent::Rerun(id) => self.rerun_session(id),
                         RunPanelEvent::Stop(id) => {
                             if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
                                 s.stop();
@@ -7170,6 +7114,14 @@ impl IdeApp {
                                         }
                                         ui.end_row();
                                     }
+                                    RunConfigKind::Program { program, args } => {
+                                        ui.label("Program:");
+                                        ui.label(program.display().to_string());
+                                        ui.end_row();
+                                        ui.label("Arguments:");
+                                        ui.label(args.iter().map(|a| if a.contains(char::is_whitespace) || a.is_empty() { format!("\"{a}\"") } else { a.clone() }).collect::<Vec<_>>().join(" "));
+                                        ui.end_row();
+                                    }
                                 }
                                 ui.label("Parameters:");
                                 changed |= ui.add(egui::TextEdit::singleline(&mut cfg.parameters).desired_width(360.0)).changed();
@@ -7979,6 +7931,7 @@ impl IdeApp {
                 }
             }
             Dialog::OpenTask(st) => self.draw_open_task(ctx, st),
+            Dialog::ToolPrompt(st) => self.tool_prompt_dialog(ctx, st),
             Dialog::ManageSettings { mode, mut path, mut result } => {
                 let theme = self.theme.clone();
                 let title = ["Export Settings", "Import Settings", "Restore Default Settings"][mode.min(2) as usize];
@@ -8587,10 +8540,7 @@ impl eframe::App for IdeApp {
         if let Some(a) = self.pending_action.take() {
             self.handle_action(a, &ctx);
         }
-        if let Some(t) = self.pending_tool.take() {
-            let file = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
-            self.run_external(&t.name, &t.program, &t.arguments, &t.working_dir, file.as_deref(), t.show_console);
-        }
+        self.external_tools_tick(&ctx);
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.tasks_tick(&ctx);

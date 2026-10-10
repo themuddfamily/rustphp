@@ -225,6 +225,7 @@ impl ProjectTree {
                 *action = Some(TreeAction::RevealInFiles(entry.path.clone()));
                 ui.close();
             }
+            crate::external_tools::context_submenu(ui, Some(&entry.path));
             ui.menu_button("Local History", |ui| {
                 let hint = if entry.is_dir { "Snapshots of the files in this folder, including deleted ones" } else { "Snapshots of this file" };
                 if ui.button("Show History").on_hover_text(hint).clicked() {

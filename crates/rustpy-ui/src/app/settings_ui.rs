@@ -562,7 +562,16 @@ impl IdeApp {
                     }
                     SettingsPage::ExternalTools => {
                         ui.heading("External Tools");
-                        ui.label(egui::RichText::new("Macros: $FilePath$ $FileDir$ $FileName$ $FileNameWithoutExtension$ $ProjectFileDir$ $LineNumber$ $PyInterpreterDirectory$").color(self.theme.text_dim).small());
+                        ui.label(egui::RichText::new("Arguments are split at spaces (\"…\" or '…' keep spaces) before macros expand, so paths with spaces need no quotes. The program runs directly, not through a shell. Tools appear in Tools › External Tools and in the editor and Project view context menus, by group.").color(self.theme.text_dim).small());
+                        ui.collapsing("Macros", |ui| {
+                            egui::Grid::new("ext_tool_macros").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+                                for (name, what) in crate::external_tools::MACROS {
+                                    ui.label(egui::RichText::new(format!("${name}$")).monospace());
+                                    ui.label(egui::RichText::new(*what).color(self.theme.text_dim));
+                                    ui.end_row();
+                                }
+                            });
+                        });
                         if ui.button("+ Add tool").clicked() {
                             self.settings.external_tools.push(rustpy_settings::ExternalTool { name: format!("Tool {}", self.settings.external_tools.len() + 1), group: "External Tools".into(), program: "echo".into(), arguments: "$FilePath$".into(), working_dir: "$ProjectFileDir$".into(), show_console: true });
                         }
@@ -572,6 +581,9 @@ impl IdeApp {
                                 egui::Grid::new(("ext_tool", i)).num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                                     ui.label("Name");
                                     ui.text_edit_singleline(&mut t.name);
+                                    ui.end_row();
+                                    ui.label("Group");
+                                    ui.add(egui::TextEdit::singleline(&mut t.group).hint_text("none: listed directly"));
                                     ui.end_row();
                                     ui.label("Program");
                                     ui.text_edit_singleline(&mut t.program);

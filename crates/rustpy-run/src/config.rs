@@ -16,6 +16,10 @@ pub enum RunConfigKind {
     Pytest { target: String, keywords: String },
     Unittest { target: String },
     ShellScript { script: PathBuf },
+    /// A program started directly, without a shell, with arguments that are passed
+    /// as they are (External Tools and File Watchers): spaces and shell characters
+    /// in file names need no quoting, and it works the same on Windows.
+    Program { program: PathBuf, args: Vec<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +64,7 @@ impl RunConfig {
             RunConfigKind::Pytest { .. } => "pytest",
             RunConfigKind::Unittest { .. } => "unittest",
             RunConfigKind::ShellScript { .. } => "Shell",
+            RunConfigKind::Program { .. } => "Program",
         }
     }
 

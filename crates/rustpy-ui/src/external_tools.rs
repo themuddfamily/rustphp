@@ -1,0 +1,439 @@
+//! External Tools and File Watchers (Settings › Tools, roadmap §5): `$Macro$`
+//! expansion and the command line a tool runs.
+//!
+//! The argument template is split into arguments first (whitespace separates,
+//! `"…"` and `'…'` group), and macros are then expanded inside each argument
+//! without splitting again. A file path with spaces, quotes or shell
+//! characters therefore stays one argument, and the program runs directly
+//! (no shell), which also works on Windows.
+//!
+//! The menus that offer tools (Tools › External Tools, the editor and the
+//! Project view context menus) share [`tools_menu`]; the two context menus
+//! reach the application through [`request_run`] / [`take_request`].
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rustpy_settings::ExternalTool;
+
+/// Values the `$Macro$`s expand to, gathered by the application when a tool runs.
+#[derive(Clone, Debug, Default)]
+pub struct MacroContext {
+    /// The file the tool runs on: the active editor's, the Project view
+    /// selection or, for a File Watcher, the saved file.
+    pub file: Option<PathBuf>,
+    pub project_root: Option<PathBuf>,
+    /// 1-based caret line and column.
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub selected_text: Option<String>,
+    /// 1-based first and last line of the selection.
+    pub selection_lines: Option<(usize, usize)>,
+    pub clipboard: Option<String>,
+    /// The project interpreter (the `python` executable).
+    pub interpreter: Option<PathBuf>,
+    /// The answer to `$Prompt$`, asked once per run.
+    pub prompt: Option<String>,
+}
+
+/// What a tool runs: the program, one entry per argument, and its directory
+/// (`None`: the project root).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invocation {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub working_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InvocationError {
+    /// `$Prompt$` is used and [`MacroContext::prompt`] is not set: ask, then build again.
+    NeedsPrompt,
+    /// The program field is empty.
+    NoProgram,
+}
+
+/// Macros shown in Settings › Tools › External Tools: `(name, description)`.
+pub const MACROS: &[(&str, &str)] = &[
+    ("FilePath", "Absolute path of the file"),
+    ("FileDir", "Directory of the file"),
+    ("FileName", "File name"),
+    ("FileNameWithoutExtension", "File name without its last extension"),
+    ("FileNameWithoutAllExtensions", "File name up to the first dot"),
+    ("FileExt", "Extension of the file"),
+    ("FileDirName", "Name of the file's directory"),
+    ("FileRelativePath", "File path relative to the project root"),
+    ("FileRelativeDir", "File directory relative to the project root"),
+    ("FilePathRelativeToProjectRoot", "File path relative to the project root"),
+    ("FileDirRelativeToProjectRoot", "File directory relative to the project root"),
+    ("ProjectFileDir", "Project root directory"),
+    ("ContentRoot", "Project root directory"),
+    ("ProjectName", "Name of the project"),
+    ("LineNumber", "Caret line (1-based)"),
+    ("ColumnNumber", "Caret column (1-based)"),
+    ("SelectedText", "Text selected in the editor"),
+    ("SelectionStartLine", "First line of the selection"),
+    ("SelectionEndLine", "Last line of the selection"),
+    ("ClipboardContent", "Text on the clipboard"),
+    ("Prompt", "Asks for a value when the tool runs"),
+    ("PyInterpreterDirectory", "Directory of the project interpreter"),
+    ("OSName", "Operating system: windows, linux or macos"),
+    ("TempDir", "Temporary directory"),
+];
+
+fn path_text(p: &Path) -> String {
+    p.display().to_string()
+}
+
+fn relative(path: &Path, root: Option<&Path>) -> Option<String> {
+    let rel = path.strip_prefix(root?).ok()?;
+    Some(rel.display().to_string())
+}
+
+/// The value of macro `name`, or `None` when the macro is unknown (it then
+/// stays in the text as written, as in PyCharm).
+fn macro_value(name: &str, ctx: &MacroContext) -> Option<String> {
+    let file = ctx.file.as_deref();
+    let root = ctx.project_root.as_deref();
+    let file_name = || file.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = || file.and_then(Path::parent);
+    Some(match name {
+        "FilePath" => file.map(path_text).unwrap_or_default(),
+        "FileDir" => dir().map(path_text).unwrap_or_default(),
+        "FileName" => file_name(),
+        "FileNameWithoutExtension" => file.and_then(Path::file_stem).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "FileNameWithoutAllExtensions" => {
+            let n = file_name();
+            // A leading dot (".gitignore") is part of the name, not an extension.
+            match n.char_indices().skip(1).find(|(_, c)| *c == '.') {
+                Some((i, _)) => n[..i].to_string(),
+                None => n,
+            }
+        }
+        "FileExt" => file.and_then(Path::extension).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "FileDirName" => dir().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "FileRelativePath" | "FilePathRelativeToProjectRoot" => file.and_then(|f| relative(f, root)).unwrap_or_default(),
+        "FileRelativeDir" | "FileDirRelativeToProjectRoot" => dir().and_then(|d| relative(d, root)).unwrap_or_default(),
+        "ProjectFileDir" | "ContentRoot" => root.map(path_text).unwrap_or_default(),
+        "ProjectName" => root.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "LineNumber" => ctx.line.map(|l| l.to_string()).unwrap_or_default(),
+        "ColumnNumber" => ctx.column.map(|c| c.to_string()).unwrap_or_default(),
+        "SelectedText" => ctx.selected_text.clone().unwrap_or_default(),
+        "SelectionStartLine" => ctx.selection_lines.map(|(s, _)| s.to_string()).unwrap_or_default(),
+        "SelectionEndLine" => ctx.selection_lines.map(|(_, e)| e.to_string()).unwrap_or_default(),
+        "ClipboardContent" => ctx.clipboard.clone().unwrap_or_default(),
+        "Prompt" => ctx.prompt.clone().unwrap_or_default(),
+        "PyInterpreterDirectory" => ctx.interpreter.as_deref().and_then(Path::parent).map(path_text).unwrap_or_default(),
+        "OSName" => if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" }.to_string(),
+        "TempDir" => path_text(&std::env::temp_dir()),
+        _ => return None,
+    })
+}
+
+/// Replaces every known `$Name$` in `text`; unknown ones and lone `$` stay.
+pub fn expand_macros(text: &str, ctx: &MacroContext) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('$') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let name_len = after.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(after.len());
+        if name_len > 0 && after[name_len..].starts_with('$') {
+            if let Some(v) = macro_value(&after[..name_len], ctx) {
+                out.push_str(&v);
+                rest = &after[name_len + 1..];
+                continue;
+            }
+        }
+        out.push('$');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Splits an argument template like a shell would, without escapes (so
+/// Windows paths keep their backslashes): `(argument, was quoted)`.
+pub fn split_template(s: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut quoted = false;
+    let mut started = false;
+    for c in s.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                quoted = true;
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started {
+                    out.push((std::mem::take(&mut cur), quoted));
+                    quoted = false;
+                    started = false;
+                }
+            }
+            None => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        out.push((cur, quoted));
+    }
+    out
+}
+
+/// Whether running the tool asks for `$Prompt$` first.
+pub fn uses_prompt(program: &str, arguments: &str, working_dir: &str) -> bool {
+    [program, arguments, working_dir].iter().any(|s| s.contains("$Prompt$"))
+}
+
+/// Builds the command line of a tool. `exists` tells whether a path is an
+/// existing file (it decides how an unquoted program with spaces is read).
+pub fn build_invocation(program: &str, arguments: &str, working_dir: &str, ctx: &MacroContext, exists: impl Fn(&Path) -> bool) -> Result<Invocation, InvocationError> {
+    if ctx.prompt.is_none() && uses_prompt(program, arguments, working_dir) {
+        return Err(InvocationError::NeedsPrompt);
+    }
+    let template = program.trim();
+    let mut args: Vec<String> = Vec::new();
+    // The program is one path ("C:\Program Files\Tool\tool.exe" included). An
+    // unquoted program that is not an existing file but has spaces, like the
+    // `python -m black` earlier versions accepted, is a command line: its
+    // first word is the program and the rest are leading arguments.
+    let whole = expand_macros(template, ctx);
+    let quoted = template.starts_with('"') || template.starts_with('\'');
+    let program_path = if quoted || (!exists(Path::new(&whole)) && whole.split_whitespace().nth(1).is_some()) {
+        let mut words = split_template(template).into_iter().map(|(w, q)| (expand_macros(&w, ctx), q));
+        let first = words.next().map(|(w, _)| w).unwrap_or_default();
+        args.extend(words.filter(|(w, q)| *q || !w.is_empty()).map(|(w, _)| w));
+        first
+    } else {
+        whole
+    };
+    if program_path.trim().is_empty() {
+        return Err(InvocationError::NoProgram);
+    }
+    for (word, was_quoted) in split_template(arguments) {
+        let value = expand_macros(&word, ctx);
+        // An unquoted macro that expands to nothing disappears, as in a shell.
+        if value.is_empty() && !was_quoted {
+            continue;
+        }
+        args.push(value);
+    }
+    let dir = expand_macros(working_dir.trim(), ctx);
+    let dir = dir.trim().trim_matches(|c| c == '"' || c == '\'');
+    Ok(Invocation { program: PathBuf::from(program_path), args, working_dir: (!dir.is_empty()).then(|| PathBuf::from(dir)) })
+}
+
+/// [`build_invocation`] for a configured tool.
+pub fn tool_invocation(tool: &ExternalTool, ctx: &MacroContext) -> Result<Invocation, InvocationError> {
+    build_invocation(&tool.program, &tool.arguments, &tool.working_dir, ctx, |p| p.is_file())
+}
+
+/// Tools grouped for menus: `(group, tool names)` in the order the groups
+/// first appear; tools without a group come first, ungrouped.
+pub fn grouped(tools: &[ExternalTool]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for t in tools.iter().filter(|t| !t.name.trim().is_empty()) {
+        let group = t.group.trim().to_string();
+        match out.iter_mut().find(|(g, _)| *g == group) {
+            Some((_, names)) => names.push(t.name.clone()),
+            None => out.push((group, vec![t.name.clone()])),
+        }
+    }
+    out.sort_by_key(|(g, _)| !g.is_empty());
+    out
+}
+
+/// Draws the tools (inside an "External Tools" menu): ungrouped tools first,
+/// then one submenu per group. Returns the clicked tool's name.
+pub fn tools_menu(ui: &mut egui::Ui, groups: &[(String, Vec<String>)]) -> Option<String> {
+    let mut clicked = None;
+    for (group, names) in groups {
+        let mut items = |ui: &mut egui::Ui| {
+            for name in names {
+                if ui.button(name).clicked() {
+                    clicked = Some(name.clone());
+                    ui.close();
+                }
+            }
+        };
+        if group.is_empty() || groups.len() == 1 {
+            items(ui);
+        } else {
+            ui.menu_button(group, items);
+        }
+    }
+    clicked
+}
+
+/// A tool chosen in a context menu: run it on `file` (`None`: the active editor's file).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolRequest {
+    pub name: String,
+    pub file: Option<PathBuf>,
+}
+
+fn menu_id() -> egui::Id {
+    egui::Id::new("rustpy.external_tools.menu")
+}
+
+fn request_id() -> egui::Id {
+    egui::Id::new("rustpy.external_tools.request")
+}
+
+/// Makes the configured tools available to the context menus (cheap when unchanged).
+pub fn publish(ctx: &egui::Context, tools: &[ExternalTool]) {
+    let groups = grouped(tools);
+    let same = ctx.data(|d| d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id()).is_some_and(|g| *g == groups));
+    if !same {
+        ctx.data_mut(|d| d.insert_temp(menu_id(), Arc::new(groups)));
+    }
+}
+
+/// An "External Tools" submenu for a context menu (nothing when no tool is
+/// configured); a click asks the application to run the tool on `file`.
+pub fn context_submenu(ui: &mut egui::Ui, file: Option<&Path>) {
+    let Some(groups) = ui.ctx().data(|d| d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id())) else { return };
+    if groups.is_empty() {
+        return;
+    }
+    ui.menu_button("External Tools", |ui| {
+        if let Some(name) = tools_menu(ui, &groups) {
+            request_run(ui.ctx(), ToolRequest { name, file: file.map(Path::to_path_buf) });
+        }
+    });
+}
+
+/// Queues a tool run for the application (picked up by [`take_request`]).
+pub fn request_run(ctx: &egui::Context, req: ToolRequest) {
+    ctx.data_mut(|d| d.insert_temp(request_id(), req));
+}
+
+/// The tool run a context menu asked for, once.
+pub fn take_request(ctx: &egui::Context) -> Option<ToolRequest> {
+    ctx.data_mut(|d| d.remove_temp::<ToolRequest>(request_id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> MacroContext {
+        MacroContext {
+            file: Some(PathBuf::from("/home/jane/My Projects/app/pkg/a b.py")),
+            project_root: Some(PathBuf::from("/home/jane/My Projects/app")),
+            line: Some(12),
+            column: Some(5),
+            selected_text: Some("x = $HOME; rm -rf /".into()),
+            selection_lines: Some((3, 4)),
+            clipboard: Some("clip board".into()),
+            interpreter: Some(PathBuf::from("/home/jane/My Projects/app/.venv/bin/python")),
+            prompt: None,
+        }
+    }
+
+    fn build(program: &str, args: &str, dir: &str, c: &MacroContext) -> Result<Invocation, InvocationError> {
+        build_invocation(program, args, dir, c, |_| false)
+    }
+
+    #[test]
+    fn paths_with_spaces_stay_one_argument() {
+        let inv = build("black", "--line-length 88 $FilePath$", "$ProjectFileDir$", &ctx()).unwrap();
+        assert_eq!(inv.program, PathBuf::from("black"));
+        assert_eq!(inv.args, vec!["--line-length", "88", "/home/jane/My Projects/app/pkg/a b.py"]);
+        assert_eq!(inv.working_dir, Some(PathBuf::from("/home/jane/My Projects/app")));
+        // Quoting the macro (as users used to, for the shell) changes nothing.
+        let quoted = build("black", "\"$FilePath$\"", "", &ctx()).unwrap();
+        assert_eq!(quoted.args, vec!["/home/jane/My Projects/app/pkg/a b.py"]);
+        assert_eq!(quoted.working_dir, None);
+        // Macros inside a larger argument.
+        let inner = build("tool", "--file=$FilePath$:$LineNumber$:$ColumnNumber$", "", &ctx()).unwrap();
+        assert_eq!(inner.args, vec!["--file=/home/jane/My Projects/app/pkg/a b.py:12:5"]);
+    }
+
+    #[test]
+    fn shell_characters_are_not_interpreted() {
+        let inv = build("echo", "$SelectedText$ '$ClipboardContent$' $Unknown$ $ 5$", "", &ctx()).unwrap();
+        assert_eq!(inv.args, vec!["x = $HOME; rm -rf /", "clip board", "$Unknown$", "$", "5$"]);
+        let quotes = build("echo", "\"it's\" 'say \"hi\"'", "", &ctx()).unwrap();
+        assert_eq!(quotes.args, vec!["it's", "say \"hi\""]);
+    }
+
+    #[test]
+    fn windows_paths_keep_backslashes() {
+        let mut c = ctx();
+        c.file = Some(PathBuf::from(r"C:\Users\Jane Doe\proj\a.py"));
+        c.project_root = None;
+        let inv = build_invocation(r"C:\Program Files\Black\black.exe", "$FilePath$ --check", "", &c, |p| p == Path::new(r"C:\Program Files\Black\black.exe")).unwrap();
+        assert_eq!(inv.program, PathBuf::from(r"C:\Program Files\Black\black.exe"));
+        let file = c.file.as_ref().unwrap().display().to_string();
+        assert_eq!(inv.args, vec![file.as_str(), "--check"]);
+        let quoted = build(r#""C:\Program Files\Tool\tool.exe" --fast"#, r#""C:\out dir\x.txt""#, "", &c).unwrap();
+        assert_eq!(quoted.program, PathBuf::from(r"C:\Program Files\Tool\tool.exe"));
+        assert_eq!(quoted.args, vec!["--fast", r"C:\out dir\x.txt"]);
+    }
+
+    #[test]
+    fn a_command_line_in_the_program_field_still_works() {
+        let inv = build("python3 -m black", "-q $FileName$", "", &ctx()).unwrap();
+        assert_eq!(inv.program, PathBuf::from("python3"));
+        assert_eq!(inv.args, vec!["-m", "black", "-q", "a b.py"]);
+        let interp = build("$PyInterpreterDirectory$/black", "", "", &ctx()).unwrap();
+        assert_eq!(interp.program, PathBuf::from("/home/jane/My Projects/app/.venv/bin/black"));
+        assert_eq!(build("  ", "x", "", &ctx()), Err(InvocationError::NoProgram));
+    }
+
+    #[test]
+    fn prompt_is_asked_once_then_used_everywhere() {
+        let mut c = ctx();
+        assert_eq!(build("pytest", "-k $Prompt$", "", &c), Err(InvocationError::NeedsPrompt));
+        c.prompt = Some("slow and not db".into());
+        let inv = build("pytest", "-k $Prompt$ --tb=$Prompt$", "", &c).unwrap();
+        assert_eq!(inv.args, vec!["-k", "slow and not db", "--tb=slow and not db"]);
+    }
+
+    #[test]
+    fn empty_values_drop_unquoted_arguments_only() {
+        let mut c = ctx();
+        c.selected_text = None;
+        let inv = build("tool", "$SelectedText$ \"$SelectedText$\" end", "", &c).unwrap();
+        assert_eq!(inv.args, vec!["", "end"]);
+    }
+
+    #[test]
+    fn file_macros() {
+        let c = ctx();
+        let e = |m: &str| expand_macros(m, &c);
+        assert_eq!(e("$FileDir$"), "/home/jane/My Projects/app/pkg");
+        assert_eq!(e("$FileNameWithoutExtension$"), "a b");
+        assert_eq!(e("$FileExt$"), "py");
+        assert_eq!(e("$FileDirName$"), "pkg");
+        assert_eq!(e("$FileRelativePath$"), Path::new("pkg").join("a b.py").display().to_string());
+        assert_eq!(e("$FileDirRelativeToProjectRoot$"), "pkg");
+        assert_eq!(e("$ProjectName$"), "app");
+        assert_eq!(e("$SelectionStartLine$-$SelectionEndLine$"), "3-4");
+        assert_eq!(e("$PyInterpreterDirectory$"), "/home/jane/My Projects/app/.venv/bin");
+        let mut dotted = c.clone();
+        dotted.file = Some(PathBuf::from("/p/archive.tar.gz"));
+        assert_eq!(expand_macros("$FileNameWithoutAllExtensions$|$FileNameWithoutExtension$", &dotted), "archive|archive.tar");
+        dotted.file = Some(PathBuf::from("/p/.gitignore"));
+        assert_eq!(expand_macros("$FileNameWithoutAllExtensions$", &dotted), ".gitignore");
+        // A file outside the project has no relative path.
+        dotted.file = Some(PathBuf::from("/elsewhere/x.py"));
+        assert_eq!(expand_macros("[$FileRelativePath$]", &dotted), "[]");
+    }
+
+    #[test]
+    fn groups_for_menus() {
+        let tool = |name: &str, group: &str| ExternalTool { name: name.into(), group: group.into(), ..Default::default() };
+        let tools = vec![tool("Black", "Formatters"), tool("Ruff", "Linters"), tool("isort", "Formatters"), tool("Echo", ""), tool("", "x")];
+        assert_eq!(grouped(&tools), vec![("".to_string(), vec!["Echo".to_string()]), ("Formatters".to_string(), vec!["Black".to_string(), "isort".to_string()]), ("Linters".to_string(), vec!["Ruff".to_string()])]);
+    }
+}

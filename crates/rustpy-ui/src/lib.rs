@@ -23,6 +23,7 @@ pub mod packages_panel;
 pub mod services_panel;
 pub mod test_panel;
 pub mod editor;
+pub mod external_tools;
 pub mod git_panel;
 pub mod history_store;
 pub mod project_tree;
