@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod install_package;
 mod local_history;
 mod param_info;
 mod project_dialogs;
@@ -3514,6 +3515,11 @@ impl IdeApp {
         if fix.title == "Insert documentation string stub" {
             self.generate_docstring();
             self.focus_editor = true;
+            return;
+        }
+        if let Some(dist) = inspections::install_package_target(&fix.title) {
+            let dist = dist.to_string();
+            self.install_package(&dist);
             return;
         }
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
@@ -8671,6 +8677,9 @@ impl eframe::App for IdeApp {
         self.poll_debug(&ctx);
         if self.packages_panel.poll() {
             ctx.request_repaint();
+        }
+        if self.packages_panel.take_packages_changed() {
+            self.packages_changed();
         }
         {
             let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();

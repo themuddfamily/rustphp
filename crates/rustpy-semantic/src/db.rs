@@ -208,6 +208,13 @@ impl Analysis {
     pub fn all_files(&self) -> Vec<Arc<FileInfo>> {
         self.files.read().by_id.values().cloned().collect()
     }
+
+    /// Forgets module lookups (failed ones included) so imports resolve
+    /// again, e.g. after pip installed or removed packages. Loaded files stay.
+    pub fn invalidate_modules(&self) {
+        self.resolver.invalidate();
+        self.files.write().by_module.clear();
+    }
 }
 
 #[cfg(test)]

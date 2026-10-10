@@ -5,6 +5,8 @@
 
 #[cfg(test)]
 mod batch2_tests;
+#[cfg(test)]
+mod install_tests;
 mod compat;
 mod create_from_usage;
 mod deprecation;
@@ -191,6 +193,7 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
             fixes.extend(import_fixes(db, file, name, &opts.project_symbols));
         }
         if !file.is_stub && d.code == "PyUnresolvedReferences" {
+            fixes.extend(install_package_fix(db, &d.message));
             fixes.extend(create_from_usage::fixes_for(file, &d));
         }
         if d.code == "syntax" && d.message == "use '!=' instead of '<>'" {
@@ -247,6 +250,29 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
     }
     out.sort_by_key(|p| p.diagnostic.range.start());
     out
+}
+
+/// "Install package 'PyYAML'" for `No module named 'yaml'`, when neither the
+/// stdlib nor the project or interpreter has the top-level package (a missing
+/// submodule of an installed package is not a missing package).
+fn install_package_fix(db: &Analysis, message: &str) -> Option<QuickFix> {
+    let module = message.strip_prefix("No module named '")?.strip_suffix('\'')?;
+    let top = module.split('.').next().filter(|t| !t.is_empty())?;
+    if crate::typeshed::stub_for_module(top).is_some() || db.resolver.resolve(top).is_some() {
+        return None;
+    }
+    Some(QuickFix { title: install_package_title(&rustpy_packages::distribution_for_module(module)), edits: Vec::new() })
+}
+
+/// Title of the quick fix that installs the distribution `dist`; the UI runs
+/// pip for it (see [`install_package_target`]).
+pub fn install_package_title(dist: &str) -> String {
+    format!("Install package '{dist}'")
+}
+
+/// The distribution an "Install package" quick fix installs.
+pub fn install_package_target(title: &str) -> Option<&str> {
+    title.strip_prefix("Install package '")?.strip_suffix('\'')
 }
 
 /// Names exported via `__all__` (string literals).

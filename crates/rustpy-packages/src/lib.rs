@@ -9,6 +9,7 @@
 //! (typically well under a second for `list`, longer for `--outdated`, which
 //! talks to the index); call them from a worker thread in the UI.
 
+pub mod distributions;
 pub mod pip;
 pub mod pypi;
 pub mod requirements;
@@ -21,6 +22,7 @@ use std::process::{Command, Stdio};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+pub use distributions::distribution_for_module;
 pub use pip::{install, install_requirements, install_requirements_with, is_externally_managed_error, uninstall, uninstall_with, upgrade, upgrade_with, PipTask, PipTaskKind, BREAK_SYSTEM_PACKAGES};
 pub use pypi::{pypi_project, pypi_versions, search_pypi, PypiProject, PypiSummary};
 pub use requirements::{normalize_name, parse_requirements, unsatisfied, Requirement};
