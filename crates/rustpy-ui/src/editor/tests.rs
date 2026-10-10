@@ -564,3 +564,145 @@ fn other_languages_fold_too() {
     e.toggle_fold_at_line(0);
     assert_eq!(folded_lines(&mut e), vec![(1, 3)]);
 }
+
+#[test]
+fn multi_caret_delete_and_duplicate_keep_every_caret_in_place() {
+    let o = opts();
+    // The primary caret (first in the list) is the bottom one.
+    let mut e = ed("alpha = 1\nbeta = 2\ngamma = 3\n");
+    e.set_carets(vec![Caret::at(ts(19)), Caret::at(ts(10)), Caret::at(ts(0))]);
+    e.delete_forward();
+    e.insert_text("X", &o);
+    assert_eq!(e.doc.text(), "Xlpha = 1\nXeta = 2\nXamma = 3\n");
+    // Duplicate Line with two carets: each lands on its own copy.
+    let mut e = ed("def foo(a, b):\n    x = a + b\n    return x\nclass Bar:\n    def method(self):\n        pass\n");
+    e.set_carets(vec![Caret::at(ts(19)), Caret::at(ts(57))]);
+    e.duplicate();
+    e.insert_text("Q", &o);
+    assert_eq!(e.doc.text(), "def foo(a, b):\n    x = a + b\n    Qx = a + b\n    return x\nclass Bar:\n    def method(self):\n    Qdef method(self):\n        pass\n");
+}
+
+#[test]
+fn quotes_pair_after_string_prefixes() {
+    let o = opts();
+    for prefix in ["f", "r", "b", "rb", "Fr"] {
+        let mut e = ed("x = ");
+        e.move_doc_end(false);
+        e.insert_text(prefix, &o);
+        e.insert_text("\"", &o);
+        assert_eq!(e.doc.text(), format!("x = {prefix}\"\""), "{prefix}");
+    }
+    // Not after an ordinary name.
+    let mut e = ed("x = name");
+    e.move_doc_end(false);
+    e.insert_text("\"", &o);
+    assert_eq!(e.doc.text(), "x = name\"");
+}
+
+#[test]
+fn occurrences_from_the_caret_are_whole_words_in_order() {
+    let o = opts();
+    // From the word at the caret: whole words only.
+    let mut e = ed("val = 1\ninterval = 2\nval2 = 3\nval = 4\n");
+    caret_at(&mut e, 0, 1);
+    e.select_all_occurrences();
+    e.insert_text("X", &o);
+    assert_eq!(e.doc.text(), "X = 1\ninterval = 2\nval2 = 3\nX = 4\n");
+    // Alt+J wraps to the top and keeps going; Alt+Shift+J removes the newest.
+    let mut e = ed("a = x\nb = x\nc = x\n");
+    caret_at(&mut e, 1, 4);
+    e.add_selection_for_next_occurrence(); // word at caret (line 2)
+    e.add_selection_for_next_occurrence(); // line 3
+    e.add_selection_for_next_occurrence(); // wraps to line 1
+    assert_eq!(e.carets.len(), 3);
+    e.unselect_occurrence(); // removes line 1 (added last)
+    e.insert_text("Y", &o);
+    assert_eq!(e.doc.text(), "a = x\nb = Y\nc = Y\n");
+}
+
+#[test]
+fn join_lines_handles_blank_lines_and_continuations() {
+    // A whitespace-only line inside the selection.
+    let mut e = ed("a = 1\n    \nb = 2\n");
+    e.set_carets(vec![Caret::new(ts(0), ts(12))]);
+    e.join_lines();
+    assert_eq!(e.doc.text(), "a = 1 b = 2\n");
+    // A backslash continuation goes away; adjacent literals merge.
+    let mut e = ed("x = 1 + \\\n    2\n");
+    e.join_lines();
+    assert_eq!(e.doc.text(), "x = 1 + 2\n");
+    let mut e = ed("s = \"abc\" \\\n    \"def\"\n");
+    e.join_lines();
+    assert_eq!(e.doc.text(), "s = \"abcdef\"\n");
+    // Plain join keeps the caret at the join point.
+    let mut e = ed("foo(\n    a)\n");
+    e.join_lines();
+    assert_eq!(e.doc.text(), "foo(a)\n");
+    assert_eq!(e.primary().head(), ts(4));
+}
+
+#[test]
+fn shift_arrows_in_column_mode_grow_a_block() {
+    let o = opts();
+    let mut e = ed("alpha = 1\nbeta = 2\ngamma = 3\n");
+    e.column_mode = true;
+    caret_at(&mut e, 0, 0);
+    e.extend_block_selection(1, 0);
+    e.extend_block_selection(1, 0);
+    e.extend_block_selection(0, 1);
+    assert_eq!(e.carets.len(), 3);
+    e.insert_text("X", &o);
+    assert_eq!(e.doc.text(), "Xlpha = 1\nXeta = 2\nXamma = 3\n");
+}
+
+#[test]
+fn shrink_selection_forgets_steps_after_the_caret_moved() {
+    let mut e = ed("def f(a, b):\n    return a + b\n\nx = 1\n");
+    caret_at(&mut e, 1, 12);
+    e.extend_selection();
+    e.extend_selection();
+    assert!(e.primary().has_selection());
+    // Ctrl+W then Ctrl+Shift+W goes back one step.
+    e.shrink_selection();
+    assert!(e.primary().has_selection());
+    // After moving elsewhere, shrinking does not jump back to the old selection.
+    caret_at(&mut e, 3, 0);
+    e.shrink_selection();
+    assert_eq!(e.primary().head(), e.primary().sel.anchor);
+    assert_eq!(e.primary_position(), Position::new(3, 0));
+}
+
+#[test]
+fn line_commands_take_collapsed_folds_along() {
+    let src = "def f():\n    a = 1\n    b = 2\nx = 0\n";
+    // Delete Line on a collapsed def removes its body too.
+    let mut e = ed(src);
+    e.toggle_fold_at_line(0);
+    caret_at(&mut e, 0, 0);
+    e.delete_lines();
+    assert_eq!(e.doc.text(), "x = 0\n");
+    // Duplicate Line duplicates the folded block.
+    let mut e = ed(src);
+    e.toggle_fold_at_line(0);
+    caret_at(&mut e, 0, 0);
+    e.duplicate();
+    assert_eq!(e.doc.text(), "def f():\n    a = 1\n    b = 2\ndef f():\n    a = 1\n    b = 2\nx = 0\n");
+    // Moving `x = 0` up passes the collapsed def as a whole.
+    let mut e = ed(src);
+    e.toggle_fold_at_line(0);
+    caret_at(&mut e, 3, 0);
+    e.move_lines(false);
+    assert_eq!(e.doc.text(), "x = 0\ndef f():\n    a = 1\n    b = 2\n");
+}
+
+#[test]
+fn breadcrumbs_at_column_one_of_a_class_name_it() {
+    let src = "def greet():\n    return 1\n\n\nclass Greeter:\n    def say(self):\n        pass\n";
+    let mut e = ed(src);
+    caret_at(&mut e, 4, 0);
+    let names: Vec<String> = e.breadcrumbs().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["Greeter".to_string()]);
+    caret_at(&mut e, 6, 8);
+    let names: Vec<String> = e.breadcrumbs().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec!["Greeter".to_string(), "say()".to_string()]);
+}

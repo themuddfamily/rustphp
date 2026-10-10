@@ -33,7 +33,7 @@ fn expr_at_range(root: &rustpy_syntax::SyntaxNode, range: TextRange) -> Option<a
     start.ancestors().find(|a| a.text_range() == range && ast::Expr::can_cast(a.kind())).and_then(ast::Expr::cast)
 }
 
-fn class_name_range(file: &FileInfo, class: &ClassRef) -> TextRange {
+pub(crate) fn class_name_range(file: &FileInfo, class: &ClassRef) -> TextRange {
     let root = file.parse.syntax_node();
     root.covering_element(class.range)
         .into_node()

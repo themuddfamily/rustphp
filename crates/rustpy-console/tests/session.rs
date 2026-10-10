@@ -187,3 +187,119 @@ fn bad_interpreter_fails_to_start() {
     let dir = tempfile::tempdir().unwrap();
     assert!(ConsoleSession::start(&PathBuf::from("/nonexistent/python-xyz"), dir.path(), &[], "").is_err());
 }
+
+#[test]
+fn editor_fragments_run_as_a_whole() {
+    let Some(py) = python() else {
+        eprintln!("python3 not found; skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ConsoleSession::start(&py, dir.path(), &[], "").unwrap();
+    wait_event(&mut s, |e| matches!(e, ConsoleEvent::Ready { .. }));
+
+    // Typed input keeps the REPL rule: an open block waits for more...
+    let id = s.exec("def f():\n  return 1");
+    let (_, error, more, _, _) = wait_result(&mut s, id);
+    assert!(more && error.is_none(), "typed block should wait for more input");
+    // ...while the same code sent from the editor runs at once.
+    let id = s.exec_fragment("def f():\n  return 1");
+    let (value, error, more, _, _) = wait_result(&mut s, id);
+    assert_eq!((value, error, more), (None, None, false));
+    let id = s.exec("f()");
+    let (value, _, _, _, _) = wait_result(&mut s, id);
+    assert_eq!(value.as_deref(), Some("1"));
+
+    // A fragment ending with a compound statement, then one with a trailing expression.
+    let id = s.exec_fragment("total = 0\nfor i in range(4):\n    total += i\n");
+    let (value, error, more, _, _) = wait_result(&mut s, id);
+    assert_eq!((value, error, more), (None, None, false));
+    let id = s.exec_fragment("for i in range(2):\n    print('row', i)\ntotal * 10");
+    let (value, error, _, out, _) = wait_result(&mut s, id);
+    assert_eq!(value.as_deref(), Some("60"), "error: {error:?}");
+    assert_eq!(out, "row 0\nrow 1\n");
+
+    // Incomplete editor code is an error, not a `...` prompt; it is reported like the REPL does.
+    let id = s.exec_fragment("def g():");
+    let (_, error, more, _, err) = wait_result(&mut s, id);
+    assert!(!more);
+    let error = error.expect("incomplete fragment is an error");
+    assert!(error.contains("IndentationError") || error.contains("SyntaxError"), "{error}");
+    assert!(!err.contains("Traceback") && !err.contains("ast.py") && !err.contains("codeop"), "compiler frames leaked: {err:?}");
+
+    // Pasted at the prompt: a compound statement followed by more code runs (exec-mode retry).
+    let id = s.exec("for i in range(2):\n    pass\nz = 3");
+    let (_, error, more, _, err) = wait_result(&mut s, id);
+    assert!(!more && error.is_none(), "error: {error:?} stderr: {err:?}");
+    let id = s.exec("z");
+    let (value, _, _, _, _) = wait_result(&mut s, id);
+    assert_eq!(value.as_deref(), Some("3"));
+    // A bad single line at the prompt is still a plain syntax error.
+    let id = s.exec("x = = 1");
+    let (_, error, _, _, err) = wait_result(&mut s, id);
+    assert!(error.is_some() && err.starts_with("  File \"<console>\""), "stderr: {err:?}");
+
+    // Runtime tracebacks keep the user frames but none of the helper's.
+    let id = s.exec_fragment("def boom():\n    raise ValueError('bad')\nboom()");
+    let (_, error, _, _, err) = wait_result(&mut s, id);
+    assert!(error.unwrap_or_default().contains("ValueError: bad"));
+    assert!(err.contains("in boom") && !err.contains("rustpy_console_helper"), "stderr: {err:?}");
+    s.stop();
+}
+
+#[test]
+fn runfile_runs_scripts_in_the_console_namespace() {
+    let Some(py) = python() else {
+        eprintln!("python3 not found; skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("pkg");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("helper_mod.py"), "VALUE = 41\n").unwrap();
+    let script = sub.join("job.py");
+    std::fs::write(
+        &script,
+        "import os, sys, pickle\nfrom dataclasses import dataclass\nimport helper_mod\n\n@dataclass\nclass Point:\n    x: int\n\nresult = helper_mod.VALUE + 1\npoint = Point(3)\nroundtrip = pickle.loads(pickle.dumps(point)) == point\nprint('argv', sys.argv[1:], os.path.basename(__file__), os.path.basename(os.getcwd()), os.environ.get('JOB_ENV'))\nif __name__ == '__main__':\n    print('main block')\n",
+    )
+    .unwrap();
+    std::fs::write(sub.join("broken.py"), "def inner():\n    raise KeyError('missing')\n\ninner()\n").unwrap();
+    let mut s = ConsoleSession::start(&py, dir.path(), &[], "").unwrap();
+    wait_event(&mut s, |e| matches!(e, ConsoleEvent::Ready { .. }));
+
+    let id = s.run_file(&script, &["one".into(), "two words".into()], Some(&sub), &[("JOB_ENV".into(), "set".into())]);
+    let (value, error, more, out, err) = wait_result(&mut s, id);
+    assert_eq!((value, error, more), (None, None, false), "stderr: {err:?}");
+    assert_eq!(out, "argv ['one', 'two words'] job.py pkg set\nmain block\n");
+    // The script's variables stay in the console (pickle finds its classes in
+    // __main__); __file__ and sys.argv are restored afterwards.
+    let id = s.exec("(result, roundtrip, '__file__' in dir(), __import__('sys').argv)");
+    let (value, error, _, _, _) = wait_result(&mut s, id);
+    assert_eq!(value.as_deref(), Some("(42, True, False, ['<console>'])"), "error: {error:?}");
+
+    // A failing script reports a traceback with its own frames only.
+    let id = s.run_file(&sub.join("broken.py"), &[], None, &[]);
+    let (_, error, _, _, err) = wait_result(&mut s, id);
+    assert!(error.unwrap_or_default().contains("KeyError: 'missing'"));
+    assert!(err.contains("broken.py\", line 4") && err.contains("in inner"), "stderr: {err:?}");
+    assert!(!err.contains("rustpy_console_helper"), "helper frames leaked: {err:?}");
+
+    // `runfile()` is also available at the prompt (the command the IDE echoes);
+    // the working directory is still `pkg` from the first run.
+    let id = s.exec("result = 0\nrunfile('job.py', args='x')");
+    let (_, error, _, out, err) = wait_result(&mut s, id);
+    assert!(error.is_none(), "stderr: {err:?}");
+    assert!(out.starts_with("argv ['x'] job.py"), "{out:?}");
+    let id = s.exec("result");
+    let (value, _, _, _, _) = wait_result(&mut s, id);
+    assert_eq!(value.as_deref(), Some("42"));
+
+    // A missing file is an ordinary error and the session keeps working.
+    let id = s.run_file(&sub.join("nope.py"), &[], None, &[]);
+    let (_, error, _, _, _) = wait_result(&mut s, id);
+    assert!(error.unwrap_or_default().contains("FileNotFoundError"));
+    let id = s.exec("1 + 1");
+    let (value, _, _, _, _) = wait_result(&mut s, id);
+    assert_eq!(value.as_deref(), Some("2"));
+    s.stop();
+}

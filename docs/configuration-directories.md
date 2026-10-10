@@ -214,6 +214,7 @@ directory.
 | `http-history.log` | HTTP Client (`rustpy_http::history`) | one JSON object per executed request: `time` (Unix seconds), `name`, `method`, `url`, `status`, `elapsed_ms`, `size` and `error`. Requests marked `# @no-log` are not recorded; the tool window shows the newest 50 |
 | `fileTemplates.json` | *Settings › Editor › File and Code Templates*, *Project* scheme | the project's file templates and includes, in the format of `<config>/fileTemplates.json`; they win over the IDE-level ones |
 | `console_history.txt` | Python Console (`rustpy_console::History`) | the input history, oldest first, at most 1000 entries; a multi-line input is stored on one line, joined with `␞` (U+241E) |
+| `coverage/<configuration>.coverage`, `coverage/html/<configuration>/` | Run with Coverage (`rustpy_run::coverage`) | the coverage.py data file of the last coverage run of each run configuration (kept for the Coverage tool window's *HTML Report* and *Import…*), and the HTML report written from it |
 
 Notes:
 
@@ -222,9 +223,9 @@ Notes:
   `pyproject.toml`, `setup.py`, `requirements.txt`, `.idea` or a `*.py` file.
 - `.rustpy/` is hidden in the Project tool window, skipped by Find in Files and test
   discovery, and ignored by the file watcher.
-- For version control, `workspace.json`, `http-history.log` and `console_history.txt` are
-  personal state, while `runConfigurations.json`, `dataSources.json` and `fileTemplates.json`
-  can be shared with a team. This repository ignores `/.rustpy/workspace.json`. When the New Project wizard runs
+- For version control, `workspace.json`, `http-history.log`, `console_history.txt` and
+  `coverage/` are personal state, while `runConfigurations.json`, `dataSources.json` and
+  `fileTemplates.json` can be shared with a team. This repository ignores `/.rustpy/workspace.json`. When the New Project wizard runs
   `git init`, the `.gitignore` it writes ignores all of `.rustpy/`.
 - A missing or unreadable file means defaults. An unreadable file is overwritten the next
   time RustPy saves that file (`workspace.json` every 30 seconds, the others when they change).
@@ -266,7 +267,7 @@ The binary (`rustpy_ui::run`) understands these arguments. They work in normal s
 | `<path>` | The project directory to open. For a file, its directory becomes the project and the file is opened. |
 | `--open-file <file>` | Open a file in the editor. A relative path that does not exist relative to the working directory is resolved against the project. |
 | `--goto <line>:<col>` | Move the caret in the active editor (1-based; a missing or invalid number means 1). |
-| `--run` | Run the active Python file, like *Run context configuration* (Ctrl+Shift+F10): pytest for `test_*.py` and `*_test.py`, otherwise the script. |
+| `--run` | Run the active Python file, like *Run context configuration* (Ctrl+Shift+F10): pytest for `test_*.py` and `*_test.py`, otherwise the script with its existing run configuration (for example one set to *Run with Python Console*), or a new temporary one. |
 | `--welcome` | Show the Welcome screen. |
 | `--action <id>` | Queue an action by id. Repeatable. The ids are those of `Action::ALL` in `crates/rustpy-ui/src/actions.rs`, for example `SaveAll`, `ShowSettings`, `$Undo`, `ReformatCode` or `LocalHistory.ShowHistory`. Queued actions start 1.2 seconds after launch and run one every 0.25 seconds, pausing while the debugger runs. |
 | `--tool <name>` | Open a tool window or a dialog (see below). |

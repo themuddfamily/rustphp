@@ -2,14 +2,19 @@
 //! egui view. Roadmap §1.
 
 pub mod commands;
+pub mod console_code;
+pub mod find;
+pub mod indent_options;
 pub mod line_commands;
 pub mod paste_indent;
 pub mod python_indent;
 pub mod state;
 pub mod rich_copy;
+pub mod save_actions;
 pub mod smart_keys;
 pub mod structure_moves;
 pub mod syntax_support;
+pub mod textmate;
 #[cfg(test)]
 mod tests;
 pub mod text_folding;

@@ -12,8 +12,8 @@ use rustpy_syntax::SyntaxKind;
 
 use crate::db::{Analysis, FileInfo};
 use crate::infer::Inferer;
-use crate::refactor::token_at;
-use crate::types::{Signature, Type};
+use crate::refactor::{node_with_range, token_at};
+use crate::types::{ClassRef, Signature, Type};
 use crate::usages;
 
 /// One call of a function.
@@ -46,6 +46,51 @@ fn is_this(sig: &Signature, file: &FileInfo, func: &ast::FuncDef) -> bool {
     sig.def.as_ref().is_some_and(|d| d.file == file.id && d.range == func.syntax().text_range())
 }
 
+/// A subclass whose constructor is an inherited `__init__` / `__new__`.
+pub(crate) struct InheritingClass {
+    pub file: Arc<FileInfo>,
+    /// The class name token.
+    pub name_range: TextRange,
+    pub name: String,
+}
+
+/// Subclasses of `class` (transitively, in `file` and `project_files`) that
+/// inherit its constructor `func` instead of defining their own: for `class
+/// Big(Box): pass`, `Big(1)` calls `Box.__init__`.
+pub(crate) fn classes_inheriting(db: &Analysis, file: &Arc<FileInfo>, class: &ast::ClassDef, func: &ast::FuncDef, project_files: &[PathBuf]) -> Vec<InheritingClass> {
+    let inf = Inferer::new(db);
+    let mut files: Vec<Arc<FileInfo>> = vec![file.clone()];
+    for p in project_files {
+        if p.extension().and_then(|e| e.to_str()) == Some("py") && *p != file.path {
+            files.extend(db.file_for_path(p));
+        }
+    }
+    let root = ClassRef { file: file.id, range: class.syntax().text_range(), name: class.name_text().into() };
+    let mut seen: HashSet<ClassRef> = HashSet::from([root.clone()]);
+    let mut queue = vec![root];
+    let mut out = Vec::new();
+    while let Some(c) = queue.pop() {
+        // Only files that mention the class can derive from it.
+        let candidates: Vec<Arc<FileInfo>> = files.iter().filter(|f| f.text.contains(c.name.as_str())).cloned().collect();
+        for sub in crate::hierarchy::direct_subclasses(db, &c, &candidates) {
+            if seen.len() > 1000 || !seen.insert(sub.clone()) {
+                continue;
+            }
+            // `Sub(...)` passes its arguments to the inherited `__init__` even when
+            // `Sub` defines only `__new__`.
+            let inherits = inf.constructor(&sub).as_ref().and_then(|t| t.signature()).is_some_and(|s| is_this(s, file, func))
+                || (func.name_text() == "__init__" && inf.lookup_member(&crate::types::Type::Class(sub.clone(), Vec::new()), "__init__").as_ref().and_then(|t| t.signature()).is_some_and(|s| is_this(s, file, func)));
+            let Some(f) = db.file(sub.file) else { continue };
+            let Some(name) = node_with_range(&f.parse.syntax_node(), sub.range).and_then(ast::ClassDef::cast).and_then(|d| d.name()) else { continue };
+            if inherits {
+                out.push(InheritingClass { file: f.clone(), name_range: name.text_range(), name: name.text().to_string() });
+                queue.push(sub);
+            }
+        }
+    }
+    out
+}
+
 /// Calls of `func` (defined in `file`) in `file` and `project_files`, in
 /// file order. Calls that resolve to another function (an override, a
 /// same-named function elsewhere) are left out.
@@ -56,10 +101,19 @@ pub fn function_call_sites(db: &Analysis, file: &Arc<FileInfo>, func: &ast::Func
     let is_static = func.has_decorator("staticmethod");
     let is_classmethod = func.has_decorator("classmethod");
     let mut found = usages::find_usages(db, file, name_tok.text_range().start(), project_files);
-    // `Class(...)` calls `__init__` / `__new__`.
-    let class_name = func.syntax().parent().and_then(|b| b.parent()).and_then(ast::ClassDef::cast).filter(|_| matches!(func.name_text().as_str(), "__init__" | "__new__"));
-    if let Some(class_tok) = class_name.as_ref().and_then(|c| c.name()) {
-        found.extend(usages::find_usages(db, file, class_tok.text_range().start(), project_files));
+    // `Class(...)` calls `__init__` / `__new__`, and so does `Sub(...)` for
+    // a subclass that inherits it.
+    let class_def = func.syntax().parent().and_then(|b| b.parent()).and_then(ast::ClassDef::cast).filter(|_| matches!(func.name_text().as_str(), "__init__" | "__new__"));
+    let mut constructor_names: Vec<String> = Vec::new();
+    if let Some(class) = &class_def {
+        if let Some(class_tok) = class.name() {
+            found.extend(usages::find_usages(db, file, class_tok.text_range().start(), project_files));
+            constructor_names.push(class_tok.text().to_string());
+        }
+        for sub in classes_inheriting(db, file, class, func, project_files) {
+            found.extend(usages::find_usages(db, &sub.file, sub.name_range.start(), project_files));
+            constructor_names.push(sub.name);
+        }
     }
     let mut seen: HashSet<(PathBuf, TextRange)> = HashSet::new();
     let mut out = Vec::new();
@@ -75,7 +129,7 @@ pub fn function_call_sites(db: &Analysis, file: &Arc<FileInfo>, func: &ast::Func
         if !seen.insert((u.path.clone(), call.syntax().text_range())) {
             continue;
         }
-        let constructor = class_name.as_ref().is_some_and(|c| tok.text() == c.name_text() && tok.text() != func.name_text());
+        let constructor = constructor_names.iter().any(|n| tok.text() == n) && tok.text() != func.name_text();
         let (implicit, unresolved) = match inf.type_of_expr(&f, &callee_expr) {
             Type::Function(s) if is_this(&s, file, func) => (0, false),
             Type::BoundMethod(s, _) if is_this(&s, file, func) => (1, false),

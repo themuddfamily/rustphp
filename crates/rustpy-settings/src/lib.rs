@@ -75,6 +75,8 @@ pub struct EditorSettings {
     pub tab_size: usize,
     pub indent_size: usize,
     pub use_tab_character: bool,
+    /// Code Style › "Detect and use existing file indents for editing".
+    pub detect_indents: bool,
     pub show_line_numbers: bool,
     pub relative_line_numbers: bool,
     pub show_whitespaces: bool,
@@ -156,6 +158,7 @@ impl Default for EditorSettings {
             tab_size: 4,
             indent_size: 4,
             use_tab_character: false,
+            detect_indents: true,
             show_line_numbers: true,
             relative_line_numbers: false,
             show_whitespaces: false,
@@ -280,6 +283,22 @@ pub struct ExternalTool {
     pub shortcut: String,
 }
 
+/// Settings › Editor › TextMate Bundles entry: a TextMate bundle folder
+/// (`.tmbundle`), a VS Code extension folder (`package.json` + `syntaxes/`), a
+/// folder of either, or a single `.tmLanguage` / `.tmLanguage.json` grammar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextMateBundle {
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
+impl Default for TextMateBundle {
+    fn default() -> Self {
+        Self { path: PathBuf::new(), enabled: true }
+    }
+}
+
 /// Settings › Tools › File Watchers entry: runs a program when a matching file is saved.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -375,6 +394,9 @@ pub struct Settings {
     pub refactoring: RefactoringSettings,
     pub external_tools: Vec<ExternalTool>,
     pub file_watchers: Vec<FileWatcher>,
+    /// Settings › Editor › TextMate Bundles: grammars for languages without a
+    /// built-in highlighter, in priority order (later bundles win).
+    pub textmate_bundles: Vec<TextMateBundle>,
     /// Browser command for "Open in Browser" (empty = system default).
     pub browser: String,
     /// Semantic highlighting of local variables and parameters ("rainbow").
@@ -556,6 +578,10 @@ pub struct Workspace {
     /// only start once the project is trusted. Older files also have a `trusted`
     /// flag here: it is ignored, because trust lives in the IDE settings.
     pub startup_tasks: Vec<String>,
+    /// Absolute project root when the file was written. Paths inside the
+    /// project are stored relative to it, so a copied or moved project
+    /// restores its own files rather than the original folder's.
+    pub root: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -601,7 +627,22 @@ impl Workspace {
     }
 
     pub fn load(project: &Path) -> Workspace {
-        std::fs::read_to_string(Self::path_for(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let mut ws: Workspace = std::fs::read_to_string(Self::path_for(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let saved_root = ws.root.take();
+        ws.map_paths(|p| {
+            if p.is_relative() {
+                return Some(project.join(p));
+            }
+            match &saved_root {
+                // Written from another location (a copy or a move): paths under
+                // the old root belong to this project.
+                Some(old) => Some(p.strip_prefix(old).map(|rel| project.join(rel)).unwrap_or_else(|_| p.to_path_buf())),
+                // Older files stored absolute paths only: anything outside this
+                // project may be another copy's file, so it is not restored.
+                None => p.starts_with(project).then(|| p.to_path_buf()),
+            }
+        });
+        ws
     }
 
     pub fn save(&self, project: &Path) -> anyhow::Result<()> {
@@ -609,8 +650,30 @@ impl Workspace {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&path, serde_json::to_string_pretty(self)?)?;
+        let mut ws = self.clone();
+        ws.map_paths(|p| Some(p.strip_prefix(project).map(Path::to_path_buf).unwrap_or_else(|_| p.to_path_buf())));
+        ws.root = Some(project.to_path_buf());
+        std::fs::write(&path, serde_json::to_string_pretty(&ws)?)?;
         Ok(())
+    }
+
+    /// Applies `f` to every stored path; entries mapped to `None` are dropped.
+    fn map_paths(&mut self, f: impl Fn(&Path) -> Option<PathBuf>) {
+        self.open_files = std::mem::take(&mut self.open_files).into_iter().filter_map(|mut o| f(&o.path).map(|p| {
+            o.path = p;
+            o
+        })).collect();
+        self.active_file = self.active_file.as_deref().and_then(&f);
+        self.expanded_dirs = self.expanded_dirs.iter().filter_map(|p| f(p)).collect();
+        self.interpreter = self.interpreter.as_deref().and_then(|p| f(p).or_else(|| Some(p.to_path_buf())));
+        self.breakpoints = std::mem::take(&mut self.breakpoints).into_iter().filter_map(|(p, l)| f(&p).map(|p| (p, l))).collect();
+        self.bookmarks = std::mem::take(&mut self.bookmarks).into_iter().filter_map(|mut b| f(&b.path).map(|p| {
+            b.path = p;
+            b
+        })).collect();
+        self.recent_files = self.recent_files.iter().filter_map(|p| f(p)).collect();
+        self.source_roots = self.source_roots.iter().filter_map(|p| f(p)).collect();
+        self.excluded_dirs = self.excluded_dirs.iter().filter_map(|p| f(p)).collect();
     }
 }
 
@@ -659,6 +722,39 @@ mod tests {
     }
 
     #[test]
+    fn workspace_paths_follow_a_copied_project() {
+        let base = std::env::temp_dir().join(format!("rustpy-ws-copy-{}", std::process::id()));
+        let (a, b) = (base.join("projA"), base.join("projB"));
+        std::fs::create_dir_all(&a).unwrap();
+        let ws = Workspace {
+            open_files: vec![OpenFileState { path: a.join("main.py"), ..Default::default() }, OpenFileState { path: PathBuf::from("/usr/lib/python3/os.py"), ..Default::default() }],
+            active_file: Some(a.join("main.py")),
+            bookmarks: vec![BookmarkState { path: a.join("pkg/util.py"), line: 3, ..Default::default() }],
+            recent_files: vec![a.join("main.py")],
+            breakpoints: vec![(a.join("main.py"), vec![2])],
+            ..Default::default()
+        };
+        ws.save(&a).unwrap();
+        let text = std::fs::read_to_string(Workspace::path_for(&a)).unwrap();
+        assert!(text.contains("\"main.py\""), "stored relative: {text}");
+        // Copy the project: its files, not projA's, are restored.
+        std::fs::create_dir_all(b.join(".rustpy")).unwrap();
+        std::fs::copy(Workspace::path_for(&a), Workspace::path_for(&b)).unwrap();
+        let loaded = Workspace::load(&b);
+        assert_eq!(loaded.open_files[0].path, b.join("main.py"));
+        assert_eq!(loaded.open_files[1].path, PathBuf::from("/usr/lib/python3/os.py"), "files outside the project keep their path");
+        assert_eq!(loaded.active_file, Some(b.join("main.py")));
+        assert_eq!(loaded.bookmarks[0].path, b.join("pkg/util.py"));
+        assert_eq!(loaded.recent_files, vec![b.join("main.py")]);
+        assert_eq!(loaded.breakpoints[0].0, b.join("main.py"));
+        // An old file with absolute paths only: entries of another folder are dropped.
+        std::fs::write(Workspace::path_for(&b), serde_json::to_string(&Workspace { open_files: vec![OpenFileState { path: a.join("main.py"), ..Default::default() }, OpenFileState { path: b.join("x.py"), ..Default::default() }], ..Default::default() }).unwrap()).unwrap();
+        let legacy = Workspace::load(&b);
+        assert_eq!(legacy.open_files.iter().map(|o| o.path.clone()).collect::<Vec<_>>(), vec![b.join("x.py")]);
+        std::fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
     fn workspace_cannot_mark_a_project_trusted() {
         // Older workspace.json files (or a hostile repository) may carry `trusted: true`.
         let ws: Workspace = serde_json::from_str(r#"{"trusted": true, "startup_tasks": ["serve"]}"#).unwrap();
@@ -692,6 +788,20 @@ mod tests {
         assert_eq!(s.open_project_in(), OpenProjectIn::NewWindow);
         s.set_open_project_in(OpenProjectIn::CurrentWindow);
         assert_eq!(s.open_project_in(), OpenProjectIn::CurrentWindow);
+    }
+
+    #[test]
+    fn textmate_bundles_roundtrip_and_default_to_enabled() {
+        let mut s = Settings::default();
+        s.textmate_bundles.push(TextMateBundle { path: PathBuf::from("/b/rust"), enabled: false });
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.textmate_bundles, s.textmate_bundles);
+        // An entry without `enabled` (hand-written settings) is enabled.
+        let s: Settings = serde_json::from_str(r#"{"textmate_bundles": [{"path": "/b/go"}]}"#).unwrap();
+        assert_eq!(s.textmate_bundles, vec![TextMateBundle { path: PathBuf::from("/b/go"), enabled: true }]);
+        // Older settings files have no list.
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().textmate_bundles.is_empty());
     }
 
     #[test]

@@ -33,6 +33,7 @@ rustpy-notebook.workspace = true
 rustpy-deploy.workspace = true
 rustpy-gherkin.workspace = true
 rustpy-spell.workspace = true
+rustpy-textmate.workspace = true
 base64 = "0.22"
 arboard = { version = "3", default-features = false }
 rustpy-console.workspace = true
@@ -40,6 +41,7 @@ dirs.workspace = true
 chrono.workspace = true
 pulldown-cmark.workspace = true
 similar.workspace = true
+regex.workspace = true
 egui.workspace = true
 eframe.workspace = true
 anyhow.workspace = true

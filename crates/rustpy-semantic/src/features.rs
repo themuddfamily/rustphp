@@ -150,7 +150,7 @@ pub fn definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
             // A binding at this exact position?
             if let Some((_, b)) = file.scopes.binding_at(offset) {
                 if b.range == tok.text_range() && !matches!(b.kind, BindingKind::Import(_)) {
-                    // Already at the definition: PyCharm shows usages; we return the definition itself.
+                    // Already at the definition: return it; the editor then shows its usages (Show Usages).
                     return vec![Location { path: file.path.clone(), range: b.range, is_stub: file.is_stub }];
                 }
             }
@@ -305,6 +305,83 @@ fn member_locations(db: &Analysis, inf: &Inferer<'_>, base: &Type, name: &str) -
         _ => {}
     }
     out
+}
+
+/// Go to Type Declaration (Ctrl+Shift+B): the class(es) of the value at
+/// `offset` — a variable, attribute, parameter or other expression, or the
+/// return type of a function name. Every member of a union is a target
+/// (`None` is skipped); callables lead to their return type.
+pub fn type_definition_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
+    let offset = crate::clamp_offset(file, offset);
+    let inf = Inferer::new(db);
+    let Some(tok) = ident_at(file, offset) else { return Vec::new() };
+    // Hard keywords (`def`, `class`, …) have no type of their own.
+    if tok.kind() != SyntaxKind::IDENT && !matches!(tok.text(), "match" | "case" | "type" | "_") {
+        return Vec::new();
+    }
+    let Some(parent) = tok.parent() else { return Vec::new() };
+    let ty = match parent.kind() {
+        SyntaxKind::NAME_EXPR | SyntaxKind::ATTRIBUTE_EXPR => ast::Expr::cast(parent.clone()).map(|e| inf.type_of_expr(file, &e)).unwrap_or(Type::Unknown),
+        SyntaxKind::FUNC_DEF => match ast::FuncDef::cast(parent.clone()).map(|f| inf.function_type(file, &f, None)) {
+            Some(Type::Function(sig)) => sig.ret.clone(),
+            // A property: already the value's type.
+            Some(other) => other,
+            None => Type::Unknown,
+        },
+        SyntaxKind::CLASS_DEF => Type::Class(crate::types::ClassRef { file: file.id, range: parent.text_range(), name: SmolStr::new(tok.text()) }, Vec::new()),
+        SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::MATCH_CAPTURE_PATTERN => file.scopes.binding_at(offset).map(|(id, _)| inf.type_of_binding(file, id)).unwrap_or(Type::Unknown),
+        _ => Type::Unknown,
+    };
+    let mut out = Vec::new();
+    type_locations(db, &inf, &ty, &mut out, 0);
+    out
+}
+
+fn type_locations(db: &Analysis, inf: &Inferer<'_>, ty: &Type, out: &mut Vec<Location>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    let mut push = |loc: Location| {
+        if !out.contains(&loc) {
+            out.push(loc);
+        }
+    };
+    match ty {
+        Type::Instance(c, _) | Type::Class(c, _) | Type::SelfType(c) => {
+            if let Some(f) = db.file(c.file) {
+                push(Location { path: f.path.clone(), range: crate::hierarchy::class_name_range(&f, c), is_stub: f.is_stub });
+            }
+        }
+        Type::Module(fid) => {
+            if let Some(m) = db.file(*fid) {
+                push(Location { path: m.path.clone(), range: TextRange::empty(TextSize::new(0)), is_stub: m.is_stub });
+            }
+        }
+        Type::Union(ts) => {
+            for t in ts.iter().filter(|t| !t.is_none()) {
+                type_locations(db, inf, t, out, depth + 1);
+            }
+        }
+        Type::Function(sig) | Type::BoundMethod(sig, _) | Type::Callable(sig) => type_locations(db, inf, &sig.ret, out, depth + 1),
+        Type::Overloaded(sigs) => {
+            if let Some(sig) = sigs.first() {
+                type_locations(db, inf, &sig.ret, out, depth + 1);
+            }
+        }
+        Type::Literal(_) | Type::Tuple(_) => {
+            let name = match ty {
+                Type::Literal(crate::types::LiteralValue::Str(_)) => "str",
+                Type::Literal(crate::types::LiteralValue::Int(_)) => "int",
+                Type::Literal(crate::types::LiteralValue::Bool(_)) => "bool",
+                Type::Literal(crate::types::LiteralValue::Bytes(_)) => "bytes",
+                _ => "tuple",
+            };
+            if let Some(c) = inf.builtin_class(name) {
+                type_locations(db, inf, &Type::Instance(c, Vec::new()), out, depth + 1);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Hover / Quick Documentation for the symbol at `offset`.
@@ -716,7 +793,7 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
     let words: Vec<&str> = pre.split_whitespace().collect();
     let is_from = words.first() == Some(&"from");
     let has_import = words.contains(&"import");
-    if (words.first() == Some(&"import") && !is_from) || (is_from && has_import && pre.ends_with(',') && false) {
+    if (words.first() == Some(&"import") && !is_from && !pre.ends_with('.')) || (is_from && has_import && pre.ends_with(',') && false) {
         for m in db.resolver.top_level_modules() {
             items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
         }
@@ -751,7 +828,7 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
     }
     // `import os.<prefix>` → submodules
     if words.first() == Some(&"import") && pre.ends_with('.') {
-        let typed = words.get(1).copied().unwrap_or("");
+        let typed = words.last().copied().unwrap_or("").rsplit(',').next().unwrap_or("");
         for m in db.resolver.submodules(typed.trim_end_matches('.')) {
             items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
         }
@@ -793,8 +870,24 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         }
     }
 
-    // Names in scope (LEGB) + builtins + keywords.
-    let scope = file.scopes.scope_at(offset);
+    // Names in scope (LEGB) + builtins + keywords. A function's scope runs to
+    // the next statement, so on the blank lines after its body the caret's
+    // indentation decides: dedented to the `def` (or further) is outside it.
+    let mut scope = file.scopes.scope_at(offset);
+    let indent = before[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    while let Some(parent) = file.scopes.scope(scope).parent {
+        let sc = file.scopes.scope(scope);
+        if !matches!(sc.kind, ScopeKind::Function | ScopeKind::Class) {
+            break;
+        }
+        let def_start = usize::from(sc.range.start()).min(text.len());
+        let def_line = text[..def_start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        // On the header line itself (`def f(): return x`) the caret is inside.
+        if line_start <= def_line || indent > def_start - def_line {
+            break;
+        }
+        scope = parent;
+    }
     let mut seen: std::collections::HashSet<SmolStr> = std::collections::HashSet::new();
     let mut cur = Some(scope);
     let mut depth = 0u8;
@@ -1174,5 +1267,38 @@ mod hover_keyword_tests {
         let h = hover_at(&db, &file, TextSize::new(5)).expect("hover on the name");
         assert!(h.signature.starts_with("def calc(a, b)"), "{}", h.signature);
         assert!(!h.signature.contains("Unknown"), "{}", h.signature);
+    }
+}
+
+#[cfg(test)]
+mod type_definition_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn goes_from_values_to_their_classes() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let src = "from typing import Optional\n\nclass Engine:\n    pass\n\nclass Car:\n    engine: Engine\n\n    def __init__(self, engine: Engine) -> None:\n        self.engine = engine\n\ndef build() -> Car:\n    return Car(Engine())\n\ndef maybe(flag: bool) -> Optional[Car]:\n    return None\n\ndef either(x: Car | Engine) -> None:\n    pass\n\ncar = build()\ncar.engine\nm = maybe(True)\nname = 'x'\n";
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let file = db.file(id).unwrap();
+        let at = |needle: &str, extra: usize| TextSize::new((src.find(needle).unwrap() + extra) as u32);
+        let names = |locs: Vec<Location>| -> Vec<String> { locs.iter().map(|l| if l.is_stub { format!("stub:{}", l.path.display()) } else { src[l.range].to_string() }).collect() };
+        // A variable assigned from a call: its inferred class.
+        assert_eq!(names(type_definition_at(&db, &file, at("car = build", 0))), vec!["Car"]);
+        // An attribute: the declared attribute type.
+        assert_eq!(names(type_definition_at(&db, &file, at("car.engine", 5))), vec!["Engine"]);
+        // A parameter (annotated): its class.
+        assert_eq!(names(type_definition_at(&db, &file, at("engine: Engine) ->", 0))), vec!["Engine"]);
+        // A function name: its return type; Optional skips None.
+        assert_eq!(names(type_definition_at(&db, &file, at("def build", 4))), vec!["Car"]);
+        assert_eq!(names(type_definition_at(&db, &file, at("m = maybe", 0))), vec!["Car"]);
+        // A union: every member.
+        assert_eq!(names(type_definition_at(&db, &file, at("x: Car", 0))), vec!["Car", "Engine"]);
+        // Builtins resolve into the typeshed stubs.
+        let n = names(type_definition_at(&db, &file, at("name = 'x'", 0)));
+        assert_eq!(n.len(), 1);
+        assert!(n[0].starts_with("stub:") && n[0].contains("builtins"), "{n:?}");
+        // Nothing to go to on a keyword.
+        assert!(type_definition_at(&db, &file, at("def build", 0)).is_empty());
     }
 }

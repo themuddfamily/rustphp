@@ -93,6 +93,9 @@ pub struct Document {
     line_ending: LineEnding,
     mixed_line_endings: bool,
     encoding: Encoding,
+    /// Line ending, encoding and mixed-endings flag of the file as last loaded
+    /// or saved: changing the line separator or encoding modifies the document.
+    saved_format: (LineEnding, Encoding, bool),
     read_only: bool,
     undo: UndoHistory,
     /// Recent `(version_after, edits)` pairs for incremental consumers.
@@ -119,6 +122,7 @@ impl Document {
             line_ending,
             mixed_line_endings: mixed,
             encoding: Encoding::Utf8,
+            saved_format: (line_ending, Encoding::Utf8, mixed),
             read_only: false,
             undo: UndoHistory::new(UNDO_LIMIT),
             change_log: VecDeque::new(),
@@ -130,7 +134,19 @@ impl Document {
         let (text, encoding) = Encoding::decode(bytes);
         let mut doc = Self::new(&text);
         doc.encoding = encoding;
+        doc.saved_format.1 = encoding;
         doc
+    }
+
+    /// Replaces the content with a file's bytes (reload from disk): encoding and
+    /// line endings are detected again (so a CRLF file stays CRLF), the undo
+    /// history is cleared and the document is unmodified. The version keeps
+    /// increasing so caches keyed on it are refreshed.
+    pub fn reload_from_bytes(&mut self, bytes: &[u8]) {
+        let (version, read_only) = (self.version, self.read_only);
+        *self = Self::from_bytes(bytes);
+        self.version = version + 1;
+        self.read_only = read_only;
     }
 
     /// Serializes the document using its encoding and line-ending convention.
@@ -144,16 +160,26 @@ impl Document {
     pub fn version(&self) -> u64 {
         self.version
     }
+    /// The text differs from the file as last loaded or saved, or saving would
+    /// write other line separators or another encoding.
     pub fn is_modified(&self) -> bool {
-        self.content_id != self.saved_content_id
+        self.content_id != self.saved_content_id || self.format() != self.saved_format
     }
-    /// Marks the current content as persisted.
+    /// Marks the current content as persisted. [`Document::to_bytes`] writes one
+    /// line separator throughout, so a file with mixed separators is no longer
+    /// mixed once saved.
     pub fn mark_saved(&mut self) {
+        self.mixed_line_endings = false;
         self.saved_content_id = self.content_id;
+        self.saved_format = self.format();
+    }
+    fn format(&self) -> (LineEnding, Encoding, bool) {
+        (self.line_ending, self.encoding, self.mixed_line_endings)
     }
     pub fn line_ending(&self) -> LineEnding {
         self.line_ending
     }
+    /// Converts the line separators (all lines, also of a mixed file) on the next save.
     pub fn set_line_ending(&mut self, le: LineEnding) {
         self.line_ending = le;
         self.mixed_line_endings = false;
@@ -297,8 +323,11 @@ impl Document {
         }
         (start < end).then(|| TextRange::new(start, end))
     }
+    /// `offset` limited to the text and moved back to a character boundary
+    /// (a stale offset can point into a multi-byte character).
     pub fn clamp(&self, offset: TextSize) -> TextSize {
-        offset.min(self.len())
+        let off = usize::from(offset.min(self.len()));
+        TextSize::new(self.rope.char_to_byte(self.rope.byte_to_char(off)) as u32)
     }
     pub fn clamp_range(&self, range: TextRange) -> TextRange {
         TextRange::new(self.clamp(range.start()), self.clamp(range.end()))
@@ -328,9 +357,15 @@ impl Document {
         Ok(())
     }
 
-    /// Replaces the whole content without recording undo history (used for reload).
+    /// Replaces the whole content without recording undo history (used for
+    /// reload; [`Document::reload_from_bytes`] also keeps the file's line
+    /// separators and encoding). The version keeps increasing so caches keyed
+    /// on it are refreshed.
     pub fn reset(&mut self, text: &str) {
+        let (version, read_only) = (self.version, self.read_only);
         *self = Self::new(text);
+        self.version = version + 1;
+        self.read_only = read_only;
     }
 
     /// Replaces the entire text as a single undoable step.
@@ -454,6 +489,14 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clamp_moves_stale_offsets_to_character_boundaries() {
+        let d = Document::new("aé b");
+        assert_eq!(d.clamp(TextSize::new(2)), TextSize::new(1), "inside 'é'");
+        assert_eq!(d.clamp(TextSize::new(3)), TextSize::new(3));
+        assert_eq!(d.clamp(TextSize::new(99)), d.len());
+    }
+
     use super::*;
     use pretty_assertions::assert_eq;
 
@@ -518,6 +561,77 @@ mod tests {
         d.edit(vec![Edit::insert(ts(1), "\r\nX")], &[], &[], EditGroup::Separate, None).unwrap();
         assert_eq!(d.text(), "a\nX\nb\n");
         assert_eq!(d.to_bytes(), b"a\r\nX\r\nb\r\n");
+    }
+
+    #[test]
+    fn reset_keeps_the_version_increasing() {
+        // A freshly opened (version 0) document reloaded from disk must not
+        // look unchanged to caches keyed by the version.
+        let mut d = Document::new("old\n");
+        assert_eq!(d.version(), 0);
+        d.reset("new text\n");
+        assert_eq!(d.version(), 1);
+        assert_eq!(d.text(), "new text\n");
+        assert!(!d.is_modified());
+        assert!(!d.can_undo());
+        // The change log does not cover the reload: consumers refresh fully.
+        assert_eq!(d.changes_since(0), None);
+        d.edit(vec![Edit::insert(ts(0), "x")], &[], &[], EditGroup::Separate, None).unwrap();
+        assert_eq!(d.version(), 2);
+        assert_eq!(d.changes_since(1).map(|c| c.len()), Some(1));
+    }
+
+    #[test]
+    fn changing_line_separator_or_encoding_modifies_the_document() {
+        let mut d = Document::from_bytes(b"a\nb\n");
+        assert!(!d.is_modified());
+        d.set_line_ending(LineEnding::CrLf);
+        assert!(d.is_modified(), "Save All and the close prompt must see the conversion");
+        d.set_line_ending(LineEnding::Lf);
+        assert!(!d.is_modified(), "back to the file's separator");
+        d.set_line_ending(LineEnding::CrLf);
+        d.mark_saved();
+        assert!(!d.is_modified());
+        // Undoing back to the saved text does not hide a pending conversion.
+        d.set_line_ending(LineEnding::Lf);
+        d.edit(vec![Edit::insert(ts(0), "x")], &[], &[], EditGroup::Separate, None).unwrap();
+        d.undo();
+        assert_eq!(d.text(), "a\nb\n");
+        assert!(d.is_modified());
+        let mut e = Document::from_bytes(b"x\n");
+        e.set_encoding(Encoding::Utf8Bom);
+        assert!(e.is_modified());
+        // Normalizing a mixed file to its dominant separator is a change too.
+        let mut m = Document::from_bytes(b"a\r\nb\r\nc\n");
+        assert!(m.has_mixed_line_endings() && !m.is_modified());
+        m.set_line_ending(LineEnding::CrLf);
+        assert!(!m.has_mixed_line_endings() && m.is_modified());
+        assert_eq!(m.to_bytes(), b"a\r\nb\r\nc\r\n");
+        // Saving a mixed file writes one separator: no stale "mixed" warning afterwards.
+        let mut saved = Document::from_bytes(b"a\r\nb\r\nc\n");
+        assert_eq!(saved.to_bytes(), b"a\r\nb\r\nc\r\n");
+        saved.mark_saved();
+        assert!(!saved.has_mixed_line_endings() && !saved.is_modified());
+        saved.set_line_ending(LineEnding::CrLf);
+        assert!(!saved.is_modified(), "converting to the separator already on disk changes nothing");
+    }
+
+    #[test]
+    fn reload_keeps_separators_and_advances_the_version() {
+        let mut d = Document::from_bytes(b"a\r\nb\r\n");
+        let v = d.version();
+        d.reload_from_bytes(b"x\r\ny\r\nz\r\n");
+        assert_eq!(d.text(), "x\ny\nz\n");
+        assert_eq!(d.line_ending(), LineEnding::CrLf);
+        assert!(!d.is_modified() && !d.can_undo());
+        assert!(d.version() > v, "caches keyed on the version must refresh");
+        assert_eq!(d.changes_since(v), None, "consumers do a full refresh");
+        let mut r = Document::new("old");
+        r.set_read_only(true);
+        let v = r.version();
+        r.reset("new");
+        assert!(r.version() > v && r.is_read_only());
+        assert_eq!(r.text(), "new");
     }
 
     #[test]

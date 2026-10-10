@@ -494,3 +494,17 @@ fn version_branches_follow_the_interpreter() {
     let f = open(&db, &interp, "import asyncio\nasyncio.TaskGroup\n");
     assert!(messages(&db, &f).is_empty());
 }
+
+#[test]
+fn completion_after_a_function_body_is_at_module_level() {
+    // The blank lines after a body still belong to the function's node.
+    let src = "def greet(name, excited=False):\n    return name\n\n\nex\n";
+    let (db, f) = setup(src);
+    let labels: Vec<String> = features::complete(&db, &f, at(src, "\nex\n", 3)).into_iter().map(|i| i.label.to_string()).collect();
+    assert!(!labels.contains(&"excited".to_string()), "{labels:?}");
+    // Indented under the def it is still the function's scope.
+    let src = "def greet(name, excited=False):\n    x = 1\n    ex\n";
+    let (db, f) = setup(src);
+    let labels: Vec<String> = features::complete(&db, &f, at(src, "    ex\n", 6)).into_iter().map(|i| i.label.to_string()).collect();
+    assert!(labels.contains(&"excited".to_string()), "{labels:?}");
+}

@@ -50,6 +50,12 @@ pub enum TreeAction {
     LocalHistory(PathBuf),
     /// Escape: give the keyboard back to the editor.
     FocusEditor,
+    /// Find (false) / Replace (true) in Files scoped to a directory.
+    FindInDirectory(PathBuf, bool),
+    /// "Scratches and Consoles" › New Scratch File.
+    NewScratch,
+    /// A scratch file's "Change Language": rename it to this extension.
+    ChangeScratchLanguage(PathBuf, &'static str),
 }
 
 /// A row drawn in the last frame, in display order.
@@ -220,13 +226,17 @@ pub struct ProjectTree {
     page_rows: usize,
     /// A dialog is open: its keys are not the tree's, even while it keeps the focus.
     dialog_open: bool,
+    /// The IDE scratches folder shown as "Scratches and Consoles" (None: hidden).
+    pub scratches_dir: Option<PathBuf>,
+    /// Rows being drawn belong to the scratches node (scratch context menu).
+    in_scratches: bool,
 }
 
 const HIDDEN_DIRS: &[&str] = &[".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "node_modules", ".rustpy"];
 
 impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
-        let mut t = Self { root: root.clone(), expanded: HashSet::new(), source_roots: HashSet::new(), excluded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None, vcs_status: HashMap::new(), new_menu: None, visible: Vec::new(), speed_search: String::new(), focus_requested: false, scroll_to_selected: false, queued: Vec::new(), page_rows: 20, dialog_open: false };
+        let mut t = Self { root: root.clone(), expanded: HashSet::new(), source_roots: HashSet::new(), excluded: HashSet::new(), selected: None, show_hidden: false, cache: HashMap::new(), reveal: None, vcs_status: HashMap::new(), new_menu: None, visible: Vec::new(), speed_search: String::new(), focus_requested: false, scroll_to_selected: false, queued: Vec::new(), page_rows: 20, dialog_open: false, scratches_dir: Some(crate::scratches::scratch_dir()), in_scratches: false };
         t.expanded.insert(root);
         t
     }
@@ -350,6 +360,11 @@ impl ProjectTree {
             ui.scope_builder(egui::UiBuilder::new().id(id).sense(Sense::FOCUSABLE), |ui| {
                 self.visible.clear();
                 self.row(ui, theme, &Entry { path: root.clone(), name: root_name, is_dir: true }, 0, true, &mut paint);
+                if let Some(dir) = self.scratches_dir.clone() {
+                    self.in_scratches = true;
+                    self.row(ui, theme, &Entry { path: dir, name: "Scratches and Consoles".into(), is_dir: true }, 0, true, &mut paint);
+                    self.in_scratches = false;
+                }
             })
             .response
         });
@@ -376,6 +391,11 @@ impl ProjectTree {
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Some(VisibleRow { is_dir: path.is_dir(), expanded: self.expanded.contains(&path), depth: 0, name, path })
+    }
+
+    /// The project root or the "Scratches and Consoles" node.
+    fn is_top_node(&self, path: &Path) -> bool {
+        path == self.root || self.scratches_dir.as_deref() == Some(path)
     }
 
     fn select(&mut self, path: PathBuf) {
@@ -455,8 +475,8 @@ impl ProjectTree {
             }
             TreeKey::JumpToSource => self.selected_row().filter(|r| !r.is_dir).map(|r| TreeAction::OpenFileDoubleClick(r.path)),
             TreeKey::Backspace => None,
-            TreeKey::Delete | TreeKey::Action(Action::SafeDelete) => self.selected.clone().filter(|p| *p != self.root).map(TreeAction::Delete),
-            TreeKey::Action(Action::Rename) => self.selected.clone().filter(|p| *p != self.root).map(TreeAction::Rename),
+            TreeKey::Delete | TreeKey::Action(Action::SafeDelete) => self.selected.clone().filter(|p| !self.is_top_node(p)).map(TreeAction::Delete),
+            TreeKey::Action(Action::Rename) => self.selected.clone().filter(|p| !self.is_top_node(p)).map(TreeAction::Rename),
             TreeKey::Action(Action::CopyPath) => self.selected.clone().map(TreeAction::CopyPath),
             TreeKey::Action(_) => None,
         }
@@ -517,6 +537,47 @@ impl ProjectTree {
         painter.rect_filled(rect, 3.0, theme.panel_bg_darker);
         painter.rect_stroke(rect, 3.0, Stroke::new(1.0, theme.accent), egui::StrokeKind::Inside);
         painter.galley(rect.min + Vec2::new(6.0, 3.0), galley, theme.text);
+    }
+
+    /// Context menu of the scratches node and of scratch files.
+    fn scratch_menu(ui: &mut egui::Ui, entry: &Entry, is_root: bool, action: &mut Option<TreeAction>) {
+        if is_root || entry.is_dir {
+            if ui.button("New Scratch File…").clicked() {
+                *action = Some(TreeAction::NewScratch);
+                ui.close();
+            }
+        } else {
+            if entry.name.ends_with(".py") && ui.button("Run").clicked() {
+                *action = Some(TreeAction::Run(entry.path.clone()));
+                ui.close();
+            }
+            if ui.button("Rename…").clicked() {
+                *action = Some(TreeAction::Rename(entry.path.clone()));
+                ui.close();
+            }
+            ui.menu_button("Change Language", |ui| {
+                let current = entry.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                for (name, ext) in crate::scratches::LANGUAGES {
+                    if ui.selectable_label(current == *ext, *name).clicked() {
+                        *action = Some(TreeAction::ChangeScratchLanguage(entry.path.clone(), ext));
+                        ui.close();
+                    }
+                }
+            });
+            if ui.button("Delete…").clicked() {
+                *action = Some(TreeAction::Delete(entry.path.clone()));
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Copy Path").clicked() {
+                *action = Some(TreeAction::CopyPath(entry.path.clone()));
+                ui.close();
+            }
+        }
+        if ui.button("Reveal in File Manager").clicked() {
+            *action = Some(TreeAction::RevealInFiles(entry.path.clone()));
+            ui.close();
+        }
     }
 
     fn row(&mut self, ui: &mut egui::Ui, theme: &UiTheme, entry: &Entry, depth: usize, is_root: bool, paint: &mut RowPaint) {
@@ -605,8 +666,13 @@ impl ProjectTree {
             *action = Some(TreeAction::OpenFileDoubleClick(entry.path.clone()));
         }
         let dir_for_new = if entry.is_dir { entry.path.clone() } else { entry.path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone()) };
+        let in_scratches = self.in_scratches;
         resp.context_menu(|ui| {
             self.selected = Some(entry.path.clone());
+            if in_scratches {
+                Self::scratch_menu(ui, entry, is_root, action);
+                return;
+            }
             ui.menu_button("New", |ui| {
                 // Settings › Editor › File and Code Templates.
                 for name in self.new_menu_templates() {
@@ -636,6 +702,17 @@ impl ProjectTree {
             if ui.button("Open in Terminal").clicked() {
                 *action = Some(TreeAction::OpenInTerminal(dir_for_new.clone()));
                 ui.close();
+            }
+            if entry.is_dir {
+                ui.separator();
+                if ui.button("Find in Files…").clicked() {
+                    *action = Some(TreeAction::FindInDirectory(entry.path.clone(), false));
+                    ui.close();
+                }
+                if ui.button("Replace in Files…").clicked() {
+                    *action = Some(TreeAction::FindInDirectory(entry.path.clone(), true));
+                    ui.close();
+                }
             }
             ui.separator();
             if !is_root {
@@ -908,6 +985,7 @@ mod tests {
         std::fs::write(dir.join("main.py"), "").unwrap();
         let ctx = egui::Context::default();
         let mut t = ProjectTree::new(dir.clone());
+        t.scratches_dir = None;
         frame(&ctx, &mut t, vec![]);
         assert!(!t.has_focus(&ctx));
         t.request_focus();
@@ -936,6 +1014,16 @@ mod tests {
         t.set_dialog_open(false);
         let a = frame(&ctx, &mut t, vec![key(Key::Enter)]);
         assert!(matches!(a, Some(TreeAction::OpenFileDoubleClick(p)) if p == dir.join("main.py")));
+        // "Scratches and Consoles" comes after the project; like the root it stays put.
+        let scratches = dir.join("scratches");
+        std::fs::create_dir_all(&scratches).unwrap();
+        t.scratches_dir = Some(scratches.clone());
+        frame(&ctx, &mut t, vec![]);
+        frame(&ctx, &mut t, vec![key(Key::End)]);
+        assert_eq!(t.visible.last().map(|r| r.name.as_str()), Some("Scratches and Consoles"));
+        assert_eq!(t.selected.as_deref(), Some(scratches.as_path()), "End: the last row");
+        assert!(frame(&ctx, &mut t, vec![key(Key::Delete)]).is_none());
+        assert!(t.handle_key(TreeKey::Action(Action::Rename)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

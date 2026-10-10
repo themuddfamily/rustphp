@@ -30,6 +30,7 @@ pub(super) enum SettingsPage {
     AiAssistant,
     LiveTemplates,
     FileTemplates,
+    TextMateBundles,
     Interpreter,
     Terminal,
     VersionControl,
@@ -59,6 +60,7 @@ impl SettingsPage {
             SettingsPage::Inspections => "Editor › Inspections",
             SettingsPage::LiveTemplates => "Editor › Live Templates",
             SettingsPage::FileTemplates => "Editor › File and Code Templates",
+            SettingsPage::TextMateBundles => "Editor › TextMate Bundles",
             SettingsPage::Interpreter => "Project › Python Interpreter",
             SettingsPage::Terminal => "Tools › Terminal",
             SettingsPage::VersionControl => "Version Control › Git",
@@ -71,7 +73,7 @@ impl SettingsPage {
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
-    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("File and Code Templates", SettingsPage::FileTemplates)]),
+    ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates), ("File and Code Templates", SettingsPage::FileTemplates), ("TextMate Bundles", SettingsPage::TextMateBundles)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
@@ -94,6 +96,8 @@ pub(super) struct SettingsUi {
     pub venv_status: Option<String>,
     pub venv_rx: Option<crossbeam_channel::Receiver<Result<(), String>>>,
     pub message: Option<String>,
+    /// Grammars of the TextMate bundles (Editor › TextMate Bundles).
+    pub textmate: super::textmate_bundles::TextMateBundles,
     /// A recorded shortcut already used by another action: (action, chord, current owner).
     pub keymap_conflict: Option<(Action, KeyChord, Action)>,
     /// "Find by shortcut": the next pressed chord becomes the filter.
@@ -149,7 +153,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
                 e.line_spacing = 0.0;
                 e.enable_ligatures = false;
                 e.color_scheme.clear();
-                (e.tab_size, e.indent_size, e.use_tab_character, e.right_margin) = (0, 0, false, 0);
+                (e.tab_size, e.indent_size, e.use_tab_character, e.right_margin, e.detect_indents) = (0, 0, false, 0, false);
                 e.visual_guides.clear();
                 (e.inlay_parameter_hints, e.inlay_type_hints, e.rainbow_brackets) = (false, false, false);
                 e
@@ -158,7 +162,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         }
         SettingsPage::EditorFont => (&a.font_family, a.font_size, a.line_spacing, a.enable_ligatures) != (&b.font_family, b.font_size, b.line_spacing, b.enable_ligatures),
         SettingsPage::ColorScheme => a.color_scheme != b.color_scheme || a.rainbow_brackets != b.rainbow_brackets || old.semantic_highlighting != new.semantic_highlighting,
-        SettingsPage::CodeStyle => old.code_style != new.code_style || old.copyright != new.copyright || (a.tab_size, a.indent_size, a.use_tab_character, a.right_margin, &a.visual_guides) != (b.tab_size, b.indent_size, b.use_tab_character, b.right_margin, &b.visual_guides),
+        SettingsPage::CodeStyle => old.code_style != new.code_style || old.copyright != new.copyright || (a.tab_size, a.indent_size, a.use_tab_character, a.right_margin, &a.visual_guides, a.detect_indents) != (b.tab_size, b.indent_size, b.use_tab_character, b.right_margin, &b.visual_guides, b.detect_indents),
         SettingsPage::InlayHints => (a.inlay_parameter_hints, a.inlay_type_hints) != (b.inlay_parameter_hints, b.inlay_type_hints),
         SettingsPage::Inspections => old.inspections != new.inspections,
         SettingsPage::CodeCompletion => old.completion != new.completion,
@@ -172,6 +176,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs,
         SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
+        SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
         SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::FileTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
     }
 }
@@ -748,6 +753,7 @@ impl IdeApp {
                     SettingsPage::Inspections => self.page_inspections(ui),
                     SettingsPage::LiveTemplates => self.page_live_templates(ui),
                     SettingsPage::FileTemplates => self.page_file_templates(ui),
+                    SettingsPage::TextMateBundles => self.page_textmate_bundles(ui),
                     SettingsPage::Interpreter => self.page_interpreter(ui),
                     SettingsPage::Terminal => self.page_terminal(ui),
                     SettingsPage::VersionControl => self.page_vcs(ui),
@@ -1308,6 +1314,7 @@ impl IdeApp {
             ui.label("Indent");
             ui.add(egui::Slider::new(&mut e.indent_size, 1..=8));
         });
+        ui.checkbox(&mut e.detect_indents, "Detect and use existing file indents for editing").on_hover_text("A file that is consistently indented with tabs or another number of spaces keeps its indentation (an .editorconfig or the status-bar Indent widget still wins).");
         ui.heading("Wrapping and Braces");
         ui.horizontal(|ui| {
             ui.label("Hard wrap at (columns)");

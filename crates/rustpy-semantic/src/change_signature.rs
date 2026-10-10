@@ -6,8 +6,9 @@
 //! parameter: positional arguments stay positional while they can, keyword
 //! arguments keep their keyword (renamed with the parameter), removed
 //! parameters lose their argument, new ones get the value chosen for call
-//! sites, and a parameter that loses its default gets the old default
-//! value at calls that relied on it.
+//! sites (also when they have a default, which then serves new calls only),
+//! and a parameter that loses its default gets the old default value at
+//! calls that relied on it.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -36,6 +37,8 @@ pub struct SigParam {
     /// Index of the parameter in the original signature; `None` when added.
     pub origin: Option<usize>,
     /// For an added parameter: the value existing calls pass (source text).
+    /// With a default as well, existing calls still pass this value; the
+    /// default serves new calls.
     pub call_value: Option<String>,
 }
 
@@ -382,6 +385,24 @@ struct Bound {
     text: String,
     keyword: bool,
     at: Option<usize>,
+    /// A bare generator expression (`f(x for x in y)`), which needs its own
+    /// parentheses next to another argument or after `name=`.
+    generator: bool,
+}
+
+impl Bound {
+    fn added(text: &str) -> Self {
+        Self { text: text.to_string(), keyword: false, at: None, generator: false }
+    }
+
+    /// The value as one argument among several, or after `name=`.
+    fn delimited(&self) -> String {
+        if self.generator {
+            format!("({})", self.text)
+        } else {
+            self.text.clone()
+        }
+    }
 }
 
 /// The new arguments of one call, or `None` when they do not change.
@@ -392,7 +413,7 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
     // Bind the written arguments to the original parameters.
     let mut written: Vec<String> = Vec::new();
     let mut bound: Vec<Option<Bound>> = vec![None; orig.len()];
-    let mut extra_pos: Vec<String> = Vec::new();
+    let mut extra_pos: Vec<Bound> = Vec::new();
     let mut extra_kw: Vec<(usize, String)> = Vec::new();
     let mut unpacks = false;
     let slots: Vec<usize> = (imp..orig.len()).filter(|o| positional(orig[*o].kind)).collect();
@@ -402,9 +423,10 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
             ast::AnyArg::Positional(_) | ast::AnyArg::Generator(_) => {
                 let v = value(a.syntax().text_range());
                 written.push(v.clone());
+                let b = Bound { text: v, keyword: false, at: Some(at), generator: matches!(a, ast::AnyArg::Generator(_)) };
                 match slots.get(next_slot) {
-                    Some(o) => bound[*o] = Some(Bound { text: v, keyword: false, at: Some(at) }),
-                    None if orig.iter().any(|p| p.kind == ParamKind::VarArgs) => extra_pos.push(v),
+                    Some(o) => bound[*o] = Some(b),
+                    None if orig.iter().any(|p| p.kind == ParamKind::VarArgs) => extra_pos.push(b),
                     None => return Err("the call passes more positional arguments than the function takes".into()),
                 }
                 next_slot += 1;
@@ -414,7 +436,7 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
                 let v = k.value().map(|e| value(e.syntax().text_range())).unwrap_or_default();
                 written.push(format!("{name}={v}"));
                 match (imp..orig.len()).find(|o| orig[*o].name == name && matches!(orig[*o].kind, ParamKind::Normal | ParamKind::KeywordOnly)) {
-                    Some(o) if bound[o].is_none() => bound[o] = Some(Bound { text: v, keyword: true, at: Some(at) }),
+                    Some(o) if bound[o].is_none() => bound[o] = Some(Bound { text: v, keyword: true, at: Some(at), generator: false }),
                     Some(_) => return Err(format!("'{name}' is passed twice")),
                     None if orig.iter().any(|p| p.kind == ParamKind::KwArgs) => extra_kw.push((at, format!("{name}={v}"))),
                     None => return Err(format!("the call passes an unknown keyword '{name}'")),
@@ -430,7 +452,8 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
         // `*args` / `**kwargs` fill parameters this call does not name: only
         // changes that keep every existing parameter in place are safe.
         let kept = model.params.len() >= orig.len() && model.params.iter().take(orig.len()).enumerate().all(|(i, p)| p.origin == Some(i) && p.name == orig[i].name && p.kind == orig[i].kind);
-        let added_optional = model.params.iter().skip(orig.len()).all(|p| p.default.is_some() || matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs));
+        // A value for existing calls cannot be placed next to unpacked arguments.
+        let added_optional = model.params.iter().skip(orig.len()).all(|p| (p.default.is_some() && p.call_value.is_none()) || matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs));
         return if kept && added_optional { Ok(None) } else { Err("the call unpacks *args / **kwargs".into()) };
     }
     // The value of every new parameter.
@@ -442,19 +465,22 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
             Some(o) => match &bound[o] {
                 Some(b) => Some(b.clone()),
                 // The default this call relied on goes away: pass its value.
-                None if p.default.is_none() && !star => orig[o].default.clone().map(|d| Bound { text: d, keyword: false, at: None }),
+                None if p.default.is_none() && !star => orig[o].default.as_deref().map(Bound::added),
                 None => None,
             },
-            None if p.default.is_none() && !star => match &p.call_value {
-                Some(v) => Some(Bound { text: v.clone(), keyword: false, at: None }),
-                None => return Err(format!("no value for the new parameter '{}' (set a value for call sites or a default)", p.name)),
+            None if star => None,
+            // A new parameter: existing calls pass the value chosen for them,
+            // even when the parameter has a default (which serves new calls).
+            None => match (&p.call_value, &p.default) {
+                (Some(v), _) => Some(Bound::added(v)),
+                (None, Some(_)) => None,
+                (None, None) => return Err(format!("no value for the new parameter '{}' (set a value for call sites or a default)", p.name)),
             },
-            None => None,
         };
         values.push(v);
     }
     // Positional arguments while the parameters can still be filled in order.
-    let mut items: Vec<String> = Vec::new();
+    let mut positional_items: Vec<Bound> = Vec::new();
     let mut keywords: Vec<(Option<usize>, usize, String)> = Vec::new();
     let mut by_position = true;
     let last_positional_only = new.iter().rposition(|p| p.kind == ParamKind::PositionalOnly);
@@ -467,18 +493,18 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
                 if !by_position {
                     return Err(format!("'{}' would become positional-only after a keyword argument", p.name));
                 }
-                items.push(b.text.clone());
+                positional_items.push(b.clone());
             }
-            Some(b) if by_position && !b.keyword => items.push(b.text.clone()),
+            Some(b) if by_position && !b.keyword => positional_items.push(b.clone()),
             Some(b) => {
                 by_position = false;
-                keywords.push((b.at, i, format!("{}={}", p.name, b.text)));
+                keywords.push((b.at, i, format!("{}={}", p.name, b.delimited())));
             }
             None => {
                 // Positional-only arguments cannot skip a parameter: pass its default.
                 let needed_later = p.kind == ParamKind::PositionalOnly && (i + 1..new.len()).any(|j| last_positional_only.is_some_and(|l| j <= l) && values[j].is_some());
                 match &p.default {
-                    Some(d) if needed_later => items.push(d.trim().to_string()),
+                    Some(d) if needed_later => positional_items.push(Bound::added(d.trim())),
                     _ => by_position = false,
                 }
             }
@@ -488,12 +514,12 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
         if !by_position || !new.iter().any(|p| p.kind == ParamKind::VarArgs && p.origin.is_some()) {
             return Err("the call passes extra positional arguments that can no longer be placed".into());
         }
-        items.extend(extra_pos);
+        positional_items.extend(extra_pos);
     }
     for (i, p) in new.iter().enumerate().skip(imp) {
         if p.kind == ParamKind::KeywordOnly {
             if let Some(b) = &values[i] {
-                keywords.push((b.at, i, format!("{}={}", p.name, b.text)));
+                keywords.push((b.at, i, format!("{}={}", p.name, b.delimited())));
             }
         }
     }
@@ -505,6 +531,9 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
     }
     // Keywords keep the order they were written in; added ones follow in parameter order.
     keywords.sort_by_key(|(at, i, _)| (at.unwrap_or(usize::MAX), *i));
+    // A bare generator stays bare only as the call's sole argument.
+    let alone = positional_items.len() + keywords.len() == 1;
+    let mut items: Vec<String> = positional_items.iter().map(|b| if alone { b.text.clone() } else { b.delimited() }).collect();
     items.extend(keywords.into_iter().map(|(_, _, t)| t));
     if items == written {
         return Ok(None);
