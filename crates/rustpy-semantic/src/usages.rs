@@ -154,6 +154,9 @@ struct KeywordParam {
     /// For `__init__` / `__new__`: the class and the method, whose
     /// subclasses inherit the constructor (`Big(size=1)`).
     constructor: Option<(ast::ClassDef, ast::FuncDef)>,
+    /// For a method: its class (calls on receivers related to it through the
+    /// MRO match, as method usages do: a mixin calling `self.greet(name=…)`).
+    owner: Option<crate::types::ClassRef>,
 }
 
 /// `def` is a parameter that can be passed by keyword (not `self`/`cls`,
@@ -197,15 +200,28 @@ fn keyword_param(def: &Definition) -> Option<KeywordParam> {
         }
     }
     let method_name = func.is_method().then(|| func.name_text());
-    Some(KeywordParam { callee_names, func_range: func.syntax().text_range(), method_name, constructor })
+    let owner = scope.parent.map(|p| scopes.scope(p)).filter(|s| s.kind == ScopeKind::Class).map(|s| crate::types::ClassRef { file: def.file.id, range: s.range, name: s.name.clone().unwrap_or_default() });
+    Some(KeywordParam { callee_names, func_range: func.syntax().text_range(), method_name, constructor, owner })
 }
 
 /// Whether the keyword argument `kw` belongs to a call `obj.<method>(...)`
 /// whose receiver's type is unknown.
-fn untyped_receiver_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNode, method: &str) -> bool {
+fn untyped_receiver_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNode, method: &str, owner: Option<&crate::types::ClassRef>) -> bool {
     let Some(call) = kw.parent().filter(|p| p.kind() == SyntaxKind::ARG_LIST).and_then(|l| l.parent()).and_then(ast::CallExpr::cast) else { return false };
     let Some(ast::Expr::Attribute(a)) = call.callee() else { return false };
-    a.attr_text() == method && a.object().is_some_and(|o| inf.type_of_expr(file, &o).is_unknown())
+    if a.attr_text() != method {
+        return false;
+    }
+    let Some(receiver) = a.object().map(|o| inf.type_of_expr(file, &o)) else { return false };
+    if receiver.is_unknown() {
+        return true;
+    }
+    // A receiver whose class is related to the method's class through the MRO
+    // (a mixin method calling `self.greet(name=...)` that a subclass defines).
+    match (receiver.class_ref(), owner) {
+        (Some(r), Some(o)) => r == o || inf.mro(r).iter().any(|c| c == o) || inf.mro(o).iter().any(|c| c == r),
+        _ => false,
+    }
 }
 
 /// Ranges of the parameter `name` in the docstring of the function at
@@ -364,7 +380,20 @@ fn reaching_usages(inf: &Inferer<'_>, file: &Arc<FileInfo>, anchor: &Definition,
 /// `from pkg import Engine`, `pkg.Engine`, and names reaching it through
 /// further imports or star imports. Removing the import breaks them.
 pub fn reexport_usages(db: &Analysis, def: &Definition, project_files: &[PathBuf]) -> Vec<Usage> {
-    if def.binding().scope != def.file.scopes.module_scope() || !matches!(def.binding().kind, BindingKind::Import(_)) {
+    let BindingKind::Import(info) = &def.binding().kind else { return Vec::new() };
+    if def.binding().scope != def.file.scopes.module_scope() {
+        return Vec::new();
+    }
+    // `from . import core` / `import pkg.core` in a package: the name is a
+    // submodule, and `from pkg import core` elsewhere loads it by itself, so
+    // those importers do not depend on this line.
+    if let Some(name) = &info.name {
+        let module = info.module.trim_start_matches('.');
+        let dotted = if module.is_empty() { name.to_string() } else { format!("{module}.{name}") };
+        if db.module_relative(&def.file, info.level, &dotted).is_some() {
+            return Vec::new();
+        }
+    } else {
         return Vec::new();
     }
     let inf = Inferer::new(db);
@@ -424,7 +453,7 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                         // (`obj.method(key=1)`) matches by the method name, like
                         // method usages. A name that does not resolve
                         // (`greet(name=1)` of a missing package) is another function.
-                        KeywordTarget::Unresolved => kp.method_name.as_deref().is_some_and(|m| untyped_receiver_call(&inf, file, &node, m)),
+                        KeywordTarget::Unresolved => kp.method_name.as_deref().is_some_and(|m| untyped_receiver_call(&inf, file, &node, m, kp.owner.as_ref())),
                         KeywordTarget::NoParam => false,
                     };
                     if hit {
@@ -517,7 +546,9 @@ pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, projec
     };
     // The symbol's own file, and the file its name comes from.
     let def_files: Vec<Arc<FileInfo>> = match &sym {
-        Symbol::Name { def, .. } => [Some(def.file.clone()), origin.as_ref().map(|o| o.file.clone())].into_iter().flatten().collect(),
+        // (Not the origin when it is a stub or library file: its internal uses
+        // are no project usages.)
+        Symbol::Name { def, .. } => [Some(def.file.clone()), origin.as_ref().map(|o| o.file.clone()).filter(|f| !is_library_file(db, f))].into_iter().flatten().collect(),
         Symbol::Member { decl, .. } => decl.iter().map(|(f, _)| f.clone()).collect(),
         Symbol::Keyword { .. } => Vec::new(),
     };
@@ -717,6 +748,19 @@ mod tests {
         assert!(rename(&db, &f, at("helper(2)"), "class", &paths).is_err());
         // Renaming onto an existing name of the same scope is refused.
         assert!(rename(&db, &f, at("helper(2)"), "Box", &paths).unwrap_err().contains("already defined"));
+    }
+
+    #[test]
+    fn renaming_a_parameter_updates_keywords_through_a_mixin() {
+        // `self` is typed as the mixin, which has no `greet`: the keyword still
+        // belongs to the subclass's method (MRO-related receiver).
+        let main = "class GreeterMixin:\n    def hello(self):\n        return self.greet(name=\"x\")\n\n\nclass Host(GreeterMixin):\n    def greet(self, name):\n        return name\n\n\nHost().hello()\n";
+        let (db, paths) = setup(&[("main.py", main)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let at = TextSize::new((main.find("def greet(self, name)").unwrap() + "def greet(self, ".len()) as u32);
+        let r = rename(&db, &f, at, "who", &paths).unwrap();
+        let out = apply(main, edits_for(&r, "main.py"));
+        assert!(out.contains("self.greet(who=\"x\")") && out.contains("def greet(self, who):"), "{out}");
     }
 
     #[test]

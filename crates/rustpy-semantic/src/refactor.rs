@@ -753,12 +753,14 @@ enum CallEffect {
 }
 
 /// Builtins without side effects on their arguments.
-const PURE_BUILTINS: &[&str] = &["abs", "all", "any", "ascii", "bin", "bool", "callable", "chr", "complex", "divmod", "float", "format", "frozenset", "getattr", "hasattr", "hash", "hex", "id", "int", "isinstance", "issubclass", "len", "max", "min", "oct", "ord", "pow", "repr", "round", "sorted", "str", "sum", "tuple", "type"];
+/// (Not `all`, `any`, `max`, `min`, `sorted`, `sum`, `tuple` or `frozenset`:
+/// given an iterator or a file they consume it.)
+const PURE_BUILTINS: &[&str] = &["abs", "ascii", "bin", "bool", "callable", "chr", "complex", "divmod", "float", "format", "getattr", "hasattr", "hash", "hex", "id", "int", "isinstance", "issubclass", "len", "oct", "ord", "pow", "repr", "round", "str", "type"];
 /// Builtins that consume or change their arguments, or do I/O.
 const MUTATING_BUILTINS: &[&str] = &["anext", "breakpoint", "delattr", "exec", "input", "next", "open", "print", "setattr"];
 /// Methods that only read their receiver (strings, bytes, numbers, sequences, dict views).
 const PURE_METHODS: &[&str] = &[
-    "as_integer_ratio", "bit_length", "capitalize", "casefold", "center", "conjugate", "count", "decode", "encode", "endswith", "expandtabs", "find", "format", "format_map", "index", "is_integer", "isalnum", "isalpha", "isascii", "isdecimal", "isdigit", "isdisjoint", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "issubset", "issuperset", "istitle", "isupper", "items", "join", "keys", "ljust", "lower", "lstrip", "partition", "removeprefix", "removesuffix", "replace", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split", "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "values", "zfill",
+    "as_integer_ratio", "bit_length", "capitalize", "casefold", "center", "conjugate", "count", "decode", "encode", "endswith", "expandtabs", "find", "format", "format_map", "index", "is_integer", "isalnum", "isalpha", "isascii", "isdecimal", "isdigit", "isdisjoint", "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "issubset", "issuperset", "istitle", "isupper", "items", "keys", "ljust", "lower", "lstrip", "partition", "removeprefix", "removesuffix", "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split", "splitlines", "startswith", "strip", "swapcase", "title", "translate", "upper", "values", "zfill",
 ];
 /// Methods that change their receiver or consume from it (containers, iterators, files, queues, locks).
 const MUTATING_METHODS: &[&str] = &[

@@ -76,7 +76,10 @@ pub(crate) fn classes_inheriting(db: &Analysis, file: &Arc<FileInfo>, class: &as
             if seen.len() > 1000 || !seen.insert(sub.clone()) {
                 continue;
             }
-            let inherits = inf.constructor(&sub).as_ref().and_then(|t| t.signature()).is_some_and(|s| is_this(s, file, func));
+            // `Sub(...)` passes its arguments to the inherited `__init__` even when
+            // `Sub` defines only `__new__`.
+            let inherits = inf.constructor(&sub).as_ref().and_then(|t| t.signature()).is_some_and(|s| is_this(s, file, func))
+                || (func.name_text() == "__init__" && inf.lookup_member(&crate::types::Type::Class(sub.clone(), Vec::new()), "__init__").as_ref().and_then(|t| t.signature()).is_some_and(|s| is_this(s, file, func)));
             let Some(f) = db.file(sub.file) else { continue };
             let Some(name) = node_with_range(&f.parse.syntax_node(), sub.range).and_then(ast::ClassDef::cast).and_then(|d| d.name()) else { continue };
             if inherits {

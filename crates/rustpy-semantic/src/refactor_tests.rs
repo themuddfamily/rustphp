@@ -472,3 +472,19 @@ fn a_namespace_package_gaining_an_init_is_refreshed_by_its_watcher_event() {
     db.invalidate_paths(&[dir.path().join("ns2/__init__.py")]);
     assert_eq!(&*db.module("ns2").unwrap().text, "W = 5\n");
 }
+
+#[test]
+fn submodule_imports_in_a_package_are_not_reexports() {
+    // `from . import core` in pkg/__init__.py: `from pkg import core` elsewhere
+    // loads the submodule by itself, so Safe Delete must not block or edit it.
+    let p = DiskProject::new(&[("pkg/__init__.py", "from . import core\n"), ("pkg/core.py", "def run():\n    return 1\n"), ("main.py", "from pkg import core\ncore.run()\n")]);
+    let db = Analysis::new(ModuleResolver::new(vec![p.root.clone()], vec![], (3, 12)));
+    let files = p.py_files();
+    let init = db.file_for_path(&p.path("pkg/__init__.py")).unwrap();
+    let off = TextSize::new(init.text.find("core").unwrap() as u32);
+    if let Some(usages::Symbol::Name { def, .. }) = usages::symbol_at(&db, &init, off) {
+        assert!(usages::reexport_usages(&db, &def, &files).is_empty(), "submodule imports are not re-exports");
+    } else {
+        panic!("no symbol at `core`");
+    }
+}
