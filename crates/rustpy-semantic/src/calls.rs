@@ -376,7 +376,7 @@ pub fn keyword_argument_items(inf: &Inferer<'_>, file: &Arc<FileInfo>, offset: T
                     return;
                 }
                 seen.push(name.clone());
-                let detail = if ty.is_unknown() { String::new() } else { ty.to_string() };
+                let detail = if ty.is_unknown() { String::new() } else { display_type(ty) };
                 out.push(CompletionItem { label: SmolStr::new(format!("{name}=")), kind: CompletionKind::Parameter, detail, insert: format!("{name}="), caret_offset: None, priority: 0 });
             };
             match p.kind {
