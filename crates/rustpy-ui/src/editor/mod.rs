@@ -5,6 +5,7 @@ pub mod commands;
 pub mod state;
 pub mod rich_copy;
 pub mod syntax_support;
+pub mod textmate;
 #[cfg(test)]
 mod tests;
 pub mod view;

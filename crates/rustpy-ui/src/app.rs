@@ -18,6 +18,7 @@ mod project_dialogs;
 mod settings_ui;
 mod structural_ui;
 mod tasks_ui;
+mod textmate_bundles;
 
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
@@ -666,7 +667,8 @@ impl IdeApp {
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let doc = Document::from_bytes(&bytes);
-                let state = EditorState::new(doc, Some(path.clone()));
+                let mut state = EditorState::new(doc, Some(path.clone()));
+                self.attach_textmate_grammar(&mut state);
                 self.push_tab(state);
             }
             Err(e) => self.set_status(format!("Cannot open {}: {e}", path.display())),
@@ -1396,7 +1398,7 @@ impl IdeApp {
         let i = self.active?;
         let st = &self.tabs[i].state;
         let name = st.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| st.title());
-        let lang = st.language.display_name().to_lowercase();
+        let lang = st.language_label().to_lowercase();
         if st.has_selection() {
             Some((st.doc.slice(st.primary().range()), name, lang, true))
         } else {
@@ -5420,7 +5422,7 @@ impl IdeApp {
                     if tab.state.carets.len() > 1 {
                         pos_text.push_str(&format!(" [{} carets]", tab.state.carets.len()));
                     }
-                    (pos_text, tab.state.doc.line_ending(), tab.state.doc.encoding().label(), tab.state.doc.is_read_only(), tab.state.language.display_name(), tab.state.overwrite_mode)
+                    (pos_text, tab.state.doc.line_ending(), tab.state.doc.encoding().label(), tab.state.doc.is_read_only(), tab.state.language_label(), tab.state.overwrite_mode)
                 });
                 if let Some((pos_text, le, enc_label, read_only, lang_name, overwrite)) = tab_info {
                     if ui.add(egui::Label::new(egui::RichText::new(pos_text).color(theme.text)).sense(Sense::click())).on_hover_text("Go to Line:Column (Ctrl+G)").clicked() {
@@ -8733,6 +8735,7 @@ impl eframe::App for IdeApp {
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.tasks_tick(&ctx);
+        self.sync_textmate_bundles(&ctx);
         {
             let theme = self.theme.clone();
             let root = self.project.as_ref().map(|p| p.root.clone());
