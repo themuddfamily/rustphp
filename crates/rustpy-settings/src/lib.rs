@@ -211,6 +211,10 @@ pub struct InspectionSettings {
     pub code_smells: bool,
     pub naming: bool,
     pub missing_docstrings: bool,
+    /// Probable bugs: unbound locals, shadowed outer names, protected member
+    /// access, attributes defined outside `__init__`, abstract classes,
+    /// coroutines that are not awaited.
+    pub probable_bugs: bool,
     /// Grammar checks in comments, docstrings, Markdown and commit messages.
     pub grammar: bool,
     /// Spelling (typos in identifiers, comments, strings, Markdown, plain text).
@@ -219,7 +223,7 @@ pub struct InspectionSettings {
 
 impl Default for InspectionSettings {
     fn default() -> Self {
-        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, grammar: true, spelling: true }
+        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, probable_bugs: true, grammar: true, spelling: true }
     }
 }
 

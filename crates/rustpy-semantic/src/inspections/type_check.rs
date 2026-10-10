@@ -9,7 +9,7 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use super::Sink;
-use crate::db::{Analysis, FileInfo};
+use crate::db::FileInfo;
 use crate::infer::{Inferer, SynthKind};
 use crate::scope::BindingKind;
 use crate::types::{LiteralValue, ParamKind, Signature, Type};
@@ -20,8 +20,8 @@ const TYPES: &str = "PyTypeChecker";
 /// Decorators that keep the decorated function's call signature.
 const SIGNATURE_PRESERVING: &[&str] = &["staticmethod", "classmethod", "abstractmethod", "abc.abstractmethod", "overload", "typing.overload", "lru_cache", "functools.lru_cache", "cache", "functools.cache", "wraps", "functools.wraps", "final", "typing.final", "override", "typing.override", "property", "contextmanager", "contextlib.contextmanager", "asynccontextmanager", "contextlib.asynccontextmanager"];
 
-pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
-    let inf = Inferer::new(db);
+pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
+    let db = inf.db;
     let root = file.parse.syntax_node();
     let env = if file.is_stub { db.resolver.static_env() } else { db.resolver.static_env().for_user_code() };
     for node in root.descendants() {
@@ -30,10 +30,10 @@ pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
             continue;
         }
         match node.kind() {
-            SyntaxKind::CALL_EXPR => check_call(&inf, file, &node, sink),
-            SyntaxKind::FUNC_DEF => check_returns(&inf, file, &node, sink),
-            SyntaxKind::ANN_ASSIGN_STMT => check_ann_assign(&inf, file, &node, sink),
-            SyntaxKind::ATTRIBUTE_EXPR => check_none_attribute(&inf, file, &node, sink),
+            SyntaxKind::CALL_EXPR => check_call(inf, file, &node, sink),
+            SyntaxKind::FUNC_DEF => check_returns(inf, file, &node, sink),
+            SyntaxKind::ANN_ASSIGN_STMT => check_ann_assign(inf, file, &node, sink),
+            SyntaxKind::ATTRIBUTE_EXPR => check_none_attribute(inf, file, &node, sink),
             _ => {}
         }
     }

@@ -38,7 +38,38 @@ pub(super) fn is_module_file(path: &Path) -> bool {
     }
 }
 
+/// Where the "Rename element" quick fix (names shadowing an outer scope)
+/// starts Rename: its problem under the caret, else the first on the caret's
+/// line (Alt+Enter offers the fixes of both).
+pub(super) fn rename_fix_target(quick_fixes: &[(TextRange, Vec<QuickFix>)], caret: TextSize, line_of: impl Fn(TextSize) -> usize) -> Option<TextSize> {
+    let line = line_of(caret);
+    let mut on_line = None;
+    for (range, fixes) in quick_fixes {
+        if !fixes.iter().any(|f| f.title == inspections::RENAME_ELEMENT_FIX) {
+            continue;
+        }
+        if range.contains_inclusive(caret) {
+            return Some(caret);
+        }
+        if on_line.is_none() && line_of(range.start()) == line {
+            on_line = Some(range.start());
+        }
+    }
+    on_line
+}
+
 impl IdeApp {
+    /// The "Rename element" quick fix: Rename on the shadowing name.
+    pub(super) fn rename_element_fix(&mut self) {
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let caret = tab.state.primary().head();
+        let Some(at) = rename_fix_target(&tab.state.quick_fixes, caret, |o| tab.state.doc.line_of(o)) else { return };
+        if at != caret {
+            tab.state.set_carets(vec![crate::editor::Caret::at(at)]);
+        }
+        self.pending_action = Some(Action::Rename);
+    }
+
     /// Packages were installed or removed in an environment the project
     /// contains: failed (and successful) imports are resolved again.
     pub(super) fn installed_packages_changed(&mut self) {
@@ -70,5 +101,21 @@ mod tests {
         let r = resolver_for(vec![PathBuf::from("/p"), PathBuf::from("/p/src")], None);
         assert_eq!(r.roots.len(), 2);
         assert!(r.search_paths.is_empty());
+    }
+
+    #[test]
+    fn rename_fix_targets_the_shadowing_name() {
+        let text = "def load(data, json):\n    return data\n";
+        let line_of = |o: TextSize| text[..usize::from(o)].matches('\n').count();
+        let rename = || vec![QuickFix { title: inspections::RENAME_ELEMENT_FIX.into(), edits: Vec::new() }];
+        let at = |s: &str| TextSize::new(text.find(s).unwrap() as u32);
+        let range = |s: &str| TextRange::at(at(s), TextSize::new(s.len() as u32));
+        let fixes = vec![(range("data"), rename()), (range("json"), rename()), (range("load"), vec![QuickFix { title: "Other".into(), edits: Vec::new() }])];
+        // Under the caret: Rename starts where the caret is.
+        assert_eq!(rename_fix_target(&fixes, at("json") + TextSize::new(2), line_of), Some(at("json") + TextSize::new(2)));
+        // Elsewhere on the line: the first shadowing name.
+        assert_eq!(rename_fix_target(&fixes, at("def"), line_of), Some(at("data")));
+        // Another line: nothing.
+        assert_eq!(rename_fix_target(&fixes, at("return"), line_of), None);
     }
 }

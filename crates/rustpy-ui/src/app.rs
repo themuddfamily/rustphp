@@ -1129,7 +1129,7 @@ impl IdeApp {
         let v = tab.state.doc.version();
         if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
             if let Some(file) = analysis.file_for_path(&path) {
-                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect() };
+                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, probable_bugs: self.settings.inspections.probable_bugs, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect() };
                 let problems = inspections::inspect(&analysis, &file, &opts);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
@@ -3529,6 +3529,10 @@ impl IdeApp {
         if fix.title == "Insert documentation string stub" {
             self.generate_docstring();
             self.focus_editor = true;
+            return;
+        }
+        if fix.title == inspections::RENAME_ELEMENT_FIX {
+            self.rename_element_fix();
             return;
         }
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {

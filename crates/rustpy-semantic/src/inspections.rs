@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod batch2_tests;
 mod compat;
+mod core_names;
 mod create_from_usage;
 mod naming;
 mod security;
@@ -20,6 +21,8 @@ use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::db::{Analysis, FileInfo};
 use crate::scope::{BindingKind, ScopeKind};
+
+pub use core_names::RENAME_ELEMENT_FIX;
 
 /// A text edit inside the inspected file.
 pub type Edit = (TextRange, String);
@@ -56,13 +59,17 @@ pub struct InspectionOptions {
     pub naming: bool,
     /// Missing docstrings (`PyMissingOrEmptyDocstring`); off by default.
     pub missing_docstrings: bool,
+    /// Probable bugs: unbound locals, shadowed outer names, protected member
+    /// access, attributes defined outside `__init__`, abstract classes,
+    /// coroutines that are not awaited.
+    pub probable_bugs: bool,
     /// Target interpreter version for compatibility checks.
     pub python_version: (u32, u32),
 }
 
 impl Default for InspectionOptions {
     fn default() -> Self {
-        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, python_version: (3, 12) }
+        Self { max_line_length: 120, pep8: true, unused_imports: true, unused_variables: true, project_symbols: Vec::new(), type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, probable_bugs: true, python_version: (3, 12) }
     }
 }
 
@@ -198,14 +205,19 @@ pub fn inspect(db: &Analysis, file: &Arc<FileInfo>, opts: &InspectionOptions) ->
         return out;
     }
     let mut sink = Sink::new(text);
+    // One inferer for every inspection: class, MRO and signature caches are shared.
+    let inf = crate::infer::Inferer::new(db);
     if opts.type_checker {
-        type_check::run(db, file, &mut sink);
+        type_check::run(&inf, file, &mut sink);
     }
     if opts.compatibility {
         compat::run(file, opts.python_version, &mut sink);
     }
     if opts.code_smells {
-        smells::run(db, file, &mut sink);
+        smells::run(&inf, file, &mut sink);
+    }
+    if opts.probable_bugs {
+        core_names::run(&inf, file, &mut sink);
     }
     if opts.security {
         security::run(file, &mut sink);

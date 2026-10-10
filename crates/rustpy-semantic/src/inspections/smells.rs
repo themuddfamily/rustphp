@@ -18,8 +18,8 @@ use crate::infer::Inferer;
 use crate::scope::{BindingKind, ScopeKind};
 use crate::types::Type;
 
-pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
-    let inf = Inferer::new(db);
+pub(super) fn run(inf: &Inferer<'_>, file: &Arc<FileInfo>, sink: &mut Sink) {
+    let db = inf.db;
     let text: &str = &file.text;
     let root = file.parse.syntax_node();
     redeclarations(file, &root, sink);
@@ -44,7 +44,7 @@ pub(super) fn run(db: &Analysis, file: &Arc<FileInfo>, sink: &mut Sink) {
             SyntaxKind::EXCEPT_CLAUSE => bare_except(&node, sink),
             SyntaxKind::ASSERT_STMT => assert_tuple(text, &node, sink),
             SyntaxKind::FUNC_DEF => method_checks(text, &node, sink),
-            SyntaxKind::CLASS_DEF => missing_super_init(&inf, file, text, &node, sink),
+            SyntaxKind::CLASS_DEF => missing_super_init(inf, file, text, &node, sink),
             SyntaxKind::DICT_EXPR => dict_duplicates(&node, sink),
             SyntaxKind::SET_EXPR => set_duplicates(&node, sink),
             SyntaxKind::IF_STMT | SyntaxKind::WHILE_STMT | SyntaxKind::ELIF_CLAUSE => function_in_condition(file, &node, sink),
