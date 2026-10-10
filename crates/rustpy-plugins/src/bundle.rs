@@ -4,13 +4,17 @@
 //!
 //! ```json
 //! {"format": "rustpy-plugin", "version": 1,
-//!  "files": {"plugin.json": "{…}", "colors/dark.json": "{…}", "icon.png": {"base64": "iVBOR…"}}}
+//!  "files": {"plugin.json": "{…}", "colors/dark.json": "{…}", "icon.png": {"base64": "iVBOR…"},
+//!            "bin/run.sh": {"text": "#!/bin/sh\n…", "executable": true}}}
 //! ```
 //!
-//! UTF-8 files are stored as strings, anything else as `{"base64": …}`.
-//! Unpacking validates every path like a manifest path (relative, no `..`,
-//! portable names) and caps sizes, so a hostile bundle cannot write outside
-//! the plugin directory.
+//! UTF-8 files are stored as strings, anything else as `{"base64": …}`;
+//! executable files (owner-execute bit set when packed on Unix) as
+//! `{"text": …, "executable": true}` or `{"base64": …, "executable": true}`.
+//! Unpacked files get mode `0644`, executable ones `0755` (Unix). Unpacking
+//! validates every path like a manifest path (relative, no `..`, portable
+//! names, at most 16 directories deep) and caps sizes, so a hostile bundle
+//! cannot write outside the plugin directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -19,11 +23,11 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::contrib::validate_plugin_dir;
+use crate::contrib::{is_executable, validate_plugin_dir};
 use crate::error::{io_err, PluginError};
 use crate::manifest::MANIFEST_FILE;
 use crate::paths::safe_relative_path;
-use crate::registry::plugin_files;
+use crate::registry::{create_plugin_file, plugin_files};
 
 /// The `format` value of a plugin bundle.
 pub const BUNDLE_FORMAT: &str = "rustpy-plugin";
@@ -42,6 +46,8 @@ const MAX_BUNDLE_FILES: usize = 5_000;
 enum BundleFile {
     Text(String),
     Binary { base64: String },
+    ExecutableText { text: String, executable: bool },
+    ExecutableBinary { base64: String, executable: bool },
 }
 
 #[derive(Serialize)]
@@ -58,10 +64,19 @@ pub fn pack_bundle(dir: &Path) -> Result<Vec<u8>, PluginError> {
     let mut files = BTreeMap::new();
     for file in plugin_files(dir)? {
         let bytes = fs::read(&file.path).map_err(io_err(&file.path))?;
-        let entry = match String::from_utf8(bytes) {
-            Ok(text) => BundleFile::Text(text),
-            Err(e) => BundleFile::Binary {
+        let executable = cfg!(unix) && is_executable(&file.path);
+        let entry = match (String::from_utf8(bytes), executable) {
+            (Ok(text), false) => BundleFile::Text(text),
+            (Ok(text), true) => BundleFile::ExecutableText {
+                text,
+                executable: true,
+            },
+            (Err(e), false) => BundleFile::Binary {
                 base64: base64_encode(e.as_bytes()),
+            },
+            (Err(e), true) => BundleFile::ExecutableBinary {
+                base64: base64_encode(e.as_bytes()),
+                executable: true,
             },
         };
         files.insert(file.rel, entry);
@@ -124,21 +139,29 @@ pub(crate) fn unpack_bundle(bytes: &[u8], dest: &Path) -> Result<(), PluginError
         if !seen.insert(key) {
             return Err(bad(format!("`{rel}` appears more than once")));
         }
-        let data = match content {
-            Value::String(text) => text.as_bytes().to_vec(),
-            Value::Object(obj) => match obj.get("base64").and_then(Value::as_str) {
-                Some(b64) => base64_decode(b64).map_err(|e| bad(format!("`{rel}`: {e}")))?,
-                None => {
-                    return Err(bad(format!(
-                        "`{rel}`: expected a string or {{\"base64\": \"…\"}}"
-                    )))
-                }
-            },
-            _ => {
-                return Err(bad(format!(
-                    "`{rel}`: expected a string or {{\"base64\": \"…\"}}"
-                )))
+        let expected = || {
+            bad(format!(
+                "`{rel}`: expected a string or {{\"text\" or \"base64\": \"…\", \"executable\": true|false}}"
+            ))
+        };
+        let (data, executable) = match content {
+            Value::String(text) => (text.as_bytes().to_vec(), false),
+            Value::Object(obj) => {
+                let executable = match obj.get("executable") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Err(bad(format!("`{rel}`: `executable` must be true or false"))),
+                };
+                let data = match (obj.get("text"), obj.get("base64")) {
+                    (Some(Value::String(text)), None) => text.as_bytes().to_vec(),
+                    (None, Some(Value::String(b64))) => {
+                        base64_decode(b64).map_err(|e| bad(format!("`{rel}`: {e}")))?
+                    }
+                    _ => return Err(expected()),
+                };
+                (data, executable)
             }
+            _ => return Err(expected()),
         };
         total += data.len();
         if total > MAX_UNPACKED_BYTES {
@@ -147,26 +170,22 @@ pub(crate) fn unpack_bundle(bytes: &[u8], dest: &Path) -> Result<(), PluginError
                 MAX_UNPACKED_BYTES / (1024 * 1024)
             )));
         }
-        decoded.push((path, data));
+        decoded.push((path, data, executable));
     }
     if !decoded
         .iter()
-        .any(|(path, _)| path == Path::new(MANIFEST_FILE))
+        .any(|(path, _, _)| path == Path::new(MANIFEST_FILE))
     {
         return Err(bad(format!("it has no {MANIFEST_FILE} at its root")));
     }
 
-    for (rel, data) in decoded {
+    for (rel, data, executable) in decoded {
         let target = dest.join(&rel);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(io_err(parent))?;
         }
         // `create_new` never follows or replaces anything already there.
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-            .map_err(io_err(&target))?;
+        let mut file = create_plugin_file(&target, executable)?;
         std::io::Write::write_all(&mut file, &data).map_err(io_err(&target))?;
     }
     Ok(())
@@ -291,6 +310,18 @@ mod tests {
             (
                 r#"{"format":"rustpy-plugin","version":1,"files":{"plugin.json":7}}"#,
                 "expected a string",
+            ),
+            (
+                r#"{"format":"rustpy-plugin","version":1,"files":{"plugin.json":{"text":"{}","base64":"e30="}}}"#,
+                "expected a string",
+            ),
+            (
+                r#"{"format":"rustpy-plugin","version":1,"files":{"plugin.json":{"text":"{}","executable":"yes"}}}"#,
+                "`executable` must be true or false",
+            ),
+            (
+                r#"{"format":"rustpy-plugin","version":1,"files":{"plugin.json":"{}","con.txt":"x"}}"#,
+                "reserves for a device",
             ),
             ("PK\u{3}\u{4}", "not valid JSON"),
         ];

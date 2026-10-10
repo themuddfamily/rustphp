@@ -4,8 +4,10 @@
 //! data files. Plugins never run code inside the IDE: they *contribute*
 //! live templates, color schemes, keymaps, TextMate grammars, external tools
 //! (run only when the user invokes them) and file templates. Everything is
-//! validated — paths must stay inside the plugin directory — so installing a
-//! third-party plugin is safe.
+//! validated — paths must stay inside the plugin directory, installed files
+//! get plain `0644`/`0755` permissions — so installing a plugin cannot write
+//! outside its directory or run anything. An external tool, once the user
+//! runs it, can do whatever its program does, like a tool added by hand.
 //!
 //! Layout: `<config_dir>/plugins/<id>/plugin.json`, enabled state in
 //! `<config_dir>/plugins/state.json`.
@@ -59,9 +61,12 @@
 //!   format of the IDE's bundled keymap presets, layered over the Default keymap.
 //! - **TextMate grammars**: `.tmLanguage.json` (or `.tmLanguage` property
 //!   lists) with a `scopeName`.
-//! - **External tools**: one command plus arguments with the IDE's macros and
-//!   `$PluginDir$`; shell operators are rejected and tools run only when the
-//!   user invokes them.
+//! - **External tools**: one command plus arguments with the IDE's macros
+//!   ([`TOOL_MACROS`]) and `$PluginDir$` (which may be quoted:
+//!   `"$PluginDir$/conf.toml"`); other `$` uses and shell operators are
+//!   rejected, so the command the IDE shows is the one that runs. Tools run
+//!   only when the user invokes them; installing makes `$PluginDir$/…`
+//!   programs executable.
 //! - **File templates**: a text file; `${NAME}`-style placeholders can be filled
 //!   with [`FileTemplateContribution::render`].
 //!
@@ -85,11 +90,13 @@ mod manifest;
 mod paths;
 mod registry;
 mod sha256;
+mod shell;
 mod version;
 
 pub use bundle::{pack_bundle, BUNDLE_EXTENSION, BUNDLE_FORMAT};
 pub use catalog::{
-    download, download_and_install, Catalog, CatalogEntry, PluginUpdate, HTTP_TIMEOUT,
+    download, download_and_install, shipped_bundle, Catalog, CatalogEntry, PluginUpdate,
+    HTTP_TIMEOUT,
 };
 pub use contrib::{
     validate_plugin_dir, ColorSchemeContribution, Contributions, ExternalToolContribution,
@@ -99,7 +106,7 @@ pub use contrib::{
 pub use error::PluginError;
 pub use manifest::{
     validate_plugin_id, Contributes, ExternalToolDecl, FileTemplateDecl, GrammarDecl,
-    PluginManifest, MANIFEST_FILE,
+    PluginManifest, MANIFEST_FILE, TOOL_MACROS,
 };
 pub use registry::{InstallOutcome, InstalledPlugin, PluginRegistry, PLUGINS_DIR, STATE_FILE};
 pub use sha256::{sha256_hex, to_hex, Sha256};

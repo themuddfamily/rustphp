@@ -3,15 +3,17 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::bundle::{unpack_bundle, MAX_BUNDLE_BYTES};
-use crate::contrib::{check_plugin_dir, validate_plugin_dir, Contributions};
+use crate::contrib::{check_plugin_dir, plugin_program, validate_plugin_dir, Contributions};
 use crate::error::{io_err, PluginError};
-use crate::manifest::{is_compatible, PluginManifest};
-use crate::paths::{absolute, safe_relative_path, unique_suffix};
+use crate::manifest::{is_compatible, validate_plugin_id, PluginManifest, MANIFEST_FILE};
+use crate::paths::{absolute, safe_relative_path, unique_suffix, MAX_DEPTH};
 use crate::version::Version;
 use crate::IDE_VERSION;
 
@@ -23,9 +25,16 @@ pub const STATE_FILE: &str = "state.json";
 /// Upper bounds for what a plugin directory may contain.
 const MAX_FILES: usize = 5_000;
 const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_DEPTH: usize = 16;
 /// Version-control metadata is never copied into an installed plugin.
 const SKIPPED_NAMES: &[&str] = &[".git", ".hg", ".svn", ".DS_Store"];
+/// Prefixes of the hidden entries installs create next to the plugins:
+/// staging directories, backups of replaced versions and state files being written.
+const STAGING_PREFIX: &str = ".staging-";
+const BACKUP_PREFIX: &str = ".old-";
+const STATE_TMP_PREFIX: &str = ".state-";
+/// Leftovers older than this are from an install that crashed (a running
+/// install, possibly in another IDE window, finishes within seconds).
+const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// One directory under `<config_dir>/plugins/`.
 #[derive(Clone, Debug)]
@@ -113,9 +122,12 @@ impl PluginRegistry {
         registry
     }
 
-    /// Re-reads the plugins directory and the state file.
+    /// Re-reads the plugins directory and the state file. Leftovers of an
+    /// install that crashed (hidden staging and backup directories older than
+    /// an hour) are cleaned up first; a backup whose plugin is missing is put back.
     pub fn reload(&mut self) {
         self.errors.clear();
+        self.clean_up_leftovers(STALE_AFTER);
         self.enabled = self.read_state();
         self.plugins = self.scan();
     }
@@ -170,6 +182,10 @@ impl PluginRegistry {
     /// Installs (or upgrades) the plugin in directory `src`: validates it,
     /// then copies it to `<config_dir>/plugins/<id>/`. An installed plugin is
     /// only replaced by a newer version; its enabled state is kept.
+    ///
+    /// File permissions are not copied: installed files are `0644`, or `0755`
+    /// when the source file is executable by its owner (Unix), so a plugin
+    /// folder from a shared place cannot bring setuid or world-writable files.
     pub fn install_from_dir(&mut self, src: &Path) -> Result<InstallOutcome, PluginError> {
         let src = absolute(src);
         let meta = fs::metadata(&src).map_err(io_err(&src))?;
@@ -199,12 +215,13 @@ impl PluginRegistry {
         )?;
         let files = plugin_files(&src)?;
         let staging = self.create_staging()?;
+        let mut budget = MAX_TOTAL_BYTES;
         for file in &files {
             let target = staging.path.join(&file.rel);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(io_err(parent))?;
             }
-            fs::copy(&file.path, &target).map_err(io_err(&file.path))?;
+            budget -= copy_plugin_file(file, &target, budget)?;
         }
         self.commit(staging, None)
     }
@@ -218,17 +235,10 @@ impl PluginRegistry {
         }
     }
 
-    /// Installs (or upgrades) a plugin from a `.rpplugin` bundle file.
+    /// Installs (or upgrades) a plugin from a `.rpplugin` bundle file, which
+    /// must be a regular file (a FIFO or a link to a device is refused, not read).
     pub fn install_from_bundle(&mut self, path: &Path) -> Result<InstallOutcome, PluginError> {
-        let size = fs::metadata(path).map_err(io_err(path))?.len();
-        if size > MAX_BUNDLE_BYTES as u64 {
-            return Err(PluginError::Bundle(format!(
-                "{} is larger than {} MiB",
-                path.display(),
-                MAX_BUNDLE_BYTES / (1024 * 1024)
-            )));
-        }
-        let bytes = fs::read(path).map_err(io_err(path))?;
+        let bytes = read_bundle_file(path)?;
         self.install_bundle_bytes(&bytes)
     }
 
@@ -456,12 +466,67 @@ impl PluginRegistry {
     fn create_staging(&self) -> Result<Staging, PluginError> {
         let dir = self.plugins_dir();
         fs::create_dir_all(&dir).map_err(io_err(&dir))?;
-        let path = dir.join(format!(".staging-{}", unique_suffix()));
+        let path = dir.join(format!("{STAGING_PREFIX}{}", unique_suffix()));
         fs::create_dir(&path).map_err(io_err(&path))?;
         Ok(Staging { path })
     }
 
-    /// Validates the staged plugin and moves it into place.
+    /// Removes what an interrupted install left behind in the plugins
+    /// directory, when it is older than `min_age`: staging directories and
+    /// temporary state files are deleted; a backup of a replaced version is
+    /// put back when its plugin directory is missing (the crash happened
+    /// between moving the old version away and moving the new one in), else
+    /// deleted. Problems are reported by [`errors`](Self::errors).
+    pub(crate) fn clean_up_leftovers(&mut self, min_age: Duration) {
+        let dir = self.plugins_dir();
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        let now = SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            let kind = if name.starts_with(STAGING_PREFIX) {
+                STAGING_PREFIX
+            } else if name.starts_with(BACKUP_PREFIX) {
+                BACKUP_PREFIX
+            } else if name.starts_with(STATE_TMP_PREFIX) && name.ends_with(".tmp") {
+                STATE_TMP_PREFIX
+            } else {
+                continue;
+            };
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let old_enough = meta
+                .modified()
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .is_some_and(|age| age >= min_age);
+            if !old_enough {
+                continue;
+            }
+            let restore_to = (kind == BACKUP_PREFIX)
+                .then(|| backup_plugin_id(&path))
+                .flatten()
+                .map(|id| dir.join(id))
+                .filter(|target| fs::symlink_metadata(target).is_err());
+            let result = match restore_to {
+                Some(target) => fs::rename(&path, &target),
+                None if meta.file_type().is_symlink() => remove_link(&path),
+                None if meta.is_dir() => fs::remove_dir_all(&path),
+                None => fs::remove_file(&path),
+            };
+            if let Err(e) = result {
+                self.errors.push(format!("{}: {e}", path.display()));
+            }
+        }
+    }
+
+    /// Validates the staged plugin and moves it into place. Programs of the
+    /// plugin's external tools (`$PluginDir$/bin/tool`) are made executable,
+    /// so tools work however the plugin arrived (bundles from Windows, packed
+    /// by hand, …).
     fn commit(
         &mut self,
         staging: Staging,
@@ -469,6 +534,12 @@ impl PluginRegistry {
     ) -> Result<InstallOutcome, PluginError> {
         let validated = validate_plugin_dir(&staging.path)?;
         let manifest = validated.manifest;
+        for decl in &manifest.contributes.external_tools {
+            if let Some(rel) = plugin_program(decl) {
+                let path = staging.path.join(safe_relative_path(rel).map_err(PluginError::invalid)?);
+                make_executable(&path)?;
+            }
+        }
         if let Some((id, version)) = expect {
             let same_version = matches!(
                 (Version::parse(&manifest.version), Version::parse(version)),
@@ -547,11 +618,140 @@ fn remove_link(path: &Path) -> std::io::Result<()> {
     fs::remove_file(path).or_else(|_| fs::remove_dir(path))
 }
 
+/// The plugin id in the manifest of a backup directory, when it is a valid id.
+fn backup_plugin_id(backup: &Path) -> Option<String> {
+    let text = fs::read_to_string(backup.join(MANIFEST_FILE)).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let id = value.get("id")?.as_str()?;
+    validate_plugin_id(id).ok().map(|_| id.to_string())
+}
+
+/// Reads a bundle file of at most [`MAX_BUNDLE_BYTES`]. Only regular files
+/// are opened: opening a FIFO would block and a device (`/dev/zero`) never ends.
+pub(crate) fn read_bundle_file(path: &Path) -> Result<Vec<u8>, PluginError> {
+    let too_large = || {
+        PluginError::Bundle(format!(
+            "{} is larger than {} MiB",
+            path.display(),
+            MAX_BUNDLE_BYTES / (1024 * 1024)
+        ))
+    };
+    let meta = fs::metadata(path).map_err(io_err(path))?;
+    if !meta.is_file() {
+        return Err(PluginError::Bundle(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    if meta.len() > MAX_BUNDLE_BYTES as u64 {
+        return Err(too_large());
+    }
+    let file = fs::File::open(path).map_err(io_err(path))?;
+    // The file may have been replaced since `metadata` looked at it.
+    if !file.metadata().map_err(io_err(path))?.is_file() {
+        return Err(PluginError::Bundle(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BUNDLE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_err(path))?;
+    if bytes.len() > MAX_BUNDLE_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// Unix permission bits for an installed plugin file: `rwxr-xr-x` for
+/// programs, `rw-r--r--` for everything else (never setuid/setgid/sticky or
+/// writable by group or others).
+pub(crate) const fn installed_mode(executable: bool) -> u32 {
+    if executable {
+        0o755
+    } else {
+        0o644
+    }
+}
+
+/// Creates a new file (never following or replacing anything at `path`) with
+/// [`installed_mode`] permissions (narrowed by the umask).
+pub(crate) fn create_plugin_file(path: &Path, executable: bool) -> Result<fs::File, PluginError> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(installed_mode(executable));
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    options.open(path).map_err(io_err(path))
+}
+
+/// Copies one plugin file to `target` (a new file) without its permissions:
+/// see [`installed_mode`]. Copies at most `budget` bytes and returns how many
+/// it copied; fails when the source changed into something else than the
+/// regular file the directory walk found.
+fn copy_plugin_file(file: &PluginFile, target: &Path, budget: u64) -> Result<u64, PluginError> {
+    let changed = || {
+        PluginError::invalid(format!(
+            "`{}` changed while the plugin was being installed",
+            file.rel
+        ))
+    };
+    let source = fs::File::open(&file.path).map_err(io_err(&file.path))?;
+    let meta = source.metadata().map_err(io_err(&file.path))?;
+    if !meta.is_file() {
+        return Err(changed());
+    }
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if file.inode != Some((meta.dev(), meta.ino())) {
+            return Err(changed());
+        }
+        meta.permissions().mode() & 0o100 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+    let mut out = create_plugin_file(target, executable)?;
+    let copied = std::io::copy(&mut source.take(budget + 1), &mut out).map_err(io_err(target))?;
+    if copied > budget {
+        return Err(PluginError::invalid(format!(
+            "the plugin is larger than {} MiB",
+            MAX_TOTAL_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(copied)
+}
+
+/// `chmod +x` for a staged program: adds the execute bit wherever the file
+/// is readable (`rw-r--r--` becomes `rwxr-xr-x`, `rw-------` becomes `rwx------`).
+fn make_executable(path: &Path) -> Result<(), PluginError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::symlink_metadata(path).map_err(io_err(path))?;
+        if meta.is_file() {
+            let mode = meta.permissions().mode() & 0o777;
+            let mode = (mode | ((mode & 0o444) >> 2)) & !0o022;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(io_err(path))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// A regular file of a plugin directory.
 pub(crate) struct PluginFile {
     /// `/`-separated path relative to the plugin directory.
     pub rel: String,
     pub path: PathBuf,
+    /// Device and inode the walk saw (Unix), to notice a file swapped before copying.
+    pub inode: Option<(u64, u64)>,
 }
 
 /// Lists the files of a plugin directory (sorted), refusing symbolic links,
@@ -606,14 +806,23 @@ fn walk(
         } else if file_type.is_dir() {
             walk(&path, &rel, depth + 1, out, total)?;
         } else if file_type.is_file() {
-            *total += entry.metadata().map_err(io_err(&path))?.len();
+            // `DirEntry::metadata` does not follow links (and this is no link).
+            let meta = entry.metadata().map_err(io_err(&path))?;
+            *total += meta.len();
             if *total > MAX_TOTAL_BYTES {
                 return Err(PluginError::invalid(format!(
                     "the plugin is larger than {} MiB",
                     MAX_TOTAL_BYTES / (1024 * 1024)
                 )));
             }
-            out.push(PluginFile { rel, path });
+            #[cfg(unix)]
+            let inode = {
+                use std::os::unix::fs::MetadataExt;
+                Some((meta.dev(), meta.ino()))
+            };
+            #[cfg(not(unix))]
+            let inode = None;
+            out.push(PluginFile { rel, path, inode });
             if out.len() > MAX_FILES {
                 return Err(PluginError::invalid(format!(
                     "the plugin has more than {MAX_FILES} files"

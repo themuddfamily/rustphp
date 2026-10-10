@@ -5,8 +5,8 @@ mod common;
 
 use common::{example_dir, plugins_dir_entries, write_plugin, MockServer, Route};
 use rustpy_plugins::{
-    download, download_and_install, pack_bundle, sha256_hex, Catalog, CatalogEntry, PluginError,
-    PluginRegistry,
+    download, download_and_install, pack_bundle, sha256_hex, shipped_bundle, Catalog,
+    CatalogEntry, PluginError, PluginRegistry,
 };
 use serde_json::json;
 
@@ -414,4 +414,91 @@ fn download_errors() {
     let err = download(&entry("com.example.x", "1.0.0", &url, &sha)).unwrap_err();
     assert!(matches!(err, PluginError::Download { .. }), "{err}");
     assert!(PluginRegistry::load(config.path()).plugins().is_empty());
+}
+
+/// The example plugins of the bundled catalog: (directory under `examples/`, id, version).
+const SHIPPED: &[(&str, &str, &str)] = &[
+    ("solarized-theme", "com.example.solarized-theme", "1.0.0"),
+    ("emacs-keymap", "com.example.emacs-keymap", "0.3.1"),
+    ("pytest-kit", "com.example.pytest-kit", "2.1.0"),
+];
+
+/// `assets/bundles/` holds the packed examples and `assets/catalog.json` lists
+/// their SHA-256. After changing an example, run
+/// `RUSTPY_UPDATE_BUNDLES=1 cargo test -p rustpy-plugins --test catalog shipped`
+/// and copy the printed checksums into the catalog.
+#[cfg(unix)] // packing records Unix executable bits
+#[test]
+fn shipped_bundles_are_the_packed_examples() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let catalog = Catalog::bundled();
+    let update = std::env::var_os("RUSTPY_UPDATE_BUNDLES").is_some();
+    let mut problems = Vec::new();
+    for (dir, id, version) in SHIPPED {
+        let packed = pack_bundle(&root.join("examples").join(dir)).unwrap();
+        let path = root
+            .join("assets/bundles")
+            .join(format!("{id}-{version}.rpplugin"));
+        if update {
+            std::fs::write(&path, &packed).unwrap();
+        }
+        if std::fs::read(&path).unwrap_or_default() != packed {
+            problems.push(format!(
+                "{} is not the packed examples/{dir}",
+                path.display()
+            ));
+        }
+        let sha = sha256_hex(&packed);
+        eprintln!("{id} {version}: sha256 {sha}");
+        match catalog
+            .plugins
+            .iter()
+            .find(|e| e.id == *id && e.version == *version)
+        {
+            Some(e) if e.sha256 == sha => {}
+            Some(e) => problems.push(format!(
+                "catalog.json lists {id} {version} with sha256 {}, the bundle's is {sha}",
+                e.sha256
+            )),
+            None => problems.push(format!("catalog.json does not list {id} {version}")),
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_bundled_catalog_installs_without_a_network() {
+    let config = tempfile::tempdir().unwrap();
+    let catalog = Catalog::bundled();
+    for entry in catalog.listing() {
+        assert!(shipped_bundle(entry).is_some(), "{} is shipped", entry.id);
+        // The download URLs do not resolve; only the shipped bundles can install.
+        let outcome = download_and_install(entry, config.path()).unwrap();
+        assert_eq!((outcome.id.as_str(), outcome.version.as_str()), (entry.id.as_str(), entry.version.as_str()));
+    }
+    let registry = PluginRegistry::load(config.path());
+    assert_eq!(registry.plugins().len(), SHIPPED.len());
+    for plugin in registry.plugins() {
+        assert!(plugin.is_active(), "{}: {:?}", plugin.id, plugin.errors);
+        assert!(plugin.warnings.is_empty(), "{}: {:?}", plugin.id, plugin.warnings);
+    }
+    let c = registry.contributions();
+    assert!(c.color_scheme("Solarized Dark").is_some());
+    assert_eq!(c.keymap("Emacs").unwrap().bindings["GotoAction"], ["Ctrl+Shift+A", "Alt+X"]);
+    let names: Vec<&str> = c.file_templates.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Pytest Module", "Pytest conftest.py"]);
+    assert_eq!(c.external_tools[0].tool.name, "pytest current file");
+    assert_eq!(c.external_tools[0].tool.group, "Pytest");
+    let abbreviations: Vec<String> = c.all_live_templates().into_iter().map(|t| t.abbreviation).collect();
+    for abbr in ["bp", "logger", "todo", "fixture", "param", "raises"] {
+        assert!(abbreviations.iter().any(|a| a == abbr), "{abbr} in {abbreviations:?}");
+    }
+
+    // The same bundle listed by another catalog (another URL) is downloaded.
+    let mut mirrored = catalog.plugins[0].clone();
+    mirrored.download_url = "https://mirror.example.org/x.rpplugin".into();
+    assert!(shipped_bundle(&mirrored).is_none());
+    let mut tampered = catalog.plugins[0].clone();
+    tampered.sha256 = "0".repeat(64);
+    assert!(shipped_bundle(&tampered).is_none());
 }

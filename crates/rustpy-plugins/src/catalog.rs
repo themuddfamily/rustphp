@@ -8,6 +8,10 @@
 //! ```
 //!
 //! `download_url` points to a plugin bundle (see [`pack_bundle`](crate::pack_bundle)).
+//!
+//! The catalog bundled with the IDE ([`Catalog::bundled`]) lists the example
+//! plugins under `examples/`; their bundles ship with the IDE too
+//! ([`shipped_bundle`]), so that catalog installs without a network.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -25,15 +29,27 @@ use crate::sha256::sha256_hex;
 use crate::version::Version;
 use crate::IDE_VERSION;
 
-/// Timeout for fetching a catalog (and for connecting / each read of a download).
+/// Timeout for fetching a catalog (the whole request) and for connecting to
+/// the server of a download.
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-/// Overall limit for downloading a plugin bundle.
+/// Overall limit for downloading a plugin bundle, from connecting to the last
+/// byte. ureq 2 has no per-read timeout once an overall one is set (each read
+/// may wait for the rest of the overall time), so a server that sends slowly
+/// or stalls holds a download for at most this long.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CATALOG_BYTES: u64 = 8 * 1024 * 1024;
 const USER_AGENT: &str = concat!("rustpy-ide/", env!("CARGO_PKG_VERSION"), " (plugins)");
 
 /// The catalog bundled with the IDE (offline Marketplace).
 const BUNDLED_CATALOG: &str = include_str!("../assets/catalog.json");
+
+/// The bundles of the bundled catalog's plugins (packed from `examples/`;
+/// `tests/catalog.rs` checks they match the examples and the catalog).
+const SHIPPED_BUNDLES: &[&[u8]] = &[
+    include_bytes!("../assets/bundles/com.example.solarized-theme-1.0.0.rpplugin"),
+    include_bytes!("../assets/bundles/com.example.emacs-keymap-0.3.1.rpplugin"),
+    include_bytes!("../assets/bundles/com.example.pytest-kit-2.1.0.rpplugin"),
+];
 
 /// One downloadable plugin version.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +295,26 @@ fn version_of(entry: &CatalogEntry) -> Option<Version> {
     Version::parse(&entry.version).ok()
 }
 
+/// The bundle shipped with the IDE for `entry` when `entry` is one of the
+/// bundled catalog's entries (same id, version, download URL and SHA-256),
+/// so installing it needs no network. Other catalogs always download.
+pub fn shipped_bundle(entry: &CatalogEntry) -> Option<&'static [u8]> {
+    let sha = entry.sha256.trim().to_ascii_lowercase();
+    let listed = Catalog::bundled().plugins.iter().any(|e| {
+        e.id == entry.id
+            && e.version == entry.version
+            && e.download_url == entry.download_url
+            && e.sha256 == sha
+    });
+    if !listed {
+        return None;
+    }
+    SHIPPED_BUNDLES
+        .iter()
+        .copied()
+        .find(|bundle| sha256_hex(bundle) == sha)
+}
+
 /// GETs `url` into memory, refusing bodies over `limit` bytes.
 fn http_get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, PluginError> {
     let fail = |message: String| PluginError::Download {
@@ -326,7 +362,6 @@ pub fn download(entry: &CatalogEntry) -> Result<Vec<u8>, PluginError> {
     }
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(HTTP_TIMEOUT)
-        .timeout_read(HTTP_TIMEOUT)
         .timeout(DOWNLOAD_TIMEOUT)
         .user_agent(USER_AGENT)
         .build();
@@ -345,8 +380,10 @@ pub fn download(entry: &CatalogEntry) -> Result<Vec<u8>, PluginError> {
 
 /// Downloads `entry`, verifies its SHA-256 and installs (or upgrades) it into
 /// `<config_dir>/plugins/`. The bundle must contain exactly the plugin and
-/// version the entry names. Run it off the UI thread, then
-/// [`PluginRegistry::reload`] the registry the UI holds.
+/// version the entry names. Entries of the bundled catalog install from the
+/// bundles shipped with the IDE ([`shipped_bundle`]) without downloading.
+/// Run it off the UI thread, then [`PluginRegistry::reload`] the registry the
+/// UI holds.
 pub fn download_and_install(
     entry: &CatalogEntry,
     config_dir: &Path,
@@ -354,6 +391,9 @@ pub fn download_and_install(
     let mut registry = PluginRegistry::load(config_dir);
     // Refuse early (before downloading) what the install would refuse anyway.
     registry.check_installable(&entry.id, &entry.version, entry.min_ide_version.as_deref())?;
-    let bytes = download(entry)?;
+    let bytes = match shipped_bundle(entry) {
+        Some(bytes) => bytes.to_vec(),
+        None => download(entry)?,
+    };
     registry.install_bundle_expecting(&bytes, Some((&entry.id, &entry.version)))
 }

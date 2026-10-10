@@ -492,3 +492,292 @@ fn packing_refuses_invalid_plugins() {
         Err(PluginError::Invalid { .. })
     ));
 }
+
+/// A bundle document with the given `files` object.
+fn bundle_with(files: serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({"format": "rustpy-plugin", "version": 1, "files": files})).unwrap()
+}
+
+const HOSTILE_MANIFEST: &str =
+    r#"{"id": "com.example.hostile", "name": "Hostile", "version": "1.0.0"}"#;
+
+#[cfg(unix)]
+fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Runs a tool the way rustpy-ui does: a `sh` script `exec <program> <arguments>`.
+#[cfg(unix)]
+fn run_like_the_ide(
+    tool: &rustpy_settings::ExternalTool,
+    scratch: &std::path::Path,
+) -> std::process::Output {
+    let script = scratch.join("tool.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\nexec {} {}\n", tool.program, tool.arguments),
+    )
+    .unwrap();
+    std::process::Command::new("sh")
+        .arg(&script)
+        .output()
+        .unwrap()
+}
+
+/// Review finding (security): `fs::copy` kept setuid/setgid and
+/// group/other-write bits of the source files.
+#[cfg(unix)]
+#[test]
+fn installed_files_never_keep_special_or_writable_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = tempfile::tempdir().unwrap();
+    let dir = write_plugin(
+        src.path(),
+        "modes",
+        json!({"contributes": {"external_tools": [{"name": "Run", "program": "$PluginDir$/bin/run.sh"}]}}),
+        &[
+            ("bin/run.sh", "#!/bin/sh\necho ran-ok\n"),
+            ("data.txt", "x"),
+            ("tool2", "y"),
+        ],
+    );
+    let set = |rel: &str, mode: u32| {
+        fs::set_permissions(dir.join(rel), fs::Permissions::from_mode(mode)).unwrap()
+    };
+    set("bin/run.sh", 0o4755);
+    set("data.txt", 0o777);
+    set("plugin.json", 0o2666);
+    set("tool2", 0o1766);
+    let config = tempfile::tempdir().unwrap();
+    let mut registry = PluginRegistry::load(config.path());
+    let outcome = registry.install_from_dir(&dir).unwrap();
+    // Files are created with 0644/0755, which the umask can only narrow.
+    for (rel, at_most) in [
+        ("bin/run.sh", 0o755),
+        ("data.txt", 0o755),
+        ("plugin.json", 0o644),
+        ("tool2", 0o755),
+    ] {
+        let mode = mode_of(&outcome.dir.join(rel));
+        assert_eq!(
+            mode & !at_most,
+            0,
+            "{rel}: {mode:o} has more than {at_most:o}"
+        );
+        assert_eq!(mode & 0o7022, 0, "{rel}: {mode:o}");
+    }
+    assert_ne!(
+        mode_of(&outcome.dir.join("bin/run.sh")) & 0o100,
+        0,
+        "programs stay executable"
+    );
+    assert_eq!(mode_of(&outcome.dir.join("plugin.json")) & 0o111, 0);
+}
+
+/// Review finding: bundle and Marketplace installs dropped the executable bit,
+/// so `$PluginDir$/bin/tool` programs failed with "Permission denied".
+#[cfg(unix)]
+#[test]
+fn bundled_programs_stay_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let src = tempfile::tempdir().unwrap();
+    let dir = write_plugin(
+        src.path(),
+        "tool",
+        json!({"contributes": {"external_tools": [{"name": "Run", "program": "$PluginDir$/bin/run.sh", "arguments": "$PluginDir$/bin/helper.sh"}]}}),
+        &[
+            ("bin/run.sh", "#!/bin/sh\nexec \"$1\"\n"),
+            ("bin/helper.sh", "#!/bin/sh\necho helper-ran\n"),
+            ("readme.txt", "plain"),
+        ],
+    );
+    for rel in ["bin/run.sh", "bin/helper.sh"] {
+        fs::set_permissions(dir.join(rel), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bytes = pack_bundle(&dir).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["files"]["bin/run.sh"]["executable"], true);
+    assert_eq!(doc["files"]["bin/helper.sh"]["executable"], true);
+    assert!(
+        doc["files"]["readme.txt"].is_string(),
+        "plain files stay plain strings"
+    );
+
+    let config = tempfile::tempdir().unwrap();
+    let mut registry = PluginRegistry::load(config.path());
+    let outcome = registry.install_bundle_bytes(&bytes).unwrap();
+    assert_ne!(
+        mode_of(&outcome.dir.join("bin/helper.sh")) & 0o100,
+        0,
+        "the bundle's flag is honored"
+    );
+    assert_eq!(mode_of(&outcome.dir.join("readme.txt")) & 0o111, 0);
+    let contributions = registry.contributions();
+    let out = run_like_the_ide(&contributions.external_tools[0].tool, src.path());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "helper-ran\n");
+}
+
+/// A bundle without executable flags (packed on Windows, or by hand) still
+/// gets runnable tool programs: the manifest's programs are made executable.
+#[cfg(unix)]
+#[test]
+fn declared_programs_become_executable_on_install() {
+    let manifest = json!({"id": "com.example.flagless", "name": "Flagless", "version": "1.0.0",
+        "contributes": {"external_tools": [{"name": "Run", "program": "$PluginDir$/bin/run.sh"}]}});
+    let bytes = bundle_with(json!({
+        "plugin.json": manifest.to_string(),
+        "bin/run.sh": "#!/bin/sh\necho flagless-ran\n"
+    }));
+    let config = tempfile::tempdir().unwrap();
+    let mut registry = PluginRegistry::load(config.path());
+    let outcome = registry.install_bundle_bytes(&bytes).unwrap();
+    let mode = mode_of(&outcome.dir.join("bin/run.sh"));
+    assert_ne!(mode & 0o100, 0, "{mode:o}");
+    assert_eq!(mode & 0o7022, 0, "{mode:o}");
+    let plugin = registry.get("com.example.flagless").unwrap();
+    assert!(plugin.warnings.is_empty(), "{:?}", plugin.warnings);
+    let scratch = tempfile::tempdir().unwrap();
+    let out = run_like_the_ide(
+        &registry.contributions().external_tools[0].tool,
+        scratch.path(),
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "flagless-ran\n");
+}
+
+/// Review finding (DoS): installing a FIFO named `*.rpplugin` blocked until a
+/// writer appeared; a link to `/dev/zero` would have read until memory ran out.
+#[cfg(unix)]
+#[test]
+fn only_regular_files_are_read_as_bundles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fifo = tmp.path().join("cool.rpplugin");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let zero = tmp.path().join("zero.rpplugin");
+    std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+    let config = tmp.path().join("config");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut registry = PluginRegistry::load(&config);
+        let results = [
+            registry.install_from_path(&fifo).map(|_| ()),
+            registry.install_from_path(&zero).map(|_| ()),
+        ];
+        tx.send(results.map(|r| r.unwrap_err().to_string())).ok();
+    });
+    let errors = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("installing a FIFO or a device must not block");
+    for err in errors {
+        assert!(err.contains("is not a regular file"), "{err}");
+    }
+}
+
+/// Review finding: Windows device names in bundle paths were unpacked.
+#[test]
+fn bundles_with_windows_device_names_are_refused() {
+    let config = tempfile::tempdir().unwrap();
+    let mut registry = PluginRegistry::load(config.path());
+    for name in ["con", "nul.json", "aux/x.json", "com1.txt", "lpt1", "x/PRN.md"] {
+        let bytes = bundle_with(json!({"plugin.json": HOSTILE_MANIFEST, name: "x"}));
+        let err = registry.install_bundle_bytes(&bytes).unwrap_err();
+        assert!(
+            matches!(&err, PluginError::Bundle(m) if m.contains("reserves for a device")),
+            "{name}: {err}"
+        );
+    }
+    assert!(plugins_dir_entries(config.path()).is_empty());
+}
+
+/// Review finding: bundles had no depth limit, so a bundle could install a
+/// plugin that could not be packed again.
+#[test]
+fn bundles_nest_no_deeper_than_plugin_directories() {
+    let config = tempfile::tempdir().unwrap();
+    let mut registry = PluginRegistry::load(config.path());
+    let too_deep = format!("{}/x.txt", vec!["d"; 17].join("/"));
+    let err = registry
+        .install_bundle_bytes(&bundle_with(
+            json!({"plugin.json": HOSTILE_MANIFEST, too_deep: "x"}),
+        ))
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("nested more than 16 directories deep"),
+        "{err}"
+    );
+    let deepest = format!("{}/x.txt", vec!["d"; 16].join("/"));
+    let outcome = registry
+        .install_bundle_bytes(&bundle_with(
+            json!({"plugin.json": HOSTILE_MANIFEST, deepest: "x"}),
+        ))
+        .unwrap();
+    pack_bundle(&outcome.dir).expect("what installs can be packed again");
+}
+
+/// Review finding: staging and backup directories left by a crashed install
+/// were never cleaned up. Old ones are removed on load; a backup whose plugin
+/// directory is missing is restored; fresh ones (a running install) stay.
+#[cfg(unix)]
+#[test]
+fn leftovers_of_crashed_installs_are_cleaned_up() {
+    let config = tempfile::tempdir().unwrap();
+    let plugins = config.path().join("plugins");
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+    let age = |path: &std::path::Path| {
+        fs::File::open(path).unwrap().set_modified(old_time).unwrap();
+    };
+    // A crash between moving the old version away and moving the new one in.
+    let lost = plugins.join(".old-1-2-3");
+    fs::create_dir_all(&lost).unwrap();
+    fs::write(
+        lost.join("plugin.json"),
+        r#"{"id": "com.example.lost", "name": "Lost", "version": "1.0.0"}"#,
+    )
+    .unwrap();
+    age(&lost);
+    // A crash after the new version was in place: the backup is just old.
+    let replaced = write_plugin(&plugins, ".old-4-5-6", json!({}), &[]);
+    write_plugin(
+        &plugins,
+        "com.example.test",
+        json!({"version": "2.0.0"}),
+        &[],
+    );
+    age(&replaced);
+    // Staging directories and temporary state files of crashed installs.
+    let staging = plugins.join(".staging-7-8-9");
+    fs::create_dir_all(staging.join("sub")).unwrap();
+    fs::write(staging.join("sub/f"), "x").unwrap();
+    age(&staging);
+    let tmp_state = plugins.join(".state-1-2-3.tmp");
+    fs::write(&tmp_state, "{}").unwrap();
+    age(&tmp_state);
+    // An install in progress (e.g. in another IDE window) is left alone.
+    let fresh = plugins.join(".staging-10-11-12");
+    fs::create_dir_all(&fresh).unwrap();
+
+    let registry = PluginRegistry::load(config.path());
+    assert!(registry.errors().is_empty(), "{:?}", registry.errors());
+    assert_eq!(
+        plugins_dir_entries(config.path()),
+        vec![".staging-10-11-12", "com.example.lost", "com.example.test"]
+    );
+    assert!(
+        registry.get("com.example.lost").unwrap().is_active(),
+        "restored"
+    );
+    assert_eq!(
+        registry.get("com.example.test").unwrap().manifest.version,
+        "2.0.0"
+    );
+}

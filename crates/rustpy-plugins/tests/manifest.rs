@@ -409,3 +409,130 @@ fn missing_manifest() {
         .to_string()
         .contains("no plugin.json"));
 }
+
+/// Review finding: `$NAME$` tokens other than the IDE's macros reached `sh`,
+/// which expanded `$NAME` from the environment.
+#[test]
+fn only_the_ide_macros_are_accepted_in_tools() {
+    let problems = problems_of(
+        &json!({
+            "id": "com.example.env", "name": "Env", "version": "1.0.0",
+            "contributes": {"external_tools": [
+                {"name": "Secret", "program": "echo", "arguments": "$REVIEW_SECRET$ $HOME$"},
+                {"name": "Program", "program": "$HOME$/bin/x"},
+                {"name": "Cwd", "program": "ruff", "working_dir": "$TMPDIR$"},
+                {"name": "Escaped", "program": "echo", "arguments": "\\$FilePath$"}
+            ]}
+        })
+        .to_string(),
+    );
+    assert_mentions(
+        &problems,
+        &[
+            "external_tools[0].arguments: `$REVIEW_SECRET$` is not a macro",
+            "external_tools[1].program: `$HOME$` is not a macro",
+            "external_tools[2].working_dir: `$TMPDIR$` is not a macro",
+            "external_tools[3].arguments: `\\$` is not allowed",
+        ],
+    );
+}
+
+/// Review finding: a quote ended the path check, so `"$PluginDir$"/../../..` passed.
+#[test]
+fn quoted_plugin_dir_cannot_escape_the_plugin() {
+    let problems = problems_of(
+        &json!({
+            "id": "com.example.esc", "name": "Esc", "version": "1.0.0",
+            "contributes": {"external_tools": [
+                {"name": "Esc", "program": "echo", "arguments": "\"$PluginDir$\"/../../.."},
+                {"name": "Esc2", "program": "echo", "arguments": "--x='$PluginDir$/..'/etc"}
+            ]}
+        })
+        .to_string(),
+    );
+    assert_mentions(
+        &problems,
+        &[
+            "external_tools[0].arguments: `../../..` points outside",
+            "external_tools[1].arguments: `../etc` points outside",
+        ],
+    );
+}
+
+/// Review finding: `$PluginDir$` inside double quotes kept literal `'` characters
+/// when the plugin directory needs quoting (`Application Support` on macOS).
+#[cfg(unix)]
+#[test]
+fn quoted_plugin_dir_runs_from_a_directory_with_spaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = write_plugin(
+        tmp.path(),
+        "Application Support",
+        json!({"contributes": {"external_tools": [
+            {"name": "Cat", "program": "cat", "arguments": "\"$PluginDir$/data/it's.txt\" $PluginDir$/data/plain.txt '$PluginDir$/data/plain.txt'"}
+        ]}}),
+        &[("data/it's.txt", "one\n"), ("data/plain.txt", "two\n")],
+    );
+    let plugin = validate_plugin_dir(&dir).unwrap();
+    let tool = &plugin.contributions.external_tools[0].tool;
+    // Run it the way the IDE does: a `sh` script `exec <program> <arguments>`.
+    let script = tmp.path().join("tool.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nexec {} {}\n", tool.program, tool.arguments),
+    )
+    .unwrap();
+    let out = std::process::Command::new("sh").arg(&script).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}: {}",
+        tool.arguments,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "one\ntwo\ntwo\n");
+}
+
+/// A `$PluginDir$/…` program that is not executable gets a warning (installing
+/// the plugin fixes the mode, see the registry tests).
+#[cfg(unix)]
+#[test]
+fn non_executable_plugin_programs_are_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = write_plugin(
+        tmp.path(),
+        "p",
+        json!({"contributes": {"external_tools": [{"name": "Run", "program": "$PluginDir$/bin/run.sh"}]}}),
+        &[("bin/run.sh", "#!/bin/sh\necho hi\n")],
+    );
+    let run = dir.join("bin/run.sh");
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let warnings = validate_plugin_dir(&dir).unwrap().warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("`bin/run.sh` is not executable")),
+        "{warnings:?}"
+    );
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(validate_plugin_dir(&dir).unwrap().warnings.is_empty());
+}
+
+/// Review finding: Windows device names were accepted in manifest paths.
+#[test]
+fn windows_device_names_are_not_portable_paths() {
+    let problems = problems_of(
+        &json!({
+            "id": "com.example.dev", "name": "Dev", "version": "1.0.0",
+            "contributes": {"color_schemes": ["colors/nul.json"], "keymaps": ["CON"]}
+        })
+        .to_string(),
+    );
+    assert_mentions(
+        &problems,
+        &[
+            "contributes.color_schemes[0]: `colors/nul.json` uses `nul.json`, a name Windows reserves",
+            "contributes.keymaps[0]: `CON` uses `CON`, a name Windows reserves",
+        ],
+    );
+}

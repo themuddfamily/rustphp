@@ -16,6 +16,7 @@ use crate::manifest::{
     MANIFEST_FILE, MAX_MANIFEST_BYTES, PLUGIN_DIR_MACRO,
 };
 use crate::paths::{absolute, existing_file_inside, read_text_limited};
+use crate::shell;
 
 /// Contribution files larger than this are rejected.
 const MAX_CONTRIBUTION_BYTES: u64 = 8 * 1024 * 1024;
@@ -81,9 +82,11 @@ pub struct GrammarContribution {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalToolContribution {
     pub plugin_id: String,
-    /// `$PluginDir$` is already replaced by the plugin directory — shell-quoted
-    /// in `program` and `arguments` (the IDE runs tools through `sh`), verbatim
-    /// in `working_dir`. The IDE's own macros (`$FilePath$`, …) are left for it.
+    /// `$PluginDir$` is already replaced by the plugin directory — quoted for
+    /// `sh` in `program` and `arguments` (the IDE runs tools through `sh`; the
+    /// quoting fits where the macro stands: bare, inside `"…"` or inside
+    /// `'…'`), verbatim in `working_dir`. The IDE's own macros (`$FilePath$`,
+    /// …) are left for it.
     pub tool: ExternalTool,
 }
 
@@ -368,10 +371,18 @@ fn resolve(
 
     for (i, decl) in c.external_tools.iter().enumerate() {
         match resolve_tool(decl, dir, manifest.name.trim()) {
-            Ok(tool) => out.external_tools.push(ExternalToolContribution {
-                plugin_id: plugin_id.clone(),
-                tool,
-            }),
+            Ok((tool, program_file)) => {
+                if let Some(file) = program_file.filter(|f| !is_executable(f)) {
+                    let rel = file.strip_prefix(dir).unwrap_or(&file).to_string_lossy();
+                    warnings.push(format!(
+                        "contributes.external_tools[{i}]: `{rel}` is not executable (installing the plugin makes it executable)"
+                    ));
+                }
+                out.external_tools.push(ExternalToolContribution {
+                    plugin_id: plugin_id.clone(),
+                    tool,
+                });
+            }
             Err(e) => errors.push(format!("contributes.external_tools[{i}]: {e}")),
         }
     }
@@ -897,10 +908,13 @@ fn check_shortcut(shortcut: &str) -> Result<(), String> {
     }
 }
 
+/// An action id such as `GotoAction`, `Vcs.Push` or `$Copy` (PyCharm writes the
+/// clipboard and undo actions with a leading `$`).
 fn is_action_id(id: &str) -> bool {
-    !id.is_empty()
+    let name = id.strip_prefix('$').unwrap_or(id);
+    !name.is_empty()
         && id.len() <= 128
-        && id
+        && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
@@ -993,45 +1007,52 @@ fn plist_string(text: &str, key: &str) -> Option<String> {
 
 // ----- external tools -------------------------------------------------------------------
 
-/// Quotes `s` for a POSIX shell when it contains anything but safe characters.
-fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c))
+/// Whether `path` can be run as a program (on Unix: its owner-execute bit).
+pub(crate) fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
     {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        true
     }
 }
 
+/// The file a `$PluginDir$/…` program names (relative to the plugin directory).
+pub(crate) fn plugin_program(decl: &ExternalToolDecl) -> Option<&str> {
+    let rel = decl.program.trim().strip_prefix(PLUGIN_DIR_MACRO)?;
+    let rel = rel.trim_start_matches('/');
+    (!rel.is_empty()).then_some(rel)
+}
+
+/// The tool with `$PluginDir$` replaced, and the plugin file it runs (for
+/// `$PluginDir$/…` programs, which must exist).
 fn resolve_tool(
     decl: &ExternalToolDecl,
     dir: &Path,
     plugin_name: &str,
-) -> Result<ExternalTool, String> {
-    let program = decl.program.trim();
-    if let Some(rel) = program.strip_prefix(PLUGIN_DIR_MACRO) {
-        let rel = rel.trim_start_matches('/');
-        if !rel.is_empty() {
-            existing_file_inside(dir, rel)?;
-        }
-    }
+) -> Result<(ExternalTool, Option<PathBuf>), String> {
+    let program_file = plugin_program(decl)
+        .map(|rel| existing_file_inside(dir, rel))
+        .transpose()?;
     let dir_text = dir.to_string_lossy();
-    let quoted = shell_quote(&dir_text);
     let group = decl.group.trim();
-    Ok(ExternalTool {
+    let tool = ExternalTool {
         name: decl.name.trim().to_string(),
         group: if group.is_empty() {
             plugin_name.to_string()
         } else {
             group.to_string()
         },
-        program: program.replace(PLUGIN_DIR_MACRO, &quoted),
-        arguments: decl.arguments.trim().replace(PLUGIN_DIR_MACRO, &quoted),
+        program: shell::substitute(decl.program.trim(), PLUGIN_DIR_MACRO, &dir_text),
+        arguments: shell::substitute(decl.arguments.trim(), PLUGIN_DIR_MACRO, &dir_text),
         working_dir: decl.working_dir.trim().replace(PLUGIN_DIR_MACRO, &dir_text),
         show_console: decl.show_console,
-    })
+    };
+    Ok((tool, program_file))
 }
 
 #[cfg(test)]
@@ -1195,11 +1216,15 @@ mod tests {
         }
         let mut notes = Notes::default();
         let (name, bindings) = parse_keymap(
-            &json!({"name": "Mine", "bindings": {"GotoFile": ["Ctrl+P"], "Run": "Ctrl+F5", "Debug": []}}),
+            &json!({"name": "Mine", "bindings": {"GotoFile": ["Ctrl+P"], "Run": "Ctrl+F5", "Debug": [], "$Copy": ["Alt+W"]}}),
             &mut notes,
         )
         .unwrap();
         assert_eq!(name, "Mine");
+        assert_eq!(bindings["$Copy"], vec!["Alt+W"]);
+        for bad in ["$", "$$Copy", "a$b", "Copy$", "a b", ""] {
+            assert!(!is_action_id(bad), "{bad:?}");
+        }
         assert_eq!(bindings["Run"], vec!["Ctrl+F5"]);
         assert!(bindings["Debug"].is_empty());
         let mut notes = Notes::default();
@@ -1212,21 +1237,44 @@ mod tests {
     }
 
     #[test]
-    fn plist_scope_and_quoting() {
+    fn plist_scope() {
         let plist = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>name</key><string>Nim</string><key>scopeName</key><string> source.nim </string></dict></plist>";
         assert_eq!(
             plist_string(plist, "scopeName").as_deref(),
             Some("source.nim")
         );
         assert_eq!(plist_string(plist, "fileTypes"), None);
+    }
+
+    #[test]
+    fn plugin_dir_is_quoted_for_its_place_in_the_command() {
+        let dir = Path::new("/Users/u/Library/Application Support/rustpy/plugins/com.x");
+        let decl = ExternalToolDecl {
+            name: "Run".into(),
+            program: "$PluginDir$/bin/run.sh".into(),
+            arguments: "--a $PluginDir$/a.toml --b=\"$PluginDir$/b.toml\" '$PluginDir$/c'".into(),
+            working_dir: "$PluginDir$/bin".into(),
+            ..ExternalToolDecl::default()
+        };
+        // The program file does not exist here, so resolve the strings only.
+        let dir_text = dir.to_string_lossy();
+        let program = shell::substitute(&decl.program, PLUGIN_DIR_MACRO, &dir_text);
+        let arguments = shell::substitute(&decl.arguments, PLUGIN_DIR_MACRO, &dir_text);
         assert_eq!(
-            shell_quote("/home/u/.config/rustpy/plugins/com.x"),
-            "/home/u/.config/rustpy/plugins/com.x"
+            shell::split_words(&format!("{program} {arguments}")).unwrap(),
+            [
+                format!("{dir_text}/bin/run.sh"),
+                "--a".to_string(),
+                format!("{dir_text}/a.toml"),
+                format!("--b={dir_text}/b.toml"),
+                format!("{dir_text}/c"),
+            ]
         );
-        assert_eq!(
-            shell_quote("/Users/u/Library/Application Support/x"),
-            "'/Users/u/Library/Application Support/x'"
-        );
-        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(plugin_program(&decl), Some("bin/run.sh"));
+        let on_path = ExternalToolDecl {
+            program: "ruff".into(),
+            ..decl
+        };
+        assert_eq!(plugin_program(&on_path), None);
     }
 }

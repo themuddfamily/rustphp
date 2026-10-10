@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::PluginError;
-use crate::paths::{read_text_limited, safe_relative_path};
+use crate::paths::{is_windows_device_name, read_text_limited, safe_relative_path};
+use crate::shell::split_words;
 use crate::version::Version;
 
 /// The manifest's file name inside a plugin directory.
@@ -17,12 +18,6 @@ pub const MANIFEST_FILE: &str = "plugin.json";
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_ID_LEN: usize = 128;
 const MAX_NAME_CHARS: usize = 100;
-
-/// File names Windows reserves (`con.example` would be unusable as a directory there).
-const WINDOWS_DEVICE_NAMES: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
 
 /// Ids that would clash with files the registry keeps next to the plugin directories.
 const RESERVED_IDS: &[&str] = &["state.json"];
@@ -87,10 +82,14 @@ pub struct GrammarDecl {
 /// An entry for Tools › External Tools. It runs only when the user invokes it.
 ///
 /// `program`, `arguments` and `working_dir` may use the IDE's macros
-/// (`$FilePath$`, `$ProjectFileDir$`, …) plus `$PluginDir$`, the plugin's
-/// installation directory. Shell operators (`;`, `|`, `&`, `>`, `<`, `` ` ``,
-/// `(`, `)`, `$(…)`) are rejected: a plugin tool always runs exactly the one
-/// command it shows.
+/// ([`TOOL_MACROS`]: `$FilePath$`, `$ProjectFileDir$`, …) plus `$PluginDir$`,
+/// the plugin's installation directory; any other `$` is rejected, so a tool
+/// cannot read environment variables. Shell operators (`;`, `|`, `&`, `>`,
+/// `<`, `` ` ``, `(`, `)`, `$(…)`) are rejected too, so the command line the
+/// IDE shows is exactly the one command that runs. That makes the command
+/// visible, not harmless: the program itself can do anything the user can
+/// (`sh -c '…'` or `python script.py` are single commands), like any tool the
+/// user adds by hand.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalToolDecl {
@@ -406,7 +405,7 @@ pub fn validate_plugin_id(id: &str) -> Result<(), String> {
     if !id.starts_with(|c: char| c.is_ascii_lowercase()) {
         return Err(format!("`{id}` must start with a letter"));
     }
-    if RESERVED_IDS.contains(&id) || WINDOWS_DEVICE_NAMES.contains(&segments[0]) {
+    if RESERVED_IDS.contains(&id) || is_windows_device_name(id) {
         return Err(format!("`{id}` is reserved"));
     }
     Ok(())
@@ -461,11 +460,27 @@ fn check_label(out: &mut Vec<String>, at: &str, field: &str, value: &str) {
 /// The macro that expands to the plugin's installation directory.
 pub(crate) const PLUGIN_DIR_MACRO: &str = "$PluginDir$";
 
+/// The macros a plugin tool may use (written `$Name$`): the ones the IDE
+/// expands in External Tools, plus `PluginDir`, which is replaced when the
+/// plugin loads. Anything else between `$` signs would reach the shell, which
+/// reads `$NAME` as an environment variable, so it is rejected.
+pub const TOOL_MACROS: &[&str] = &[
+    "FilePath",
+    "FileDir",
+    "FileName",
+    "FileNameWithoutExtension",
+    "ProjectFileDir",
+    "LineNumber",
+    "PyInterpreterDirectory",
+    "PluginDir",
+];
+
 /// Shell operators a plugin tool must not use: the IDE runs tools through a
 /// shell, so these would let a tool run more (or something else) than it shows.
 const SHELL_OPERATORS: &[char] = &[';', '&', '|', '`', '<', '>', '(', ')'];
 
-/// Rejects shell operators, line breaks and `$` outside `$Macro$` tokens.
+/// Rejects shell operators, line breaks, `$` outside the [`TOOL_MACROS`] and
+/// escaped macros (`\$FilePath$`).
 fn check_command_text(text: &str) -> Result<(), String> {
     if text.chars().any(char::is_control) {
         return Err("must be a single line without control characters".into());
@@ -475,17 +490,23 @@ fn check_command_text(text: &str) -> Result<(), String> {
             "`{c}` is not allowed: plugin tools run a single command without shell operators"
         ));
     }
+    if text.contains("\\$") {
+        return Err("`\\$` is not allowed: macros cannot be escaped".into());
+    }
     let mut rest = text;
     while let Some(start) = rest.find('$') {
         let after = &rest[start + 1..];
-        match after.find('$') {
-            Some(end)
-                if end > 0
-                    && after[..end]
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+        match after.find('$').map(|end| &after[..end]) {
+            Some(name) if TOOL_MACROS.contains(&name) => rest = &after[name.len() + 1..],
+            Some(name)
+                if !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
             {
-                rest = &after[end + 1..];
+                let known: Vec<String> = TOOL_MACROS.iter().map(|m| format!("`${m}$`")).collect();
+                return Err(format!(
+                    "`${name}$` is not a macro; use {}",
+                    known.join(", ")
+                ));
             }
             _ => return Err("`$` may only appear in macros such as `$FilePath$`".into()),
         }
@@ -493,15 +514,13 @@ fn check_command_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Splits `$Macro$rest` into (`$Macro$`, `rest`) when `text` starts with a macro.
+/// Splits `$Macro$rest` into (`$Macro$`, `rest`) when `text` starts with one of the [`TOOL_MACROS`].
 fn leading_macro(text: &str) -> Option<(&str, &str)> {
     let after = text.strip_prefix('$')?;
     let end = after.find('$')?;
-    let name = &after[..end];
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return None;
-    }
-    Some(text.split_at(end + 2))
+    TOOL_MACROS
+        .contains(&&after[..end])
+        .then(|| text.split_at(end + 2))
 }
 
 /// Checks the path after a macro (`$PluginDir$/bin/tool`): empty or `/relative/path`.
@@ -541,20 +560,22 @@ fn check_tool(out: &mut Vec<String>, at: &str, t: &ExternalToolDecl) {
             "{at}.program: `{program}` must be a command name on the PATH (e.g. `ruff`) or `$PluginDir$/<path>`"
         ));
     }
-    if let Err(e) = check_command_text(&t.arguments) {
-        out.push(format!("{at}.arguments: {e}"));
-    } else {
-        // Paths below the plugin directory must stay inside it.
-        let mut rest = t.arguments.as_str();
-        while let Some(pos) = rest.find(PLUGIN_DIR_MACRO) {
-            let tail = &rest[pos..];
-            let token_end = tail
-                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-                .unwrap_or(tail.len());
-            if let Err(e) = check_macro_path(&tail[..token_end]) {
-                out.push(format!("{at}.arguments: {e}"));
+    match check_command_text(&t.arguments).and_then(|_| split_words(&t.arguments)) {
+        Err(e) => out.push(format!("{at}.arguments: {e}")),
+        Ok(words) => {
+            // Paths below the plugin directory must stay inside it. The words are
+            // checked as the shell sees them, after quote removal, so
+            // `"$PluginDir$"/..` is caught like `$PluginDir$/..`.
+            for word in words {
+                let mut rest = word.as_str();
+                while let Some(pos) = rest.find(PLUGIN_DIR_MACRO) {
+                    let tail = &rest[pos..];
+                    if let Err(e) = check_macro_path(tail) {
+                        out.push(format!("{at}.arguments: {e}"));
+                    }
+                    rest = &tail[PLUGIN_DIR_MACRO.len()..];
+                }
             }
-            rest = &tail[PLUGIN_DIR_MACRO.len()..];
         }
     }
     let wd = t.working_dir.trim();
@@ -611,6 +632,9 @@ mod tests {
     fn command_text() {
         assert!(check_command_text("--fix $FilePath$ --line $LineNumber$").is_ok());
         assert!(check_command_text("'quoted arg' \"other\"").is_ok());
+        let every_macro: Vec<String> = TOOL_MACROS.iter().map(|m| format!("${m}$")).collect();
+        assert!(check_command_text(&every_macro.join(" ")).is_ok());
+        assert!(check_command_text(&every_macro.concat()).is_ok());
         for bad in [
             "a; rm -rf ~",
             "a && b",
@@ -622,12 +646,22 @@ mod tests {
             "$HOME",
             "$$",
             "x $ y",
+            // Unknown `$NAME$` tokens would reach `sh` as `$NAME` plus a `$`.
+            "$REVIEW_SECRET$ $HOME$",
+            "$HOME$",
+            "$filepath$",
+            "$FilePath$$PATH$",
+            // An escaped macro is not expanded by the IDE but by the shell.
+            "\\$FilePath$",
         ] {
             assert!(
                 check_command_text(bad).is_err(),
                 "{bad:?} should be rejected"
             );
         }
+        assert!(check_command_text("$HOME$")
+            .unwrap_err()
+            .contains("`$HOME$` is not a macro; use `$FilePath$`"));
     }
 
     #[test]
@@ -638,6 +672,44 @@ mod tests {
         assert!(check_macro_path("$PluginDir$/../x").is_err());
         assert!(check_macro_path("$PluginDir$x").is_err());
         assert!(check_macro_path("/usr/bin").is_err());
+        assert!(check_macro_path("$HOME$/bin").is_err());
+    }
+
+    #[test]
+    fn plugin_dir_paths_in_arguments_are_checked_after_quote_removal() {
+        let tool = |arguments: &str| ExternalToolDecl {
+            name: "T".into(),
+            program: "echo".into(),
+            arguments: arguments.into(),
+            ..ExternalToolDecl::default()
+        };
+        let problems = |arguments: &str| {
+            let mut out = Vec::new();
+            check_tool(&mut out, "t", &tool(arguments));
+            out
+        };
+        for bad in [
+            "\"$PluginDir$\"/../../..",
+            "'$PluginDir$'/../x",
+            "--config=\"$PluginDir$/..\"/x",
+            "$PluginDir$/a\"/../..\"",
+            "x \"$PluginDir$/ok\" '$PluginDir$'/..",
+        ] {
+            let found = problems(bad);
+            assert!(
+                found.iter().any(|p| p.contains("points outside the plugin directory")),
+                "{bad:?}: {found:?}"
+            );
+        }
+        for ok in [
+            "\"$PluginDir$/ruff.toml\"",
+            "--config=$PluginDir$/conf/ruff.toml $FilePath$",
+            "'$PluginDir$/a b.toml'",
+            "$PluginDir$",
+        ] {
+            assert_eq!(problems(ok), Vec::<String>::new(), "{ok:?}");
+        }
+        assert!(problems("'unclosed $FilePath$")[0].contains("not closed"));
     }
 
     #[test]

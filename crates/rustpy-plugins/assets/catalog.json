@@ -16,10 +16,10 @@
       "id": "com.example.emacs-keymap",
       "name": "Emacs Keymap",
       "version": "0.3.1",
-      "description": "Emacs-style shortcuts (Ctrl+X Ctrl+S is approximated by single chords such as Alt+W, Ctrl+Y, Ctrl+G) layered over the Default keymap.",
+      "description": "Emacs-style shortcuts layered over the Default keymap; chord sequences such as Ctrl+X Ctrl+S are approximated by single chords (Alt+W, Ctrl+Y, Ctrl+G, Alt+X). Source: crates/rustpy-plugins/examples/emacs-keymap.",
       "vendor": "RustPy Examples",
       "download_url": "https://plugins.example.com/com.example.emacs-keymap/0.3.1.rpplugin",
-      "sha256": "1df52ef5c103ca952f26b12dc01ba9d38311a193120c2a0f47c43a036acd42ba",
+      "sha256": "ad7c4c73967ec9d3e74a1a4afb96f6ab44febd501492723d74ebd3cafae949b6",
       "homepage": "https://example.com/rustpy-plugins/emacs-keymap",
       "tags": ["keymap", "shortcuts"]
     },
@@ -27,10 +27,10 @@
       "id": "com.example.pytest-kit",
       "name": "Pytest Kit",
       "version": "2.1.0",
-      "description": "File templates for pytest modules and conftest.py, fixture live templates, and a \"pytest current file\" external tool.",
+      "description": "File templates for pytest modules and conftest.py, fixture live templates, and a \"pytest current file\" external tool. Source: crates/rustpy-plugins/examples/pytest-kit.",
       "vendor": "RustPy Examples",
       "download_url": "https://plugins.example.com/com.example.pytest-kit/2.1.0.rpplugin",
-      "sha256": "c7e535a40baf49acd7c81a3dd4e658581f8267b62e76fcd53fe1c567e5092759",
+      "sha256": "90e1354558e609e4fe0545ee15e05c0dff23a11aab627be6479b63b988c0e3c3",
       "homepage": "https://example.com/rustpy-plugins/pytest-kit",
       "tags": ["testing", "pytest", "file templates", "external tools"]
     }
