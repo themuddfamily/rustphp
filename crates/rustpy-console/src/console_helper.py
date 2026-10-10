@@ -38,6 +38,7 @@ _OUT = sys.__stdout__
 _IN = sys.__stdin__
 _LOCK = threading.Lock()
 _HELPER_FILE = __file__
+_HELPER_MODULE = None
 
 
 def send(msg):
@@ -435,6 +436,9 @@ def do_inspect(req):
 
 
 def main():
+    global _HELPER_MODULE
+    # Keep this script's own module alive once the user namespace takes its place.
+    _HELPER_MODULE = sys.modules.get("__main__")
     sys.modules["__main__"] = MAIN_MODULE
     builtins.runfile = runfile
     sys.argv = ["<console>"]

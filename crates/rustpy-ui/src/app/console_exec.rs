@@ -19,7 +19,7 @@ impl IdeApp {
         }
         let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         let interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref());
-        let python = interpreter.map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
+        let python = interpreter.map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let mut env = crate::terminal_panel::venv_env(interpreter);
         let pythonpath = self.pythonpath_for(&RunConfig::default()).unwrap_or_else(|| cwd.to_string_lossy().into_owned());
         env.push(("PYTHONPATH".into(), pythonpath));
@@ -116,6 +116,17 @@ impl IdeApp {
             }
         }
         self.focus_editor = true;
+    }
+
+    /// The configuration that runs `script` from its editor or the Project view
+    /// (Ctrl+Shift+F10, Ctrl+Shift+F9, the gutter ▶): the script's existing
+    /// configuration, so "Run with Python Console", parameters and environment
+    /// apply, else a new temporary one that does not replace another.
+    pub(super) fn script_run_config(&self, script: &Path) -> RunConfig {
+        match &self.project {
+            Some(p) => p.run_configs.context_config_for_script(script, &p.root),
+            None => RunConfig::for_script(script),
+        }
     }
 
     /// A Python-script configuration with "Run with Python Console" runs with

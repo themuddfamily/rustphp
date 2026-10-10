@@ -1,7 +1,7 @@
 //! Python Console tool window backed by `rustpy-console`: prompt with history and
 //! continuation, streamed output, variables pane with lazy expansion, completion.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, Sense, Vec2};
@@ -28,7 +28,11 @@ pub struct PythonConsole {
     vars: Vec<VarInfo>,
     children: HashMap<String, Vec<VarInfo>>,
     expanded: HashSet<String>,
+    /// The latest request whose answer is awaited.
     pending_exec: Option<u64>,
+    /// Typed input awaiting its answer, oldest first: request id and the code
+    /// sent. Only these answers move the prompt (`...`) and add history entries.
+    typed: VecDeque<(u64, String)>,
     completions: Vec<Completion>,
     completion_prefix: String,
     completion_selected: usize,
@@ -39,6 +43,12 @@ pub struct PythonConsole {
     ready: Option<String>,
     error: Option<String>,
     history_dir: Option<PathBuf>,
+    /// A start was attempted: the tool window starts the console only the first
+    /// time it is shown, so one that was stopped, exited or could not start
+    /// stays that way (no restart on every frame) until Rerun or editor code.
+    start_attempted: bool,
+    /// Rerun (⟳) was pressed while no console session exists.
+    start_requested: bool,
     /// Captured table JSON from "View as table" (consumed by the app).
     pub table_json: Option<(String, String)>,
     pub table_request: Option<String>,
@@ -46,7 +56,7 @@ pub struct PythonConsole {
 
 impl Default for PythonConsole {
     fn default() -> Self {
-        Self { session: None, lines: Vec::new(), input: String::new(), buffer: String::new(), continuation: false, history: History::in_memory(), vars: Vec::new(), children: HashMap::new(), expanded: HashSet::new(), pending_exec: None, completions: Vec::new(), completion_prefix: String::new(), completion_selected: 0, completion_visible: false, show_variables: true, focused: false, want_focus: false, ready: None, error: None, history_dir: None, table_json: None, table_request: None }
+        Self { session: None, lines: Vec::new(), input: String::new(), buffer: String::new(), continuation: false, history: History::in_memory(), vars: Vec::new(), children: HashMap::new(), expanded: HashSet::new(), pending_exec: None, typed: VecDeque::new(), completions: Vec::new(), completion_prefix: String::new(), completion_selected: 0, completion_visible: false, show_variables: true, focused: false, want_focus: false, ready: None, error: None, history_dir: None, start_attempted: false, start_requested: false, table_json: None, table_request: None }
     }
 }
 
@@ -59,8 +69,34 @@ impl PythonConsole {
         self.want_focus = true;
     }
 
+    /// Whether the tool window should start the console now: the first time
+    /// it is shown, or after Rerun (⟳) while no session exists.
+    pub fn take_start_request(&mut self) -> bool {
+        let wanted = (!self.start_attempted || self.start_requested) && !self.is_running();
+        self.start_requested = false;
+        wanted
+    }
+
+    /// Rerun (⟳): restarts the session, or asks the app to start a new one.
+    fn rerun(&mut self) {
+        match &mut self.session {
+            Some(s) => {
+                s.restart();
+                self.lines.push(Line::System("Console restarted".into()));
+                self.vars.clear();
+                self.children.clear();
+                self.continuation = false;
+                self.buffer.clear();
+                self.forget_requests();
+            }
+            None => self.start_requested = true,
+        }
+    }
+
     /// Starts (or restarts) the session with the given interpreter.
     pub fn start(&mut self, interpreter: &Path, cwd: &Path, env: &[(String, String)], project_root: &Path) {
+        self.start_attempted = true;
+        self.start_requested = false;
         if let Some(s) = &mut self.session {
             s.stop();
         }
@@ -72,6 +108,7 @@ impl PythonConsole {
         self.error = None;
         self.continuation = false;
         self.buffer.clear();
+        self.forget_requests();
         let hist_dir = project_root.join(".rustpy");
         let _ = std::fs::create_dir_all(&hist_dir);
         self.history = History::load(&hist_dir);
@@ -90,6 +127,9 @@ impl PythonConsole {
             s.stop();
         }
         self.session = None;
+        self.continuation = false;
+        self.buffer.clear();
+        self.forget_requests();
     }
 
     /// Why the last start failed, if it did.
@@ -103,9 +143,11 @@ impl PythonConsole {
     /// blank line. An unfinished statement typed at the prompt is abandoned.
     /// Returns false when the console is not running.
     pub fn execute_fragment(&mut self, code: &str) -> bool {
+        if self.session.is_none() {
+            return false;
+        }
+        self.abandon_unfinished_input();
         let Some(s) = &mut self.session else { return false };
-        self.continuation = false;
-        self.buffer.clear();
         self.lines.push(Line::Input(code.trim_end().to_string()));
         self.history.push(code);
         self.pending_exec = Some(s.exec_fragment(code));
@@ -115,9 +157,11 @@ impl PythonConsole {
     /// *Run File in Python Console*: runs the script in the console namespace
     /// and echoes the equivalent `runfile(…)` call (kept in the history).
     pub fn run_file(&mut self, path: &Path, args: &[String], wdir: Option<&Path>, env: &[(String, String)]) -> bool {
+        if self.session.is_none() {
+            return false;
+        }
+        self.abandon_unfinished_input();
         let Some(s) = &mut self.session else { return false };
-        self.continuation = false;
-        self.buffer.clear();
         let wdir_text = wdir.map(|w| w.to_string_lossy().into_owned());
         let command = crate::editor::console_code::runfile_command(&path.to_string_lossy(), args, wdir_text.as_deref());
         self.lines.push(Line::Input(command.clone()));
@@ -132,7 +176,9 @@ impl PythonConsole {
         let code = code.to_string();
         self.lines.push(Line::Input(code.clone()));
         let full = if self.continuation { format!("{}{}", self.buffer, code) } else { code.clone() };
-        self.pending_exec = Some(s.exec(&full));
+        let id = s.exec(&full);
+        self.pending_exec = Some(id);
+        self.typed.push_back((id, full.clone()));
         self.buffer = full;
         self.buffer.push('\n');
     }
@@ -204,21 +250,31 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 }
                 ConsoleEvent::Stdout(t) => self.lines.push(Line::Stdout(t)),
                 ConsoleEvent::Stderr(t) => self.lines.push(Line::Stderr(t)),
-                ConsoleEvent::Result { value, error, more, .. } => {
-                    self.continuation = more;
-                    if !more {
-                        let entry = self.buffer.trim_end().to_string();
-                        if !entry.is_empty() {
-                            self.history.push(&entry);
+                ConsoleEvent::Result { id, value, error, more } => {
+                    // Code from the editor and internal requests (tables) leave
+                    // the input typed at the prompt alone.
+                    if let Some(pos) = self.typed.iter().position(|(t, _)| *t == id) {
+                        let (_, code) = self.typed.remove(pos).unwrap_or_default();
+                        let entry = code.trim_end();
+                        if !more && !entry.is_empty() {
+                            self.history.push(entry);
                         }
-                        self.buffer.clear();
+                        // The latest typed input decides the prompt.
+                        if self.typed.is_empty() {
+                            self.continuation = more;
+                            self.buffer = if more { format!("{code}\n") } else { String::new() };
+                        }
+                    }
+                    if !more {
                         vars_needed = true;
                     }
                     if let Some(v) = value {
                         self.lines.push(Line::Result(v));
                     }
                     let _ = error;
-                    self.pending_exec = None;
+                    if self.pending_exec == Some(id) {
+                        self.pending_exec = None;
+                    }
                 }
                 ConsoleEvent::Completions { items, prefix, .. } => {
                     self.completions = items;
@@ -233,14 +289,36 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 ConsoleEvent::Ready { version, executable } => self.ready = Some(format!("Python {version} ({executable})")),
                 ConsoleEvent::Exited(code) => {
                     self.lines.push(Line::System(format!("Process finished with exit code {code}")));
+                    // No answers will come.
+                    self.pending_exec = None;
+                    self.typed.clear();
                 }
-                ConsoleEvent::Failed(e) => self.error = Some(e),
+                ConsoleEvent::Failed(e) => {
+                    self.error = Some(e);
+                    self.pending_exec = None;
+                    self.typed.clear();
+                }
             }
         }
         if vars_needed {
             s.request_vars();
         }
         true
+    }
+
+    /// Abandons a statement left unfinished at the prompt (`...`) when code from
+    /// the editor runs; typed input still waiting for its answer is left to it.
+    fn abandon_unfinished_input(&mut self) {
+        if self.typed.is_empty() {
+            self.continuation = false;
+            self.buffer.clear();
+        }
+    }
+
+    /// No answers will come (new or dead process).
+    fn forget_requests(&mut self) {
+        self.pending_exec = None;
+        self.typed.clear();
     }
 
     fn submit(&mut self) {
@@ -267,22 +345,16 @@ print("##rustpy-table##" + __rustpy_table({expr}))
         let running = self.is_running();
         ui.horizontal(|ui| {
             if ui.button("⟳").on_hover_text("Rerun console (restart the interpreter)").clicked() {
-                if let Some(s) = &mut self.session {
-                    s.restart();
-                    self.lines.push(Line::System("Console restarted".into()));
-                    self.vars.clear();
-                    self.children.clear();
-                    self.continuation = false;
-                    self.buffer.clear();
-                }
+                self.rerun();
             }
             if ui.add_enabled(running, egui::Button::new("Interrupt")).on_hover_text("Send KeyboardInterrupt (Ctrl+C)").clicked() {
                 if let Some(s) = &mut self.session {
                     s.interrupt();
                 }
             }
-            if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■ Stop").color(theme.error))).clicked() {
+            if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■ Stop").color(theme.error))).on_hover_text("Stop the console (Rerun starts it again)").clicked() {
                 self.stop();
+                self.lines.push(Line::System("Console stopped".into()));
             }
             if ui.button("Clear").clicked() {
                 self.lines.clear();
@@ -536,6 +608,89 @@ mod tests {
         c.execute("answer");
         settle(&mut c);
         assert_eq!(c.lines.last().map(line_text).as_deref(), Some("42"));
+        c.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tool_window_starts_the_console_once() {
+        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = PythonConsole::default();
+        assert!(c.take_start_request(), "started when the window is first shown");
+        // A console that cannot start is not retried on every frame...
+        c.start(Path::new("/nonexistent/python-xyz"), &dir, &[], &dir);
+        assert!(!c.is_running() && c.start_error().is_some());
+        assert!(!c.take_start_request());
+        assert!(!c.take_start_request());
+        // ...until Rerun asks for one new attempt.
+        c.rerun();
+        assert!(c.take_start_request());
+        assert!(!c.take_start_request());
+        // A stopped console stays stopped, with its output.
+        c.start(Path::new("python3"), &dir, &[], &dir);
+        if c.is_running() {
+            c.execute("1 + 1");
+            settle(&mut c);
+            c.stop();
+            assert!(!c.is_running() && !c.take_start_request());
+            assert!(c.lines.iter().map(line_text).any(|t| t == "2"), "the output is kept");
+            c.rerun();
+            assert!(c.take_start_request());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn results_only_affect_the_typed_input_they_answer() {
+        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-ids-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = PythonConsole::default();
+        c.start(Path::new("python3"), &dir, &[], &dir);
+        if !c.is_running() {
+            eprintln!("python3 not available; skipping");
+            return;
+        }
+        // A cell sent from the editor is still running when an unfinished block
+        // is typed at the prompt: the cell's result must not end that block.
+        assert!(c.execute_fragment("import time\ntime.sleep(0.5)\n'slept'"));
+        c.execute("def g():");
+        settle(&mut c);
+        assert!(c.continuation, "the typed block still waits for its body");
+        assert_eq!(c.buffer, "def g():\n");
+        c.execute("    return 7");
+        c.execute("");
+        settle(&mut c);
+        assert!(!c.continuation && c.buffer.is_empty());
+        c.execute("g()");
+        settle(&mut c);
+        assert_eq!(c.lines.last().map(line_text).as_deref(), Some("7"));
+        let history = c.history.entries().to_vec();
+        assert!(history.contains(&"def g():\n    return 7".to_string()), "{history:?}");
+        assert!(!history.contains(&"def g():".to_string()), "an unfinished block is not a history entry: {history:?}");
+        // A table request answered while a block is open does not close it either.
+        c.execute("for i in range(2):");
+        settle(&mut c);
+        assert!(c.continuation);
+        c.request_table("[[1, 2]]");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while c.table_json.is_none() && std::time::Instant::now() < deadline {
+            c.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(c.table_json.is_some(), "the table arrived");
+        c.poll();
+        assert!(c.continuation && c.buffer == "for i in range(2):\n", "buffer: {:?}", c.buffer);
+        // When the process dies with a request outstanding, nothing is awaited any more.
+        c.execute_fragment("import os\nos._exit(3)");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while c.is_running() && std::time::Instant::now() < deadline {
+            c.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        c.poll();
+        assert!(!c.is_running());
+        assert_eq!(c.pending_exec, None);
         c.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }

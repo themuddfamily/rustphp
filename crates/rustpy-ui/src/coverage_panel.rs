@@ -442,7 +442,8 @@ impl CoveragePanel {
                                     }
                                 }
                                 (None, Some(i)) => {
-                                    if ui.add(egui::Label::new(egui::RichText::new(&row.name).color(theme.accent)).sense(Sense::click())).on_hover_text(r.files[i].path.display().to_string()).clicked() {
+                                    let link = ui.add(egui::Label::new(egui::RichText::new(&row.name).color(theme.accent)).sense(Sense::click())).on_hover_text(r.files[i].path.display().to_string());
+                                    if link.clicked() {
                                         events.push(CoverageEvent::OpenFile(r.files[i].path.clone()));
                                     }
                                 }

@@ -136,7 +136,15 @@ impl ConsoleSession {
         for (k, v) in &params.env {
             cmd.env(k, v);
         }
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("cannot start {}: {e}", params.interpreter.display()))?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                // No session will remove the helper copy.
+                let _ = std::fs::remove_file(&helper_path);
+                let _ = std::fs::remove_dir(&dir);
+                anyhow::bail!("cannot start {}: {e}", params.interpreter.display());
+            }
+        };
         let stdin = child.stdin.take();
         let (tx, rx) = crossbeam_channel::unbounded();
         if let Some(out) = child.stdout.take() {
@@ -407,5 +415,15 @@ mod tests {
         }
         let v: serde_json::Value = serde_json::from_str(r#"{"event":"bogus"}"#).unwrap();
         assert_eq!(protocol_event(&v), None);
+    }
+
+    #[test]
+    fn a_failed_start_leaves_no_helper_behind() {
+        // No other test in this binary starts a session, so the next helper directory is known.
+        let seq = HELPER_SEQ.load(Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("rustpy-console-{}-{seq}", std::process::id()));
+        let err = ConsoleSession::start(Path::new("/nonexistent/python-xyz"), &std::env::temp_dir(), &[], "").err().expect("no such interpreter");
+        assert!(err.to_string().contains("cannot start /nonexistent/python-xyz"), "{err}");
+        assert!(!dir.exists(), "{} was left behind", dir.display());
     }
 }

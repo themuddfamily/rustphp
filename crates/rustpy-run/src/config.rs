@@ -52,6 +52,13 @@ impl RunConfig {
         Self { name, kind: RunConfigKind::Pytest { target: target.to_string(), keywords: String::new() }, working_dir: Some(root.to_path_buf()), temporary: true, ..Default::default() }
     }
 
+    /// The script of a Python-script configuration, resolved as a run resolves
+    /// it: a relative path against the working directory (else `project_root`).
+    pub fn script_path(&self, project_root: &Path) -> Option<PathBuf> {
+        let RunConfigKind::Python { script } = &self.kind else { return None };
+        Some(if script.is_absolute() { script.clone() } else { self.working_dir.as_deref().unwrap_or(project_root).join(script) })
+    }
+
     /// Icon-ish short kind label.
     pub fn kind_label(&self) -> &'static str {
         match self.kind {
@@ -140,6 +147,58 @@ impl RunConfigStore {
     pub fn selected_config(&self) -> Option<&RunConfig> {
         self.selected.as_ref().and_then(|n| self.configs.iter().find(|c| &c.name == n)).or_else(|| self.configs.first())
     }
+
+    /// The configuration that runs `script` from its editor or the Project view
+    /// (Ctrl+Shift+F10, Ctrl+Shift+F9, the gutter ▶). Like PyCharm it reuses an
+    /// existing Python configuration for that script (the selected one first,
+    /// then permanent ones), so its parameters, environment and "Run with
+    /// Python Console" apply; otherwise a new temporary configuration, named so
+    /// that [`upsert`](Self::upsert) does not replace an unrelated one.
+    pub fn context_config_for_script(&self, script: &Path, project_root: &Path) -> RunConfig {
+        let runs_script = |c: &&RunConfig| c.script_path(project_root).is_some_and(|p| same_file(&p, script));
+        let selected = self.selected.as_ref().and_then(|n| self.configs.iter().find(|c| &c.name == n)).filter(runs_script);
+        let existing = selected.or_else(|| self.configs.iter().filter(|c| !c.temporary).find(runs_script)).or_else(|| self.configs.iter().find(runs_script));
+        if let Some(cfg) = existing {
+            return cfg.clone();
+        }
+        let mut cfg = RunConfig::for_script(script);
+        cfg.name = self.unique_name(&cfg.name);
+        cfg
+    }
+
+    /// `name`, or `name (1)`, `name (2)`… when a configuration already has it.
+    pub fn unique_name(&self, name: &str) -> String {
+        let taken = |n: &str| self.configs.iter().any(|c| c.name == n);
+        if !taken(name) {
+            return name.to_string();
+        }
+        (1..).map(|i| format!("{name} ({i})")).find(|n| !taken(n)).unwrap_or_default()
+    }
+}
+
+/// True when `a` and `b` name the same file: equal once `.` and `..` are
+/// removed, or after resolving symbolic links when both exist.
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::path::Component;
+    fn lexical(p: &Path) -> PathBuf {
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => match out.components().next_back() {
+                    Some(Component::Normal(_)) => {
+                        out.pop();
+                    }
+                    // `/..` is `/`.
+                    Some(Component::RootDir | Component::Prefix(_)) => {}
+                    _ => out.push(".."),
+                },
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+    lexical(a) == lexical(b) || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 #[cfg(test)]
@@ -159,5 +218,84 @@ mod tests {
         assert_eq!(loaded.configs.len(), 1);
         assert_eq!(loaded.selected.as_deref(), Some("main"));
         assert_eq!(loaded.selected_config().unwrap().kind_label(), "Python");
+    }
+
+    fn script_cfg(name: &str, script: &str, temporary: bool) -> RunConfig {
+        RunConfig { name: name.into(), kind: RunConfigKind::Python { script: script.into() }, temporary, ..Default::default() }
+    }
+
+    #[test]
+    fn context_runs_reuse_the_scripts_configuration() {
+        let root = Path::new("/proj");
+        let mut store = RunConfigStore::default();
+        // A stored configuration that runs job.py in the Python Console with arguments.
+        let mut job = script_cfg("Job (console)", "/proj/job.py", false);
+        job.run_with_console = true;
+        job.parameters = "a b".into();
+        store.upsert(job.clone());
+        store.upsert(script_cfg("other", "/proj/other.py", false));
+        // Ctrl+Shift+F10 in job.py runs that configuration, not a fresh one.
+        assert_eq!(store.context_config_for_script(Path::new("/proj/job.py"), root), job);
+        assert_eq!(store.context_config_for_script(Path::new("/proj/./sub/../job.py"), root), job);
+        // A relative script resolves against the working directory, else the project root.
+        store.configs.clear();
+        let mut rel = script_cfg("rel", "tools/run.py", false);
+        rel.run_with_console = true;
+        store.upsert(rel.clone());
+        assert!(store.context_config_for_script(Path::new("/proj/tools/run.py"), root).run_with_console);
+        rel.working_dir = Some("/proj/tools".into());
+        store.upsert(rel.clone());
+        assert!(!store.context_config_for_script(Path::new("/proj/tools/run.py"), root).run_with_console);
+        assert!(store.context_config_for_script(Path::new("/proj/tools/tools/run.py"), root).run_with_console);
+        // The selected configuration wins over other matches; permanent ones over temporary ones.
+        store.configs.clear();
+        store.upsert(script_cfg("temp", "/proj/main.py", true));
+        store.upsert(script_cfg("kept", "/proj/main.py", false));
+        store.selected = None;
+        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "kept");
+        store.selected = Some("temp".into());
+        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "temp");
+        store.selected = Some("other".into());
+        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "kept");
+    }
+
+    #[test]
+    fn new_context_configurations_do_not_replace_others() {
+        let root = Path::new("/proj");
+        let mut store = RunConfigStore::default();
+        // A permanent configuration named "main" that runs another script.
+        let mut other = script_cfg("main", "/proj/app/main.py", false);
+        other.parameters = "--port 80".into();
+        store.upsert(other.clone());
+        let cfg = store.context_config_for_script(Path::new("/proj/main.py"), root);
+        assert_eq!((cfg.name.as_str(), cfg.temporary), ("main (1)", true));
+        assert_eq!(cfg.script_path(root).as_deref(), Some(Path::new("/proj/main.py")));
+        store.upsert(cfg);
+        assert_eq!(store.configs.iter().find(|c| c.name == "main"), Some(&other), "the other configuration is kept");
+        assert_eq!(store.unique_name("main"), "main (2)");
+        assert_eq!(store.unique_name("fresh"), "fresh");
+        // Without a clash the configuration is named after the script.
+        assert_eq!(RunConfigStore::default().context_config_for_script(Path::new("/proj/main.py"), root), RunConfig::for_script(Path::new("/proj/main.py")));
+        // Persisting keeps the permanent configuration (temporary ones are not saved).
+        let dir = tempfile::tempdir().unwrap();
+        store.save(dir.path()).unwrap();
+        assert_eq!(RunConfigStore::load(dir.path()).configs, vec![other]);
+    }
+
+    #[test]
+    fn same_file_compares_normalised_paths() {
+        assert!(same_file(Path::new("/a/b/../c.py"), Path::new("/a/c.py")));
+        assert!(same_file(Path::new("/a/./c.py"), Path::new("/a/c.py")));
+        assert!(same_file(Path::new("/../a.py"), Path::new("/a.py")));
+        assert!(!same_file(Path::new("/a/c.py"), Path::new("/b/c.py")));
+        assert!(!same_file(Path::new("../../x.py"), Path::new("x.py")));
+        // Through a symbolic link.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("real.py"), "").unwrap();
+            std::os::unix::fs::symlink(dir.path().join("real.py"), dir.path().join("link.py")).unwrap();
+            assert!(same_file(&dir.path().join("link.py"), &dir.path().join("real.py")));
+        }
     }
 }

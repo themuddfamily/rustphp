@@ -891,7 +891,7 @@ impl IdeApp {
                         let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone());
                         RunConfig::for_pytest(&rel.to_string_lossy(), &root)
                     } else {
-                        RunConfig::for_script(&path)
+                        self.script_run_config(&path)
                     }
                 }
                 None => {
@@ -926,7 +926,7 @@ impl IdeApp {
         let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
         let cfg = match (context, selected, current) {
             (false, Some(sel), _) => sel,
-            (_, _, Some(path)) => RunConfig::for_script(&path),
+            (_, _, Some(path)) => self.script_run_config(&path),
             _ => {
                 self.set_status("Nothing to debug: open a Python file or create a run configuration");
                 return;
@@ -5885,7 +5885,7 @@ impl IdeApp {
                             cfg.name = format!("pytest {name}");
                             self.run_config(cfg);
                         } else {
-                            self.run_config(RunConfig::for_script(&path));
+                            self.run_config(self.script_run_config(&path));
                         }
                     }
                 }
@@ -6707,7 +6707,7 @@ impl IdeApp {
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                if !self.py_console.is_running() && !self.safe_mode && self.ensure_py_console() {
+                if !self.safe_mode && self.py_console.take_start_request() && self.ensure_py_console() {
                     self.py_console.request_focus();
                 }
                 if self.safe_mode && !self.py_console.is_running() {
@@ -8877,7 +8877,7 @@ impl eframe::App for IdeApp {
                         self.pending_copy = Some(path.display().to_string());
                         self.set_status(format!("Copied {}", path.display()));
                     }
-                    Some(TreeAction::Run(path)) => self.run_config(RunConfig::for_script(&path)),
+                    Some(TreeAction::Run(path)) => self.run_config(self.script_run_config(&path)),
                     Some(TreeAction::OpenInTerminal(dir)) => {
                         self.bottom = Some(BottomTool::Terminal);
                         let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
