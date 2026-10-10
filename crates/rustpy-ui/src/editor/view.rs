@@ -40,11 +40,31 @@ pub struct EditorView {
     dnd: Option<TextRange>,
     /// Where the dragged text would be dropped.
     dnd_target: Option<TextSize>,
+    /// First and last line shown last frame: rendered docstrings near them are laid out first.
+    visible_lines: Option<(usize, usize)>,
+    /// See [`DocAnchor`].
+    doc_anchor: Option<DocAnchor>,
+}
+
+/// A line shown at the end of a frame (the caret's, else the first), to keep
+/// it in place when rendered docstrings above it change size without an edit
+/// (laid out late, shown as source while a caret is in them, toggled).
+#[derive(Clone, Copy, Debug)]
+struct DocAnchor {
+    version: u64,
+    /// Hash of the rendered docstrings' lines and rows.
+    signature: u64,
+    line_h: f32,
+    line: usize,
+    /// The line's first row.
+    row: usize,
+    /// Vertical scroll offset.
+    offset: f32,
 }
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None }
+        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None, visible_lines: None, doc_anchor: None }
     }
 }
 
@@ -113,7 +133,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let font_size = cfg.font_size;
     let font_id = FontId::new(font_size, mono_family(false, false));
     let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font_id, 'M'), f.row_height(&font_id)));
-    let line_h = (row_h * cfg.settings.line_spacing).max(font_size + 2.0);
+    // Rendered documentation comments and reader mode follow the settings.
+    super::doc_render::sync(state, cfg.settings);
+    let reader_mode = super::doc_render::reader_mode(state);
+    let line_spacing = cfg.settings.line_spacing * if reader_mode && cfg.settings.reader_mode.increase_line_height { 1.25 } else { 1.0 };
+    let line_h = (row_h * line_spacing).max(font_size + 2.0);
     let line_count = state.doc.line_count();
     let digits = line_count.max(1).to_string().len().max(2);
     let annotation_w = if cfg.annotations.is_some() { 190.0 } else { 0.0 };
@@ -143,6 +167,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     } else {
         None
     };
+    // Rendered docstrings: their lines give way to a block of formatted text
+    // that takes the rows it needs (all on the docstring's first line).
+    let doc_style = super::doc_render::DocStyle::new(cfg.scheme, font_size);
+    let doc_placements = place_docs(ui, state, view, &hidden, &doc_style, (avail_pre.width() - gutter_w - 28.0).max(120.0), cfg, char_w, line_h);
+    let (hidden, rows_per_line) = if doc_placements.is_empty() {
+        (hidden, rows_per_line)
+    } else {
+        let hidden = super::doc_render::merge_hidden(&hidden, doc_placements.iter().filter(|p| p.region.last_line > p.region.first_line).map(|p| (p.region.first_line + 1, p.region.last_line)));
+        let mut per_line = rows_per_line.unwrap_or_else(|| vec![1; line_count]);
+        for p in &doc_placements {
+            if let Some(n) = per_line.get_mut(p.region.first_line) {
+                *n = p.rows as u32;
+            }
+        }
+        (hidden, Some(per_line))
+    };
+    let doc_at_line = |line: usize| doc_placements.binary_search_by_key(&line, |p| p.region.first_line).ok().map(|i| &doc_placements[i]);
     let (rows, row_sub, line_to_row) = build_rows(line_count, &hidden, rows_per_line.as_deref());
     let row_count = rows.len().max(1);
     let wrap_px = if soft_wrap { wrap_cols as f32 * char_w + 0.5 } else { f32::INFINITY };
@@ -168,12 +209,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     } else {
         HashMap::new()
     };
-    let diagnostics = match state.language {
+    let mut diagnostics = match state.language {
         super::Language::Python => state.diagnostics(),
         // Prose files only carry grammar findings once analysed.
         super::Language::Markdown | super::Language::PlainText | super::Language::Gherkin if state.semantic_version == Some(state.doc.version()) => state.extra_diagnostics.clone(),
         _ => Vec::new(),
     };
+    if reader_mode && !cfg.settings.reader_mode.show_warnings {
+        // Reader mode shows errors only.
+        diagnostics.retain(|d| d.severity == rustpy_core::Severity::Error);
+    }
 
     let bg = rgb(cfg.scheme.editor.background);
     let avail = ui.available_rect_before_wrap();
@@ -186,8 +231,30 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let extra_bottom = if cfg.settings.scroll_beyond_end { (avail.height() - line_h).max(0.0) } else { 0.0 };
     let content_h = row_count as f32 * line_h + extra_bottom + 4.0;
 
-    let scroll = egui::ScrollArea::both().id_salt(view.id.with("scroll")).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
-    scroll.show_viewport(ui, |ui, viewport| {
+    // Rendered docstrings above the first line shown changed size without an
+    // edit: scroll so that line stays in place.
+    let doc_signature = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for p in &doc_placements {
+            (p.region.first_line, p.rows).hash(&mut h);
+        }
+        h.finish()
+    };
+    let version_at_start = state.doc.version();
+    let anchored_offset = view.doc_anchor.filter(|a| a.version == version_at_start && a.signature != doc_signature && a.line_h == line_h).and_then(|a| {
+        // A line now inside a rendered docstring: the docstring's first line takes its place.
+        let row = (0..=a.line.min(line_count.saturating_sub(1))).rev().find_map(|l| line_to_row.get(l).copied().flatten())?;
+        (row != a.row).then(|| (a.offset + (row as f32 - a.row as f32) * line_h).max(0.0))
+    });
+    // With rendered docstrings, scrolling is not animated: an animation heads for
+    // a pixel offset, which rows changing above it (docstrings laid out late) would
+    // turn into another line.
+    let mut scroll = egui::ScrollArea::both().id_salt(view.id.with("scroll")).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).animated(!super::doc_render::renders_any(state));
+    if let Some(y) = anchored_offset {
+        scroll = scroll.vertical_scroll_offset(y);
+    }
+    let output = scroll.show_viewport(ui, |ui, viewport| {
         ui.set_min_size(Vec2::new(content_w, content_h));
         let content_rect = ui.max_rect();
         let text_origin = Pos2::new(content_rect.left() + gutter_w, content_rect.top() + 2.0);
@@ -195,6 +262,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let painter = ui.painter().with_clip_rect(clip);
         let first_row = ((viewport.min.y - 2.0) / line_h).floor().max(0.0) as usize;
         let last_row = (((viewport.max.y - 2.0) / line_h).ceil() as usize + 1).min(rows.len());
+        view.visible_lines = Some((rows.get(first_row).copied().unwrap_or(0), rows.get(last_row.saturating_sub(1)).copied().unwrap_or(0)));
         let row_y = |row: usize| text_origin.y + row as f32 * line_h;
         let line_row = |line: usize| line_to_row.get(line).copied().flatten();
 
@@ -238,7 +306,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let default_color = rgb(cfg.scheme.editor.foreground);
         let all_hints = &state.inlay_hints;
         for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
-            if row_sub[row] != 0 && layouts.last().is_some_and(|l| l.line == line) {
+            if (row_sub[row] != 0 && layouts.last().is_some_and(|l| l.line == line)) || doc_at_line(line).is_some() {
                 continue;
             }
             let row = line_row(line).unwrap_or(row);
@@ -422,6 +490,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     painter.line_segment([Pos2::new(x, ll.origin.y), Pos2::new(x, ll.origin.y + line_h)], guide);
                 }
             }
+        }
+
+        // ---- rendered documentation comments -----------------------------------
+        for p in &doc_placements {
+            let Some(row) = line_row(p.region.first_line) else { continue };
+            if row + p.rows <= first_row || row >= last_row {
+                continue;
+            }
+            let top = row_y(row);
+            let rect = p.rect(text_origin.x, top, line_h);
+            painter.rect_filled(rect, 4.0, doc_style.background());
+            painter.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, doc_style.border());
+            if state.carets.iter().any(|c| c.has_selection() && c.range().start() < p.region.end && p.region.start < c.range().end()) {
+                painter.rect_filled(rect, 4.0, sel_color.gamma_multiply(0.5));
+            }
+            p.doc.paint(&painter, p.content_origin(text_origin.x, top, line_h), &doc_style);
         }
 
         // ---- text -----------------------------------------------------------
@@ -625,7 +709,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 continue;
             }
             let y = row_y(row) + line_h / 2.0;
-            if cfg.settings.show_line_numbers {
+            let rendered_doc = doc_at_line(line).is_some();
+            if cfg.settings.show_line_numbers && !rendered_doc {
                 let is_current = line == primary_line;
                 let n = if cfg.settings.relative_line_numbers && !is_current { (line as i64 - primary_line as i64).unsigned_abs() as usize } else { line + 1 };
                 let color = if is_current { rgb(cfg.scheme.editor.line_number_current) } else { rgb(cfg.scheme.editor.line_number) };
@@ -665,7 +750,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                     events.push(ViewEvent::GutterRun(line));
                 }
             }
-            if let Some((folded, _)) = fold_starts.get(&line) {
+            if let Some((folded, _)) = fold_starts.get(&line).filter(|_| !rendered_doc) {
                 let marker = Rect::from_center_size(Pos2::new(gutter_rect.right() - 8.0, y), Vec2::splat(11.0));
                 let r = ui.interact(marker, view.id.with(("fold", line)), Sense::click());
                 if *folded || gutter_hovered || r.hovered() {
@@ -683,6 +768,35 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
         for line in fold_clicks.into_iter().chain(placeholder_clicks) {
             state.toggle_fold_at_line(line);
+        }
+        // Rendered-view toggles of the docstrings, in the breakpoint column (shown while
+        // rendered or on gutter hover; while nothing is rendered, finding the
+        // docstrings waits for the hover).
+        if super::doc_render::supported(state) && (gutter_hovered || !doc_placements.is_empty()) {
+            let regions = super::doc_render::regions(state);
+            let mut toggles: Vec<usize> = Vec::new();
+            for r in regions.iter() {
+                let Some(row) = line_row(r.first_line).filter(|row| (first_row..last_row).contains(row)) else { continue };
+                // The icon shows what is drawn: a caret inside or a fold shows the source.
+                let rendered = doc_at_line(r.first_line).is_some();
+                let x = gutter_rect.left() + annotation_w + if cfg.breakpoints.contains(&r.first_line) { 22.0 } else { 9.0 };
+                let icon = Rect::from_center_size(Pos2::new(x, row_y(row) + line_h / 2.0), Vec2::new(9.0, 11.0));
+                let resp = ui.interact(icon.expand(2.0), view.id.with(("doc_toggle", r.first_line)), Sense::click());
+                if rendered || gutter_hovered || resp.hovered() {
+                    paint_doc_toggle(&painter, icon, rendered, resp.hovered(), cfg.scheme);
+                }
+                if resp.hovered() {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                }
+                let shortcut = cfg.keymap.shortcut_text(Action::ToggleRenderedDoc);
+                let tip = if shortcut.is_empty() { "Toggle Rendered View".to_string() } else { format!("Toggle Rendered View ({shortcut})") };
+                if resp.on_hover_text(tip).clicked() {
+                    toggles.push(r.first_line);
+                }
+            }
+            for line in toggles {
+                super::doc_render::toggle_at_line(state, line);
+            }
         }
 
         // ---- error stripe (right margin markers) ------------------------------
@@ -707,8 +821,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
             let probe_text = state.doc.line_text(probe_line);
             let indent = probe_text.len() - probe_text.trim_start().len();
-            // One char into the first word so the token belongs to the statement, not the indent.
-            let probe = state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32);
+            // One char into the first word so the token belongs to the statement, not the indent
+            // (never past the end: the first line shown can be the empty last line).
+            let probe = (state.doc.line_range(probe_line).start() + TextSize::new((indent + 1).min(probe_text.len().max(1)) as u32)).min(state.doc.len());
             let crumbs = super::syntax_support::breadcrumbs(state.syntax(), probe);
             let mut header_lines: Vec<usize> = crumbs
                 .iter()
@@ -780,10 +895,57 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
+        // ---- reader mode switch (top-right corner, library / read-only files) ----
+        if super::doc_render::reader_mode_available(state) {
+            let font = FontId::proportional((font_size * 0.9).max(11.0));
+            let text_color = if reader_mode { cfg.theme.accent } else { cfg.theme.text_dim };
+            let galley = painter.layout_no_wrap("Reader Mode".to_string(), font, text_color);
+            let rect = Rect::from_min_size(Pos2::new(clip.right() - 24.0 - galley.size().x - 24.0, clip.top() + 4.0), Vec2::new(galley.size().x + 24.0, galley.size().y + 6.0));
+            let r = ui.interact(rect, view.id.with("reader_mode"), Sense::click());
+            let fill = if r.hovered() { cfg.theme.hover_bg } else { rgb(cfg.scheme.editor.background) };
+            painter.rect_filled(rect, 4.0, fill);
+            painter.rect_stroke(rect, 4.0, Stroke::new(1.0, if reader_mode { cfg.theme.accent.gamma_multiply(0.6) } else { cfg.theme.border }), egui::StrokeKind::Inside);
+            // An open book.
+            let c = Pos2::new(rect.left() + 11.0, rect.center().y);
+            let book = Stroke::new(1.2, text_color);
+            painter.line_segment([Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x, c.y + 4.0)], book);
+            painter.line_segment([Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x - 5.0, c.y - 5.0)], book);
+            painter.line_segment([Pos2::new(c.x, c.y - 4.0), Pos2::new(c.x + 5.0, c.y - 5.0)], book);
+            painter.line_segment([Pos2::new(c.x - 5.0, c.y - 5.0), Pos2::new(c.x - 5.0, c.y + 3.0)], book);
+            painter.line_segment([Pos2::new(c.x + 5.0, c.y - 5.0), Pos2::new(c.x + 5.0, c.y + 3.0)], book);
+            painter.line_segment([Pos2::new(c.x - 5.0, c.y + 3.0), Pos2::new(c.x, c.y + 4.0)], book);
+            painter.line_segment([Pos2::new(c.x + 5.0, c.y + 3.0), Pos2::new(c.x, c.y + 4.0)], book);
+            painter.galley(Pos2::new(rect.left() + 20.0, rect.top() + 3.0), galley, text_color);
+            if r.hovered() {
+                ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+            }
+            let tip = if reader_mode { "Reader mode: documentation comments rendered, warnings hidden (Settings › Editor › Reader Mode). Click to leave it." } else { "Click to read this file in reader mode" };
+            if r.on_hover_text(tip).clicked() {
+                super::doc_render::toggle_reader_mode(state);
+            }
+        }
+
         // ---- input ------------------------------------------------------------
+        let line_at_pointer = |pointer: Pos2| rows.get(((pointer.y - text_origin.y) / line_h).floor().max(0.0) as usize).copied();
+        // A rendered docstring under the pointer and the pointer relative to its content.
+        let doc_hit = |pointer: Pos2| -> Option<(&DocPlacement, Vec2)> {
+            if pointer.x < text_origin.x - 6.0 {
+                return None;
+            }
+            let line = line_at_pointer(pointer)?;
+            let p = doc_at_line(line)?;
+            let top = row_y(line_row(line)?);
+            Some((p, pointer - p.content_origin(text_origin.x, top, line_h)))
+        };
         let pos_from_pointer = |pointer: Pos2| -> Position {
             let row = (((pointer.y - text_origin.y) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
             let line = rows.get(row).copied().unwrap_or(0);
+            if let Some(p) = doc_at_line(line) {
+                // A rendered docstring: the source line of the part under the pointer.
+                let top = line_row(line).map_or(text_origin.y, row_y);
+                let rel = pointer - p.content_origin(text_origin.x, top, line_h);
+                return Position::new((line + p.doc.line_at(rel)).min(p.region.last_line) as u32, 0);
+            }
             let col = match layouts.iter().find(|l| l.line == line) {
                 Some(ll) => {
                     let rel_y = if soft_wrap { (pointer.y - ll.origin.y).clamp(0.0, (ll.galley.size().y - 1.0).max(0.0)) } else { (line_h / 2.0).max(0.0) };
@@ -800,7 +962,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         };
 
         // Hovered offset (for hover documentation) and diagnostic tooltips.
-        if resp.hovered() {
+        let hover_doc = if resp.hovered() { ui.input(|i| i.pointer.hover_pos()).and_then(doc_hit) } else { None };
+        if let Some((p, rel)) = hover_doc {
+            // Rendered documentation: links open in the browser, other text edits the source.
+            match p.doc.link_at(ui.ctx(), rel) {
+                Some(url) => {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                    resp.clone().on_hover_text_at_pointer(url);
+                }
+                None => ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Default),
+            }
+        }
+        if resp.hovered() && hover_doc.is_none() {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                 if pointer.x >= text_origin.x {
                     let hp = pos_from_pointer(pointer);
@@ -811,7 +984,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
             }
         }
-        if resp.hovered() && !diagnostics.is_empty() {
+        if resp.hovered() && hover_doc.is_none() && !diagnostics.is_empty() {
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
                 if pointer.x >= text_origin.x {
                     let off = state.doc.position_to_offset(pos_from_pointer(pointer));
@@ -828,10 +1001,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
 
         let mods = ui.input(|i| i.modifiers);
-        // Right-click: move the caret there unless the click lands in the selection.
+        // Right-click: move the caret there unless the click lands in the selection
+        // (or on a rendered docstring, which keeps showing rendered under the menu).
         if resp.secondary_clicked() {
             if let Some(pointer) = resp.interact_pointer_pos() {
-                if pointer.x >= text_origin.x - 2.0 {
+                if pointer.x >= text_origin.x - 2.0 && doc_hit(pointer).is_none() {
                     let off = state.doc.position_to_offset(pos_from_pointer(pointer));
                     let inside = state.carets.iter().any(|c| c.has_selection() && c.range().contains_inclusive(off));
                     if !inside {
@@ -902,10 +1076,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
             }
         }
-        if !view.sticky_consumed_click && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
+        // A link in rendered documentation opens in the browser.
+        let doc_link_click = if resp.clicked_by(egui::PointerButton::Primary) && !view.sticky_consumed_click { resp.interact_pointer_pos().and_then(doc_hit).and_then(|(p, rel)| p.doc.link_at(ui.ctx(), rel)).map(str::to_string) } else { None };
+        if let Some(url) = &doc_link_click {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+        }
+        // The gutter next to a rendered docstring only has its toggle.
+        let doc_gutter_click = resp.interact_pointer_pos().is_some_and(|p| p.x < text_origin.x - 6.0 && line_at_pointer(p).is_some_and(|l| doc_at_line(l).is_some()));
+        if doc_link_click.is_none() && !doc_gutter_click && !view.sticky_consumed_click && view.dnd.is_none() && (resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started_by(egui::PointerButton::Primary)) {
             if let Some(pointer) = resp.interact_pointer_pos() {
                 let pos = pos_from_pointer(pointer);
-                let off = state.doc.position_to_offset(pos);
+                // A click on a rendered docstring edits its source, at the clicked part's line.
+                let doc = doc_hit(pointer).map(|(p, _)| &p.region);
+                let off = match doc {
+                    Some(region) => super::doc_render::source_offset(state, region, pos.line as usize),
+                    None => state.doc.position_to_offset(pos),
+                };
                 view.blink_anchor = time;
                 if pointer.x < text_origin.x - 6.0 && resp.clicked() {
                     // Gutter click (line numbers and the breakpoint strip) toggles a
@@ -914,7 +1100,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                         events.push(ViewEvent::GutterClick(pos.line as usize));
                     }
                     view.click_count = 0;
-                } else if resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt {
+                } else if resp.clicked() && (mods.ctrl || mods.command) && !mods.shift && !mods.alt && doc.is_none() {
                     // Ctrl+click: go to declaration.
                     view.ctrl_click = Some(off);
                     view.click_count = 0;
@@ -956,7 +1142,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
                 view.drag_anchor = Some(if mods.shift { state.primary().sel.anchor } else { off });
                 state.last_op = super::state::LastOp::Other;
-                state.scroll_to_caret = false;
+                // The docstring's source replaces the rendered block: keep the caret in view.
+                state.scroll_to_caret = doc.is_some();
             }
         }
         if let Some(src) = view.dnd {
@@ -1100,6 +1287,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             state.scroll_to_caret = false;
         }
     });
+    // The line to keep in place next frame (unless this frame edited the text):
+    // the caret's while it is on screen, else the first line shown.
+    let offset = output.state.offset.y;
+    let top_row = (((offset - 2.0) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
+    let bottom_row = ((offset + output.inner_rect.height() - 2.0) / line_h).floor().max(0.0) as usize;
+    let caret_line = state.doc.line_of(state.primary().head());
+    let caret_shown = line_to_row.get(caret_line).copied().flatten().is_some_and(|r| top_row <= r && r < bottom_row);
+    let anchor_line = if caret_shown { Some(caret_line) } else { rows.get(top_row).copied() };
+    view.doc_anchor = anchor_line.filter(|_| state.doc.version() == version_at_start).and_then(|line| Some(DocAnchor { version: version_at_start, signature: doc_signature, line_h, line, row: line_to_row.get(line).copied().flatten()?, offset }));
     events
 }
 
@@ -1110,6 +1306,7 @@ pub fn is_editor_action(action: Action) -> bool {
         action,
         ToggleFold | ExpandRegion | CollapseRegion | ExpandAll | CollapseAll | NextMethod | PreviousMethod | MatchingBrace | CaretLeft | CaretRight | CaretUp | CaretDown | SelectLeft | SelectRight | SelectUp | SelectDown | CaretWordLeft | CaretWordRight | SelectWordLeft | SelectWordRight | CaretLineStart | CaretLineEnd | SelectLineStart | SelectLineEnd | CaretPageUp | CaretPageDown | SelectPageUp | SelectPageDown | CaretTextStart | CaretTextEnd | SelectTextStart | SelectTextEnd | Backspace | Delete | Enter | StartNewLine | StartNewLineBefore | IndentSelection | UnindentSelection | Escape | SelectAll | ExtendSelection | ShrinkSelection | AddSelectionForNextOccurrence | UnselectOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow | DuplicateLine | DeleteLine | JoinLines | MoveLineUp | MoveStatementUp | MoveLineDown | MoveStatementDown | CommentLine | ToggleCase | DeleteToWordStart | DeleteToWordEnd | DeleteToLineStart | DeleteToLineEnd | ToggleInsertState | ToggleColumnSelectionMode | Undo | Redo
             | ScrollUp | ScrollDown | CodeBlockStart | CodeBlockEnd | CommentBlock | MoveElementLeft | MoveElementRight | SortLines | ReverseLines | RemoveDuplicateLines | TrimTrailingWhitespace | ConvertIndentsToSpaces | ConvertIndentsToTabs
+            | ToggleRenderedDoc | ToggleRenderedDocAll | ToggleReaderMode
     )
 }
 
@@ -1196,12 +1393,113 @@ pub fn handle_editor_action(action: Action, state: &mut EditorState, opts: &Edit
         CollapseRegion => state.collapse_region_at_caret(),
         ExpandAll => state.expand_all_folds(),
         CollapseAll => state.collapse_all_folds(),
+        ToggleRenderedDoc => {
+            super::doc_render::toggle_at_caret(state);
+        }
+        ToggleRenderedDocAll => super::doc_render::toggle_all(state),
+        ToggleReaderMode => super::doc_render::toggle_reader_mode(state),
         NextMethod => state.move_to_definition(true),
         PreviousMethod => state.move_to_definition(false),
         MatchingBrace => state.move_to_matching_brace(),
         _ => return false,
     }
     true
+}
+
+/// Padding inside a rendered docstring's box.
+const DOC_PAD_X: f32 = 12.0;
+const DOC_PAD_Y: f32 = 6.0;
+
+/// A rendered docstring placed in the editor rows (all on its first line).
+struct DocPlacement {
+    region: super::doc_render::DocRegion,
+    doc: Arc<super::doc_render::RenderedDoc>,
+    /// Rows the block takes.
+    rows: usize,
+    /// Left edge of the box relative to the text origin.
+    left: f32,
+    /// Width of the box.
+    width: f32,
+}
+
+impl DocPlacement {
+    /// The box of a block whose first row starts at `top`.
+    fn rect(&self, text_x: f32, top: f32, line_h: f32) -> Rect {
+        Rect::from_min_size(Pos2::new(text_x + self.left, top + 2.0), Vec2::new(self.width, self.rows as f32 * line_h - 4.0))
+    }
+
+    /// Top-left of the laid-out content.
+    fn content_origin(&self, text_x: f32, top: f32, line_h: f32) -> Pos2 {
+        let free = self.rows as f32 * line_h - self.doc.height;
+        Pos2::new(text_x + self.left + DOC_PAD_X, top + (free / 2.0).max(DOC_PAD_Y).floor())
+    }
+}
+
+/// Rendered docstrings within this many lines of the ones shown last frame are laid out right away.
+const DOC_NEAR_LINES: usize = 30;
+/// Time per frame for laying out the other rendered docstrings.
+const DOC_LAYOUT_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
+/// Rendered docstrings are laid out at widths in steps of this many pixels,
+/// so that resizing the editor lays them out again only now and then.
+const DOC_WIDTH_STEP: f32 = 24.0;
+
+/// Lays out the docstrings to show rendered (see `doc_render::shown_regions`):
+/// each box starts at its docstring's indentation and is as wide as the text
+/// area allows, up to the right margin. Docstrings near the lines shown last
+/// frame are laid out now, the others within a time budget per frame (a big
+/// library file has megabytes of them): until then a docstring keeps a layout
+/// made for another width, or shows its source.
+#[allow(clippy::too_many_arguments)]
+fn place_docs(ui: &egui::Ui, state: &mut EditorState, view: &EditorView, hidden: &[(usize, usize)], style: &super::doc_render::DocStyle, text_w: f32, cfg: &ViewConfig, char_w: f32, line_h: f32) -> Vec<DocPlacement> {
+    let shown = super::doc_render::shown_regions(state, hidden);
+    let (near_first, near_last) = match view.visible_lines {
+        Some((first, last)) => (first.saturating_sub(DOC_NEAR_LINES), last + DOC_NEAR_LINES),
+        // A new editor opens scrolled to its caret.
+        None => {
+            let line = state.doc.line_of(state.primary().head());
+            (line.saturating_sub(100), line + 100)
+        }
+    };
+    let deadline = std::time::Instant::now() + DOC_LAYOUT_BUDGET;
+    let mut pending = false;
+    let mut used = std::collections::HashSet::with_capacity(shown.len());
+    let mut out = Vec::with_capacity(shown.len());
+    for region in shown {
+        let indent = rustpy_text::util::indent_width(&state.doc.line_text(region.first_line), cfg.opts.tab_size) as f32 * char_w;
+        let mut width = text_w - indent;
+        if cfg.settings.show_right_margin {
+            width = width.min(cfg.settings.right_margin as f32 * char_w - indent);
+        }
+        let content_w = ((width.max(char_w * 24.0) - 2.0 * DOC_PAD_X) / DOC_WIDTH_STEP).floor().max(1.0) * DOC_WIDTH_STEP;
+        let near = region.first_line <= near_last && region.last_line >= near_first;
+        let (doc, fresh) = super::doc_render::layout_region(ui, state, &region, content_w, style, &mut used, near || std::time::Instant::now() < deadline);
+        pending |= !fresh;
+        let Some(doc) = doc else { continue };
+        let rows = ((doc.height + 2.0 * DOC_PAD_Y + 4.0) / line_h).ceil().max(1.0) as usize;
+        out.push(DocPlacement { region, rows, left: indent - 6.0, width: doc.width + 2.0 * DOC_PAD_X, doc });
+    }
+    super::doc_render::retain_layouts(state, &used);
+    if pending {
+        ui.ctx().request_repaint();
+    }
+    out
+}
+
+/// The gutter icon toggling a docstring's rendered view: a page with lines,
+/// filled while the docstring is rendered.
+fn paint_doc_toggle(painter: &egui::Painter, r: Rect, rendered: bool, hovered: bool, scheme: &ColorScheme) {
+    let c = if hovered || rendered { rgb(scheme.editor.line_number_current) } else { rgb(scheme.editor.line_number) };
+    let lines = if rendered { rgb(scheme.editor.gutter_background) } else { c };
+    if rendered {
+        painter.rect_filled(r, 1.5, c);
+    } else {
+        painter.rect_stroke(r, 1.5, Stroke::new(1.0, c), egui::StrokeKind::Inside);
+    }
+    for k in 0..3 {
+        let y = r.top() + 3.0 + k as f32 * 2.5;
+        let right = r.right() - 2.5 - if k == 2 { 2.0 } else { 0.0 };
+        painter.line_segment([Pos2::new(r.left() + 2.5, y), Pos2::new(right, y)], Stroke::new(1.0, lines));
+    }
 }
 
 /// Visible rows (`rows[row] = line`, `row_sub[row]` = wrapped sub-row index) and

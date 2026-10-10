@@ -2,6 +2,7 @@
 //! egui view. Roadmap §1.
 
 pub mod commands;
+pub mod doc_render;
 pub mod line_commands;
 pub mod paste_indent;
 pub mod python_indent;
