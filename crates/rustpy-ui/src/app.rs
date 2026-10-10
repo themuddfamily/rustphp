@@ -112,6 +112,8 @@ struct CompletionPopup {
     /// Start offset of the identifier being completed.
     prefix_start: TextSize,
     doc_version: u64,
+    /// Caret when the lookup was (re)computed: moving it without typing closes the lookup.
+    caret: TextSize,
     explicit: bool,
 }
 
@@ -358,6 +360,8 @@ pub struct IdeApp {
     last_shift_press: f64,
     /// Alt+Enter popup: fixes for the caret position.
     intentions: Option<(Vec<QuickFix>, usize)>,
+    /// Editor (view id), document version and caret the open intentions were computed for.
+    intentions_at: Option<(egui::Id, u64, TextSize)>,
     /// Ctrl+P parameter info popup.
     param_info: Option<SignatureHelp>,
     param_info_auto: bool,
@@ -501,7 +505,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -1846,7 +1850,7 @@ impl IdeApp {
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
             log::info!("debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}", items.iter().take(3).map(|i| (i.label.to_string(), i.insert.clone())).collect::<Vec<_>>());
         }
-        self.completion = CompletionPopup { visible: !items.is_empty(), items, imports, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), explicit };
+        self.completion = CompletionPopup { visible: !items.is_empty(), items, imports, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), explicit };
         if explicit && !self.completion.visible {
             self.set_status("No suggestions");
         }
@@ -1872,7 +1876,7 @@ impl IdeApp {
         let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
         let items = rustpy_semantic::completion2::smart_complete(&analysis, &file, caret);
         let n = items.len();
-        self.completion = CompletionPopup { visible: n > 0, items, imports: vec![None; n], selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), explicit: true };
+        self.completion = CompletionPopup { visible: n > 0, items, imports: vec![None; n], selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), explicit: true };
         if n == 0 {
             self.set_status("No smart suggestions here");
         }
@@ -3494,11 +3498,17 @@ impl IdeApp {
             self.set_status("No context actions available at this location");
         } else {
             self.intentions = Some((fixes, 0));
+            self.intentions_at = self.active.and_then(|i| self.tabs.get(i)).map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head()));
         }
     }
 
     fn apply_intention(&mut self, idx: usize) {
         let Some((fixes, _)) = self.intentions.take() else { return };
+        // Only for the editor state the fixes were computed for.
+        let at = self.intentions_at.take();
+        if at.is_none() || at != self.active.and_then(|i| self.tabs.get(i)).map(|t| (t.view.id, t.state.doc.version(), t.state.primary().head())) {
+            return;
+        }
         let Some(fix) = fixes.get(idx) else { return };
         if let Some(word) = fix.title.strip_prefix("Save '").and_then(|r| r.strip_suffix("' to dictionary")) {
             let word = word.to_string();
@@ -3691,8 +3701,12 @@ impl IdeApp {
         let interpreter = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone());
         let path = self.tabs[i].state.path.clone().unwrap_or_default();
         let cwd = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let keys_enabled = matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible;
         let events = match self.tabs[i].notebook.as_mut() {
-            Some(nb) => nb.ui(ui, &theme, &scheme, mono, interpreter.as_deref(), &cwd, &path),
+            Some(nb) => {
+                nb.keys_enabled = keys_enabled;
+                nb.ui(ui, &theme, &scheme, mono, interpreter.as_deref(), &cwd, &path)
+            }
             None => Vec::new(),
         };
         for ev in events {
@@ -3801,6 +3815,14 @@ impl IdeApp {
         self.focus_editor = true;
     }
 
+    /// File › Exit: asks about each editor with unsaved changes first.
+    fn request_exit(&mut self) {
+        match self.tabs.iter().position(|t| t.state.doc.is_modified()) {
+            Some(tab) => self.dialog = Dialog::ConfirmClose { tab, then_exit: true },
+            None => self.exit_requested = true,
+        }
+    }
+
     fn save_workspace(&self) {
         let Some(p) = &self.project else { return };
         let on_disk = Workspace::load(&p.root);
@@ -3826,6 +3848,7 @@ impl IdeApp {
             excluded_dirs: p.tree.excluded.iter().cloned().collect(),
             startup_tasks: on_disk.startup_tasks,
             recent_files: self.recent_files.clone(),
+            root: None,
         };
         if let Err(e) = ws.save(&p.root) {
             log::warn!("cannot save workspace: {e}");
@@ -3906,7 +3929,7 @@ impl IdeApp {
                 s.language = Language::Python;
                 self.push_tab(s);
             }
-            Exit => self.exit_requested = true,
+            Exit => self.request_exit(),
             Settings => self.dialog = Dialog::Settings,
             About => self.dialog = Dialog::About,
             KeymapReference => self.dialog = Dialog::KeymapReference,
@@ -5919,7 +5942,13 @@ impl IdeApp {
                 self.completion.visible = false;
             }
         }
-        if self.completion.visible && (!focused || caret < self.completion.prefix_start) {
+        // The caret moved without typing (click, End, arrows), or what lies between
+        // the prefix start and the caret is no longer one identifier: close, so
+        // Enter cannot replace that text.
+        if self.completion.visible && self.completion.doc_version == version && caret != self.completion.caret {
+            self.completion.visible = false;
+        }
+        if self.completion.visible && (!focused || caret < self.completion.prefix_start || !self.tabs[i].state.doc.slice(TextRange::new(self.completion.prefix_start, caret)).chars().all(rustpy_core::is_ident_continue)) {
             self.completion.visible = false;
         }
         if self.completion.visible {
@@ -5938,6 +5967,11 @@ impl IdeApp {
             if let Some(rect) = caret_rect {
                 self.draw_param_info(ui, rect, &h);
             }
+        }
+        // Fixes hold absolute offsets: typing, moving the caret or switching
+        // editors makes them stale, so the popup closes.
+        if self.intentions.is_some() && self.intentions_at != Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), self.tabs[i].state.primary().head())) {
+            self.intentions = None;
         }
         if let Some((fixes, selected)) = self.intentions.clone() {
             if let Some(rect) = caret_rect {
@@ -6491,6 +6525,18 @@ impl IdeApp {
                             let req = rustpy_semantic::endpoints::http_request(&e, crate::endpoints_panel::base_url(e.framework));
                             let path = Settings::config_dir().join("scratches").join("generated-requests.http");
                             let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+                            // Already open: append to the editor buffer, keeping unsaved edits (and undo).
+                            if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) {
+                                self.open_file(&path);
+                                let tab = &mut self.tabs[i];
+                                let end = tab.state.doc.len();
+                                let doc_text = tab.state.doc.text();
+                                let sep = if doc_text.is_empty() || doc_text.ends_with("\n\n") { "" } else if doc_text.ends_with('\n') { "\n" } else { "\n\n" };
+                                tab.state.apply_text_edits(vec![(TextRange::empty(end), format!("{sep}{req}"))], "Generate HTTP Request");
+                                let last = tab.state.doc.line_count().saturating_sub(1);
+                                tab.state.move_primary_to(rustpy_core::Position::new(last as u32, 0));
+                                continue;
+                            }
                             let mut text = std::fs::read_to_string(&path).unwrap_or_default();
                             if !text.is_empty() && !text.ends_with("\n\n") {
                                 text.push('\n');
@@ -7395,9 +7441,10 @@ impl IdeApp {
                     Some("save") => {
                         if self.save_tab(tab) {
                             self.close_tab(tab);
-                        }
-                        if then_exit {
-                            self.exit_requested = true;
+                            if then_exit {
+                                // Next modified editor, or exit.
+                                self.request_exit();
+                            }
                         }
                     }
                     Some("discard") => {
@@ -7406,7 +7453,7 @@ impl IdeApp {
                         }
                         self.close_tab(tab);
                         if then_exit {
-                            self.exit_requested = true;
+                            self.request_exit();
                         }
                     }
                     Some(_) => {}

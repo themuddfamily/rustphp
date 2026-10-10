@@ -27,6 +27,8 @@ pub struct NotebookTab {
     textures: HashMap<(String, usize), egui::TextureHandle>,
     pending_d: bool,
     scroll_to_selected: bool,
+    /// Set by the app: false while a dialog or popup owns the keyboard.
+    pub keys_enabled: bool,
 }
 
 pub enum NotebookEvent {
@@ -110,7 +112,7 @@ impl NotebookTab {
     }
 
     pub fn from_notebook(nb: Notebook) -> NotebookTab {
-        NotebookTab { nb, selected: 0, editing: None, focus_cell: None, kernel: None, kernel_error: None, dirty: false, textures: HashMap::new(), pending_d: false, scroll_to_selected: false }
+        NotebookTab { nb, selected: 0, editing: None, focus_cell: None, kernel: None, kernel_error: None, dirty: false, textures: HashMap::new(), pending_d: false, scroll_to_selected: false, keys_enabled: true }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -239,14 +241,16 @@ impl NotebookTab {
                 }
             }
         }
-        let text_focus = ui.ctx().memory(|m| m.focused()).is_some() && self.editing.is_some();
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        // Command-mode keys only when no text field anywhere has the keyboard
+        // (another tool window's input or a dialog must keep its typing).
+        let any_focus = ui.ctx().memory(|m| m.focused()).is_some();
+        if self.keys_enabled && self.editing.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.editing = None;
             if let Some(focused) = ui.ctx().memory(|m| m.focused()) {
                 ui.ctx().memory_mut(|m| m.surrender_focus(focused));
             }
         }
-        if !text_focus {
+        if self.keys_enabled && !any_focus && self.editing.is_none() {
             let pressed = |k: Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
             if pressed(Key::A) {
                 self.insert(self.selected, CellKind::Code);
