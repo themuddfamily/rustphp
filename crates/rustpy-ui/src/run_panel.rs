@@ -30,11 +30,13 @@ pub struct RunPanel {
     input: String,
     /// Cached styled lines per session.
     cache: Option<ConsoleCache>,
+    /// Run Anything, the Run…/Debug… choosers and the Stop picker.
+    pub launcher: crate::run_anything::Launcher,
 }
 
 impl Default for RunPanel {
     fn default() -> Self {
-        Self { sessions: Vec::new(), active: None, scroll_to_end: true, soft_wrap: true, input: String::new(), cache: None }
+        Self { sessions: Vec::new(), active: None, scroll_to_end: true, soft_wrap: true, input: String::new(), cache: None, launcher: Default::default() }
     }
 }
 

@@ -78,8 +78,10 @@ pub struct ViewConfig<'a> {
 pub enum ViewEvent {
     Action(Action),
     Zoom(f32),
-    /// The ▶ gutter icon of a line was clicked.
+    /// The ▶ gutter icon of a line was clicked (files whose ▶ runs directly).
     GutterRun(usize),
+    /// An entry of a ▶ icon's Run / Debug / Coverage / Profile menu was chosen.
+    GutterRunWith(usize, crate::run_context::RunMode),
     /// The gutter of a line was clicked (toggle breakpoint).
     GutterClick(usize),
     /// Text was copied or cut to the clipboard.
@@ -637,9 +639,28 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 if r.hovered() {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
-                r.clone().on_hover_text("Run (Ctrl+Shift+F10)");
-                if r.clicked() {
-                    events.push(ViewEvent::GutterRun(line));
+                if state.language == super::Language::Python {
+                    // Python: a Run / Debug / Coverage / Profile menu below the icon.
+                    let menu = egui::Popup::menu(&r).show(|ui| {
+                        let mut chosen = None;
+                        for mode in crate::run_context::RunMode::ALL {
+                            if ui.button(format!("{}  {}", mode.icon(), mode.label())).clicked() {
+                                chosen = Some(mode);
+                            }
+                        }
+                        chosen
+                    });
+                    if let Some(mode) = menu.and_then(|m| m.inner) {
+                        events.push(ViewEvent::GutterRunWith(line, mode));
+                    }
+                    if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) {
+                        r.clone().on_hover_text("Run, debug, run with coverage or profile");
+                    }
+                } else {
+                    r.clone().on_hover_text("Run (Ctrl+Shift+F10)");
+                    if r.clicked() {
+                        events.push(ViewEvent::GutterRun(line));
+                    }
                 }
             }
             if let Some((folded, _)) = fold_starts.get(&line) {

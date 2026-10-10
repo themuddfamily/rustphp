@@ -26,7 +26,10 @@ pub enum TreeAction {
     Rename(PathBuf),
     Delete(PathBuf),
     CopyPath(PathBuf),
+    /// Run a script, a test file or the tests of a directory.
     Run(PathBuf),
+    /// Debug a script, a test file or the tests of a directory.
+    Debug(PathBuf),
     OpenInTerminal(PathBuf),
     AddToGitignore(PathBuf),
     RevealInFiles(PathBuf),
@@ -192,9 +195,27 @@ impl ProjectTree {
                     ui.close();
                 }
             });
-            if !entry.is_dir && entry.name.ends_with(".py") && ui.button("Run").clicked() {
-                *action = Some(TreeAction::Run(entry.path.clone()));
-                ui.close();
+            if entry.is_dir || entry.name.ends_with(".py") {
+                // Scripts run as scripts; test files and directories run their tests.
+                // The label parses the file: keep it while the menu is open (per file version).
+                let modified = std::fs::metadata(&entry.path).and_then(|m| m.modified()).ok();
+                let label_id = egui::Id::new(("run_menu_label", &entry.path, modified));
+                let name = match ui.data(|d| d.get_temp::<String>(label_id)) {
+                    Some(name) => name,
+                    None => {
+                        let name = crate::run_context::config_for_path(&self.root, &entry.path).name;
+                        ui.data_mut(|d| d.insert_temp(label_id, name.clone()));
+                        name
+                    }
+                };
+                if ui.button(format!("▶ Run '{name}'")).clicked() {
+                    *action = Some(TreeAction::Run(entry.path.clone()));
+                    ui.close();
+                }
+                if ui.button(format!("🐞 Debug '{name}'")).clicked() {
+                    *action = Some(TreeAction::Debug(entry.path.clone()));
+                    ui.close();
+                }
             }
             if ui.button("Open in Terminal").clicked() {
                 *action = Some(TreeAction::OpenInTerminal(dir_for_new.clone()));

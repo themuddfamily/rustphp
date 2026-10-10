@@ -1,0 +1,741 @@
+//! Launching run configurations (roadmap §3.1–3.4): what a launch puts on
+//! `PYTHONPATH`, pytest / unittest configurations in the Test Runner with
+//! their options, Run / Debug / Coverage / Profile of gutter targets and
+//! context configurations, Emulate terminal and Run with Python Console,
+//! `$Prompt$`, Run Anything commands, Rerun, the Stop picker and the
+//! Run/Debug Configurations dialog.
+
+use super::*;
+use crate::run_anything::{quote_args, CommandPlan, CommandSpec, LauncherEvent, LauncherInput, StopItem};
+use crate::run_config_dialog::{DialogInput, RunCfgEvent};
+use crate::run_context::{self, RunMode};
+use rustpy_test::{Framework, TestRunOptions};
+
+/// A Python string literal (JSON string syntax is valid Python).
+fn py_literal<T: serde::Serialize + ?Sized>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "''".into())
+}
+
+fn is_test_kind(cfg: &RunConfig) -> bool {
+    matches!(cfg.kind, RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. })
+}
+
+impl IdeApp {
+    fn project_root(&self) -> PathBuf {
+        self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default()
+    }
+
+    /// The configuration as launched: macros expanded in parameters and the
+    /// working directory, and `PYTHONPATH` set to the content and Sources
+    /// Roots (plus the inherited value) unless the configuration or one of
+    /// its `.env` files sets it. The result is never persisted.
+    pub(super) fn launch_cfg(&self, cfg: &RunConfig) -> RunConfig {
+        let mut launch = cfg.clone();
+        let file = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()).filter(|p| !p.starts_with("<typeshed>"));
+        if launch.parameters.contains('$') {
+            launch.parameters = self.expand_macros(&launch.parameters, file.as_deref());
+        }
+        if let Some(wd) = launch.working_dir.clone() {
+            let text = wd.to_string_lossy();
+            if text.contains('$') {
+                launch.working_dir = Some(PathBuf::from(self.expand_macros(&text, file.as_deref())));
+            }
+        }
+        let root = self.project_root();
+        if !launch.env.contains_key("PYTHONPATH") && !launch.load_env(&root).0.contains_key("PYTHONPATH") {
+            if let Some(pp) = self.pythonpath_for(cfg) {
+                launch.env.insert("PYTHONPATH".into(), pp);
+            }
+        }
+        launch
+    }
+
+    /// Test Runner options for runs without a configuration (Run All Tests,
+    /// tests of the current file, behave scenarios): Sources Roots on `PYTHONPATH`.
+    pub(super) fn default_test_options(&self) -> TestRunOptions {
+        TestRunOptions { env: self.pythonpath_for(&RunConfig::default()).map(|pp| vec![("PYTHONPATH".to_string(), pp)]).unwrap_or_default(), ..Default::default() }
+    }
+
+    /// Saves `cfg` as the selected configuration and launches it in `mode`
+    /// (asking for `$Prompt$` values first). A temporary configuration never
+    /// replaces another one (see `RunConfigStore::resolve_temporary`).
+    pub(super) fn launch_config(&mut self, cfg: RunConfig, mode: RunMode) {
+        self.launch_resolved(cfg, mode, false);
+    }
+
+    /// Launches a configuration made from the editor or Project view context:
+    /// an existing configuration with the same target runs instead (with its
+    /// parameters and environment).
+    pub(super) fn launch_context(&mut self, cfg: RunConfig, mode: RunMode) {
+        self.launch_resolved(cfg, mode, true);
+    }
+
+    /// Project view Run / Debug: a script, a test file or the tests of a directory.
+    pub(super) fn launch_path(&mut self, path: &Path, mode: RunMode) {
+        let cfg = run_context::config_for_path(&self.project_root(), path);
+        self.launch_context(cfg, mode);
+    }
+
+    fn launch_resolved(&mut self, cfg: RunConfig, mode: RunMode, reuse: bool) {
+        if self.safe_mode {
+            self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
+            return;
+        }
+        let cfg = match &mut self.project {
+            Some(p) => {
+                let cfg = p.run_configs.resolve_temporary(cfg, reuse, &p.root);
+                p.run_configs.upsert(cfg.clone());
+                let _ = p.run_configs.save(&p.root);
+                cfg
+            }
+            None => cfg,
+        };
+        let prompt = cfg.parameters.contains("$Prompt$") || cfg.working_dir.as_ref().is_some_and(|w| w.to_string_lossy().contains("$Prompt$"));
+        if prompt {
+            self.run_panel.launcher.open_prompt(cfg, mode);
+            return;
+        }
+        self.launch_now(cfg, mode);
+    }
+
+    fn launch_now(&mut self, cfg: RunConfig, mode: RunMode) {
+        // Like PyCharm, a missing "Redirect input from" file stops the launch
+        // (an emulated terminal does not use it).
+        if !is_test_kind(&cfg) && !(mode == RunMode::Run && cfg.emulate_terminal) {
+            if let Some(problem) = cfg.input_problem(&self.project_root()) {
+                self.set_status(problem);
+                return;
+            }
+        }
+        match mode {
+            RunMode::Run => self.start_run(cfg),
+            RunMode::Debug => self.start_debug(cfg),
+            RunMode::Coverage | RunMode::Profile => self.start_measured(cfg, mode),
+        }
+    }
+
+    fn report_env_errors(&mut self, launch: &RunConfig) {
+        let (_, errors) = launch.load_env(&self.project_root());
+        if let Some(e) = errors.into_iter().next() {
+            self.set_status(e);
+        }
+    }
+
+    fn start_run(&mut self, cfg: RunConfig) {
+        if is_test_kind(&cfg) {
+            self.run_test_config(&cfg);
+            return;
+        }
+        self.save_all();
+        let launch = self.launch_cfg(&cfg);
+        self.report_env_errors(&launch);
+        if launch.emulate_terminal {
+            self.run_in_terminal(&launch);
+            return;
+        }
+        if launch.run_with_console && matches!(launch.kind, RunConfigKind::Python { .. }) {
+            self.run_in_console(&launch);
+            return;
+        }
+        let Some(p) = &self.project else { return };
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        let session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &launch, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root) };
+        self.run_panel.add_session(session);
+        self.bottom = Some(BottomTool::Run);
+    }
+
+    /// Runs a pytest / unittest configuration in the Test Runner with its
+    /// parameters, environment (`.env` files included), interpreter,
+    /// interpreter options and working directory. A temporary (context)
+    /// pytest configuration runs with the detected framework.
+    fn run_test_config(&mut self, cfg: &RunConfig) {
+        self.save_all();
+        let Some(p) = &self.project else { return };
+        let root = p.root.clone();
+        let Some(interp) = cfg.interpreter.clone().or_else(|| p.interpreter.as_ref().map(|i| i.path.clone())) else {
+            self.set_status("No Python interpreter configured");
+            return;
+        };
+        let launch = self.launch_cfg(cfg);
+        let target_list = |t: &str| if t.trim().is_empty() { Vec::new() } else { vec![t.trim().to_string()] };
+        let (targets, keywords, framework) = match &launch.kind {
+            RunConfigKind::Pytest { target, keywords } => {
+                let targets = target_list(target);
+                let framework = if cfg.temporary { rustpy_test::detect_framework_for(&root, &targets, Some(&interp)) } else { Framework::Pytest };
+                (targets, keywords.clone(), framework)
+            }
+            RunConfigKind::Unittest { target } => (target_list(target), String::new(), Framework::Unittest),
+            _ => return,
+        };
+        let mut args = Vec::new();
+        if !keywords.trim().is_empty() {
+            args.push("-k".to_string());
+            args.push(keywords.trim().to_string());
+        }
+        args.extend(RunConfig::split_args(&launch.parameters));
+        let (env, errors) = launch.load_env(&root);
+        if let Some(e) = errors.into_iter().next() {
+            self.set_status(e);
+        }
+        let options = TestRunOptions { env: env.into_iter().collect(), cwd: launch.working_dir.clone(), interpreter_options: RunConfig::split_args(&launch.interpreter_options) };
+        self.bottom = Some(BottomTool::Tests);
+        if let Err(e) = self.test_panel.start_with(framework, &interp, &root, targets, args, options) {
+            self.set_status(e);
+        }
+    }
+
+    /// The debugger, coverage and profiler run test configurations as plain
+    /// processes (`python -m pytest …` / `python -m unittest …`); a context
+    /// (temporary) pytest configuration follows the detected framework.
+    fn process_test_cfg(&mut self, cfg: RunConfig) -> Option<RunConfig> {
+        let RunConfigKind::Pytest { target, .. } = &cfg.kind else { return Some(cfg) };
+        if !cfg.temporary {
+            return Some(cfg);
+        }
+        let root = self.project_root();
+        let interp = cfg.interpreter.clone().or_else(|| self.project.as_ref().and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone())));
+        let targets = if target.trim().is_empty() { Vec::new() } else { vec![target.trim().to_string()] };
+        match rustpy_test::detect_framework_for(&root, &targets, interp.as_deref()) {
+            Framework::Pytest => Some(cfg),
+            Framework::Unittest => {
+                let mut c = cfg.clone();
+                c.kind = RunConfigKind::Unittest { target: target.clone() };
+                Some(c)
+            }
+            other => {
+                self.set_status(format!("Debugging, coverage and profiling are not available for {} tests yet", other.label()));
+                None
+            }
+        }
+    }
+
+    /// Starts a debug session for a configuration (without saving it).
+    pub(super) fn start_debug(&mut self, cfg: RunConfig) {
+        self.save_all();
+        let Some(cfg) = self.process_test_cfg(cfg) else { return };
+        let launch = self.launch_cfg(&cfg);
+        self.report_env_errors(&launch);
+        let Some(p) = &self.project else { return };
+        let root = p.root.clone();
+        let interp = p.interpreter.clone();
+        let bps: std::collections::HashMap<PathBuf, Vec<Breakpoint>> = self.breakpoints.iter().map(|(p, lines)| (p.clone(), lines.iter().map(|l| Breakpoint { line: *l, condition: None, log_message: None, enabled: true, verified: false }).collect())).collect();
+        if let Some(old) = &mut self.debug {
+            old.stop();
+        }
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        match DebugSession::launch(id, &launch, interp.as_ref(), &root, bps, vec!["uncaught".into()]) {
+            Ok(mut s) => {
+                let ws = Workspace::load(&root);
+                for w in ws.watches {
+                    s.watches.push(rustpy_debug::session::Watch { expression: w, result: None, error: None });
+                }
+                self.debug = Some(s);
+                self.debug_panel = DebugPanel::default();
+                self.bottom = Some(BottomTool::Debug);
+            }
+            Err(e) => self.set_status(format!("Cannot start debugger: {e}")),
+        }
+    }
+
+    /// Run with Coverage / Profile.
+    fn start_measured(&mut self, cfg: RunConfig, mode: RunMode) {
+        self.save_all();
+        let Some(cfg) = self.process_test_cfg(cfg) else { return };
+        let launch = self.launch_cfg(&cfg);
+        self.report_env_errors(&launch);
+        let Some(p) = &self.project else { return };
+        let root = p.root.clone();
+        let interp = p.interpreter.clone();
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        if mode == RunMode::Coverage {
+            match rustpy_run::run_with_coverage(id, &launch, interp.as_ref(), &root) {
+                Ok(run) => {
+                    self.coverage_panel.start(run);
+                    self.bottom = Some(BottomTool::Coverage);
+                }
+                Err(e) => self.set_status(format!("Cannot run with coverage: {e}")),
+            }
+        } else {
+            match rustpy_run::run_with_profiler(id, &launch, interp.as_ref(), &root) {
+                Ok(run) => {
+                    self.profiler_panel.start(run);
+                    self.bottom = Some(BottomTool::Profiler);
+                }
+                Err(e) => self.set_status(format!("Cannot profile: {e}")),
+            }
+        }
+    }
+
+    /// "Emulate terminal in output console": the process runs in a terminal tab.
+    fn run_in_terminal(&mut self, launch: &RunConfig) {
+        let Some(p) = &self.project else { return };
+        let (program, args, cwd, env) = RunSession::command_for(launch, p.interpreter.as_ref(), &p.root);
+        let env: Vec<(String, String)> = env.into_iter().collect();
+        match self.terminal_panel.open_command(&launch.name, &program.to_string_lossy(), &args, &cwd, &env) {
+            Ok(()) => {
+                if launch.redirect_input.is_some() {
+                    self.set_status("Input redirection is not used when the terminal is emulated");
+                }
+                self.bottom = Some(BottomTool::Terminal);
+            }
+            Err(e) => self.set_status(format!("Cannot start '{}' in a terminal: {e}", launch.name)),
+        }
+    }
+
+    /// "Run with Python Console": runs the script in a fresh Python Console
+    /// session, so its variables stay available afterwards.
+    fn run_in_console(&mut self, launch: &RunConfig) {
+        let Some(p) = &self.project else { return };
+        let RunConfigKind::Python { script } = &launch.kind else { return };
+        let (python, _, cwd, env) = RunSession::command_for(launch, p.interpreter.as_ref(), &p.root);
+        let root = p.root.clone();
+        let script = if script.is_absolute() { script.clone() } else { cwd.join(script) };
+        let env: Vec<(String, String)> = env.into_iter().collect();
+        self.py_console.start(&python, &cwd, &env, &root);
+        let argv: Vec<String> = std::iter::once(script.to_string_lossy().into_owned()).chain(RunConfig::split_args(&launch.parameters)).collect();
+        let code = format!("import sys as __rp_sys; __rp_sys.argv = {}; __file__ = {}; exec(compile(open(__file__, encoding='utf-8').read(), __file__, 'exec'))", py_literal(&argv), py_literal(&script.to_string_lossy()));
+        self.py_console.execute(&code);
+        self.py_console.request_focus();
+        self.bottom = Some(BottomTool::PythonConsole);
+    }
+
+    /// ▶ lines of a Python editor, cached per tab and document version.
+    pub(super) fn python_run_lines(&mut self, i: usize) -> Vec<usize> {
+        let tab = &self.tabs[i];
+        let (id, version, path) = (tab.view.id, tab.state.doc.version(), tab.state.path.clone().unwrap_or_default());
+        let cache = &mut self.run_panel.launcher.gutter_cache;
+        if let Some((v, p, lines)) = cache.get(&id) {
+            if *v == version && *p == path {
+                return lines.clone();
+            }
+        }
+        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let text = tab.state.doc.text();
+        // The editor's syntax tree for this version: typing does not parse the file again.
+        let parse = self.tabs[i].state.syntax().clone();
+        let lines: Vec<usize> = run_context::gutter_targets_in(&root, &path, &text, &parse).into_iter().map(|(l, _)| l).collect();
+        let open: Vec<egui::Id> = self.tabs.iter().map(|t| t.view.id).collect();
+        let cache = &mut self.run_panel.launcher.gutter_cache;
+        cache.retain(|k, _| open.contains(k));
+        cache.insert(id, (version, path, lines.clone()));
+        lines
+    }
+
+    /// The ▶ of `line` in tab `i` was used: run it in `mode`.
+    pub(super) fn gutter_run(&mut self, i: usize, line: usize, mode: RunMode) {
+        let language = self.tabs[i].state.language;
+        if language == Language::Http {
+            self.run_http_at(i, line);
+            return;
+        }
+        let Some(path) = self.tabs[i].state.path.clone() else { return };
+        let root = self.project_root();
+        if language == Language::Gherkin {
+            if mode != RunMode::Run {
+                self.set_status(format!("{} is not available for behave scenarios yet", mode.label()));
+                return;
+            }
+            // behave: whole feature from its Feature line, else feature:LINE for one scenario.
+            let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone()).to_string_lossy().into_owned();
+            let is_feature = rustpy_gherkin::parse(&self.tabs[i].state.doc.text()).line == line + 1;
+            let target = if is_feature { rel } else { format!("{rel}:{}", line + 1) };
+            self.run_tests(vec![target], "");
+            return;
+        }
+        let text = self.tabs[i].state.doc.text();
+        let cfg = match run_context::target_at(&root, &path, &text, line) {
+            Some(target) => run_context::config_for_target(&root, &path, &target),
+            None => RunConfig::for_script(&path),
+        };
+        self.launch_context(cfg, mode);
+    }
+
+    /// The configuration for the active Python editor: the test or file at
+    /// the caret (`caret`), else the whole file ("Current File").
+    pub(super) fn context_cfg(&self, caret: bool) -> Option<RunConfig> {
+        let tab = self.active.and_then(|i| self.tabs.get(i))?;
+        let path = tab.state.path.clone().filter(|p| !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()) == Some("py"))?;
+        let (root, text) = (self.project_root(), tab.state.doc.text());
+        Some(if caret { run_context::context_config(&root, &path, &text, tab.state.doc.line_of(tab.state.primary().head())) } else { run_context::file_config(&root, &path, &text) })
+    }
+
+    /// Run / Debug for the toolbar, Shift+F10 / Shift+F9 (`context` false:
+    /// the selected configuration, else "Current File": the editor's file,
+    /// all tests of a test file) and Ctrl+Shift+F10 / Ctrl+Shift+F9
+    /// (`context` true: the test at the caret). "Current File" stays selected.
+    pub(super) fn launch_selected_or_context(&mut self, context: bool, mode: RunMode) {
+        let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
+        let current_file_mode = selected.is_none();
+        if let (false, Some(sel)) = (context, selected) {
+            self.launch_config(sel, mode);
+            return;
+        }
+        let Some(cfg) = self.context_cfg(context) else {
+            self.set_status(if mode == RunMode::Debug { "Nothing to debug: open a Python file or create a run configuration" } else { "Nothing to run: open a Python file or create a run configuration" });
+            return;
+        };
+        self.launch_context(cfg, mode);
+        if current_file_mode {
+            self.select_current_file();
+        }
+    }
+
+    fn select_current_file(&mut self) {
+        if let Some(p) = &mut self.project {
+            if p.run_configs.selected.take().is_some() {
+                let _ = p.run_configs.save(&p.root);
+            }
+        }
+    }
+
+    /// Debug a node of the Tests tool window with the last run's interpreter and options.
+    pub(super) fn debug_test_node(&mut self, id: String) {
+        let Some(last) = self.test_panel.last_run().cloned() else { return };
+        let kind = match last.framework {
+            Framework::Pytest => RunConfigKind::Pytest { target: id.clone(), keywords: String::new() },
+            Framework::Unittest => RunConfigKind::Unittest { target: id.clone() },
+            other => {
+                self.set_status(format!("Debugging {} tests is not available yet", other.label()));
+                return;
+            }
+        };
+        let label = if last.framework == Framework::Unittest { "Unittests" } else { "pytest" };
+        let cfg = RunConfig {
+            name: format!("{label} for {}", run_context::dotted_test_name(&id)),
+            kind,
+            interpreter: Some(last.interpreter.clone()),
+            env: last.options.env.iter().cloned().collect(),
+            working_dir: Some(last.options.cwd.clone().unwrap_or_else(|| last.root.clone())),
+            interpreter_options: quote_args(&last.options.interpreter_options),
+            temporary: true,
+            ..Default::default()
+        };
+        self.launch_config(cfg, RunMode::Debug);
+    }
+
+    /// Rerun (Ctrl+F5): the Tests or Debug tool window's last launch when it
+    /// is shown, else the active Run session, else the last test run.
+    pub(super) fn rerun_action(&mut self) {
+        if self.bottom == Some(BottomTool::Tests) && self.test_panel.has_run() {
+            self.rerun_tests();
+            return;
+        }
+        if self.bottom == Some(BottomTool::Debug) {
+            if let Some(name) = self.debug.as_ref().map(|d| d.name.clone()) {
+                match self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == name).cloned()) {
+                    Some(cfg) => self.launch_config(cfg, RunMode::Debug),
+                    None => self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists")),
+                }
+                return;
+            }
+        }
+        if let Some(id) = self.run_panel.active {
+            self.rerun_session(id);
+            return;
+        }
+        if self.test_panel.has_run() {
+            self.rerun_tests();
+            return;
+        }
+        self.set_status("Nothing to rerun");
+    }
+
+    fn rerun_tests(&mut self) {
+        match self.test_panel.rerun() {
+            Ok(()) => self.bottom = Some(BottomTool::Tests),
+            Err(e) => self.set_status(e),
+        }
+    }
+
+    /// Runs the configuration or Run Anything command of a Run session again
+    /// (a running session is stopped and replaced).
+    pub(super) fn rerun_session(&mut self, id: u64) {
+        let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) else { return };
+        let name = s.name.clone();
+        if s.is_running() {
+            s.stop();
+            self.run_panel.sessions.retain(|s| s.id != id);
+        }
+        if let Some(cfg) = self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == name).cloned()) {
+            self.launch_config(cfg, RunMode::Run);
+        } else if let Some(spec) = self.run_panel.launcher.commands.get(&name).cloned() {
+            self.spawn_command_session(&name, spec);
+        } else {
+            self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists"));
+        }
+    }
+
+    fn spawn_command_session(&mut self, name: &str, spec: CommandSpec) {
+        let id = self.next_session_id;
+        self.next_session_id += 1;
+        let env: std::collections::BTreeMap<String, String> = spec.env.iter().cloned().collect();
+        let session = RunSession::spawn_command(id, name, &spec.program, &spec.args, &spec.cwd, &env);
+        self.run_panel.launcher.commands.insert(name.to_string(), spec);
+        self.run_panel.add_session(session);
+        self.bottom = Some(BottomTool::Run);
+    }
+
+    /// Stop (Ctrl+F2): stops the only running process, or offers a picker
+    /// when several are running.
+    pub(super) fn stop_or_pick(&mut self) {
+        let mut items: Vec<StopItem> = self.run_panel.sessions.iter().filter(|s| s.is_running()).map(|s| StopItem::Session(s.id, s.name.clone())).collect();
+        if let Some(d) = self.debug.as_ref().filter(|d| d.is_active()) {
+            items.push(StopItem::Debug(d.name.clone()));
+        }
+        if self.test_panel.is_running() {
+            items.push(StopItem::Tests);
+        }
+        if self.coverage_panel.is_running() {
+            items.push(StopItem::Coverage);
+        }
+        if self.profiler_panel.is_running() {
+            items.push(StopItem::Profiler);
+        }
+        if items.len() > 1 {
+            self.run_panel.launcher.open_stop(items);
+        } else {
+            self.stop_items(items);
+        }
+    }
+
+    fn stop_items(&mut self, items: Vec<StopItem>) {
+        for item in items {
+            match item {
+                StopItem::Session(id, _) => {
+                    if let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) {
+                        s.stop();
+                    }
+                }
+                StopItem::Debug(_) => {
+                    if let Some(d) = &mut self.debug {
+                        d.stop();
+                    }
+                }
+                StopItem::Tests => self.test_panel.stop(),
+                StopItem::Coverage => {
+                    if let Some(r) = &mut self.coverage_panel.run {
+                        r.stop();
+                    }
+                }
+                StopItem::Profiler => {
+                    if let Some(r) = &mut self.profiler_panel.run {
+                        r.stop();
+                    }
+                }
+            }
+        }
+    }
+
+    /// File name of the active editor when it can be run as "Current File".
+    fn current_file_label(&self) -> Option<String> {
+        let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone())?;
+        (!path.starts_with("<typeshed>") && path.extension().and_then(|e| e.to_str()) == Some("py")).then(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// Opens the Run… (`debug` false) or Debug… configuration chooser.
+    pub(super) fn open_run_chooser(&mut self, debug: bool) {
+        let root = self.project_root();
+        let current_file = self.current_file_label();
+        let (configs, selected): (&[RunConfig], Option<&str>) = match &self.project {
+            Some(p) => (&p.run_configs.configs, p.run_configs.selected_config().map(|c| c.name.as_str())),
+            None => (&[], None),
+        };
+        let input = LauncherInput { root: &root, configs, selected_config: selected, current_file };
+        self.run_panel.launcher.open_chooser(debug, &input);
+    }
+
+    /// Opens Run Anything (double Ctrl).
+    pub(super) fn open_run_anything(&mut self) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            self.set_status("Open a project to use Run Anything");
+            return;
+        };
+        self.run_panel.launcher.open_anything(&root);
+    }
+
+    /// Launcher keys: double Ctrl opens Run Anything; while a launcher popup
+    /// is open it owns the keyboard (returns true: skip other shortcuts).
+    pub(super) fn launcher_shortcuts(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.run_panel.launcher.double_ctrl(ui) && matches!(self.dialog, Dialog::None) && !self.run_panel.launcher.is_open() {
+            self.open_run_anything();
+        }
+        if !self.run_panel.launcher.is_open() {
+            return false;
+        }
+        let root = self.project_root();
+        let current_file = self.current_file_label();
+        let (open, events) = {
+            let (configs, selected): (&[RunConfig], Option<&str>) = match &self.project {
+                Some(p) => (&p.run_configs.configs, p.run_configs.selected_config().map(|c| c.name.as_str())),
+                None => (&[], None),
+            };
+            let input = LauncherInput { root: &root, configs, selected_config: selected, current_file };
+            self.run_panel.launcher.intercept_keys(ui, &input)
+        };
+        for ev in events {
+            self.handle_launcher_event(ev);
+        }
+        open
+    }
+
+    /// Draws the open launcher popup.
+    pub(super) fn launcher_ui(&mut self, ctx: &egui::Context) {
+        if !self.run_panel.launcher.is_open() {
+            return;
+        }
+        let theme = self.theme.clone();
+        let root = self.project_root();
+        let current_file = self.current_file_label();
+        let events = {
+            let (configs, selected): (&[RunConfig], Option<&str>) = match &self.project {
+                Some(p) => (&p.run_configs.configs, p.run_configs.selected_config().map(|c| c.name.as_str())),
+                None => (&[], None),
+            };
+            let input = LauncherInput { root: &root, configs, selected_config: selected, current_file };
+            self.run_panel.launcher.ui(ctx, &theme, &input)
+        };
+        if !self.run_panel.launcher.is_open() {
+            self.focus_editor = true;
+        }
+        for ev in events {
+            self.handle_launcher_event(ev);
+        }
+    }
+
+    fn handle_launcher_event(&mut self, ev: LauncherEvent) {
+        match ev {
+            LauncherEvent::Launch(name, mode) => {
+                match self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == name).cloned()) {
+                    Some(cfg) => self.launch_config(cfg, mode),
+                    None => self.set_status(format!("No run configuration named '{name}'")),
+                }
+            }
+            LauncherEvent::LaunchCurrentFile(mode) => {
+                self.select_current_file();
+                self.launch_selected_or_context(false, mode);
+            }
+            LauncherEvent::EditConfigurations => self.dialog = Dialog::RunConfigurations,
+            LauncherEvent::Command { line, debug } => self.run_anything_command(&line, debug),
+            LauncherEvent::Stop(items) => self.stop_items(items),
+            LauncherEvent::Prompted { cfg, mode, answer } => {
+                let mut cfg = *cfg;
+                cfg.parameters = cfg.parameters.replace("$Prompt$", &answer);
+                if let Some(wd) = &cfg.working_dir {
+                    cfg.working_dir = Some(PathBuf::from(wd.to_string_lossy().replace("$Prompt$", &answer)));
+                }
+                self.launch_now(cfg, mode);
+            }
+        }
+    }
+
+    /// Executes a Run Anything command line (see [`crate::run_anything::plan_command`]).
+    fn run_anything_command(&mut self, line: &str, debug: bool) {
+        if self.safe_mode {
+            self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
+            return;
+        }
+        let Some(p) = &self.project else { return };
+        let root = p.root.clone();
+        let interp = p.interpreter.clone();
+        self.run_panel.launcher.remember(&root, line);
+        let Some(plan) = crate::run_anything::plan_command(line, &root) else { return };
+        let name: String = if line.chars().count() > 48 { format!("{}…", line.chars().take(47).collect::<String>()) } else { line.trim().to_string() };
+        match plan {
+            CommandPlan::Pytest { targets, args } => {
+                if debug {
+                    let all: Vec<String> = targets.into_iter().chain(args).collect();
+                    let cfg = RunConfig { name, kind: RunConfigKind::PythonModule { module: "pytest".into() }, parameters: quote_args(&all), working_dir: Some(root), temporary: true, ..Default::default() };
+                    self.launch_config(cfg, RunMode::Debug);
+                    return;
+                }
+                let Some(interp) = interp.map(|i| i.path) else {
+                    self.set_status("No Python interpreter configured");
+                    return;
+                };
+                self.save_all();
+                let options = self.default_test_options();
+                self.bottom = Some(BottomTool::Tests);
+                if let Err(e) = self.test_panel.start_with(Framework::Pytest, &interp, &root, targets, args, options) {
+                    self.set_status(e);
+                }
+            }
+            CommandPlan::Script { interpreter_options, script, args } => {
+                let path = if Path::new(&script).is_absolute() { PathBuf::from(&script) } else { root.join(&script) };
+                let mut cfg = RunConfig::for_script(&path);
+                cfg.name = name;
+                cfg.working_dir = Some(root);
+                cfg.parameters = quote_args(&args);
+                cfg.interpreter_options = quote_args(&interpreter_options);
+                self.launch_config(cfg, if debug { RunMode::Debug } else { RunMode::Run });
+            }
+            CommandPlan::Process { program, args } => {
+                if debug {
+                    self.set_status("Only Python scripts and pytest commands can be debugged; running instead");
+                }
+                self.save_all();
+                let program = match program {
+                    Some(p) => PathBuf::from(p),
+                    None => interp.as_ref().map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" })),
+                };
+                let mut env: Vec<(String, String)> = crate::terminal_panel::venv_env(interp.as_ref());
+                env.push(("PYTHONUNBUFFERED".into(), "1".into()));
+                env.push(("PYTHONIOENCODING".into(), "utf-8".into()));
+                if let Some(pp) = self.pythonpath_for(&RunConfig::default()) {
+                    env.push(("PYTHONPATH".into(), pp));
+                }
+                self.spawn_command_session(&name, CommandSpec { program, args, cwd: root, env });
+            }
+        }
+    }
+
+    /// The Run/Debug Configurations dialog; returns whether it stays open.
+    pub(super) fn run_configurations_dialog(&mut self, ctx: &egui::Context) -> bool {
+        let mut open = true;
+        let theme = self.theme.clone();
+        let Some(p) = &mut self.project else { return false };
+        let events = {
+            let input = DialogInput { root: &p.root, interpreters: &p.interpreters, project_interpreter: p.interpreter.as_ref() };
+            crate::run_config_dialog::show(ctx, &theme, &mut p.run_configs, &input, &mut open)
+        };
+        let mut launch = None;
+        for ev in events {
+            match ev {
+                RunCfgEvent::Changed => {
+                    let _ = p.run_configs.save(&p.root);
+                }
+                RunCfgEvent::Run(cfg) => launch = Some((cfg, RunMode::Run)),
+                RunCfgEvent::Debug(cfg) => launch = Some((cfg, RunMode::Debug)),
+            }
+        }
+        if let Some((cfg, mode)) = launch {
+            self.launch_config(cfg, mode);
+        }
+        open
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    /// Every action of the Run menu has its own `handle_action` arm ("Debug…"
+    /// used to end in the "is not implemented yet" catch-all).
+    #[test]
+    fn run_menu_actions_are_handled() {
+        let src = include_str!("../app.rs");
+        let start = src.find("ui.menu_button(\"Run\"").expect("Run menu");
+        let menu = &src[start..start + src[start..].find(']').expect("Run menu actions")];
+        let body = &src[src.find("    fn handle_action(").expect("handle_action")..];
+        let body = &body[..body[1..].find("\n    fn ").map(|e| e + 1).unwrap_or(body.len())];
+        let arms: HashSet<&str> = body.lines().filter_map(|l| l.trim().split_once("=>")).flat_map(|(pattern, _)| pattern.split(" if ").next().unwrap_or("").split('|').map(str::trim)).collect();
+        let actions: Vec<String> = menu.match_indices("Action::").map(|(i, _)| menu[i + "Action::".len()..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect()).collect();
+        for expected in ["ChooseRunConfiguration", "ChooseDebugConfiguration", "Rerun", "RunAnything", "Stop"] {
+            assert!(actions.iter().any(|a| a == expected), "{expected} is not in the Run menu: {actions:?}");
+        }
+        let missing: Vec<&String> = actions.iter().filter(|a| !arms.contains(a.as_str())).collect();
+        assert!(missing.is_empty(), "Run menu actions without a handle_action arm: {missing:?}");
+    }
+}
