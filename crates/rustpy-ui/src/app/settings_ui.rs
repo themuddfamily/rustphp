@@ -103,6 +103,7 @@ pub(super) struct SettingsUi {
     /// State when the dialog opened (or was last applied): Cancel restores it.
     pub snapshot: Option<Box<SettingsSnapshot>>,
     pub trusted_location_input: String,
+    pub plugins: super::plugins_ui::PluginsPage,
 }
 
 /// What the Settings dialog can change in place: restored on Cancel.
@@ -164,7 +165,8 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::VersionControl => old.vcs != new.vcs,
         SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
         SettingsPage::TextMateBundles => old.textmate_bundles != new.textmate_bundles,
-        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
+        SettingsPage::Plugins => old.plugin_catalog_url != new.plugin_catalog_url,
+        SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter => false,
     }
 }
 
@@ -194,14 +196,20 @@ pub(super) fn scheme_for_theme(dark: bool, current: &str, current_is_dark: bool,
     if dark { "Darcula" } else { "IntelliJ Light" }.to_string()
 }
 
-/// Builtin scheme or a user scheme saved under `<config>/colors/<name>.json`.
+/// Builtin scheme, a user scheme saved under `<config>/colors/<name>.json`,
+/// or a scheme contributed by an enabled plugin.
 pub(super) fn scheme_by_name(name: &str) -> Option<ColorScheme> {
     if let Some(s) = ColorScheme::by_name(name) {
         return Some(s);
     }
     let path = Settings::config_dir().join("colors").join(format!("{name}.json"));
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let user = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok());
+    user.or_else(|| crate::plugin_host::color_scheme(name))
+}
+
+/// Scheme names after the builtin ones: user schemes, then plugin schemes.
+fn custom_scheme_names() -> Vec<String> {
+    crate::plugin_host::merge_scheme_names(user_scheme_names(), &crate::plugin_host::contributions())
 }
 
 fn user_scheme_names() -> Vec<String> {
@@ -255,8 +263,11 @@ def main(name: str = "world") -> None:
 "#;
 
 impl IdeApp {
-    /// Applies `settings.custom_shortcuts` on top of the default keymap.
+    /// Rebuilds the keymap: the configured keymap (`settings.keymap`, a
+    /// bundled preset or a plugin's keymap) with `settings.custom_shortcuts`
+    /// on top. Runs on the first frame and whenever the keymap or the plugins change.
     pub(super) fn apply_custom_shortcuts(&mut self) {
+        self.keymap = crate::plugin_host::keymap(&self.settings.keymap);
         for (id, chords) in &self.settings.custom_shortcuts {
             if let Some(action) = Keymap::action_by_id(id) {
                 self.keymap.clear_action(action);
@@ -351,7 +362,7 @@ impl IdeApp {
     pub(super) fn quick_switch_dialog(&mut self, ctx: &egui::Context, mut st: Box<QuickSwitchState>) {
         let mut items: Vec<(&str, String, QuickItem, bool)> = vec![("Theme", "Dark (Darcula)".into(), QuickItem::Theme(true), self.theme.dark), ("Theme", "IntelliJ Light".into(), QuickItem::Theme(false), !self.theme.dark)];
         let mut names: Vec<String> = ColorScheme::builtin_names().iter().map(|s| s.to_string()).collect();
-        names.extend(user_scheme_names());
+        names.extend(custom_scheme_names());
         for n in names {
             let current = n == self.scheme.name;
             items.push(("Editor Color Scheme", n.clone(), QuickItem::Scheme(n), current));
@@ -599,6 +610,7 @@ impl IdeApp {
                         if let Some(i) = remove {
                             self.settings.external_tools.remove(i);
                         }
+                        self.plugin_external_tools_list(ui);
                     }
                     SettingsPage::FileWatchers => {
                         ui.heading("File Watchers");
@@ -845,17 +857,16 @@ impl IdeApp {
         ui.horizontal(|ui| {
             ui.label("Keymap:");
             let current = if self.settings.keymap.is_empty() { "Default".to_string() } else { self.settings.keymap.clone() };
-            let mut pick: Option<&'static str> = None;
+            let mut pick: Option<String> = None;
             egui::ComboBox::from_id_salt("keymap_preset").selected_text(&current).show_ui(ui, |ui| {
-                for n in Keymap::preset_names() {
-                    if ui.selectable_label(current == n, n).clicked() {
+                for n in crate::plugin_host::keymap_names() {
+                    if ui.selectable_label(current == n, &n).clicked() {
                         pick = Some(n);
                     }
                 }
             });
             if let Some(n) = pick {
-                self.settings.keymap = n.to_string();
-                self.keymap = Keymap::preset(n);
+                self.settings.keymap = n;
                 self.apply_custom_shortcuts();
                 let _ = self.settings.save();
             }
@@ -864,7 +875,7 @@ impl IdeApp {
                 self.settings_ui.find_by_shortcut = !self.settings_ui.find_by_shortcut;
             }
             if ui.button("Reset to preset").on_hover_text("Drop your own shortcut changes").clicked() {
-                self.keymap = Keymap::preset(&self.settings.keymap);
+                self.keymap = crate::plugin_host::keymap(&self.settings.keymap);
                 self.settings.custom_shortcuts.clear();
             }
         });
@@ -1103,7 +1114,7 @@ impl IdeApp {
         ui.horizontal(|ui| {
             ui.label("Scheme:");
             let mut names: Vec<String> = ColorScheme::builtin_names().iter().map(|s| s.to_string()).collect();
-            names.extend(user_scheme_names());
+            names.extend(custom_scheme_names());
             let current = self.scheme.name.clone();
             egui::ComboBox::from_id_salt("scheme_combo").selected_text(&current).show_ui(ui, |ui| {
                 for n in &names {
@@ -1395,7 +1406,7 @@ impl IdeApp {
             ui.label(egui::RichText::new("Description").strong());
             ui.label(egui::RichText::new("Group").strong());
             ui.end_row();
-            let mut list: Vec<(String, String, String)> = self.templates.iter().map(|t| (t.abbreviation.clone(), t.description.clone(), t.group.clone())).collect();
+            let mut list: Vec<(String, String, String)> = self.templates.iter().map(|t| (t.abbreviation.clone(), t.description.clone(), crate::plugin_host::template_group_label(t))).collect();
             list.sort();
             for (abbr, desc, group) in list {
                 let selected = self.settings_ui.template_selected.as_deref() == Some(abbr.as_str());
@@ -1541,16 +1552,6 @@ impl IdeApp {
         }
     }
 
-    fn page_plugins(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Bundled");
-        for (name, desc) in [("Python", "Language support: parser, type inference, inspections, refactorings"), ("Git", "Version control integration (libgit2)"), ("Terminal", "Embedded terminal emulator"), ("Debugger", "debugpy / DAP client"), ("Test Runner", "pytest and unittest"), ("Live Templates", "Live, surround and postfix templates"), ("Markdown", "Markdown preview (planned)"), ("Database Tools", "Pro feature (planned)"), ("HTTP Client", "Pro feature (planned)")] {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(name).strong());
-                ui.label(egui::RichText::new(desc).color(self.theme.text_dim));
-            });
-        }
-        ui.label(egui::RichText::new("Third-party plugins are not supported yet (roadmap §7).").color(self.theme.text_dim).small());
-    }
 }
 
 #[cfg(test)]
