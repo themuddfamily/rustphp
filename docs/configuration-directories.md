@@ -121,7 +121,10 @@ whose extension the plugin declares; your TextMate bundles win).
 Changes in *Settings › Plugins* apply without a restart; a plugin's scheme or keymap in use
 falls back to the default when the plugin is disabled or uninstalled. Hidden `.staging-*`,
 `.old-*` and `.state-*` entries belong to an install in progress; leftovers older than an
-hour are cleaned up. Deleting a plugin's directory uninstalls it.
+hour are cleaned up (the old version of an upgrade that was interrupted half-way is put
+back). Deleting a plugin's directory uninstalls it. *File › Manage IDE Settings* bundles do
+not include plugins, and importing one never changes them: install plugins on the other
+machine in *Settings › Plugins*.
 
 ### `log/rustpy.log`
 
@@ -163,11 +166,17 @@ are kept. Browse and revert them with *Show Local History*. The directory is saf
 
 A `<name>.sh` script (`exec <program> <arguments>`, every character other than a letter or
 digit in the name replaced by `_`) is regenerated each time an External Tool or File Watcher
-runs. Macro values (`$FilePath$`, `$ProjectFileDir$`, …) are quoted for the shell where
-they stand, so a file name with spaces or shell characters is one argument and never runs
-as a command. It runs as a temporary Shell Script configuration in the Run tool window. Nothing is
-written in safe mode, because untrusted projects cannot run tools. The directory is safe to
-delete.
+runs. A macro value (`$FilePath$`, `$ProjectFileDir$`, …) that is not a plain word (letters,
+digits and `/._-+:@%=`) is assigned to a shell variable at the top of the script
+(`rustpy_FilePath='…'`), and the command refers to the variable, quoted for the place the
+macro stands (bare, in quotes, in `$(…)` or backquotes). The shell never reads a variable's
+value as commands, so a file name with spaces or shell characters is one argument and never
+runs as a command, unless the tool's own command evaluates text as code (`sh -c '…'`,
+`eval`, bash's `let` or `[[ … -eq … ]]`). Where the shell evaluates text as arithmetic
+(`$((…))`, and bash's `$[…]`, `((…))`, array subscripts and `${x:offset}`), a macro must be
+a number, or the tool does not run. The script runs as a temporary Shell Script
+configuration in the Run tool window. Nothing is written in safe mode, because untrusted
+projects cannot run tools. The directory is safe to delete.
 
 ### `interpreters/`
 

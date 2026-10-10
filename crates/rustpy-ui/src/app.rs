@@ -2453,17 +2453,22 @@ impl IdeApp {
             return;
         }
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        // Program and arguments are shell text: macro values are quoted for sh.
+        // Program and arguments are shell text: macro values reach sh in variables.
         let values = self.macro_values(file);
-        let program = crate::plugin_host::expand_macros_for_shell(program, &values);
-        let args = crate::plugin_host::expand_macros_for_shell(arguments, &values);
+        let text = match crate::plugin_host::tool_script(program, arguments, &values) {
+            Ok(text) => text,
+            Err(e) => {
+                self.set_status(format!("{name}: {e}"));
+                return;
+            }
+        };
         let cwd = crate::plugin_host::expand_macros_verbatim(working_dir, &values);
         let cwd = if cwd.trim().is_empty() { root.clone() } else { PathBuf::from(cwd.trim()) };
         let dir = Settings::config_dir().join("tools");
         let _ = std::fs::create_dir_all(&dir);
         let safe: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         let script = dir.join(format!("{safe}.sh"));
-        if std::fs::write(&script, format!("#!/bin/sh\nexec {program} {args}\n")).is_err() {
+        if std::fs::write(&script, text).is_err() {
             self.set_status("Cannot write the tool script");
             return;
         }
@@ -7874,7 +7879,7 @@ impl IdeApp {
                     if mode == 2 {
                         ui.label("Settings, keymap overrides and user live templates are moved to a backup folder and defaults are restored.");
                     } else {
-                        ui.label(if mode == 0 { "Export the IDE configuration (settings, color schemes, templates, macros) to a file:" } else { "Import an exported settings bundle (current files are backed up first):" });
+                        ui.label(if mode == 0 { "Export the IDE configuration (settings, color schemes, templates, macros; not plugins) to a file:" } else { "Import an exported settings bundle (current files are backed up first; plugins stay as they are):" });
                         ui.add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY));
                     }
                     ui.label(egui::RichText::new(format!("Configuration directory: {}", config.display())).color(theme.text_dim).small());

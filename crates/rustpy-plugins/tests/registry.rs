@@ -507,18 +507,21 @@ fn mode_of(path: &std::path::Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-/// Runs a tool the way rustpy-ui does: a `sh` script `exec <program> <arguments>`.
+/// Runs a tool the way rustpy-ui does: the `sh` script of
+/// [`rustpy_plugins::tool_script`] (`exec <program> <arguments>`) for a file `/p/x.py`.
 #[cfg(unix)]
 fn run_like_the_ide(
     tool: &rustpy_settings::ExternalTool,
     scratch: &std::path::Path,
 ) -> std::process::Output {
     let script = scratch.join("tool.sh");
-    fs::write(
-        &script,
-        format!("#!/bin/sh\nexec {} {}\n", tool.program, tool.arguments),
+    let text = rustpy_plugins::tool_script(
+        &tool.program,
+        &tool.arguments,
+        &[("FilePath", "/p/x.py"), ("ProjectFileDir", "/p")],
     )
     .unwrap();
+    fs::write(&script, text).unwrap();
     std::process::Command::new("sh")
         .arg(&script)
         .output()
@@ -732,8 +735,9 @@ fn bundles_nest_no_deeper_than_plugin_directories() {
 }
 
 /// Review finding: staging and backup directories left by a crashed install
-/// were never cleaned up. Old ones are removed on load; a backup whose plugin
-/// directory is missing is restored; fresh ones (a running install) stay.
+/// were never cleaned up. Old ones are removed on load; the backup of an
+/// upgrade interrupted between its two renames is put back; fresh ones (a
+/// running install) stay.
 #[cfg(unix)]
 #[test]
 fn leftovers_of_crashed_installs_are_cleaned_up() {
@@ -746,15 +750,22 @@ fn leftovers_of_crashed_installs_are_cleaned_up() {
             .set_modified(old_time)
             .unwrap();
     };
-    // A crash between moving the old version away and moving the new one in.
-    let lost = plugins.join(".old-1-2-3");
-    fs::create_dir_all(&lost).unwrap();
-    fs::write(
-        lost.join("plugin.json"),
-        r#"{"id": "com.example.lost", "name": "Lost", "version": "1.0.0"}"#,
-    )
-    .unwrap();
-    age(&lost);
+    let backup = |name: &str, id: &str| {
+        let dir = plugins.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plugin.json"),
+            json!({"id": id, "name": "X", "version": "1.0.0"}).to_string(),
+        )
+        .unwrap();
+        age(&dir);
+    };
+    // A crash between moving the old version away and moving the new one
+    // in: the new version is still staged under the backup's suffix.
+    backup(".old-1-2-3", "com.example.lost");
+    let interrupted = plugins.join(".staging-1-2-3");
+    fs::create_dir_all(&interrupted).unwrap();
+    age(&interrupted);
     // A crash after the new version was in place: the backup is just old.
     let replaced = write_plugin(&plugins, ".old-4-5-6", json!({}), &[]);
     write_plugin(
@@ -764,6 +775,8 @@ fn leftovers_of_crashed_installs_are_cleaned_up() {
         &[],
     );
     age(&replaced);
+    // A backup that was not deleted, of a plugin uninstalled since.
+    backup(".old-13-14-15", "com.example.gone");
     // Staging directories and temporary state files of crashed installs.
     let staging = plugins.join(".staging-7-8-9");
     fs::create_dir_all(staging.join("sub")).unwrap();
@@ -772,22 +785,187 @@ fn leftovers_of_crashed_installs_are_cleaned_up() {
     let tmp_state = plugins.join(".state-1-2-3.tmp");
     fs::write(&tmp_state, "{}").unwrap();
     age(&tmp_state);
-    // An install in progress (e.g. in another IDE window) is left alone.
+    // Installs in progress (e.g. in another IDE window) are left alone, also
+    // an upgrade between its two renames.
     let fresh = plugins.join(".staging-10-11-12");
     fs::create_dir_all(&fresh).unwrap();
+    backup(".old-16-17-18", "com.example.moving");
+    fs::create_dir_all(plugins.join(".staging-16-17-18")).unwrap();
 
     let registry = PluginRegistry::load(config.path());
     assert!(registry.errors().is_empty(), "{:?}", registry.errors());
     assert_eq!(
         plugins_dir_entries(config.path()),
-        vec![".staging-10-11-12", "com.example.lost", "com.example.test"]
+        vec![
+            ".old-16-17-18",
+            ".staging-10-11-12",
+            ".staging-16-17-18",
+            "com.example.lost",
+            "com.example.test"
+        ]
     );
     assert!(
         registry.get("com.example.lost").unwrap().is_active(),
         "restored"
     );
+    assert!(registry.get("com.example.gone").is_none(), "not restored");
     assert_eq!(
         registry.get("com.example.test").unwrap().manifest.version,
         "2.0.0"
     );
+}
+
+/// Review finding: a backup an upgrade could not delete brought its plugin
+/// back after the user uninstalled it (the backup keeps the plugin
+/// directory's old modification time, so it counted as a crashed install).
+#[cfg(unix)]
+#[test]
+fn an_uninstalled_plugin_does_not_come_back_from_a_stale_backup() {
+    let src = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let dir = write_plugin(
+        src.path(),
+        "p",
+        json!({"id": "com.example.back", "version": "1.0.0"}),
+        &[],
+    );
+    let mut registry = PluginRegistry::load(config.path());
+    registry.install_from_dir(&dir).unwrap();
+    // The old version of an upgrade that could not be deleted (say, a
+    // read-only folder in it), three hours old.
+    let newer = write_plugin(
+        src.path(),
+        "p2",
+        json!({"id": "com.example.back", "version": "1.1.0"}),
+        &[],
+    );
+    registry.install_from_dir(&newer).unwrap();
+    let backup = config.path().join("plugins/.old-1-2-3");
+    fs::create_dir_all(&backup).unwrap();
+    fs::copy(dir.join("plugin.json"), backup.join("plugin.json")).unwrap();
+    let three_hours_ago =
+        std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 60 * 60);
+    fs::File::open(&backup)
+        .unwrap()
+        .set_modified(three_hours_ago)
+        .unwrap();
+    registry.uninstall("com.example.back").unwrap();
+    let again = PluginRegistry::load(config.path());
+    assert!(
+        again.get("com.example.back").is_none(),
+        "{:?}",
+        plugins_dir_entries(config.path())
+    );
+    assert!(again.errors().is_empty(), "{:?}", again.errors());
+    assert!(
+        !backup.exists(),
+        "the stale backup is deleted: {:?}",
+        plugins_dir_entries(config.path())
+    );
+}
+
+/// An upgrade names the backup of the old version after its staging
+/// directory and deletes both when it is done.
+#[test]
+fn upgrades_leave_nothing_behind() {
+    let src = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut registry = PluginRegistry::load(config.path());
+    for version in ["1.0.0", "1.1.0", "2.0.0"] {
+        let dir = write_plugin(
+            src.path(),
+            version,
+            json!({"id": "com.example.up", "version": version}),
+            &[],
+        );
+        registry.install_from_dir(&dir).unwrap();
+    }
+    assert_eq!(plugins_dir_entries(config.path()), vec!["com.example.up"]);
+    assert_eq!(
+        registry.get("com.example.up").unwrap().manifest.version,
+        "2.0.0"
+    );
+}
+
+/// Review finding: File › Manage IDE Settings carried `<config>/plugins` in
+/// its text bundle. Imported into another configuration, the plugin was
+/// active but its program had lost the executable bit, so the tool failed
+/// with "Permission denied". Plugins are not part of settings bundles: an
+/// import leaves them to Settings › Plugins.
+#[cfg(unix)]
+#[test]
+fn settings_bundles_leave_plugins_out() {
+    use rustpy_settings::bundle::{export_bundle, import_bundle};
+    let src = tempfile::tempdir().unwrap();
+    let dir = write_plugin(
+        src.path(),
+        "tool",
+        json!({"contributes": {"external_tools": [{"name": "Run", "program": "$PluginDir$/bin/run.sh"}]}}),
+        &[("bin/run.sh", "#!/bin/sh\necho run-ok\n")],
+    );
+    let a = tempfile::tempdir().unwrap();
+    fs::write(a.path().join("settings.json"), "{}").unwrap();
+    let mut registry = PluginRegistry::load(a.path());
+    registry.install_from_dir(&dir).unwrap();
+    let out = run_like_the_ide(&registry.contributions().external_tools[0].tool, src.path());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "run-ok\n");
+
+    let exported = src.path().join("settings-bundle.json");
+    assert_eq!(
+        export_bundle(a.path(), &exported).unwrap(),
+        ["settings.json"]
+    );
+    let b = tempfile::tempdir().unwrap();
+    assert_eq!(
+        import_bundle(b.path(), &exported).unwrap(),
+        ["settings.json"]
+    );
+    let imported = PluginRegistry::load(b.path());
+    assert!(imported.plugins().is_empty(), "{:?}", imported.plugins());
+    assert!(imported.contributions().external_tools.is_empty());
+    assert!(!b.path().join("plugins").exists());
+}
+
+/// Review finding: a `$PluginDir$` program was checked before quote removal,
+/// so `$PluginDir$/'..'/'..'/esc.sh` passed as a file in a `'..'` folder of
+/// the plugin (and that file was made executable), while the shell ran
+/// `<plugins>/../esc.sh`, outside the plugin. Programs are checked as the
+/// shell reads them.
+#[cfg(unix)]
+#[test]
+fn programs_are_checked_as_the_shell_reads_them() {
+    let src = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let mut registry = PluginRegistry::load(config.path());
+    let escape = write_plugin(
+        src.path(),
+        "escape",
+        json!({"contributes": {"external_tools": [{"name": "Run", "program": "$PluginDir$/'..'/'..'/esc.sh"}]}}),
+        &[("'..'/'..'/esc.sh", "#!/bin/sh\necho escaped\n")],
+    );
+    let err = registry.install_from_dir(&escape).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("points outside the plugin directory"),
+        "{err}"
+    );
+    assert!(registry.plugins().is_empty());
+    assert!(
+        plugins_dir_entries(config.path()).is_empty(),
+        "{:?}",
+        plugins_dir_entries(config.path())
+    );
+
+    // Quotes that keep the program inside the plugin are fine: the file the
+    // shell runs is the one that was checked and made executable.
+    let quoted = write_plugin(
+        src.path(),
+        "quoted",
+        json!({"id": "com.example.quoted", "contributes": {"external_tools": [{"name": "Run", "program": "\"$PluginDir$\"/bin/'run'.sh"}]}}),
+        &[("bin/run.sh", "#!/bin/sh\necho quoted-ok\n")],
+    );
+    let outcome = registry.install_from_dir(&quoted).unwrap();
+    assert_ne!(mode_of(&outcome.dir.join("bin/run.sh")) & 0o100, 0);
+    let out = run_like_the_ide(&registry.contributions().external_tools[0].tool, src.path());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "quoted-ok\n");
 }

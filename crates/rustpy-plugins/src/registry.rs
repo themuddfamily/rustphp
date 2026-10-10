@@ -124,7 +124,8 @@ impl PluginRegistry {
 
     /// Re-reads the plugins directory and the state file. Leftovers of an
     /// install that crashed (hidden staging and backup directories older than
-    /// an hour) are cleaned up first; a backup whose plugin is missing is put back.
+    /// an hour) are cleaned up first; an upgrade that crashed half-way, with
+    /// the old version moved aside and the new one not yet in place, is rolled back.
     pub fn reload(&mut self) {
         self.errors.clear();
         self.clean_up_leftovers(STALE_AFTER);
@@ -466,56 +467,73 @@ impl PluginRegistry {
     fn create_staging(&self) -> Result<Staging, PluginError> {
         let dir = self.plugins_dir();
         fs::create_dir_all(&dir).map_err(io_err(&dir))?;
-        let path = dir.join(format!("{STAGING_PREFIX}{}", unique_suffix()));
+        let suffix = unique_suffix();
+        let path = dir.join(format!("{STAGING_PREFIX}{suffix}"));
         fs::create_dir(&path).map_err(io_err(&path))?;
-        Ok(Staging { path })
+        Ok(Staging {
+            path,
+            suffix,
+            keep: false,
+        })
     }
 
     /// Removes what an interrupted install left behind in the plugins
-    /// directory, when it is older than `min_age`: staging directories and
-    /// temporary state files are deleted; a backup of a replaced version is
-    /// put back when its plugin directory is missing (the crash happened
-    /// between moving the old version away and moving the new one in), else
-    /// deleted. Problems are reported by [`errors`](Self::errors).
+    /// directory, when it is older than `min_age`: staging directories,
+    /// backups of replaced versions and temporary state files are deleted.
+    /// A backup is put back only when the upgrade that made it was
+    /// interrupted between moving the old version away and moving the new
+    /// one in: then its plugin directory is missing and the new version is
+    /// still staged (`.staging-<suffix>` next to `.old-<suffix>`, at least
+    /// `min_age` old). Any other backup is just not deleted yet: a missing
+    /// plugin directory means the plugin was uninstalled. Problems are
+    /// reported by [`errors`](Self::errors).
     pub(crate) fn clean_up_leftovers(&mut self, min_age: Duration) {
         let dir = self.plugins_dir();
         let Ok(entries) = fs::read_dir(&dir) else {
             return;
         };
         let now = SystemTime::now();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path();
-            let kind = if name.starts_with(STAGING_PREFIX) {
-                STAGING_PREFIX
-            } else if name.starts_with(BACKUP_PREFIX) {
-                BACKUP_PREFIX
-            } else if name.starts_with(STATE_TMP_PREFIX) && name.ends_with(".tmp") {
-                STATE_TMP_PREFIX
-            } else {
-                continue;
-            };
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            let old_enough = meta
-                .modified()
+        let old_enough = |meta: &fs::Metadata| {
+            meta.modified()
                 .ok()
                 .and_then(|m| now.duration_since(m).ok())
-                .is_some_and(|age| age >= min_age);
-            if !old_enough {
-                continue;
+                .is_some_and(|age| age >= min_age)
+        };
+        let mut leftovers: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let leftover = name.starts_with(STAGING_PREFIX)
+                || name.starts_with(BACKUP_PREFIX)
+                || (name.starts_with(STATE_TMP_PREFIX) && name.ends_with(".tmp"));
+            let path = entry.path();
+            if let (true, Ok(meta)) = (leftover, fs::symlink_metadata(&path)) {
+                leftovers.push((name, path, meta));
             }
-            let restore_to = (kind == BACKUP_PREFIX)
-                .then(|| backup_plugin_id(&path))
-                .flatten()
-                .map(|id| dir.join(id))
-                .filter(|target| fs::symlink_metadata(target).is_err());
+        }
+        // The staged new version of the upgrade a backup comes from, if it is still there.
+        let staged = |suffix: &str| {
+            leftovers
+                .iter()
+                .find(|(name, ..)| name.strip_prefix(STAGING_PREFIX) == Some(suffix))
+                .map(|(_, _, meta)| meta)
+        };
+        for (name, path, meta) in &leftovers {
+            let restore_to = match name.strip_prefix(BACKUP_PREFIX).map(staged) {
+                // An upgrade still running (maybe in another IDE window).
+                Some(Some(staging)) if !old_enough(staging) => continue,
+                // An interrupted upgrade: put the old version back unless the
+                // plugin directory was recreated since.
+                Some(Some(_)) => backup_plugin_id(path)
+                    .map(|id| dir.join(id))
+                    .filter(|target| fs::symlink_metadata(target).is_err()),
+                _ if !old_enough(meta) => continue,
+                _ => None,
+            };
             let result = match restore_to {
-                Some(target) => fs::rename(&path, &target),
-                None if meta.file_type().is_symlink() => remove_link(&path),
-                None if meta.is_dir() => fs::remove_dir_all(&path),
-                None => fs::remove_file(&path),
+                Some(target) => fs::rename(path, &target),
+                None if meta.file_type().is_symlink() => remove_link(path),
+                None if meta.is_dir() => fs::remove_dir_all(path),
+                None => fs::remove_file(path),
             };
             if let Err(e) = result {
                 self.errors.push(format!("{}: {e}", path.display()));
@@ -529,7 +547,7 @@ impl PluginRegistry {
     /// by hand, …).
     fn commit(
         &mut self,
-        staging: Staging,
+        mut staging: Staging,
         expect: Option<(&str, &str)>,
     ) -> Result<InstallOutcome, PluginError> {
         let validated = validate_plugin_dir(&staging.path)?;
@@ -538,7 +556,7 @@ impl PluginRegistry {
             if let Some(rel) = plugin_program(decl) {
                 let path = staging
                     .path
-                    .join(safe_relative_path(rel).map_err(PluginError::invalid)?);
+                    .join(safe_relative_path(&rel).map_err(PluginError::invalid)?);
                 make_executable(&path)?;
             }
         }
@@ -565,7 +583,7 @@ impl PluginRegistry {
             self.write_state()?;
         }
         let target = self.plugins_dir().join(&manifest.id);
-        replace_dir(&staging.path, &target, &self.plugins_dir())?;
+        replace_dir(&mut staging, &target, &self.plugins_dir())?;
         self.reload();
         Ok(InstallOutcome {
             id: manifest.id,
@@ -576,28 +594,44 @@ impl PluginRegistry {
     }
 }
 
-/// A temporary directory under the plugins directory, removed unless renamed away.
+/// A temporary directory under the plugins directory (`.staging-<suffix>`),
+/// removed unless renamed away or kept to record an interrupted upgrade.
 struct Staging {
     path: PathBuf,
+    /// The unique part of the name, shared with the backup of the version it replaces.
+    suffix: String,
+    keep: bool,
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if self.path.exists() {
+        if !self.keep && self.path.exists() {
             let _ = fs::remove_dir_all(&self.path);
         }
     }
 }
 
-/// Moves `staging` to `target`, replacing an existing `target` (restored on failure).
-fn replace_dir(staging: &Path, target: &Path, plugins_dir: &Path) -> Result<(), PluginError> {
+/// Moves the staged plugin to `target`, replacing an existing `target`. The
+/// old version is moved aside to `.old-<suffix>` (the staging directory's
+/// suffix) and deleted once the new one is in place; while both the backup
+/// and the staging directory exist, the swap is unfinished, and a later
+/// [`clean_up_leftovers`](PluginRegistry::clean_up_leftovers) puts the old
+/// version back. If moving the new version in fails, the old one is put back
+/// at once; if even that fails, the staging directory is kept for the cleanup.
+fn replace_dir(
+    staging: &mut Staging,
+    target: &Path,
+    plugins_dir: &Path,
+) -> Result<(), PluginError> {
     if fs::symlink_metadata(target).is_err() {
-        return fs::rename(staging, target).map_err(io_err(target));
+        return fs::rename(&staging.path, target).map_err(io_err(target));
     }
-    let backup = plugins_dir.join(format!(".old-{}", unique_suffix()));
+    let backup = plugins_dir.join(format!("{BACKUP_PREFIX}{}", staging.suffix));
     fs::rename(target, &backup).map_err(io_err(target))?;
-    if let Err(e) = fs::rename(staging, target) {
-        let _ = fs::rename(&backup, target);
+    if let Err(e) = fs::rename(&staging.path, target) {
+        if fs::rename(&backup, target).is_err() {
+            staging.keep = true;
+        }
         return Err(PluginError::Io {
             path: target.to_path_buf(),
             source: e,

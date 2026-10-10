@@ -541,24 +541,40 @@ fn check_macro_path(text: &str) -> Result<(), String> {
     }
 }
 
+/// Checks a tool's program the way the shell reads it, after quote removal
+/// (`$PluginDir$/'..'/x` is `$PluginDir$/../x`): one word, either a command
+/// name on the `PATH` or a macro path that stays inside its directory.
+fn check_program(program: &str) -> Result<(), String> {
+    check_command_text(program)?;
+    let words = split_words(program)?;
+    let [word] = words.as_slice() else {
+        return Err(format!(
+            "`{program}` must be a single command without spaces; put options in `arguments`"
+        ));
+    };
+    if word.is_empty() {
+        Err("is required".into())
+    } else if word.starts_with('$') {
+        check_macro_path(word)
+    } else if word.contains('$') {
+        Err(format!(
+            "`{program}`: a macro can only start the program (`$PluginDir$/<path>`)"
+        ))
+    } else if word.contains(['/', '\\']) {
+        Err(format!(
+            "`{program}` must be a command name on the PATH (e.g. `ruff`) or `$PluginDir$/<path>`"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 fn check_tool(out: &mut Vec<String>, at: &str, t: &ExternalToolDecl) {
     let program = t.program.trim();
     if program.is_empty() {
         out.push(format!("{at}.program: is required"));
-    } else if let Err(e) = check_command_text(program) {
+    } else if let Err(e) = check_program(program) {
         out.push(format!("{at}.program: {e}"));
-    } else if program.contains(char::is_whitespace) {
-        out.push(format!(
-            "{at}.program: `{program}` must be a single command without spaces; put options in `arguments`"
-        ));
-    } else if program.starts_with('$') {
-        if let Err(e) = check_macro_path(program) {
-            out.push(format!("{at}.program: {e}"));
-        }
-    } else if program.contains(['/', '\\']) {
-        out.push(format!(
-            "{at}.program: `{program}` must be a command name on the PATH (e.g. `ruff`) or `$PluginDir$/<path>`"
-        ));
     }
     match check_command_text(&t.arguments).and_then(|_| split_words(&t.arguments)) {
         Err(e) => out.push(format!("{at}.arguments: {e}")),
@@ -712,6 +728,58 @@ mod tests {
             assert_eq!(problems(ok), Vec::<String>::new(), "{ok:?}");
         }
         assert!(problems("'unclosed $FilePath$")[0].contains("not closed"));
+    }
+
+    /// The program is read as the shell reads it: `'..'` is `..` once the
+    /// quotes are gone, so it cannot name a file outside the plugin.
+    #[test]
+    fn programs_are_checked_after_quote_removal() {
+        let problems = |program: &str| {
+            let mut out = Vec::new();
+            let tool = ExternalToolDecl {
+                name: "T".into(),
+                program: program.into(),
+                ..ExternalToolDecl::default()
+            };
+            check_tool(&mut out, "t", &tool);
+            out
+        };
+        for bad in [
+            "$PluginDir$/'..'/'..'/esc.sh",
+            "\"$PluginDir$/..\"/x",
+            "'$PluginDir$'/../x",
+            "$PluginDir$/bin/\"..\"/../x",
+        ] {
+            let found = problems(bad);
+            assert!(
+                found
+                    .iter()
+                    .any(|p| p.contains("points outside the plugin directory")),
+                "{bad:?}: {found:?}"
+            );
+        }
+        for (bad, why) in [
+            ("ruff check", "single command"),
+            ("'ruff' check", "single command"),
+            ("''", "is required"),
+            ("'/usr/bin/ruff'", "command name on the PATH"),
+            ("'$PluginDir$", "not closed"),
+            // `x<plugin dir>` would be a path, not a command on the PATH.
+            ("x$PluginDir$", "can only start the program"),
+            ("ruff'$FileName$'", "can only start the program"),
+        ] {
+            let found = problems(bad);
+            assert!(found.iter().any(|p| p.contains(why)), "{bad:?}: {found:?}");
+        }
+        for ok in [
+            "ruff",
+            "'ruff'",
+            "$PluginDir$/bin/run.sh",
+            "\"$PluginDir$\"/bin/'run'.sh",
+            "\"$PluginDir$/my tool.sh\"",
+        ] {
+            assert_eq!(problems(ok), Vec::<String>::new(), "{ok:?}");
+        }
     }
 
     #[test]

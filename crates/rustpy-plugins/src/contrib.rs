@@ -16,6 +16,7 @@ use crate::manifest::{
     MANIFEST_FILE, MAX_MANIFEST_BYTES, PLUGIN_DIR_MACRO,
 };
 use crate::paths::{absolute, existing_file_inside, read_text_limited};
+use crate::sha256::sha256_hex;
 use crate::shell;
 
 /// Contribution files larger than this are rejected.
@@ -76,6 +77,10 @@ pub struct GrammarContribution {
     pub extensions: Vec<String>,
     /// The grammar's `scopeName`, e.g. `source.nim`.
     pub scope_name: String,
+    /// SHA-256 (hex) of the grammar file when the plugin was loaded. An
+    /// update keeps the file's path, so this is what tells an editor that
+    /// loaded the grammar to load it again.
+    pub sha256: String,
 }
 
 /// One entry for Tools › External Tools.
@@ -351,10 +356,13 @@ fn resolve(
 
     for (i, decl) in c.textmate_grammars.iter().enumerate() {
         let at = format!("contributes.textmate_grammars[{i}]");
-        let resolved = existing_file_inside(dir, &decl.path)
-            .and_then(|path| grammar_scope(&path, &decl.path).map(|scope| (path, scope)));
+        let resolved = existing_file_inside(dir, &decl.path).and_then(|path| {
+            let text = read_text_limited(&path, MAX_CONTRIBUTION_BYTES, &decl.path)?;
+            let scope = grammar_scope(&text, &decl.path)?;
+            Ok((path, scope, sha256_hex(text.as_bytes())))
+        });
         match resolved {
-            Ok((path, scope_name)) => out.textmate_grammars.push(GrammarContribution {
+            Ok((path, scope_name, sha256)) => out.textmate_grammars.push(GrammarContribution {
                 plugin_id: plugin_id.clone(),
                 path,
                 language: decl.language.trim().to_string(),
@@ -364,6 +372,7 @@ fn resolve(
                     .filter_map(|e| normalize_extension(e).ok())
                     .collect(),
                 scope_name,
+                sha256,
             }),
             Err(e) => errors.push(format!("{at}: {e}")),
         }
@@ -971,13 +980,12 @@ fn parse_keymap(
 
 // ----- TextMate grammars --------------------------------------------------------------
 
-/// Reads a grammar's `scopeName`, checking the file is a TextMate grammar.
-fn grammar_scope(path: &Path, rel: &str) -> Result<String, String> {
-    let text = read_text_limited(path, MAX_CONTRIBUTION_BYTES, rel)?;
+/// A grammar's `scopeName`, checking the text of file `rel` is a TextMate grammar.
+fn grammar_scope(text: &str, rel: &str) -> Result<String, String> {
     let not_grammar = |what: &str| format!("`{rel}` is not a TextMate grammar ({what})");
     if rel.to_ascii_lowercase().ends_with(".json") {
         let value: Value =
-            serde_json::from_str(&text).map_err(|e| format!("`{rel}` is not valid JSON: {e}"))?;
+            serde_json::from_str(text).map_err(|e| format!("`{rel}` is not valid JSON: {e}"))?;
         let scope = value
             .get("scopeName")
             .and_then(Value::as_str)
@@ -991,7 +999,7 @@ fn grammar_scope(path: &Path, rel: &str) -> Result<String, String> {
         if !text.contains("<plist") {
             return Err(not_grammar("not a property list"));
         }
-        plist_string(&text, "scopeName").ok_or_else(|| not_grammar("no `scopeName`"))
+        plist_string(text, "scopeName").ok_or_else(|| not_grammar("no `scopeName`"))
     }
 }
 
@@ -1021,11 +1029,16 @@ pub(crate) fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// The file a `$PluginDir$/…` program names (relative to the plugin directory).
-pub(crate) fn plugin_program(decl: &ExternalToolDecl) -> Option<&str> {
-    let rel = decl.program.trim().strip_prefix(PLUGIN_DIR_MACRO)?;
-    let rel = rel.trim_start_matches('/');
-    (!rel.is_empty()).then_some(rel)
+/// The file a `$PluginDir$/…` program names (relative to the plugin
+/// directory), read the way the shell reads the program: after quote removal,
+/// so `"$PluginDir$"/bin/'run'.sh` names `bin/run.sh`.
+pub(crate) fn plugin_program(decl: &ExternalToolDecl) -> Option<String> {
+    let words = shell::split_words(decl.program.trim()).ok()?;
+    let [word] = words.as_slice() else {
+        return None;
+    };
+    let rel = word.strip_prefix(PLUGIN_DIR_MACRO)?.trim_start_matches('/');
+    (!rel.is_empty()).then(|| rel.to_string())
 }
 
 /// The tool with `$PluginDir$` replaced, and the plugin file it runs (for
@@ -1036,7 +1049,7 @@ fn resolve_tool(
     plugin_name: &str,
 ) -> Result<(ExternalTool, Option<PathBuf>), String> {
     let program_file = plugin_program(decl)
-        .map(|rel| existing_file_inside(dir, rel))
+        .map(|rel| existing_file_inside(dir, &rel))
         .transpose()?;
     let dir_text = dir.to_string_lossy();
     let group = decl.group.trim();
@@ -1270,7 +1283,13 @@ mod tests {
                 format!("{dir_text}/c"),
             ]
         );
-        assert_eq!(plugin_program(&decl), Some("bin/run.sh"));
+        assert_eq!(plugin_program(&decl).as_deref(), Some("bin/run.sh"));
+        // The program file is the one the shell runs: quotes are removed first.
+        let quoted = ExternalToolDecl {
+            program: "\"$PluginDir$\"/bin/'run'.sh".into(),
+            ..decl.clone()
+        };
+        assert_eq!(plugin_program(&quoted).as_deref(), Some("bin/run.sh"));
         let on_path = ExternalToolDecl {
             program: "ruff".into(),
             ..decl

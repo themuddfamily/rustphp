@@ -13,9 +13,9 @@
 //! - TextMate grammars ([`textmate_grammars`]): loaded with the TextMate
 //!   bundles (the user's bundles win), for files without a built-in
 //!   highlighter whose extension the plugin declares,
-//! - tool macros: [`tool_macro_values`] and [`expand_macros_for_shell`] fill
-//!   in `$FilePath$` and the other macros of every external tool, quoted for
-//!   the shell the tools run in.
+//! - tool macros: [`tool_macro_values`] and [`tool_script`] fill in
+//!   `$FilePath$` and the other macros of every external tool and file
+//!   watcher, handing the values to the shell the tools run in as variables.
 //!
 //! The registry is loaded once per process, on first use, and replaced after
 //! every change made in Settings › Plugins, so changes apply without a
@@ -124,7 +124,7 @@ pub fn update<R>(f: impl FnOnce(&mut PluginRegistry) -> R) -> R {
 }
 
 /// Re-reads the plugins from disk (after an install by a background job, or
-/// settings imported from a bundle).
+/// whenever the settings are re-read; settings bundles leave plugins alone).
 pub fn reload() {
     update(PluginRegistry::reload);
 }
@@ -275,13 +275,16 @@ pub fn tool_macro_values(file: Option<&Path>, project_root: &Path, line: usize, 
     ]
 }
 
-/// A tool's program or arguments — shell text, the IDE runs tools through
-/// `sh` — with each macro replaced by its value quoted for the place it
-/// stands, so a file name with spaces or shell characters is one argument
-/// and never runs as a command.
-pub fn expand_macros_for_shell(text: &str, values: &[(&'static str, String)]) -> String {
+/// The `sh` script that runs a tool: `exec <program> <arguments>` (shell
+/// text) with the macros filled in by [`rustpy_plugins::tool_script`]. A
+/// value that is not a plain word reaches the shell in a variable, so a file
+/// name with spaces or shell syntax is one argument and never runs as a
+/// command, wherever the macro stands (also in `"$(basename $FilePath$)"`).
+/// Fails when a macro stands where the shell evaluates arithmetic and its
+/// value is not a number.
+pub fn tool_script(program: &str, arguments: &str, values: &[(&'static str, String)]) -> Result<String, String> {
     let pairs: Vec<(&str, &str)> = values.iter().map(|(name, value)| (*name, value.as_str())).collect();
-    rustpy_plugins::expand_tool_macros(text, &pairs)
+    rustpy_plugins::tool_script(program, arguments, &pairs)
 }
 
 /// `text` with the macros replaced by their values as they are (for a
@@ -565,12 +568,42 @@ mod tests {
         assert_eq!(names, allowed);
         let all: String = allowed.iter().map(|m| format!("[${m}$]")).collect();
         assert_eq!(expand_macros_verbatim(&all, &values), "[/p/my pkg/test_x.py][/p/my pkg][test_x.py][test_x][/p][7][/venv/bin]");
-        // Shell text gets quoted values; a working directory gets them as they are.
-        assert_eq!(expand_macros_for_shell("pytest $FilePath$ -k \"$FileNameWithoutExtension$\" --line=$LineNumber$", &values), "pytest '/p/my pkg/test_x.py' -k \"test_x\" --line=7");
+        // Shell text gets values that are not plain words in variables; a working directory gets them as they are.
+        assert_eq!(
+            tool_script("pytest", "$FilePath$ -k \"$FileNameWithoutExtension$\" --line=$LineNumber$", &values).unwrap(),
+            "#!/bin/sh\nrustpy_FilePath='/p/my pkg/test_x.py'\nexec pytest \"${rustpy_FilePath}\" -k \"test_x\" --line=7\n"
+        );
         assert_eq!(expand_macros_verbatim("$FileDir$/out", &values), "/p/my pkg/out");
         // Without a file the file macros are empty (and vanish from a command line).
         let none = tool_macro_values(None, Path::new("/p"), 1, None);
         assert_eq!(expand_macros_verbatim("[$FilePath$][$FileDir$][$FileName$][$FileNameWithoutExtension$][$PyInterpreterDirectory$]", &none), "[][][][][]");
-        assert_eq!(expand_macros_for_shell("ruff check $FilePath$", &none), "ruff check ");
+        assert_eq!(tool_script("ruff", "check $FilePath$", &none).unwrap(), "#!/bin/sh\nexec ruff check \n");
+    }
+
+    /// Review finding: a file watcher `printf '[%s]\n' "$(basename $FilePath$)"`
+    /// on `x;touch PWNED;.py` created PWNED, because `$(…)` inside "…" was
+    /// taken for quoted text and the file name was pasted into the script.
+    #[cfg(unix)]
+    #[test]
+    fn file_names_never_run_inside_command_substitutions() {
+        let dir = std::env::temp_dir().join(format!("rustpy-tool-script-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |arguments: &str, file: &str| {
+            let values = tool_macro_values(Some(dir.join(file).as_path()), &dir, 1, None);
+            let script = dir.join("tool.sh");
+            std::fs::write(&script, tool_script("printf", arguments, &values).unwrap()).unwrap();
+            let out = std::process::Command::new("sh").arg(&script).current_dir(&dir).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(run("'[%s]\\n' \"$(basename $FilePath$)\"", "x;touch PWNED;.py"), "[x;touch PWNED;.py]\n");
+        assert_eq!(run("'[%s]\\n' \"$(basename \"$FilePath$\")\"", "a\"$(touch M)\".py"), "[a\"$(touch M)\".py]\n");
+        assert_eq!(run("'[%s]\\n' \"`basename \\\"$FileName$\\\"`\"", "b `touch M` c.py"), "[b `touch M` c.py]\n");
+        assert!(!dir.join("PWNED").exists() && !dir.join("M").exists(), "a file name ran as a command");
+        // Arithmetic evaluates text: a file name there is refused, a line number works.
+        let values = tool_macro_values(Some(dir.join("a[$(touch M)].py").as_path()), &dir, 12, None);
+        assert!(tool_script("echo", "$(( $FileName$ ))", &values).unwrap_err().contains("not a number"));
+        assert!(tool_script("echo", "$(( $LineNumber$ + 1 ))", &values).unwrap().ends_with("exec echo $(( 12 + 1 ))\n"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

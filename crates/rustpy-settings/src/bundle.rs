@@ -1,6 +1,6 @@
 //! File › Manage IDE Settings: export/import the configuration directory as a
-//! single JSON bundle (text files only; logs, local history, caches and
-//! machine-specific interpreter wrappers are skipped).
+//! single JSON bundle (text files only; logs, local history, caches,
+//! machine-specific interpreter wrappers and installed plugins are skipped).
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,19 @@ use anyhow::{bail, Context};
 
 const FORMAT: &str = "rustpy-settings";
 const MAX_FILE: u64 = 5 * 1024 * 1024;
-const SKIP_DIRS: &[&str] = &["log", "local_history", "caches", "interpreters", "backups"];
+/// Top-level directories of the configuration that are neither exported nor
+/// imported. `plugins` holds installed plugins: programs that must stay
+/// executable, binary files a text bundle cannot carry, and versions that
+/// must not be mixed file by file. Only an install (Settings › Plugins) puts
+/// a plugin there.
+const SKIP_DIRS: &[&str] = &["log", "local_history", "caches", "interpreters", "backups", "plugins"];
+
+/// Whether bundle path `rel` lies in one of the [`SKIP_DIRS`]. Case is
+/// ignored: `Plugins/…` is the plugins directory on Windows and macOS.
+fn skipped(rel: &Path) -> bool {
+    let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy());
+    first.is_some_and(|first| SKIP_DIRS.iter().any(|d| first.eq_ignore_ascii_case(d)))
+}
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> anyhow::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.flatten().collect();
@@ -18,7 +30,7 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> anyhow::
         let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         let ft = e.file_type()?;
         if ft.is_dir() {
-            if dir == root && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()) {
+            if dir == root && skipped(Path::new(&e.file_name())) {
                 continue;
             }
             collect(root, &path, out)?;
@@ -73,7 +85,9 @@ pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<Str
     let mut plan = Vec::new();
     for (rel, content) in files {
         let Some(relp) = safe_relative(rel) else { bail!("unsafe path in bundle: {rel}") };
-        if SKIP_DIRS.iter().any(|d| relp.starts_with(d)) {
+        // Also when a bundle lists them (made by hand, or exported by a build
+        // that did not skip plugins yet).
+        if skipped(&relp) {
             continue;
         }
         if let Some(content) = content.as_str() {
@@ -160,6 +174,42 @@ mod tests {
         assert!(!d.join("a.json").exists(), "nothing is written when any path is unsafe");
         assert!(!d.parent().unwrap().join("evil").exists());
         let _ = std::fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Review finding: bundles carried installed plugins as text files, so a
+    /// plugin's program lost its executable bit on import (the tool then
+    /// failed with "Permission denied"), binary plugin files were dropped and
+    /// an import over an installed plugin mixed two versions file by file.
+    /// Plugins are not part of a settings bundle.
+    #[test]
+    fn plugins_are_neither_exported_nor_imported() {
+        let src = tmp("plugins-src");
+        std::fs::write(src.join("settings.json"), "{}").unwrap();
+        std::fs::create_dir_all(src.join("plugins/com.x/bin")).unwrap();
+        std::fs::write(src.join("plugins/com.x/plugin.json"), "{\"id\": \"com.x\"}").unwrap();
+        std::fs::write(src.join("plugins/com.x/bin/run.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(src.join("plugins/state.json"), "{}").unwrap();
+        let out = src.join("export.json");
+        assert_eq!(export_bundle(&src, &out).unwrap(), ["settings.json"]);
+        assert!(!std::fs::read_to_string(&out).unwrap().contains("plugins/"));
+
+        // A bundle that lists plugin files anyway: they are not written.
+        let dst = tmp("plugins-dst");
+        std::fs::create_dir_all(dst.join("plugins/com.x")).unwrap();
+        std::fs::write(dst.join("plugins/com.x/plugin.json"), "installed").unwrap();
+        let files = serde_json::json!({
+            "settings.json": "{}",
+            "plugins/com.x/plugin.json": "from the bundle",
+            "plugins/com.y/plugin.json": "{}",
+            "Plugins/com.z/plugin.json": "{}",
+        });
+        let bundle = dst.join("bundle.json");
+        std::fs::write(&bundle, serde_json::json!({"format": FORMAT, "version": 1, "files": files}).to_string()).unwrap();
+        assert_eq!(import_bundle(&dst, &bundle).unwrap(), ["settings.json"]);
+        assert_eq!(std::fs::read_to_string(dst.join("plugins/com.x/plugin.json")).unwrap(), "installed");
+        assert!(!dst.join("plugins/com.y").exists() && !dst.join("Plugins").exists());
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
     }
 
     #[test]
