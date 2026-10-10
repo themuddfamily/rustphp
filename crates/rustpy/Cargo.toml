@@ -13,11 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 rustpy-ui.workspace = true
-rustpy-settings.workspace = true
-rustpy-core.workspace = true
-anyhow.workspace = true
+rustpy-cli.workspace = true
 log.workspace = true
-env_logger.workspace = true
 
 # Debian package built by cargo-deb (packaging/linux/build-deb.sh runs `cargo deb -p rustpy`).
 # Asset sources are relative to this crate directory; cargo-deb maps `target/release/` to the

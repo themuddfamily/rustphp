@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod cli_requests;
 mod console_exec;
 mod editor_actions;
 mod find_bar;
@@ -4315,8 +4316,9 @@ impl IdeApp {
             SaveContext => self.dialog = Dialog::SaveContext(String::new()),
             LoadContext => self.open_load_context_popup(),
             ClearContext => self.restore_context(rustpy_settings::tasks::EditorContext::default(), true),
+            CreateLauncherScript => self.create_command_line_launcher(),
             ShowLogInFiles => {
-                let dir = rustpy_settings::Settings::config_dir().join("log");
+                let dir = rustpy_settings::Settings::log_dir();
                 let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
                 match std::process::Command::new(opener).arg(&dir).spawn() {
                     Ok(_) => self.set_status(format!("Opened {}", dir.display())),
@@ -5254,6 +5256,7 @@ impl IdeApp {
                 for a in [Action::OpenInBrowser, Action::BuildSphinxDocs, Action::RunManageTask, Action::AddRemoteInterpreter, Action::QuickList] {
                     item(ui, &mut pending, a);
                 }
+                item(ui, &mut pending, Action::CreateLauncherScript);
                 ui.menu_button("Deployment", |ui| {
                     for a in [Action::DeploymentConfiguration, Action::DeploymentUpload, Action::DeploymentDownload, Action::DeploymentSync, Action::DeploymentBrowse] {
                         item(ui, &mut pending, a);

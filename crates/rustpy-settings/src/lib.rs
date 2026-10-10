@@ -431,6 +431,25 @@ impl Settings {
         dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join(APP_DIR_NAME)
     }
 
+    /// Caches and other state that can be rebuilt (PyCharm's system directory):
+    /// Local History. `RUSTPY_SYSTEM_DIR` (set by `rustpy --system-dir`), otherwise
+    /// the configuration directory.
+    pub fn system_dir() -> PathBuf {
+        match std::env::var_os("RUSTPY_SYSTEM_DIR").filter(|d| !d.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => Self::config_dir(),
+        }
+    }
+
+    /// Where `rustpy.log` is written: `RUSTPY_LOG_DIR` (set by `rustpy --log-dir`),
+    /// otherwise `log/` in the system directory.
+    pub fn log_dir() -> PathBuf {
+        match std::env::var_os("RUSTPY_LOG_DIR").filter(|d| !d.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => Self::system_dir().join("log"),
+        }
+    }
+
     pub fn settings_path() -> PathBuf {
         Self::config_dir().join("settings.json")
     }
@@ -510,6 +529,13 @@ impl Settings {
 /// `RUSTPY_TRUST_ALL` (any value) trusts every project, as headless smoke tests need.
 pub fn trust_all_from_env() -> bool {
     std::env::var_os("RUSTPY_TRUST_ALL").is_some()
+}
+
+/// `RUSTPY_DISABLE_PLUGINS` (any value, set by `rustpy --disable-plugins`): start
+/// without user-installed extensions (TextMate bundles), like PyCharm's
+/// "disableNonBundledPlugins".
+pub fn plugins_disabled() -> bool {
+    std::env::var_os("RUSTPY_DISABLE_PLUGINS").is_some()
 }
 
 /// Per-project workspace state (`.rustpy/workspace.json`).

@@ -39,10 +39,11 @@ pub(super) fn decide_open(current: Option<&Path>, target: &Path, pref: OpenProje
 }
 
 /// Starts another RustPy process on `root` (settings are merged safely between
-/// processes, see `rustpy_settings::persist`).
+/// processes, see `rustpy_settings::persist`). `--new-window` keeps it from
+/// handing the folder back to this IDE (the single-instance launcher).
 pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
-    let mut child = std::process::Command::new(exe).arg(root).stdin(std::process::Stdio::null()).spawn()?;
+    let mut child = std::process::Command::new(exe).arg("--new-window").arg(root).stdin(std::process::Stdio::null()).spawn()?;
     // Reap the child when it exits so it does not linger as a zombie.
     std::thread::spawn(move || {
         let _ = child.wait();

@@ -38,6 +38,7 @@ rustpy-deploy = { path = "crates/rustpy-deploy" }
 rustpy-gherkin = { path = "crates/rustpy-gherkin" }
 rustpy-spell = { path = "crates/rustpy-spell" }
 rustpy-textmate = { path = "crates/rustpy-textmate" }
+rustpy-cli = { path = "crates/rustpy-cli" }
 rustpy-ui = { path = "crates/rustpy-ui" }
 
 anyhow = "1"
@@ -78,6 +79,10 @@ egui_extras = { version = "0.36", features = ["syntect"] }
 pretty_assertions = "1"
 insta = "1"
 tempfile = "3"
+# rustpy-cli: pyproject.toml ([tool.black]) and the single-instance token and lock.
+toml = "1"
+getrandom = "0.3"
+libc = "0.2"
 
 [profile.dev]
 opt-level = 1

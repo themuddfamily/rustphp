@@ -559,7 +559,9 @@ impl IdeApp {
     /// Loads the TextMate bundles when the list in the settings changed and
     /// gives open editors the grammars of the new set (every frame).
     pub(super) fn sync_textmate_bundles(&mut self, ctx: &egui::Context) {
-        if self.settings_ui.textmate.sync(&self.settings.textmate_bundles) {
+        // `rustpy --disable-plugins`: no user-installed grammars this session.
+        let bundles: &[TextMateBundle] = if rustpy_settings::plugins_disabled() { &[] } else { &self.settings.textmate_bundles };
+        if self.settings_ui.textmate.sync(bundles) {
             let bundles = &self.settings_ui.textmate;
             for tab in &mut self.tabs {
                 if tab.image.is_none() && tab.notebook.is_none() {

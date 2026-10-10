@@ -134,6 +134,7 @@ actions! {
     TrustProject => ("TrustProject", "Trust Project", []),
     AddRemoteInterpreter => ("AddRemoteInterpreter", "Add Remote Interpreter…", []),
     QuickList => ("QuickList", "Quick List", ["Ctrl+Alt+Shift+Q"]),
+    CreateLauncherScript => ("CreateLauncherScript", "Create Command-line Launcher…", []),
     ShowLogInFiles => ("ShowLogInFiles", "Show Log in Files", []),
     LearnIdeFeatures => ("ShowLearnPanel", "Learn IDE Features", []),
     DeploymentConfiguration => ("Deployment.Configuration", "Configuration…", []),
