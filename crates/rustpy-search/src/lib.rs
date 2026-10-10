@@ -1,6 +1,7 @@
 //! RustPy IDE — Find in Files, file finder and fuzzy matching
 //! (roadmap §2.7 "Find in Files", "Go to File", "Search Everywhere").
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -105,43 +106,145 @@ fn is_text_file(path: &Path) -> bool {
 
 /// Lists project files (respecting .gitignore and skipping caches).
 pub fn project_files(root: &Path) -> Vec<PathBuf> {
-    let walker = ignore::WalkBuilder::new(root).hidden(true).git_ignore(true).git_exclude(true).follow_links(false).max_depth(Some(24)).filter_entry(|e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n))).build();
+    project_files_excluding(root, &[])
+}
+
+/// [`project_files`] without the contents of `excluded` directories (folders
+/// marked *Excluded* in the Project view).
+pub fn project_files_excluding(root: &Path, excluded: &[PathBuf]) -> Vec<PathBuf> {
+    let excluded: Vec<PathBuf> = excluded.to_vec();
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .git_ignore(true)
+        .git_exclude(true)
+        .follow_links(false)
+        .max_depth(Some(24))
+        .filter_entry(move |e| !e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP_DIRS.contains(&n)) && !excluded.iter().any(|x| e.path().starts_with(x)))
+        .build();
     walker.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).collect()
 }
 
-/// Searches `root` for `query` (parallel over files). `cancel` may be set to stop early.
-pub fn find_in_files(root: &Path, query: &str, opts: &SearchOptions, cancel: Option<Arc<AtomicBool>>) -> Result<SearchResults, String> {
+/// What a search reads besides the files on disk.
+#[derive(Clone, Debug, Default)]
+pub struct SearchSources {
+    /// Editor text by path, searched instead of the file on disk (so unsaved
+    /// changes are found and match positions agree with the editor).
+    pub overrides: HashMap<PathBuf, String>,
+    /// Directories that are never searched (marked *Excluded*).
+    pub excluded: Vec<PathBuf>,
+    /// Search exactly these files (the *Open Files* scope) instead of walking the root.
+    pub only: Option<Vec<PathBuf>>,
+}
+
+/// Cancellation flag and progress counters of a running search, shared with
+/// the thread that displays it.
+#[derive(Debug, Default)]
+pub struct SearchControl {
+    pub cancel: AtomicBool,
+    pub files_total: AtomicUsize,
+    pub files_done: AtomicUsize,
+}
+
+impl SearchControl {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+/// How a finished (or cancelled) search went.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchSummary {
+    pub files_searched: usize,
+    pub matches: usize,
+    pub truncated: bool,
+    pub cancelled: bool,
+}
+
+/// `text`'s lines with the byte offset where each starts (line endings are
+/// stripped like [`str::lines`] does).
+pub fn lines_with_offsets(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut start = 0;
+    text.split_inclusive('\n').map(move |seg| {
+        let off = start;
+        start += seg.len();
+        let line = match seg.strip_suffix('\n') {
+            Some(l) => l.strip_suffix('\r').unwrap_or(l),
+            None => seg,
+        };
+        (off, line)
+    })
+}
+
+/// File-name filter for the file mask (and binary extensions).
+fn mask_filter(root: &Path, opts: &SearchOptions) -> impl Fn(&Path) -> bool {
+    let (inc, exc) = parse_mask(&opts.file_mask);
+    let root = root.to_path_buf();
+    move |p: &Path| {
+        if !is_text_file(p) {
+            return false;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let rel = p.strip_prefix(&root).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        let ok_inc = inc.is_empty() || inc.iter().any(|g| if g.has_slash() { g.matches(&rel) } else { g.matches(name) });
+        let ok_exc = !exc.iter().any(|g| if g.has_slash() { g.matches(&rel) } else { g.matches(name) });
+        ok_inc && ok_exc
+    }
+}
+
+/// Find in Files over editor-or-disk text: walks `root` (or searches
+/// `sources.only`), skips excluded directories, prefers
+/// `sources.overrides` to the disk and hands matches to `sink` one file at a
+/// time as they are found (from worker threads, in no particular order; see
+/// [`sort_matches`]). `control` cancels the search and counts progress.
+pub fn find_in_files_with(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
+    search_impl(root, query, opts, sources, control, None, sink)
+}
+
+fn search_impl(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources, control: &SearchControl, extra_cancel: Option<&AtomicBool>, sink: &(dyn Fn(Vec<SearchMatch>) + Sync)) -> Result<SearchSummary, String> {
     if query.is_empty() {
-        return Ok(SearchResults::default());
+        return Ok(SearchSummary::default());
     }
     let re = build_regex(query, opts)?;
-    let (inc, exc) = parse_mask(&opts.file_mask);
-    let files: Vec<PathBuf> = project_files(root)
-        .into_iter()
-        .filter(|p| is_text_file(p))
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let rel = p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/");
-            let ok_inc = inc.is_empty() || inc.iter().any(|g| if g.has_slash() { g.matches(&rel) } else { g.matches(name) });
-            let ok_exc = !exc.iter().any(|g| if g.has_slash() { g.matches(&rel) } else { g.matches(name) });
-            ok_inc && ok_exc
-        })
-        .collect();
+    let keep = mask_filter(root, opts);
+    let not_excluded = |p: &Path| !sources.excluded.iter().any(|x| p.starts_with(x));
+    let mut files: Vec<PathBuf> = match &sources.only {
+        Some(only) => only.iter().filter(|p| keep(p) && not_excluded(p)).cloned().collect(),
+        None => project_files_excluding(root, &sources.excluded).into_iter().filter(|p| keep(p)).collect(),
+    };
+    if sources.only.is_none() {
+        // Open editors whose file is not on disk (any more) are searched too.
+        let mut extra: Vec<PathBuf> = sources.overrides.keys().filter(|p| p.starts_with(root) && keep(p) && not_excluded(p) && !p.exists()).cloned().collect();
+        extra.sort();
+        files.extend(extra);
+    }
+    control.files_total.store(files.len(), Ordering::Relaxed);
+    let cancelled = || control.is_cancelled() || extra_cancel.is_some_and(|c| c.load(Ordering::Relaxed));
     let count = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
-    let results: Mutex<Vec<SearchMatch>> = Mutex::new(Vec::new());
     let max = opts.max_results;
     files.par_iter().for_each(|path| {
-        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) || truncated.load(Ordering::Relaxed) {
+        if cancelled() || truncated.load(Ordering::Relaxed) {
             return;
         }
-        let Ok(bytes) = std::fs::read(path) else { return };
-        if bytes.len() > 4 * 1024 * 1024 || bytes.iter().take(8000).any(|b| *b == 0) {
-            return;
-        }
-        let text = String::from_utf8_lossy(&bytes);
+        let disk;
+        let text: &str = match sources.overrides.get(path) {
+            Some(t) => t,
+            None => match std::fs::read(path) {
+                Ok(bytes) if bytes.len() <= 4 * 1024 * 1024 && !bytes.iter().take(8000).any(|b| *b == 0) => {
+                    disk = String::from_utf8_lossy(&bytes).into_owned();
+                    &disk
+                }
+                _ => {
+                    control.files_done.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+            },
+        };
         let mut local = Vec::new();
-        for (i, line) in text.lines().enumerate() {
+        for (i, (_, line)) in lines_with_offsets(text).enumerate() {
             for m in re.find_iter(line) {
                 local.push(SearchMatch { path: path.clone(), line: i, start: m.start(), end: m.end(), line_text: line.to_string() });
                 if local.len() > 500 {
@@ -149,18 +252,83 @@ pub fn find_in_files(root: &Path, query: &str, opts: &SearchOptions, cancel: Opt
                 }
             }
         }
+        control.files_done.fetch_add(1, Ordering::Relaxed);
         if !local.is_empty() {
             let n = count.fetch_add(local.len(), Ordering::Relaxed);
             if n + local.len() > max {
                 truncated.store(true, Ordering::Relaxed);
                 local.truncate(max.saturating_sub(n));
             }
-            results.lock().unwrap().extend(local);
+            if !local.is_empty() {
+                sink(local);
+            }
         }
     });
-    let mut matches = results.into_inner().unwrap();
+    Ok(SearchSummary { files_searched: files.len(), matches: count.load(Ordering::Relaxed).min(max), truncated: truncated.load(Ordering::Relaxed), cancelled: cancelled() })
+}
+
+/// Orders matches by file, line and column (streamed batches arrive unordered).
+pub fn sort_matches(matches: &mut [SearchMatch]) {
     matches.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)).then(a.start.cmp(&b.start)));
-    Ok(SearchResults { matches, files_searched: files.len(), truncated: truncated.load(Ordering::Relaxed) })
+}
+
+/// Searches `root` for `query` (parallel over files). `cancel` may be set to stop early.
+pub fn find_in_files(root: &Path, query: &str, opts: &SearchOptions, cancel: Option<Arc<AtomicBool>>) -> Result<SearchResults, String> {
+    let control = SearchControl::default();
+    let results: Mutex<Vec<SearchMatch>> = Mutex::new(Vec::new());
+    let sink = |batch: Vec<SearchMatch>| results.lock().unwrap().extend(batch);
+    let summary = search_impl(root, query, opts, &SearchSources::default(), &control, cancel.as_deref(), &sink)?;
+    let mut matches = results.into_inner().unwrap();
+    sort_matches(&mut matches);
+    Ok(SearchResults { matches, files_searched: summary.files_searched, truncated: summary.truncated })
+}
+
+/// The text that replaces the match of `re` starting at byte `start` of
+/// `line`: `replacement` with `$1`/`${name}` groups expanded in regex mode,
+/// verbatim otherwise.
+pub fn replacement_text(re: &regex::Regex, line: &str, start: usize, replacement: &str, regex_mode: bool) -> String {
+    if !regex_mode {
+        return replacement.to_string();
+    }
+    match re.captures_at(line, start) {
+        Some(caps) => {
+            let mut out = String::new();
+            caps.expand(replacement, &mut out);
+            out
+        }
+        None => replacement.to_string(),
+    }
+}
+
+/// Replace in Files edits for `text`: `(byte range, new text)` for each match
+/// found line by line exactly as [`find_in_files_with`] reports them, minus
+/// the ones `keep(line, start_column)` rejects (occurrences excluded in the
+/// preview).
+pub fn replace_edits(text: &str, query: &str, replacement: &str, opts: &SearchOptions, keep: &dyn Fn(usize, usize) -> bool) -> Result<Vec<(std::ops::Range<usize>, String)>, String> {
+    let re = build_regex(query, opts)?;
+    let mut out = Vec::new();
+    for (i, (off, line)) in lines_with_offsets(text).enumerate() {
+        for m in re.find_iter(line) {
+            if m.start() == m.end() || !keep(i, m.start()) {
+                continue;
+            }
+            out.push((off + m.start()..off + m.end(), replacement_text(&re, line, m.start(), replacement, opts.regex)));
+        }
+    }
+    Ok(out)
+}
+
+/// Applies non-overlapping byte-range edits to `text`.
+pub fn apply_edits(text: &str, edits: &[(std::ops::Range<usize>, String)]) -> String {
+    let mut sorted: Vec<&(std::ops::Range<usize>, String)> = edits.iter().collect();
+    sorted.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut out = text.to_string();
+    for (r, rep) in sorted {
+        if r.end <= out.len() && out.is_char_boundary(r.start) && out.is_char_boundary(r.end) {
+            out.replace_range(r.clone(), rep);
+        }
+    }
+    out
 }
 
 /// Replaces all matches of `query` in `path`'s content with `replacement` (regex groups allowed).
@@ -291,6 +459,71 @@ mod tests {
         assert_eq!(r.matches.len(), 3);
         assert_eq!(replace_in_file(&dir.path().join("notes.txt"), "hello", "bye", &SearchOptions::default()).unwrap(), 1);
         assert_eq!(std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "bye there\n");
+    }
+
+    fn collect(root: &Path, query: &str, opts: &SearchOptions, sources: &SearchSources) -> (Vec<SearchMatch>, SearchSummary, usize) {
+        let control = SearchControl::default();
+        let batches = Mutex::new(Vec::new());
+        let sink = |b: Vec<SearchMatch>| batches.lock().unwrap().push(b);
+        let summary = find_in_files_with(root, query, opts, sources, &control, &sink).unwrap();
+        let batches = batches.into_inner().unwrap();
+        let n_batches = batches.len();
+        let mut all: Vec<SearchMatch> = batches.into_iter().flatten().collect();
+        sort_matches(&mut all);
+        assert_eq!(control.files_done.load(Ordering::Relaxed), control.files_total.load(Ordering::Relaxed), "every file is counted");
+        (all, summary, n_batches)
+    }
+
+    #[test]
+    fn searches_unsaved_buffers_streams_per_file_and_skips_excluded_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("gen")).unwrap();
+        std::fs::write(root.join("a.py"), "needle = 1\n").unwrap();
+        std::fs::write(root.join("b.py"), "nothing here\n").unwrap();
+        std::fs::write(root.join("gen/out.py"), "needle()\n").unwrap();
+        // Disk only: three files searched, two contain the needle.
+        let (m, s, batches) = collect(root, "needle", &SearchOptions::default(), &SearchSources::default());
+        assert_eq!((m.len(), s.files_searched, batches), (2, 3, 2), "{m:?}");
+        // The editor buffer of b.py has an unsaved needle; a.py's buffer lost it.
+        let mut sources = SearchSources::default();
+        sources.overrides.insert(root.join("b.py"), "x = 0\nprint(needle)\n".into());
+        sources.overrides.insert(root.join("a.py"), "haystack = 1\n".into());
+        sources.excluded.push(root.join("gen"));
+        let (m, s, _) = collect(root, "needle", &SearchOptions::default(), &sources);
+        assert_eq!(s.files_searched, 2, "the excluded folder is not walked");
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0].path.file_name().unwrap().to_str().unwrap(), m[0].line, m[0].start), ("b.py", 1, 6));
+        // An open editor whose file is not on disk is searched too.
+        sources.overrides.insert(root.join("new.py"), "needle\n".into());
+        assert_eq!(collect(root, "needle", &SearchOptions::default(), &sources).0.len(), 2);
+        // `only`: just the listed files (Open Files scope).
+        let only = SearchSources { only: Some(vec![root.join("gen/out.py")]), ..Default::default() };
+        assert_eq!(collect(root, "needle", &SearchOptions::default(), &only).0.len(), 1);
+        assert!(project_files_excluding(root, &[root.join("gen")]).iter().all(|p| !p.starts_with(root.join("gen"))));
+        // A cancelled search reports so and stops early.
+        let control = SearchControl::default();
+        control.cancel();
+        let s = find_in_files_with(root, "needle", &SearchOptions::default(), &SearchSources::default(), &control, &|_| panic!("no results after cancel")).unwrap();
+        assert!(s.cancelled);
+    }
+
+    #[test]
+    fn replace_edits_expand_groups_and_skip_excluded_occurrences() {
+        let text = "foo(1)\r\nbar = foo(2) + foo(3)\nfoo";
+        let lines: Vec<(usize, &str)> = lines_with_offsets(text).collect();
+        assert_eq!(lines, vec![(0, "foo(1)"), (8, "bar = foo(2) + foo(3)"), (30, "foo")]);
+        let opts = SearchOptions { regex: true, case_sensitive: true, ..Default::default() };
+        // Exclude the second occurrence on line 1 (column 15).
+        let edits = replace_edits(text, r"foo\((\d)\)", "baz($1, 0)", &opts, &|line, col| !(line == 1 && col == 15)).unwrap();
+        assert_eq!(edits, vec![(0..6, "baz(1, 0)".to_string()), (14..20, "baz(2, 0)".to_string())]);
+        assert_eq!(apply_edits(text, &edits), "baz(1, 0)\r\nbar = baz(2, 0) + foo(3)\nfoo");
+        // Literal mode never expands `$1`.
+        let edits = replace_edits(text, "foo", "$1", &SearchOptions::default(), &|_, _| true).unwrap();
+        assert_eq!(edits.len(), 4);
+        assert!(edits.iter().all(|(_, t)| t == "$1"));
+        let re = build_regex(r"(\w+)=(\w+)", &opts).unwrap();
+        assert_eq!(replacement_text(&re, "a=b c=d", 4, "$2=$1", true), "d=c");
     }
 
     #[test]

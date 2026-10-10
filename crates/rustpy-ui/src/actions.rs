@@ -216,6 +216,7 @@ actions! {
     ReplaceStructurally => ("StructuralSearchPlugin.StructuralReplaceAction", "Replace Structurally…", []),
     ReplaceInFiles => ("ReplaceInPath", "Replace in Files…", ["Ctrl+Shift+R"]),
     FindUsages => ("FindUsages", "Find Usages", ["Alt+F7"]),
+    ShowUsages => ("ShowUsages", "Show Usages", ["Ctrl+Alt+F7"]),
     HighlightUsagesInFile => ("HighlightUsagesInFile", "Highlight Usages in File", ["Ctrl+Shift+F7"]),
     // ----- Navigate --------------------------------------------------------
     SearchEverywhere => ("SearchEverywhere", "Search Everywhere", ["Shift+Shift"]),
@@ -597,6 +598,9 @@ mod tests {
         assert_eq!(km.lookup(KeyChord::parse("Shift+F10").unwrap()), Some(Action::Run));
         assert!(km.shortcuts(Action::Copy).len() >= 2);
         assert_eq!(km.lookup(KeyChord::parse("Alt+Num1").unwrap()), Some(Action::ToggleProjectView));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Alt+F7").unwrap()), Some(Action::ShowUsages));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+T").unwrap()), Some(Action::GoToTest));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+B").unwrap()), Some(Action::GoToTypeDeclaration));
         // Every action id must be unique.
         let mut ids: Vec<_> = Action::ALL.iter().map(|a| a.id()).collect();
         ids.sort();
