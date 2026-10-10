@@ -92,9 +92,55 @@ impl InlineState {
         let Some(frame) = session.current_frame().filter(|f| f.path.as_deref() == Some(path)) else { return Vec::new() };
         let Some(snap) = self.by_function.get(&(path.to_path_buf(), frame.name.clone())).filter(|s| s.epoch == session.stop_epoch) else { return Vec::new() };
         let exec = frame.line.saturating_sub(1).min(line_count.saturating_sub(1));
-        let start = function_start(&line_text, exec, &frame.name);
-        inline_values(&snap.values, snap.previous.as_ref(), (start..=exec).map(|l| (l, line_text(l))))
+        let lines = frame_lines(&line_text, exec, &frame.name);
+        inline_values(&snap.values, snap.previous.as_ref(), lines.into_iter().map(|l| (l, line_text(l))))
     }
+}
+
+/// Lines (0-based) annotated for a frame of function `name` executing at `exec`:
+/// from the start of the function (or of the module code above) to the
+/// execution line, without the functions and classes defined in between. Their
+/// names belong to other scopes: the parameter `v` of a function above a
+/// module-level stop is not the module's `v`. A class line stays (its bases are
+/// names of this scope).
+fn frame_lines(line_text: &impl Fn(usize) -> String, exec: usize, name: &str) -> Vec<usize> {
+    let start = function_start(line_text, exec, name);
+    let module = name == "<module>";
+    let mut out = Vec::new();
+    let mut in_string: Option<String> = None;
+    // Indentation of the `def` / `class` whose body is left out.
+    let mut skip_deeper_than: Option<usize> = None;
+    // A module scan that starts inside a function body waits for module-level code.
+    let mut started = !module || start == 0;
+    for l in start..=exec {
+        let text = line_text(l);
+        // Lines inside a multi-line string, blank lines and comments neither
+        // open nor close a block.
+        let continued = in_string.is_some();
+        identifiers(&text, &mut in_string);
+        let t = text.trim_start();
+        if !continued && !t.is_empty() && !t.starts_with('#') {
+            let indent = indent_of(&text);
+            if skip_deeper_than.is_some_and(|d| indent <= d) {
+                skip_deeper_than = None;
+            }
+            started |= indent == 0;
+            let header = t.strip_prefix("async ").map_or(t, str::trim_start);
+            let (def, class) = (header.starts_with("def "), header.starts_with("class "));
+            let own_def = !module && l == start;
+            if started && skip_deeper_than.is_none() && (def || class) && !own_def {
+                skip_deeper_than = Some(indent);
+                if class {
+                    out.push(l);
+                }
+                continue;
+            }
+        }
+        if started && skip_deeper_than.is_none() {
+            out.push(l);
+        }
+    }
+    out
 }
 
 /// First line of the code of the function `name` executing at `exec` (0-based).
@@ -240,10 +286,27 @@ fn identifiers(text: &str, in_string: &mut Option<String>) -> Vec<String> {
     out
 }
 
-/// The expression to evaluate for the mouse at char `column` of `line`: the
+/// The expression the mouse hover evaluates at char `column` of `line`: the
 /// identifier there with the dotted / subscripted chain before it
 /// (`self.items[0].name` when hovering `name`). None outside identifiers.
+///
+/// Resting the mouse must not run the program's code (`f.readline().strip`
+/// would consume a line; `q.get().x` would block the suspended thread), so the
+/// chain holds no calls and subscripts hold only literals and names: hovering
+/// `strip` in `f.readline().strip()` gives None, hovering `readline` gives
+/// `f.readline`.
 pub fn hover_expression(line: &str, column: usize) -> Option<String> {
+    expression_at(line, column, false)
+}
+
+/// The expression Quick Evaluate Expression (Ctrl+Alt+F8) evaluates for the caret
+/// at char `column` of `line`: like [`hover_expression`], but an explicit request
+/// may run calls (`f(x).name`, `(a + b).c`).
+pub fn quick_evaluate_expression(line: &str, column: usize) -> Option<String> {
+    expression_at(line, column, true)
+}
+
+fn expression_at(line: &str, column: usize, calls: bool) -> Option<String> {
     let chars: Vec<char> = line.chars().collect();
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     if column >= chars.len() || !is_ident(chars[column]) {
@@ -263,7 +326,8 @@ pub fn hover_expression(line: &str, column: usize) -> Option<String> {
     if chars[start].is_ascii_digit() {
         return None;
     }
-    // Walk left over `.name`, `[...]` and `(...)` parts.
+    let partners = bracket_partners(&chars);
+    // Walk left over `.name`, `[...]` and (with `calls`) `(...)` parts.
     loop {
         let mut j = start;
         while j > 0 && chars[j - 1] == ' ' {
@@ -277,33 +341,33 @@ pub fn hover_expression(line: &str, column: usize) -> Option<String> {
             k -= 1;
         }
         // Brackets after a name: `a[0].b`, `f(x).b`.
+        let mut bracketed = false;
         while k > 0 && matches!(chars[k - 1], ']' | ')') {
-            let close = chars[k - 1];
-            let open = if close == ']' { '[' } else { '(' };
-            let mut depth = 0;
-            let mut m = k;
-            let mut found = None;
-            while m > 0 {
-                m -= 1;
-                if chars[m] == close {
-                    depth += 1;
-                } else if chars[m] == open {
-                    depth -= 1;
-                    if depth == 0 {
-                        found = Some(m);
-                        break;
-                    }
-                }
+            let close = k - 1;
+            if chars[close] == ')' && !calls {
+                return None; // the value of a call (or of a parenthesized expression)
             }
-            let Some(m) = found else { return Some(chars[start..end].iter().collect()) };
-            k = m;
+            // Unbalanced on this line: no complete expression.
+            let open = *partners.get(&close)?;
+            if chars[close] == ']' && !calls && !is_plain_subscript(&chars[open + 1..close]) {
+                return None;
+            }
+            k = open;
+            bracketed = true;
         }
         let name_end = k;
         while k > 0 && is_ident(chars[k - 1]) {
             k -= 1;
         }
         if k == name_end {
-            break; // `).x` of a call result: stop at the name we have
+            // No name before the brackets: `(a + b).c` or `[1, 2].count` starts the
+            // chain (Quick Evaluate only); a string or dict literal is not followed.
+            let literal_before = k > 0 && matches!(chars[k - 1], '"' | '\'' | '}');
+            if !(calls && bracketed) || literal_before {
+                return None;
+            }
+            start = k;
+            break;
         }
         start = k;
     }
@@ -345,6 +409,117 @@ fn inside_string_or_comment(before: &[char]) -> bool {
         i += 1;
     }
     quote.is_some()
+}
+
+/// For each closing bracket of a line (outside strings and comments), the index
+/// of the bracket that opens it.
+fn bracket_partners(chars: &[char]) -> HashMap<usize, usize> {
+    let mut out = HashMap::new();
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut quote: Option<Vec<char>> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = &quote {
+            if c == '\\' {
+                i += 2;
+            } else if chars[i..].starts_with(q) {
+                i += q.len();
+                quote = None;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        match c {
+            '#' => break,
+            '"' | '\'' => {
+                let q = if chars[i..].starts_with(&[c, c, c]) { vec![c, c, c] } else { vec![c] };
+                i += q.len();
+                quote = Some(q);
+                continue;
+            }
+            '(' | '[' | '{' => stack.push((c, i)),
+            ')' | ']' | '}' => {
+                let open = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if stack.last().is_some_and(|(o, _)| *o == open) {
+                    if let Some((_, at)) = stack.pop() {
+                        out.insert(i, at);
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whether a subscript holds only literals, names and attribute chains (`0`,
+/// `-1`, `'key'`, `i`, `self.n`, `1:3`, `i, j`): nothing that calls code.
+fn is_plain_subscript(content: &[char]) -> bool {
+    let mut any = false;
+    // The previous token was a value: a `-` after it would be a subtraction.
+    let mut operand = false;
+    let mut i = 0;
+    while i < content.len() {
+        let c = content[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let q: Vec<char> = if content[i..].starts_with(&[c, c, c]) { vec![c, c, c] } else { vec![c] };
+            let mut j = i + q.len();
+            loop {
+                if j >= content.len() {
+                    return false;
+                }
+                if content[j] == '\\' {
+                    j += 2;
+                } else if content[j..].starts_with(&q) {
+                    j += q.len();
+                    break;
+                } else {
+                    j += 1;
+                }
+            }
+            (i, any, operand) = (j, true, true);
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let s = i;
+            let number = c.is_ascii_digit();
+            while i < content.len() && (content[i].is_alphanumeric() || content[i] == '_' || (number && content[i] == '.')) {
+                i += 1;
+            }
+            let word: String = content[s..i].iter().collect();
+            if i < content.len() && (content[i] == '"' || content[i] == '\'') {
+                // A string prefix: f-strings (and t-strings) run code.
+                if word.chars().count() > 2 || !word.chars().all(|ch| "rRbBuU".contains(ch)) {
+                    return false;
+                }
+                continue;
+            }
+            if !number && KEYWORDS.contains(&word.as_str()) && !matches!(word.as_str(), "True" | "False" | "None") {
+                return false;
+            }
+            (any, operand) = (true, true);
+            continue;
+        }
+        match c {
+            '.' if operand => {}
+            ':' | ',' => operand = false,
+            '-' if !operand => {}
+            _ => return false,
+        }
+        i += 1;
+    }
+    any
 }
 
 /// State of the editor's value popup (hover or Quick Evaluate).
@@ -426,6 +601,130 @@ mod tests {
         assert_eq!(hover_expression("print('total is')", 8), None, "string");
         assert_eq!(hover_expression("for x in range(3):", 0), None, "keyword");
         assert_eq!(hover_expression("d[k].v", 5).as_deref(), Some("d[k].v"));
+    }
+
+    /// The mouse hover never builds an expression that calls code; Quick Evaluate
+    /// (an explicit request) may.
+    #[test]
+    fn hover_expressions_never_call() {
+        let at = |line: &str, needle: &str| line.rfind(needle).unwrap();
+        let line = "first = f.readline().strip()";
+        assert_eq!(hover_expression(line, at(line, "strip")), None, "would consume a line of the file");
+        assert_eq!(hover_expression(line, at(line, "readline")).as_deref(), Some("f.readline"), "the bound method is fine");
+        assert_eq!(hover_expression(line, at(line, "f.")).as_deref(), Some("f"));
+        assert_eq!(quick_evaluate_expression(line, at(line, "strip")).as_deref(), Some("f.readline().strip"));
+        let line = "v = 1 if q.empty() else q.get().x";
+        assert_eq!(hover_expression(line, at(line, "x")), None, "q.get() would block the suspended thread");
+        assert_eq!(hover_expression(line, at(line, "get")).as_deref(), Some("q.get"));
+        assert_eq!(hover_expression(line, at(line, "empty")).as_deref(), Some("q.empty"));
+        assert_eq!(quick_evaluate_expression(line, at(line, "x")).as_deref(), Some("q.get().x"));
+        for (line, needle) in [("v = items.pop().bit_length()", "bit_length"), ("name = next(it).name", "name"), ("y = a[f(x)].b", "b"), ("y = a[i - 1].b", "b"), ("y = a[g[0]].b", "b"), ("y = d[f\"{g()}\"].v", "v"), ("y = (a + b).c", "c"), ("y = a[not k].b", "b"), ("y = 'ab'[0].upper", "upper"), ("y = f(x)[0].b", "b")] {
+            assert_eq!(hover_expression(line, at(line, needle)), None, "{line}");
+        }
+        // Subscripts of literals and names stay.
+        for (line, needle, expr) in [("y = a[-1].b", "b", "a[-1].b"), ("y = d['k(1)'].v", "v", "d['k(1)'].v"), ("y = m[i, 0:2].T", "T", "m[i, 0:2].T"), ("y = self.rows[self.n].id", "id", "self.rows[self.n].id"), ("y = d[None].v", "v", "d[None].v"), ("y = d[rb'x'].v", "v", "d[rb'x'].v")] {
+            assert_eq!(hover_expression(line, at(line, needle)).as_deref(), Some(expr), "{line}");
+        }
+        assert_eq!(quick_evaluate_expression("y = (a + b).c", 12).as_deref(), Some("(a + b).c"));
+        assert_eq!(quick_evaluate_expression("y = 'ab'[0].upper", 12), None, "a string literal is not followed");
+        assert_eq!(quick_evaluate_expression("    arg).y", 9), None, "the call opens on an earlier line");
+        assert_eq!(hover_expression("    x.y)", 6).as_deref(), Some("x.y"));
+    }
+
+    fn wait_until(s: &mut DebugSession, pred: impl Fn(&DebugSession) -> bool, secs: u64) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < secs {
+            s.poll();
+            if pred(s) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// python3 with debugpy installed (the debugpy tests are skipped without it).
+    fn python_with_debugpy() -> Option<PathBuf> {
+        let py = which::which("python3").ok()?;
+        if std::process::Command::new(&py).args(["-c", "import debugpy"]).output().map(|o| !o.status.success()).unwrap_or(true) {
+            eprintln!("debugpy not installed; skipping");
+            return None;
+        }
+        Some(py)
+    }
+
+    /// The editor hover evaluates what is under the mouse while the program is
+    /// suspended: resting it anywhere on a line must neither change the program's
+    /// state (`f.readline().strip` read a line) nor block the suspended thread
+    /// (`q.get().x` on an empty queue never answered, and stepping hung after it).
+    #[test]
+    fn hovering_suspended_lines_runs_no_program_code() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data.txt"), "first\nsecond\nthird\n").unwrap();
+        let lines = ["import queue", "q = queue.Queue()", "f = open('data.txt')", "first = f.readline().strip()", "v = 1 if q.empty() else q.get().x", "second = f.readline().strip()", "with open('result.txt', 'w') as out:", "    out.write(first + ',' + second + ',' + str(v))"];
+        let script = dir.path().join("hover.py");
+        std::fs::write(&script, lines.join("\n") + "\n").unwrap();
+        let mut cfg = rustpy_run::RunConfig::for_script(&script);
+        cfg.interpreter = Some(py);
+        let breakpoints = HashMap::from([(script.clone(), vec![rustpy_debug::Breakpoint::new(4), rustpy_debug::Breakpoint::new(5)])]);
+        let mut s = DebugSession::launch(1, &cfg, None, dir.path(), rustpy_debug::LaunchSetup { breakpoints, ..Default::default() }).expect("launch");
+        let mut hovered = Vec::new();
+        for (n, stop) in [(0, 4usize), (1, 5)] {
+            if n > 0 {
+                s.continue_();
+            }
+            assert!(wait_until(&mut s, |s| s.is_stopped() && s.frames.first().is_some_and(|f| f.line == stop), 30), "no stop at line {stop}: {:?}", s.state);
+            let text = lines[stop - 1];
+            let mut exprs: Vec<String> = Vec::new();
+            for col in 0..text.chars().count() {
+                if let Some(e) = hover_expression(text, col).filter(|e| !exprs.contains(e)) {
+                    exprs.push(e);
+                }
+            }
+            for e in &exprs {
+                s.evaluate_hover(e);
+                assert!(wait_until(&mut s, |s| s.hover_result.as_ref().is_some_and(|r| &r.expression == e), 10), "the hover of `{e}` never answered (the suspended thread is blocked)");
+            }
+            hovered.extend(exprs);
+        }
+        assert!(hovered.iter().any(|e| e == "f.readline") && hovered.iter().any(|e| e == "q.get"), "{hovered:?}");
+        // The program goes on as if nothing had been hovered.
+        s.step_over();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && s.frames.first().is_some_and(|f| f.line == 6), 15), "Step Over after hovering: {:?}", s.state);
+        s.continue_();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 20), "{:?}", s.state);
+        assert_eq!(std::fs::read_to_string(dir.path().join("result.txt")).unwrap(), "first,second,1", "hovered: {hovered:?}");
+    }
+
+    /// At a module-level stop the parameter `v` of a function above is not the
+    /// module's `v`; in a function a nested function's body is another scope too.
+    #[test]
+    fn inline_values_stay_in_the_frames_scope() {
+        let shown = |src: &[&str], exec: usize, frame: &str, values: &HashMap<String, (String, String)>| -> Vec<(usize, String)> {
+            let text = |l: usize| src.get(l).unwrap_or(&"").to_string();
+            inline_values(values, None, frame_lines(&text, exec, frame).into_iter().map(|l| (l, text(l)))).into_iter().map(|v| (v.line, v.text)).collect()
+        };
+        let src = ["import math", "def scale(v):", "    return v * 2", "", "class K(Base):", "    v = 3", "    def m(self, v):", "        return v", "", "v = 10", "w = scale(v)", "print(v, w)"];
+        let text = |l: usize| src.get(l).unwrap_or(&"").to_string();
+        assert_eq!(frame_lines(&text, 11, "<module>"), vec![0, 4, 9, 10, 11]);
+        let module = vals(&[("v", "10", "int"), ("w", "20", "int"), ("Base", "<object>", "object"), ("scale", "<function scale>", "function"), ("math", "<module 'math'>", "module")]);
+        let expected: Vec<(usize, String)> = [(4, "Base: <object>"), (9, "v: 10"), (10, "w: 20, v: 10"), (11, "v: 10, w: 20")].iter().map(|(l, t)| (*l, t.to_string())).collect();
+        assert_eq!(shown(&src, 11, "<module>", &module), expected);
+        // In a function: its own parameters show, a nested function's do not.
+        let src = ["def outer(items):", "    def key(v):", "        return v.x", "    v = 5", "    return sorted(items, key=key)"];
+        let local = vals(&[("items", "[3, 1]", "list"), ("v", "5", "int"), ("key", "<function key>", "function")]);
+        let expected: Vec<(usize, String)> = [(0, "items: [3, 1]"), (3, "v: 5"), (4, "items: [3, 1]")].iter().map(|(l, t)| (*l, t.to_string())).collect();
+        assert_eq!(shown(&src, 4, "outer", &local), expected);
+        // A multi-line string inside a skipped body does not end it early.
+        let src = ["def f():", "    s = \"\"\"", "x", "\"\"\"", "    return s", "x = 2", "print(x)"];
+        let text = |l: usize| src.get(l).unwrap_or(&"").to_string();
+        assert_eq!(frame_lines(&text, 6, "<module>"), vec![5, 6]);
+        // A long module scan that starts inside a function body waits for module-level code.
+        let mut src = vec!["    y = 1"; 402];
+        src.extend(["x = 2", "print(x)"]);
+        let text = |l: usize| src.get(l).unwrap_or(&"").to_string();
+        assert_eq!(frame_lines(&text, 403, "<module>"), vec![402, 403]);
     }
 
     #[test]

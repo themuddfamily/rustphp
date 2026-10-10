@@ -1,7 +1,7 @@
 //! Line and exception breakpoints of the open project (roadmap §3.3): their
 //! properties, gutter glyphs, workspace persistence and what the debugger gets.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rustpy_debug::{Breakpoint, DebugSession, ExceptionBreakpoints, ExceptionClassBreakpoint};
@@ -71,6 +71,11 @@ impl LineBp {
             parts.push("remove once hit".into());
         }
         parts.join(", ")
+    }
+
+    /// These typed fields (condition, hit count, log message) with the switches of `other`.
+    fn with_switches_of(&self, other: &LineBp) -> LineBp {
+        LineBp { condition: self.condition.clone(), hit_condition: self.hit_condition.clone(), log_message: self.log_message.clone(), ..other.clone() }
     }
 
     fn from_state(s: &LineBreakpointState) -> LineBp {
@@ -159,6 +164,23 @@ impl BreakpointStore {
         let Some(bp) = map.remove(&from) else { return false };
         map.entry(to).or_insert(bp);
         true
+    }
+
+    /// Takes over where the debugger put breakpoints that were set on lines
+    /// without code, `(path, from, to)`, except in the files `skip` names (see
+    /// [`EditedFiles`]). Returns the moves taken over, each with whether the
+    /// breakpoint merged into one already at `to`.
+    pub fn adopt_moves(&mut self, moved: &[(PathBuf, usize, usize)], skip: impl Fn(&Path) -> bool) -> Vec<(PathBuf, usize, usize, bool)> {
+        let mut out = Vec::new();
+        for (path, from, to) in moved {
+            if skip(path) || self.get(path, *from).is_none() {
+                continue;
+            }
+            let merged = self.get(path, *to).is_some();
+            self.move_line(path, *from, *to);
+            out.push((path.clone(), *from, *to, merged));
+        }
+        out
     }
 
     /// Ctrl+F8: adds a plain breakpoint or removes the existing one; true when added.
@@ -264,6 +286,91 @@ impl BreakpointStore {
     }
 }
 
+/// Files edited in the IDE during one debug session. debugpy checks breakpoint
+/// lines against the file on disk, so in a file whose editor text differs from
+/// it (unsaved edits), or was edited since the program started, the line it
+/// moves a breakpoint to is not a line of the editor: such moves are not taken over.
+#[derive(Clone, Debug, Default)]
+pub struct EditedFiles {
+    session: u64,
+    /// Document version of each open file when the session first saw it.
+    versions: HashMap<PathBuf, u64>,
+    edited: HashSet<PathBuf>,
+}
+
+impl EditedFiles {
+    /// Looks at the open documents, `(path, version, modified)`, during session
+    /// `session` (a new session starts with nothing edited).
+    pub fn observe(&mut self, session: u64, docs: impl IntoIterator<Item = (PathBuf, u64, bool)>) {
+        if session != self.session {
+            *self = EditedFiles { session, ..Default::default() };
+        }
+        for (path, version, modified) in docs {
+            let first = *self.versions.entry(path.clone()).or_insert(version);
+            if modified || first != version {
+                self.edited.insert(path);
+            }
+        }
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.edited.contains(path)
+    }
+}
+
+/// Breakpoint text typed in the breakpoint popup or the Breakpoints dialog and
+/// not applied yet. A condition, hit count, log message or exception class name
+/// reaches the breakpoint (and a running program) once it is complete: when its
+/// field loses focus (Enter, Tab, a click elsewhere) or the editor closes.
+/// Applied per keystroke, typing `i > 30` would first suspend the program on
+/// `i`, and `i >` floods the console with evaluation errors.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PendingEdits {
+    /// A line breakpoint's properties as shown: `(path, line, properties)`.
+    pub line: Option<(PathBuf, usize, LineBp)>,
+    /// An exception class name as typed: `(index in the class list, name)`.
+    pub exception: Option<(usize, String)>,
+}
+
+impl PendingEdits {
+    /// The properties to show for the breakpoint at `line` of `path`: `stored`
+    /// with the text being typed.
+    pub fn shown(&self, path: &Path, line: usize, stored: &LineBp) -> LineBp {
+        match &self.line {
+            Some((p, l, typed)) if p == path && *l == line => typed.with_switches_of(stored),
+            _ => stored.clone(),
+        }
+    }
+
+    /// What to apply to the breakpoint at `line` of `path` (now `stored`) whose
+    /// editors show `shown`: switches at once, typed text only once `complete`.
+    /// Typed text not applied stays pending.
+    pub fn apply(&mut self, path: &Path, line: usize, stored: &LineBp, shown: LineBp, complete: bool) -> LineBp {
+        let apply = if complete { shown.clone() } else { stored.with_switches_of(&shown) };
+        self.line = (apply != shown).then(|| (path.to_path_buf(), line, shown));
+        apply
+    }
+
+    /// The name to show for exception class `index`: what is being typed, else `stored`.
+    pub fn shown_exception(&self, index: usize, stored: &str) -> String {
+        match &self.exception {
+            Some((i, name)) if *i == index => name.clone(),
+            _ => stored.to_string(),
+        }
+    }
+
+    /// The name to apply to exception class `index` (now `stored`) whose field
+    /// shows `shown`: once `complete`; until then it stays pending.
+    pub fn apply_exception(&mut self, index: usize, stored: &str, shown: String, complete: bool) -> String {
+        if complete || shown == stored {
+            self.exception = None;
+            return shown;
+        }
+        self.exception = Some((index, shown));
+        stored.to_string()
+    }
+}
+
 /// What the Breakpoints dialog has selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
@@ -290,9 +397,11 @@ pub struct BreakpointPopup {
     pub focus_condition: bool,
 }
 
-/// Editors for a line breakpoint's properties; returns whether anything changed.
+/// Editors for a line breakpoint's properties. Returns whether a text field
+/// lost focus (Enter, Tab or a click elsewhere): what was typed there is
+/// complete (see [`PendingEdits`]).
 pub fn properties_ui(ui: &mut egui::Ui, bp: &mut LineBp, theme: &crate::theme::UiTheme, focus_condition: bool) -> bool {
-    let before = bp.clone();
+    let mut left_field = false;
     ui.checkbox(&mut bp.enabled, "Enabled");
     ui.checkbox(&mut bp.suspend, "Suspend").on_hover_text("Stop the program when the breakpoint is hit. Without it the breakpoint only logs.");
     egui::Grid::new("bp_props").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -301,12 +410,13 @@ pub fn properties_ui(ui: &mut egui::Ui, bp: &mut LineBp, theme: &crate::theme::U
         if focus_condition {
             r.request_focus();
         }
+        left_field |= r.lost_focus();
         ui.end_row();
         ui.label("Hit count:");
-        ui.add(egui::TextEdit::singleline(&mut bp.hit_condition).hint_text("e.g. 3, >= 5, % 2").desired_width(120.0)).on_hover_text("Fire only on these hits: a number (that hit), >= N, > N, == N or % N (every N-th)");
+        left_field |= ui.add(egui::TextEdit::singleline(&mut bp.hit_condition).hint_text("e.g. 3, >= 5, % 2").desired_width(120.0)).on_hover_text("Fire only on these hits: a number (that hit), >= N, > N, == N or % N (every N-th)").lost_focus();
         ui.end_row();
         ui.label("Evaluate and log:");
-        ui.add(egui::TextEdit::singleline(&mut bp.log_message).hint_text("text with {expressions}").desired_width(280.0));
+        left_field |= ui.add(egui::TextEdit::singleline(&mut bp.log_message).hint_text("text with {expressions}").desired_width(280.0)).lost_focus();
         ui.end_row();
     });
     ui.checkbox(&mut bp.log_hit, "Log \"Breakpoint hit\" message");
@@ -317,7 +427,7 @@ pub fn properties_ui(ui: &mut egui::Ui, bp: &mut LineBp, theme: &crate::theme::U
     if !bp.suspend && bp.temporary {
         ui.label(egui::RichText::new("Remove once hit applies when the breakpoint suspends.").color(theme.text_dim).small());
     }
-    *bp != before
+    left_field
 }
 
 #[cfg(test)]
@@ -417,6 +527,81 @@ mod tests {
         assert_eq!(s.lines(&p), vec![2, 6]);
         assert!(!s.get(&p, 6).unwrap().temporary);
         assert!(!s.move_line(&p, 30, 31) && !s.move_line(Path::new("/b.py"), 1, 2));
+    }
+
+    /// The review's repro: two lines typed at the top of a file while debugging
+    /// shift its breakpoints 4 → 6 and 7 → 9; debugpy checks those against the
+    /// unchanged file on disk and answers 4 and 8. Those moves must not reach
+    /// the editor or the workspace; in unedited files they are taken over.
+    #[test]
+    fn debugger_moves_are_only_taken_over_in_unedited_files() {
+        let (a, b) = (PathBuf::from("/p/a.py"), PathBuf::from("/p/b.py"));
+        let mut s = BreakpointStore::default();
+        s.toggle(&a, 4);
+        s.toggle(&a, 7);
+        s.toggle(&b, 3);
+        let mut edited = EditedFiles::default();
+        edited.observe(1, [(a.clone(), 10, false), (b.clone(), 3, false)]);
+        assert!(!edited.contains(&a) && !edited.contains(&b));
+        // Lines typed into a.py (unsaved): the editor shifts its breakpoints.
+        edited.observe(1, [(a.clone(), 11, true), (b.clone(), 3, false)]);
+        assert!(s.shift_lines(&a, 1, 2));
+        assert_eq!(s.lines(&a), vec![6, 9]);
+        let moved = [(a.clone(), 6, 4), (a.clone(), 9, 8), (b.clone(), 3, 2)];
+        assert_eq!(s.adopt_moves(&moved, |p| edited.contains(p)), vec![(b.clone(), 3, 2, false)]);
+        assert_eq!(s.lines(&a), vec![6, 9], "the editor's lines stay");
+        assert_eq!(s.lines(&b), vec![2], "an unedited file follows the debugger");
+        let mut ws = Workspace::default();
+        s.write_to(&mut ws);
+        assert_eq!(ws.line_breakpoints.iter().map(|b| (b.path.clone(), b.line)).collect::<Vec<_>>(), vec![(a.clone(), 6), (a.clone(), 9), (b.clone(), 2)]);
+        // Saved again, a.py still differs from what the program loaded; a new session starts afresh.
+        edited.observe(1, [(a.clone(), 11, false)]);
+        assert!(edited.contains(&a));
+        edited.observe(2, [(a.clone(), 11, false)]);
+        assert!(!edited.contains(&a));
+        // A file already modified when the session starts counts as edited.
+        edited.observe(3, [(b.clone(), 5, true)]);
+        assert!(edited.contains(&b));
+        // Onto an existing breakpoint it merges; moves of breakpoints that are gone are ignored.
+        s.toggle(&b, 5);
+        assert_eq!(s.adopt_moves(&[(b.clone(), 5, 2), (b.clone(), 7, 6)], |_| false), vec![(b.clone(), 5, 2, true)]);
+        assert_eq!(s.lines(&b), vec![2]);
+    }
+
+    /// Typing `i > 30` into a condition used to reach the running program as `i`
+    /// (true: it suspended at once) and `i >` (an error per hit): typed text now
+    /// applies once complete, switches at once.
+    #[test]
+    fn typed_breakpoint_text_applies_once_complete() {
+        let p = PathBuf::from("/p/a.py");
+        let stored = LineBp::default();
+        let mut pending = PendingEdits::default();
+        let mut applied = Vec::new();
+        for typed in ["i", "i ", "i >", "i > 3", "i > 30"] {
+            let shown = LineBp { condition: typed.into(), ..pending.shown(&p, 4, &stored) };
+            applied.push(pending.apply(&p, 4, &stored, shown, false));
+        }
+        assert!(applied.iter().all(|b| *b == stored), "nothing applied while typing: {applied:?}");
+        assert_eq!(pending.shown(&p, 4, &stored).condition, "i > 30");
+        assert_eq!(pending.shown(&p, 5, &stored), stored, "only that breakpoint");
+        // A switch applies at once, with the old condition; the typed one stays pending.
+        let shown = LineBp { enabled: false, ..pending.shown(&p, 4, &stored) };
+        let now = pending.apply(&p, 4, &stored, shown, false);
+        assert_eq!((now.enabled, now.condition.as_str()), (false, ""));
+        // Switches changed elsewhere (the dialog's list) win over the draft's.
+        let stored = now;
+        assert!(pending.shown(&p, 4, &LineBp { enabled: true, ..stored.clone() }).enabled);
+        // Enter, leaving the field or closing completes it.
+        let shown = pending.shown(&p, 4, &stored);
+        let done = pending.apply(&p, 4, &stored, shown, true);
+        assert_eq!((done.enabled, done.condition.as_str()), (false, "i > 30"));
+        assert_eq!(pending, PendingEdits::default());
+        // Exception class names likewise.
+        assert_eq!(pending.apply_exception(0, "", "Val".into(), false), "");
+        assert_eq!(pending.shown_exception(0, ""), "Val");
+        assert_eq!(pending.shown_exception(1, "KeyError"), "KeyError");
+        assert_eq!(pending.apply_exception(0, "", "ValueError".into(), true), "ValueError");
+        assert_eq!(pending.exception, None);
     }
 
     #[test]

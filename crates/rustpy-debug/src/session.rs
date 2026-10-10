@@ -174,11 +174,17 @@ pub struct DebugSession {
     vars_in_flight: HashSet<i64>,
     /// Run to Cursor target: an extra breakpoint until the next suspension.
     run_to_cursor: Option<(PathBuf, usize)>,
-    /// DAP breakpoint id → where it was set.
+    /// DAP breakpoint id → where it was set (the line as the IDE knows it).
     bp_ids: HashMap<i64, (PathBuf, usize)>,
+    /// `(path, line it was set on)` → the line debugpy put the breakpoint on, when
+    /// it moved it off a line without code. debugpy checks lines against the file
+    /// on disk, which may not be what the editor shows (unsaved edits), so the
+    /// breakpoint keeps its line until the IDE adopts the move.
+    adjusted: HashMap<(PathBuf, usize), usize>,
     /// Breakpoints that suspended the program, handled once the frames are known.
     pending_hits: Option<Vec<(PathBuf, usize)>>,
     removed_breakpoints: Vec<(PathBuf, usize)>,
+    /// New entries of `adjusted`, `(path, from, to)`, for the IDE.
     moved_breakpoints: Vec<(PathBuf, usize, usize)>,
     errors: Vec<String>,
     completion_seq: u64,
@@ -242,6 +248,7 @@ impl DebugSession {
             vars_in_flight: HashSet::new(),
             run_to_cursor: None,
             bp_ids: HashMap::new(),
+            adjusted: HashMap::new(),
             pending_hits: None,
             removed_breakpoints: Vec::new(),
             moved_breakpoints: Vec::new(),
@@ -526,13 +533,8 @@ impl DebugSession {
                 let rejection = breakpoint_rejection(bp);
                 // Verified once its module loaded, possibly on another line.
                 let actual = reported.filter(|(p, l)| *p == path && *l > 0 && rejection.is_none()).map_or(line, |(_, l)| l);
-                if actual != line {
-                    self.move_breakpoint(&path, line, actual);
-                    if let Some(id) = id {
-                        self.bp_ids.insert(id, (path.clone(), actual));
-                    }
-                }
-                if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == actual)) {
+                self.note_adjusted(&path, line, actual);
+                if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == line)) {
                     b.verified = rejection.is_none();
                 }
             }
@@ -555,18 +557,17 @@ impl DebugSession {
             Pending::SetBreakpoints(path, lines) => {
                 self.bp_requests_in_flight = self.bp_requests_in_flight.saturating_sub(1);
                 self.bp_ids.retain(|_, (p, _)| *p != path);
+                self.adjusted.retain(|(p, _), _| *p != path);
                 if let Some(result) = body["breakpoints"].as_array() {
                     for (line, r) in lines.iter().zip(result) {
                         let rejection = breakpoint_rejection(r);
                         // debugpy moves a breakpoint on a line without code to one with code.
                         let actual = r["line"].as_u64().map(|l| l as usize).filter(|l| *l > 0 && rejection.is_none()).unwrap_or(*line);
-                        if actual != *line {
-                            self.move_breakpoint(&path, *line, actual);
-                        }
+                        self.note_adjusted(&path, *line, actual);
                         if let Some(id) = r["id"].as_i64() {
-                            self.bp_ids.insert(id, (path.clone(), actual));
+                            self.bp_ids.insert(id, (path.clone(), *line));
                         }
-                        if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == actual)) {
+                        if let Some(b) = self.breakpoints.get_mut(&path).and_then(|list| list.iter_mut().find(|b| b.line == *line)) {
                             b.verified = rejection.is_none();
                         }
                         if rejection.is_some_and(|m| m.contains("excluded by filters")) {
@@ -730,9 +731,11 @@ impl DebugSession {
     /// temporary ("Remove once hit") ones.
     fn process_breakpoint_hits(&mut self, mut hits: Vec<(PathBuf, usize)>) {
         if hits.is_empty() {
-            // No breakpoint ids in the event: the top frame tells where it stopped.
+            // No breakpoint ids in the event: the top frame tells where it stopped
+            // (on the line debugpy moved a breakpoint to, it stands for that one).
             if let Some((path, line)) = self.frames.first().and_then(|f| Some((f.path.clone()?, f.line))) {
-                hits.push((path, line));
+                let set_on = self.adjusted.iter().find(|((p, _), to)| *p == path && **to == line).map_or(line, |((_, from), _)| *from);
+                hits.push((path, set_on));
             }
         }
         let mut resend: Vec<PathBuf> = Vec::new();
@@ -845,22 +848,65 @@ impl DebugSession {
         std::mem::take(&mut self.removed_breakpoints)
     }
 
-    /// Breakpoints the debugger moved to another line, `(path, from, to)` (drained by the IDE).
+    /// Breakpoints the debugger put on another line than the one they were set on,
+    /// `(path, from, to)` (drained by the IDE). The session keeps knowing them by
+    /// `from` until the IDE adopts the move ([`DebugSession::adopt_moved_breakpoint`]):
+    /// debugpy checks the lines against the file on disk, which differs from the
+    /// editor's text after unsaved edits.
     pub fn take_moved_breakpoints(&mut self) -> Vec<(PathBuf, usize, usize)> {
         std::mem::take(&mut self.moved_breakpoints)
     }
 
-    /// Moves the breakpoint at `from` to `to`, where the debugger put it; it merges
-    /// into a breakpoint already there.
-    fn move_breakpoint(&mut self, path: &Path, from: usize, to: usize) {
-        let Some(list) = self.breakpoints.get_mut(path) else { return };
-        let Some(i) = list.iter().position(|b| b.line == from) else { return };
-        if list.iter().any(|b| b.line == to) {
-            list.remove(i);
-        } else {
-            list[i].line = to;
+    /// Records that the debugger put the breakpoint set at `from` on line `to`;
+    /// a new place of one of the IDE's breakpoints is reported to it.
+    fn note_adjusted(&mut self, path: &Path, from: usize, to: usize) {
+        let key = (path.to_path_buf(), from);
+        let before = self.adjusted.get(&key).copied().unwrap_or(from);
+        if to == from {
+            self.adjusted.remove(&key);
+            return;
         }
-        self.moved_breakpoints.push((path.to_path_buf(), from, to));
+        self.adjusted.insert(key, to);
+        // Run to Cursor's own breakpoint is not the IDE's.
+        let ours = self.breakpoints.get(path).is_some_and(|list| list.iter().any(|b| b.line == from));
+        if to != before && ours {
+            self.moved_breakpoints.push((path.to_path_buf(), from, to));
+        }
+    }
+
+    /// The IDE keeps the breakpoint set at `from` of `path` on line `to`, where the
+    /// debugger moved it: from now on it is known by `to` (it merges into a
+    /// breakpoint already there). The debugger already has it there.
+    pub fn adopt_moved_breakpoint(&mut self, path: &Path, from: usize, to: usize) {
+        if let Some(list) = self.breakpoints.get_mut(path) {
+            if let Some(i) = list.iter().position(|b| b.line == from) {
+                if list.iter().any(|b| b.line == to) {
+                    list.remove(i);
+                } else {
+                    list[i].line = to;
+                }
+            }
+        }
+        self.adjusted.remove(&(path.to_path_buf(), from));
+        let rename = |p: &Path, line: &mut usize| {
+            if p == path && *line == from {
+                *line = to;
+            }
+        };
+        // Ids, hits not handled yet and requests still unanswered name it by `from`.
+        for (p, line) in self.bp_ids.values_mut() {
+            rename(p.as_path(), line);
+        }
+        for (p, line) in self.pending_hits.iter_mut().flatten() {
+            rename(p.as_path(), line);
+        }
+        for pending in self.pending.values_mut() {
+            if let Pending::SetBreakpoints(p, lines) = pending {
+                for line in lines.iter_mut() {
+                    rename(p.as_path(), line);
+                }
+            }
+        }
     }
 
     /// Problems to report to the user (drained by the IDE).
@@ -1466,13 +1512,19 @@ mod tests {
         assert!(output_text(&s).contains("total 4 a"), "{}", output_text(&s));
     }
 
-    /// A breakpoint on a line without code moves to the line debugpy put it on.
+    /// A breakpoint on a line without code: debugpy puts it on a line with code.
+    /// The session keeps knowing it by its own line (the editor's text may differ
+    /// from the file on disk) until the IDE adopts the move; hits match it either way.
     #[test]
     fn breakpoints_on_lines_without_code_move() {
         let Some(py) = python_with_debugpy() else { return };
         let dir = tempfile::tempdir().unwrap();
-        let code = "def f():\n    a = 1\n    # comment\n    return a + 1\n\n\nprint('f', f())\n";
-        let (mut s, script) = launch_script(10, &py, dir.path(), "moved.py", code, "", |p| setup(p, vec![Breakpoint::new(3)]));
+        let code = "def f():\n    a = 1\n    # comment\n    return a + 1\n\n\nprint('f', f())\nprint('g', f())\n";
+        let (mut s, script) = launch_script(10, &py, dir.path(), "moved.py", code, "", |p| {
+            let mut bp = Breakpoint::new(3);
+            bp.log_message = Some("hit here".into());
+            setup(p, vec![bp])
+        });
         assert!(wait_until(&mut s, |s| s.is_stopped() && !s.frames.is_empty(), 30), "state={:?} output={}", s.state, output_text(&s));
         let moved = s.take_moved_breakpoints();
         assert_eq!(moved.len(), 1, "{moved:?}");
@@ -1480,10 +1532,48 @@ mod tests {
         assert_eq!((path, from), (script.clone(), 3));
         assert!(to == 2 || to == 4, "{to}");
         assert_eq!(top_line(&s), Some(to), "it stops where the breakpoint went");
+        assert_eq!(s.breakpoints[&script].iter().map(|b| (b.line, b.verified)).collect::<Vec<_>>(), vec![(3, true)], "known by its own line until adopted");
+        assert!(wait_until(&mut s, |s| output_text(s).matches("hit here").count() == 1, 10), "the hit is matched: {}", output_text(&s));
+        s.adopt_moved_breakpoint(&script, 3, to);
         assert_eq!(s.breakpoints[&script].iter().map(|b| (b.line, b.verified)).collect::<Vec<_>>(), vec![(to, true)]);
+        assert_eq!((s.is_verified(&script, to), s.is_verified(&script, 3)), (Some(true), None));
+        // The next hit is matched to the adopted line (its log message shows again).
+        s.continue_();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(to) && output_text(s).matches("hit here").count() == 2, 15), "{:?} {}", s.state, output_text(&s));
+        assert!(s.take_moved_breakpoints().is_empty());
         s.continue_();
         assert!(wait_until(&mut s, |s| !s.is_active(), 20), "{:?}", s.state);
-        assert!(output_text(&s).contains("f 2"), "{}", output_text(&s));
+        assert!(output_text(&s).contains("f 2") && output_text(&s).contains("g 2"), "{}", output_text(&s));
+    }
+
+    /// The review's repro: debugpy checks breakpoint lines against the file on
+    /// disk. After two lines were typed at the top of the unsaved editor, the IDE
+    /// shifts its breakpoints 4 → 6 and 7 → 9; on disk those are a blank line and
+    /// past the end, so debugpy answers 4 and 8. The session reports that but keeps
+    /// the IDE's lines (it used to move them, and the IDE saved the wrong lines),
+    /// and a hit still names the IDE's line.
+    #[test]
+    fn unsaved_edits_keep_the_ides_breakpoint_lines() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let code = "def f():\n    a = 1\n    b = 2\n    return a + b\n\n\nprint(f())\nprint('end')\n";
+        let (mut s, script) = launch_script(11, &py, dir.path(), "edit.py", code, "", |p| setup(p, vec![Breakpoint::new(4), Breakpoint::new(7)]));
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(7), 30), "state={:?} output={}", s.state, output_text(&s));
+        assert!(s.take_moved_breakpoints().is_empty());
+        let mut temporary = Breakpoint::new(6);
+        temporary.temporary = true;
+        s.set_breakpoints(&script, vec![temporary, Breakpoint::new(9)]);
+        assert!(wait_until(&mut s, |s| s.bp_requests_in_flight == 0, 10));
+        assert_eq!(s.take_moved_breakpoints(), vec![(script.clone(), 6, 4), (script.clone(), 9, 8)], "what debugpy made of the lines on disk");
+        assert_eq!(s.breakpoints[&script].iter().map(|b| (b.line, b.verified)).collect::<Vec<_>>(), vec![(6, true), (9, true)], "the IDE's lines stay");
+        assert_eq!((s.is_verified(&script, 6), s.is_verified(&script, 4)), (Some(true), None));
+        // debugpy stops at 4 for the IDE's line 6: the temporary breakpoint is removed there.
+        s.continue_();
+        assert!(wait_until(&mut s, |s| s.is_stopped() && top_line(s) == Some(4) && !s.removed_breakpoints.is_empty(), 15), "{:?} {:?}", s.state, s.frames.first());
+        assert_eq!(s.take_removed_breakpoints(), vec![(script.clone(), 6)]);
+        assert_eq!(s.breakpoints[&script].iter().map(|b| b.line).collect::<Vec<_>>(), vec![9]);
+        s.stop();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 10), "{:?}", s.state);
     }
 
     #[test]

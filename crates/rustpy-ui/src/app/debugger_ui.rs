@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::breakpoints::{properties_ui, BreakpointPopup, BreakpointsDialog, LineBp, Selection};
-use crate::debug_editor::hover_expression;
+use crate::debug_editor::quick_evaluate_expression;
 use crate::editor::view::InlineValue;
 use rustpy_debug::{DebugOptions, LaunchSetup};
 use rustpy_settings::ExceptionClassState;
@@ -23,11 +23,24 @@ impl IdeApp {
         LaunchSetup { breakpoints: self.breakpoints.debug_map(), exceptions: self.breakpoints.debug_exceptions(), muted: self.breakpoints.muted, options: DebugOptions { just_my_code: s.just_my_code, show_return_value: s.show_return_values, gevent: s.gevent_compatible } }
     }
 
-    /// Per frame: temporary breakpoints the session removed, breakpoints the
-    /// debugger moved to a line with code, its error messages, and the locals
-    /// behind the inline values.
+    /// Per frame: breakpoint text typed in a popup or dialog that closed,
+    /// temporary breakpoints the session removed, breakpoints the debugger moved
+    /// to a line with code, its error messages, and the locals behind the inline
+    /// values.
     pub(super) fn debug_tick(&mut self) {
+        // Closed (Escape too) or another selection: the typed text is complete.
+        let (line, exception) = match &self.dialog {
+            Dialog::EditBreakpoint(p) => (Some((p.path.clone(), p.line)), None),
+            Dialog::Breakpoints(s) => match &s.selected {
+                Some(Selection::Line(p, l)) => (Some((p.clone(), *l)), None),
+                Some(Selection::Exception(i)) => (None, Some(*i)),
+                _ => (None, None),
+            },
+            _ => (None, None),
+        };
+        self.commit_breakpoint_edits(line.as_ref().map(|(p, l)| (p.as_path(), *l)), exception);
         let Some(d) = self.debug.as_mut() else { return };
+        self.debug_panel.edited_files.observe(d.id, self.tabs.iter().filter_map(|t| Some((t.state.path.clone()?, t.state.doc.version(), t.state.doc.is_modified()))));
         let removed = d.take_removed_breakpoints();
         let moved = d.take_moved_breakpoints();
         let errors = d.take_errors();
@@ -35,14 +48,51 @@ impl IdeApp {
         for (path, line) in &removed {
             self.breakpoints.remove(path, *line);
         }
-        for (path, from, to) in &moved {
-            self.breakpoints.move_line(path, *from, *to);
+        // debugpy checks the lines against the file on disk: in a file edited in
+        // the IDE they are not the editor's lines, so the breakpoints stay put.
+        let edited = &self.debug_panel.edited_files;
+        let adopted = self.breakpoints.adopt_moves(&moved, |p| edited.contains(p));
+        for (path, from, to, merged) in &adopted {
+            d.adopt_moved_breakpoint(path, *from, *to);
+            if *merged {
+                // The debugger has two breakpoints there: send the one that stays.
+                self.breakpoints.sync(path, d);
+            }
         }
-        if !removed.is_empty() || !moved.is_empty() {
+        if !removed.is_empty() || !adopted.is_empty() {
             self.save_workspace();
         }
         if let Some(e) = errors.last() {
             self.set_status(e.clone());
+        }
+    }
+
+    /// Applies breakpoint text typed in the breakpoint popup or the Breakpoints
+    /// dialog unless that breakpoint (`line`) or exception class (`exception`) is
+    /// still being edited.
+    fn commit_breakpoint_edits(&mut self, line: Option<(&Path, usize)>, exception: Option<usize>) {
+        let pending = &mut self.debug_panel.breakpoint_edits;
+        let typed_line = pending.line.take_if(|(p, l, _)| line != Some((p.as_path(), *l)));
+        let typed_exception = pending.exception.take_if(|(i, _)| exception != Some(*i));
+        let mut changed = false;
+        if let Some((path, l, bp)) = typed_line {
+            if self.breakpoints.get(&path, l).is_some_and(|b| *b != bp) {
+                self.breakpoints.set(&path, l, bp);
+                self.sync_breakpoints(&path);
+                changed = true;
+            }
+        }
+        if let Some((i, name)) = typed_exception {
+            if let Some(c) = self.breakpoints.exceptions.classes.get_mut(i).filter(|c| c.name != name) {
+                c.name = name;
+                if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
+                    self.breakpoints.sync_global(d);
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_workspace();
         }
     }
 
@@ -112,7 +162,7 @@ impl IdeApp {
                     let pos = tab.state.doc.offset_to_position(caret.head());
                     let text = tab.state.doc.line_text(pos.line as usize);
                     let col = pos.column as usize;
-                    hover_expression(&text, col).or_else(|| hover_expression(&text, col.saturating_sub(1))).unwrap_or_default()
+                    quick_evaluate_expression(&text, col).or_else(|| quick_evaluate_expression(&text, col.saturating_sub(1))).unwrap_or_default()
                 };
                 let anchor = tab.view.caret_screen_rect.map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(240.0, 240.0));
                 match self.debug.as_mut() {
@@ -178,16 +228,20 @@ impl IdeApp {
         self.dialog = Dialog::EditBreakpoint(Box::new(BreakpointPopup { path, line: line0 + 1, anchor, focus_condition: true }));
     }
 
-    /// The breakpoint popup: edits apply immediately.
+    /// The breakpoint popup: switches apply at once, typed text once complete
+    /// (Enter, Done, leaving the field, closing the popup).
     pub(super) fn edit_breakpoint_dialog(&mut self, ctx: &egui::Context, popup: BreakpointPopup) {
-        let Some(mut bp) = self.breakpoints.get(&popup.path, popup.line).cloned() else { return };
+        // Text typed for another breakpoint is complete.
+        self.commit_breakpoint_edits(Some((popup.path.as_path(), popup.line)), None);
+        let Some(stored) = self.breakpoints.get(&popup.path, popup.line).cloned() else { return };
+        let mut bp = self.debug_panel.breakpoint_edits.shown(&popup.path, popup.line, &stored);
         let theme = self.theme.clone();
         let file = popup.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let (mut open, mut remove, mut more, mut done, mut changed) = (true, false, false, false, false);
+        let (mut open, mut remove, mut more, mut done, mut left_field) = (true, false, false, false, false);
         egui::Window::new(format!("{file}:{}", popup.line)).id(egui::Id::new("edit_breakpoint")).collapsible(false).resizable(false).fixed_pos(popup.anchor).open(&mut open).show(ctx, |ui| {
             // A text field gives up its focus on Enter while it runs: look before.
             let editing = ui.memory(|m| m.focused().is_some());
-            changed = properties_ui(ui, &mut bp, &theme, popup.focus_condition);
+            left_field = properties_ui(ui, &mut bp, &theme, popup.focus_condition);
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Remove").clicked() {
@@ -206,10 +260,17 @@ impl IdeApp {
                 done = true;
             }
         });
+        let mut changed = false;
         if remove {
+            self.debug_panel.breakpoint_edits.line = None;
             self.breakpoints.remove(&popup.path, popup.line);
-        } else if changed {
-            self.breakpoints.set(&popup.path, popup.line, bp);
+        } else {
+            let complete = left_field || done || more || !open;
+            let apply = self.debug_panel.breakpoint_edits.apply(&popup.path, popup.line, &stored, bp, complete);
+            if apply != stored {
+                self.breakpoints.set(&popup.path, popup.line, apply);
+                changed = true;
+            }
         }
         if remove || changed {
             self.sync_breakpoints(&popup.path);
@@ -227,6 +288,14 @@ impl IdeApp {
 
     /// View Breakpoints: line breakpoints, exception breakpoints and mute.
     pub(super) fn breakpoints_dialog(&mut self, ctx: &egui::Context, mut state: Box<BreakpointsDialog>) {
+        // Text typed for what is no longer selected is complete.
+        match &state.selected {
+            Some(Selection::Line(p, l)) => self.commit_breakpoint_edits(Some((p.as_path(), *l)), None),
+            Some(Selection::Exception(i)) => self.commit_breakpoint_edits(None, Some(*i)),
+            _ => self.commit_breakpoint_edits(None, None),
+        }
+        // Typed text applies once its field is left (see `PendingEdits`).
+        let mut pending = std::mem::take(&mut self.debug_panel.breakpoint_edits);
         let theme = self.theme.clone();
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
         let before = self.breakpoints.clone();
@@ -257,9 +326,11 @@ impl IdeApp {
                     match state.selected.take() {
                         Some(Selection::Line(p, l)) => {
                             store.remove(&p, l);
+                            pending.line = None;
                         }
                         Some(Selection::Exception(i)) if i < store.exceptions.classes.len() => {
                             store.exceptions.classes.remove(i);
+                            pending.exception = None;
                         }
                         _ => {}
                     }
@@ -301,7 +372,7 @@ impl IdeApp {
                         ui.horizontal(|ui| {
                             let c = &mut store.exceptions.classes[i];
                             ui.checkbox(&mut c.enabled, "");
-                            if ui.selectable_label(state.selected == Some(Selection::Exception(i)), c.name.clone()).clicked() {
+                            if ui.selectable_label(state.selected == Some(Selection::Exception(i)), pending.shown_exception(i, &c.name)).clicked() {
                                 state.selected = Some(Selection::Exception(i));
                             }
                         });
@@ -310,10 +381,13 @@ impl IdeApp {
             });
             match state.selected.clone() {
                 Some(Selection::Line(path, line)) => match store.get(&path, line).cloned() {
-                    Some(mut bp) => {
+                    Some(stored) => {
                         ui.label(egui::RichText::new(format!("{}:{line}", path.strip_prefix(&root).unwrap_or(&path).display())).strong());
-                        if properties_ui(ui, &mut bp, &theme, false) {
-                            store.set(&path, line, bp);
+                        let mut bp = pending.shown(&path, line, &stored);
+                        let left_field = properties_ui(ui, &mut bp, &theme, false);
+                        let apply = pending.apply(&path, line, &stored, bp, left_field);
+                        if apply != stored {
+                            store.set(&path, line, apply);
                         }
                         ui.add_space(6.0);
                         if ui.button("Go to Source").clicked() {
@@ -334,10 +408,13 @@ impl IdeApp {
                 }
                 Some(Selection::Exception(i)) if i < store.exceptions.classes.len() => {
                     let c = &mut store.exceptions.classes[i];
+                    let mut name = pending.shown_exception(i, &c.name);
+                    let mut left_field = false;
                     ui.horizontal(|ui| {
                         ui.label("Exception class:");
-                        ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(220.0));
+                        left_field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(220.0)).lost_focus();
                     });
+                    c.name = pending.apply_exception(i, &c.name, name, left_field);
                     ui.checkbox(&mut c.enabled, "Enabled");
                     ui.checkbox(&mut c.on_raise, "On raise");
                     ui.checkbox(&mut c.on_terminate, "On termination");
@@ -359,6 +436,10 @@ impl IdeApp {
             }
             self.breakpoints = store;
             self.save_workspace();
+        }
+        self.debug_panel.breakpoint_edits = pending;
+        if !open || jump.is_some() {
+            self.commit_breakpoint_edits(None, None);
         }
         if let Some((p, l)) = jump {
             self.open_file(&p);

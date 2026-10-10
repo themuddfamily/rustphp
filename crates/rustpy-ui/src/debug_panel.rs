@@ -97,6 +97,10 @@ pub struct DebugPanel {
     pub value_popup: Option<ValuePopup>,
     pub hover: HoverTracker,
     popup_left_since: Option<f64>,
+    /// Files edited during the current session (debugpy's line moves do not apply there).
+    pub edited_files: crate::breakpoints::EditedFiles,
+    /// Breakpoint text typed in the breakpoint popup or dialog, applied once complete.
+    pub breakpoint_edits: crate::breakpoints::PendingEdits,
 }
 
 impl Default for DebugPanel {
@@ -126,6 +130,8 @@ impl Default for DebugPanel {
             value_popup: None,
             hover: HoverTracker::default(),
             popup_left_since: None,
+            edited_files: Default::default(),
+            breakpoint_edits: Default::default(),
         }
     }
 }
