@@ -82,8 +82,10 @@ pub enum ServerKind {
         #[serde(default = "default_ssh_port")]
         port: u16,
     },
-    /// FTP through the `curl` CLI. **Warning:** `password` is stored in plain text
-    /// (see [`PLAINTEXT_PASSWORD_WARNING`]); with no password, `~/.netrc` is consulted.
+    /// FTP through the `curl` CLI. **Warning:** a `password` here is stored in plain
+    /// text (see [`PLAINTEXT_PASSWORD_WARNING`]); the IDE keeps passwords in its
+    /// password safe instead and leaves this empty. With no password, `~/.netrc`
+    /// is consulted.
     Ftp {
         host: String,
         #[serde(default = "default_ftp_port")]
@@ -92,7 +94,19 @@ pub enum ServerKind {
         user: String,
         #[serde(default)]
         password: Option<String>,
+        /// "Save password": keep the password in the password safe across
+        /// sessions; otherwise it is forgotten when the IDE exits.
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        save_password: bool,
     },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 impl fmt::Debug for ServerKind {
@@ -102,8 +116,8 @@ impl fmt::Debug for ServerKind {
             ServerKind::Local { root } => f.debug_struct("Local").field("root", root).finish(),
             ServerKind::Sftp { host, port, user, key_file } => f.debug_struct("Sftp").field("host", host).field("port", port).field("user", user).field("key_file", key_file).finish(),
             ServerKind::Rsync { host, user, port } => f.debug_struct("Rsync").field("host", host).field("user", user).field("port", port).finish(),
-            ServerKind::Ftp { host, port, user, password } => {
-                f.debug_struct("Ftp").field("host", host).field("port", port).field("user", user).field("password", &password.as_ref().map(|_| "<redacted>")).finish()
+            ServerKind::Ftp { host, port, user, password, save_password } => {
+                f.debug_struct("Ftp").field("host", host).field("port", port).field("user", user).field("password", &password.as_ref().map(|_| "<redacted>")).field("save_password", save_password).finish()
             }
         }
     }
@@ -188,7 +202,7 @@ impl Server {
 
     /// FTP on port 21. A password is stored in plain text.
     pub fn ftp(name: impl Into<String>, host: impl Into<String>, user: impl Into<String>, password: Option<String>, root_path: impl Into<String>) -> Self {
-        Self::new(name, ServerKind::Ftp { host: host.into(), port: 21, user: user.into(), password }, root_path)
+        Self::new(name, ServerKind::Ftp { host: host.into(), port: 21, user: user.into(), password, save_password: true }, root_path)
     }
 
     pub fn with_mapping(mut self, local: impl Into<String>, remote: impl Into<String>) -> Self {
@@ -261,7 +275,7 @@ impl Server {
                     problems.push("Port must be between 1 and 65535".to_string());
                 }
             }
-            ServerKind::Ftp { host, port, user, password } => {
+            ServerKind::Ftp { host, port, user, password, .. } => {
                 problems.extend(crate::ftp::check_host(host).err());
                 if has_control_chars(user) {
                     problems.push("User name contains control characters".to_string());
@@ -508,7 +522,17 @@ mod tests {
 
         let cfg: DeploymentConfig = serde_json::from_str(r#"{"servers":[{"name":"s","kind":{"type":"sftp","host":"h"}},{"name":"f","kind":{"type":"ftp","host":"h"}}],"excluded":[]}"#).unwrap();
         assert_eq!(cfg.servers[0].kind, ServerKind::Sftp { host: "h".into(), port: 22, user: String::new(), key_file: None });
-        assert_eq!(cfg.servers[1].kind, ServerKind::Ftp { host: "h".into(), port: 21, user: String::new(), password: None });
+        assert_eq!(cfg.servers[1].kind, ServerKind::Ftp { host: "h".into(), port: 21, user: String::new(), password: None, save_password: true });
+        // "Save password" is written only when it is off, so older files stay as they are.
+        let json = serde_json::to_string(&cfg.servers[1]).unwrap();
+        assert!(!json.contains("save_password"), "{json}");
+        let mut off = cfg.servers[1].clone();
+        if let ServerKind::Ftp { save_password, .. } = &mut off.kind {
+            *save_password = false;
+        }
+        let json = serde_json::to_string(&off).unwrap();
+        assert!(json.contains("\"save_password\":false"), "{json}");
+        assert_eq!(serde_json::from_str::<Server>(&json).unwrap(), off);
         assert_eq!(cfg.servers[0].root_path, "");
         assert!(cfg.servers[0].mappings.is_empty());
         assert!(cfg.excluded.is_empty(), "an explicitly empty list stays empty");

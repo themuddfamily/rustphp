@@ -17,6 +17,7 @@ mod editor_actions;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
+mod netsec_ui;
 mod project_dialogs;
 mod project_open;
 mod project_setup;
@@ -4829,6 +4830,7 @@ impl IdeApp {
     /// Re-reads settings from disk and re-applies theme, scheme, keymap and templates.
     fn reload_settings(&mut self, ctx: &egui::Context) {
         self.settings = Settings::load();
+        self.netsec_settings_reloaded();
         self.theme = UiTheme::for_name(&self.settings.appearance.theme);
         self.scheme = settings_ui::scheme_by_name(&self.settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         self.theme.apply(ctx);
@@ -8594,6 +8596,7 @@ impl eframe::App for IdeApp {
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
         self.tasks_tick(&ctx);
+        self.netsec_tick(&ctx);
         {
             let theme = self.theme.clone();
             let root = self.project.as_ref().map(|p| p.root.clone());
@@ -8996,6 +8999,9 @@ impl eframe::App for IdeApp {
                     "templates" => settings_ui::SettingsPage::LiveTemplates,
                     "interpreter" => settings_ui::SettingsPage::Interpreter,
                     "inspections" => settings_ui::SettingsPage::Inspections,
+                    "proxy" => settings_ui::SettingsPage::HttpProxy,
+                    "passwords" => settings_ui::SettingsPage::Passwords,
+                    "certificates" => settings_ui::SettingsPage::ServerCertificates,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;

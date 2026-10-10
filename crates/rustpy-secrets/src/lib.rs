@@ -107,12 +107,15 @@ impl Backend for MemoryBackend {
 }
 
 type Connector = Box<dyn Fn() -> Result<Arc<dyn Backend>, String> + Send + Sync>;
+/// A connected keyring, or why it is unavailable.
+type Connection = Result<Arc<dyn Backend>, String>;
 
 /// The OS keyring, connected on first use; a failed connection is retried
 /// after a while (the keyring daemon may start later).
 pub struct NativeKeyring {
     connect: Connector,
-    state: Mutex<Option<(Result<Arc<dyn Backend>, String>, Instant)>>,
+    /// The last connection attempt and when it was made.
+    state: Mutex<Option<(Connection, Instant)>>,
 }
 
 const RECONNECT_AFTER: Duration = Duration::from_secs(30);
@@ -239,6 +242,13 @@ impl Safe {
 
     pub fn file(&self) -> Option<&EncryptedFile> {
         self.file.as_deref()
+    }
+
+    /// Keeps the master password `old` was unlocked with when both use the same file.
+    fn adopt_unlocked(&self, old: &Safe) {
+        if let (Some(new_file), Some(old_file)) = (&self.file, &old.file) {
+            new_file.adopt_unlocked(old_file);
+        }
     }
 
     fn native(&self) -> Option<Result<Arc<dyn Backend>, String>> {
@@ -421,8 +431,11 @@ pub fn configure(config: SafeConfig) {
 /// Installs a safe (tests and [`switch_storage`]).
 pub fn install(new: Safe) {
     let mut w = SAFE.write().unwrap_or_else(|e| e.into_inner());
-    if w.as_ref().is_some_and(|s| s.config == new.config) {
-        return;
+    if let Some(old) = w.as_ref() {
+        if old.config == new.config {
+            return;
+        }
+        new.adopt_unlocked(old);
     }
     *w = Some(Arc::new(new));
     drop(w);
@@ -472,7 +485,9 @@ pub fn unlock(master_password: &str) -> Result<(), SafeError> {
         Some(f) => {
             f.unlock(master_password)?;
             // Entries that failed to load while locked can be read now.
-            CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|c| c.retain(|_, v| v.is_some()));
+            if let Some(cache) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                cache.retain(|_, v| v.is_some());
+            }
             Ok(())
         }
         None => Ok(()),
@@ -500,6 +515,7 @@ pub fn switch_storage_to(new: Safe) -> Result<usize, SafeError> {
     if old.config == new.config {
         return Ok(0);
     }
+    new.adopt_unlocked(&old);
     let keys = old.keys()?;
     let mut moved = 0;
     for key in &keys {

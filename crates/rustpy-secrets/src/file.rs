@@ -83,6 +83,9 @@ pub struct EncryptedFile {
     key_file: PathBuf,
     iterations: u32,
     master: Mutex<Option<MasterKey>>,
+    /// Serializes read-modify-write cycles of this process (threads storing
+    /// different secrets at once would otherwise drop each other's change).
+    writing: Mutex<()>,
 }
 
 impl std::fmt::Debug for EncryptedFile {
@@ -144,7 +147,11 @@ impl EncryptedFile {
 
     /// Like [`EncryptedFile::new`] with a custom PBKDF2 iteration count for new master passwords.
     pub fn with_iterations(path: PathBuf, key_file: PathBuf, iterations: u32) -> Self {
-        EncryptedFile { path, key_file, iterations, master: Mutex::new(None) }
+        EncryptedFile { path, key_file, iterations, master: Mutex::new(None), writing: Mutex::new(()) }
+    }
+
+    fn write_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn path(&self) -> &Path {
@@ -236,6 +243,19 @@ impl EncryptedFile {
         Ok(())
     }
 
+    /// Takes over the master key `other` was unlocked with when both are the same
+    /// database (a new safe for the same file does not ask again).
+    pub fn adopt_unlocked(&self, other: &EncryptedFile) {
+        if self.path != other.path {
+            return;
+        }
+        let key = other.master.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut mine = self.master.lock().unwrap_or_else(|e| e.into_inner());
+        if mine.is_none() {
+            *mine = key;
+        }
+    }
+
     /// Forgets the unlocked master key.
     pub fn lock(&self) {
         *self.master.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -268,6 +288,7 @@ impl EncryptedFile {
     /// Sets (`Some`) or removes (`None`: key file protection) the master
     /// password, re-encrypting the entries. A locked database must be unlocked first.
     pub fn set_master_password(&self, password: Option<&str>) -> Result<(), SafeError> {
+        let _w = self.write_lock();
         let contents = self.load()?;
         let bytes = match password {
             Some(pw) => {
@@ -288,6 +309,7 @@ impl EncryptedFile {
 
     /// Deletes the database file (all entries). The key file is kept.
     pub fn clear(&self) -> Result<(), SafeError> {
+        let _w = self.write_lock();
         self.lock();
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err("delete", &self.path, e)),
@@ -306,6 +328,7 @@ impl Backend for EncryptedFile {
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), SafeError> {
+        let _w = self.write_lock();
         let mut c = self.load()?;
         if c.entries.get(key).map(String::as_str) == Some(secret) {
             return Ok(());
@@ -315,6 +338,7 @@ impl Backend for EncryptedFile {
     }
 
     fn delete(&self, key: &str) -> Result<(), SafeError> {
+        let _w = self.write_lock();
         if !self.path.exists() {
             return Ok(());
         }
@@ -399,6 +423,26 @@ mod tests {
         assert_eq!(i.get("k").unwrap().as_deref(), Some("v"));
         i.clear().unwrap();
         assert_eq!(i.get("k").unwrap(), None);
+    }
+
+    #[test]
+    fn concurrent_writers_keep_every_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = std::sync::Arc::new(db(dir.path()));
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let f = f.clone();
+                std::thread::spawn(move || {
+                    for j in 0..5 {
+                        f.set(&format!("k{i}-{j}"), "v").unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(f.keys().unwrap().len(), 40);
     }
 
     #[test]

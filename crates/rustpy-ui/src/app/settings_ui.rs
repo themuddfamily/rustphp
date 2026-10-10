@@ -1,7 +1,9 @@
 //! Settings dialog (PyCharm "Settings" / Ctrl+Alt+S): page tree on the left,
-//! page content on the right. Pages: Appearance, Keymap, Editor (General,
-//! Font, Color Scheme, Code Style, Inlay Hints, Inspections, Live Templates),
-//! Project (Python Interpreter), Tools (Terminal), Version Control, Plugins.
+//! page content on the right. Pages: Appearance, HTTP Proxy, Passwords, Keymap,
+//! Editor (General, Font, Color Scheme, Code Style, Inlay Hints, Inspections,
+//! Live Templates), Project (Python Interpreter), Tools (Terminal, Server
+//! Certificates, …), Version Control, Plugins. The network and password pages
+//! are in `netsec_ui`.
 
 use super::*;
 use egui::FontId;
@@ -34,6 +36,9 @@ pub(super) enum SettingsPage {
     VersionControl,
     TrustedLocations,
     Plugins,
+    HttpProxy,
+    Passwords,
+    ServerCertificates,
 }
 
 impl SettingsPage {
@@ -62,18 +67,21 @@ impl SettingsPage {
             SettingsPage::VersionControl => "Version Control › Git",
             SettingsPage::TrustedLocations => "Build, Execution, Deployment › Trusted Locations",
             SettingsPage::Plugins => "Plugins",
+            SettingsPage::HttpProxy => "Appearance & Behavior › System Settings › HTTP Proxy",
+            SettingsPage::Passwords => "Appearance & Behavior › System Settings › Passwords",
+            SettingsPage::ServerCertificates => "Tools › Server Certificates",
         }
     }
 }
 
 const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
-    ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance)]),
+    ("Appearance & Behavior", &[("Appearance", SettingsPage::Appearance), ("HTTP Proxy", SettingsPage::HttpProxy), ("Passwords", SettingsPage::Passwords)]),
     ("Keymap", &[("Keymap", SettingsPage::Keymap)]),
     ("Editor", &[("General", SettingsPage::EditorGeneral), ("Font", SettingsPage::EditorFont), ("Color Scheme", SettingsPage::ColorScheme), ("Code Style", SettingsPage::CodeStyle), ("Inlay Hints", SettingsPage::InlayHints), ("Code Completion", SettingsPage::CodeCompletion), ("Intentions", SettingsPage::Intentions), ("Refactoring", SettingsPage::Refactoring), ("Inspections", SettingsPage::Inspections), ("Live Templates", SettingsPage::LiveTemplates)]),
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
-    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant)]),
+    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant), ("Server Certificates", SettingsPage::ServerCertificates)]),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
@@ -99,6 +107,9 @@ pub(super) struct SettingsUi {
     /// State when the dialog opened (or was last applied): Cancel restores it.
     pub snapshot: Option<Box<SettingsSnapshot>>,
     pub trusted_location_input: String,
+    /// HTTP Proxy, Server Certificates and Passwords pages, certificate and
+    /// master-password prompts, password-safe worker.
+    pub netsec: super::netsec_ui::NetsecUi,
 }
 
 /// What the Settings dialog can change in place: restored on Cancel.
@@ -159,6 +170,9 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs,
         SettingsPage::TrustedLocations => old.trusted_locations != new.trusted_locations || old.trusted_projects != new.trusted_projects,
+        SettingsPage::HttpProxy => old.http_proxy != new.http_proxy,
+        SettingsPage::Passwords => old.passwords != new.passwords,
+        SettingsPage::ServerCertificates => old.certificates != new.certificates,
         SettingsPage::StartupTasks | SettingsPage::LiveTemplates | SettingsPage::Interpreter | SettingsPage::Plugins => false,
     }
 }
@@ -648,10 +662,11 @@ impl IdeApp {
                     SettingsPage::AiAssistant => {
                         let theme = self.theme.clone();
                         let ai = &mut self.settings.ai;
-                        ui.label(egui::RichText::new("Anthropic Messages API. Prefer the ANTHROPIC_API_KEY environment variable: a key entered here is stored in plain text in settings.json.").color(theme.text_dim));
+                        ui.label(egui::RichText::new("Anthropic Messages API. A key entered here is kept in the password safe (Appearance & Behavior › System Settings › Passwords), never in settings.json; without one, the ANTHROPIC_API_KEY environment variable is used.").color(theme.text_dim));
                         ui.horizontal(|ui| {
                             ui.label("API key:");
                             ui.add(egui::TextEdit::singleline(&mut ai.api_key).password(true).hint_text(if std::env::var("ANTHROPIC_API_KEY").is_ok() { "using ANTHROPIC_API_KEY" } else { "sk-ant-…" }).desired_width(320.0));
+                            ui.checkbox(&mut ai.remember_api_key, "Remember").on_hover_text("Keep the key in the password safe; otherwise it is forgotten when RustPy exits");
                         });
                         ui.horizontal(|ui| {
                             ui.label("Model:");
@@ -709,6 +724,9 @@ impl IdeApp {
                     SettingsPage::VersionControl => self.page_vcs(ui),
                     SettingsPage::TrustedLocations => self.page_trusted_locations(ui),
                     SettingsPage::Plugins => self.page_plugins(ui),
+                    SettingsPage::HttpProxy => self.page_http_proxy(ui),
+                    SettingsPage::Passwords => self.page_passwords(ui),
+                    SettingsPage::ServerCertificates => self.page_server_certificates(ui),
                 }
             });
         });
@@ -717,11 +735,18 @@ impl IdeApp {
                 Ok(()) => "Settings saved".into(),
                 Err(e) => format!("Cannot save settings: {e}"),
             });
+            // Proxy, certificates and secrets take effect (secrets go to the password safe).
+            if let Some(old) = self.settings_ui.snapshot.as_ref().map(|s| s.settings.clone()) {
+                self.apply_netsec_settings(&old);
+            }
             self.take_settings_snapshot();
         }
         if let Some(d) = self.pending_dialog.take() {
             // Another dialog takes over (Add Remote Interpreter…): keep the edits.
             let _ = self.settings.save();
+            if let Some(old) = self.settings_ui.snapshot.as_ref().map(|s| s.settings.clone()) {
+                self.apply_netsec_settings(&old);
+            }
             self.settings_ui.snapshot = None;
             self.settings_ui.recording = None;
             self.dialog = d;
@@ -1582,6 +1607,21 @@ mod tests {
         new.trusted_locations.push(PathBuf::from("/work"));
         assert!(page_modified(SettingsPage::TrustedLocations, &old, &new));
         assert!(!page_modified(SettingsPage::Inspections, &old, &new));
+        // Network and password pages; a typed secret counts as a change too.
+        assert!(!page_modified(SettingsPage::HttpProxy, &old, &new));
+        new.http_proxy.password = "pw".into();
+        assert!(page_modified(SettingsPage::HttpProxy, &old, &new));
+        new.certificates.accept_automatically = true;
+        assert!(page_modified(SettingsPage::ServerCertificates, &old, &new));
+        assert!(!page_modified(SettingsPage::Passwords, &old, &new));
+        new.passwords.storage = rustpy_settings::PasswordStorage::Memory;
+        assert!(page_modified(SettingsPage::Passwords, &old, &new));
+        new.ai.api_key = "sk-ant".into();
+        assert!(page_modified(SettingsPage::AiAssistant, &old, &new));
+        // Every page is in the tree.
+        for page in [SettingsPage::HttpProxy, SettingsPage::Passwords, SettingsPage::ServerCertificates] {
+            assert!(TREE.iter().any(|(_, pages)| pages.iter().any(|(_, p)| *p == page)), "{page:?}");
+        }
     }
 
     #[test]

@@ -172,7 +172,7 @@ pub fn transport_for(server: &Server) -> anyhow::Result<Box<dyn Transport>> {
         ServerKind::Local { root } => Box::new(LocalTransport::new(root.clone()).with_root_path(&server.root_path)),
         ServerKind::Sftp { host, port, user, key_file } => Box::new(SftpTransport::new(SshTarget::new(host, *port, user, key_file.clone()), &server.root_path)?),
         ServerKind::Rsync { host, user, port } => Box::new(RsyncTransport::new(SshTarget::new(host, *port, user, None), &server.root_path)?),
-        ServerKind::Ftp { host, port, user, password } => Box::new(FtpTransport::new(FtpTarget::new(host, *port, user, password.clone()), &server.root_path)?),
+        ServerKind::Ftp { host, port, user, password, .. } => Box::new(FtpTransport::new(FtpTarget::new(host, *port, user, password.clone()), &server.root_path)?),
     })
 }
 

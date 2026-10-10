@@ -218,6 +218,26 @@ fn switching_from_a_locked_file_fails_without_losing_anything() {
 }
 
 #[test]
+fn switching_keeps_an_unlocked_master_password() {
+    let _g = test_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let file = fast_file(dir.path());
+    file.set("k", "v").unwrap();
+    file.set_master_password(Some("pw")).unwrap();
+    install(Safe::new(config(dir.path(), PasswordStorage::EncryptedFile)).with_file(fast_file(dir.path())));
+    unlock("pw").unwrap();
+    // Encrypted file -> keyring, with the same file as fallback: no second unlock.
+    let keyring = Arc::new(FakeKeyring::default());
+    assert_eq!(switch_storage_to(native_safe(dir.path(), keyring.clone())).unwrap(), 1);
+    assert_eq!(keyring.entries.get("k").unwrap().as_deref(), Some("v"));
+    assert!(!safe().status().locked, "the fallback file stays unlocked");
+    let reopened = fast_file(dir.path());
+    reopened.unlock("pw").unwrap();
+    assert_eq!(reopened.get("k").unwrap(), None, "the secret was moved, not copied");
+    install(Safe::new(SafeConfig::memory()));
+}
+
+#[test]
 fn deployment_keys() {
     assert_eq!(deployment_key("ftp", "deploy", "example.com", 21), "deployment/ftp://deploy@example.com:21");
 }
