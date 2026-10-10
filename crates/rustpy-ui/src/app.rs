@@ -3702,6 +3702,10 @@ impl IdeApp {
             let full = TextRange::new(TextSize::new(0), tab.state.doc.len());
             tab.state.apply_text_edits(vec![(full, text)], "Edit notebook");
         }
+        let version = tab.state.doc.version();
+        if let Some(nb) = tab.notebook.as_mut() {
+            nb.synced_version = Some(version);
+        }
     }
 
     fn notebook_area(&mut self, ui: &mut egui::Ui, i: usize) {
@@ -3712,6 +3716,22 @@ impl IdeApp {
         let path = self.tabs[i].state.path.clone().unwrap_or_default();
         let cwd = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let keys_enabled = matches!(self.dialog, Dialog::None) && self.choice.is_none() && !self.everywhere.visible;
+        // Undo/redo (or a reload) changed the notebook's document: show it.
+        let version = self.tabs[i].state.doc.version();
+        let stale = self.tabs[i].notebook.as_ref().is_some_and(|nb| !nb.dirty && nb.synced_version.is_some_and(|v| v != version));
+        if stale {
+            match self.tabs[i].state.doc.text().parse::<rustpy_notebook::Notebook>() {
+                Ok(model) => {
+                    if let Some(nb) = self.tabs[i].notebook.as_mut() {
+                        nb.replace_model(model);
+                    }
+                }
+                Err(e) => log::warn!("notebook document no longer parses: {e}"),
+            }
+        }
+        if let Some(nb) = self.tabs[i].notebook.as_mut() {
+            nb.synced_version = Some(version);
+        }
         let events = match self.tabs[i].notebook.as_mut() {
             Some(nb) => {
                 nb.keys_enabled = keys_enabled;
@@ -7543,6 +7563,17 @@ impl IdeApp {
                 egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
                     ui.label(egui::RichText::new(format!("in {}", dir.display())).color(theme.text_dim).small());
                     let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(320.0));
+                    if r.gained_focus() {
+                        // Typing replaces the suggested name (the extension stays for files).
+                        let stem = match kind {
+                            "directory" | "package" => name.chars().count(),
+                            _ => name.rfind('.').filter(|&i| i > 0).map(|i| name[..i].chars().count()).unwrap_or(name.chars().count()),
+                        };
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(stem))));
+                            state.store(ui.ctx(), r.id);
+                        }
+                    }
                     r.request_focus();
                     if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         create = true;
