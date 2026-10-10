@@ -13,10 +13,12 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod console_exec;
 mod editor_actions;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
+mod navigation;
 mod project_dialogs;
 mod project_open;
 mod project_setup;
@@ -140,8 +142,6 @@ enum ChoiceKind {
     LiveTemplate,
     PasteHistory,
     CopyPath,
-    RecentFiles,
-    RecentLocations,
     Bookmarks,
     Generate,
     /// Choose the expression to extract.
@@ -151,6 +151,8 @@ enum ChoiceKind {
     RefactorThis,
     /// Choose among several declarations / implementations.
     Locations,
+    /// Show Usages, Go to Test, Go to Type Declaration (rows in `navigation::NavState`).
+    Nav,
     QuickList,
     SwitchTask,
     LoadContext,
@@ -173,7 +175,7 @@ enum ExtractKind {
 
 impl ChoiceKind {
     fn centered(self) -> bool {
-        matches!(self, ChoiceKind::RecentFiles | ChoiceKind::RecentLocations | ChoiceKind::Bookmarks | ChoiceKind::PasteHistory | ChoiceKind::SwitchTask | ChoiceKind::LoadContext | ChoiceKind::QuickList)
+        matches!(self, ChoiceKind::Bookmarks | ChoiceKind::PasteHistory | ChoiceKind::SwitchTask | ChoiceKind::LoadContext | ChoiceKind::QuickList)
     }
 }
 
@@ -478,8 +480,8 @@ pub struct IdeApp {
     /// Gutter change markers for the active tab: (path, doc version, changes).
     line_changes: Option<(PathBuf, u64, Vec<rustpy_vcs::LineChange>)>,
     next_session_id: u64,
-    back_stack: Vec<(PathBuf, TextSize)>,
-    forward_stack: Vec<(PathBuf, TextSize)>,
+    /// Navigation history, Recent Files / Switcher / Recent Locations popups, Find window results.
+    nav: navigation::NavState,
     last_edit_time: f64,
     status: Option<(String, f64)>,
     focus_editor: bool,
@@ -509,7 +511,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -587,6 +589,10 @@ impl IdeApp {
                     tab.pinned = f.pinned;
                 }
             }
+        }
+        if !ws.recent_files.is_empty() {
+            // Reopening the tabs moved each to the front: keep the saved most-recently-used order.
+            self.recent_files = ws.recent_files.clone();
         }
         if let Some(active) = ws.active_file {
             if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(active.as_path())) {
@@ -1534,9 +1540,11 @@ impl IdeApp {
         self.focus_editor = true;
     }
 
+    /// Project files without folders marked Excluded (Find Usages, Rename, hierarchies, …).
     fn project_files(&self) -> Vec<PathBuf> {
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        rustpy_search::project_files(&root)
+        let Some(p) = &self.project else { return Vec::new() };
+        let excluded: Vec<PathBuf> = p.tree.excluded.iter().cloned().collect();
+        rustpy_search::project_files_excluding(&p.root, &excluded)
     }
 
     /// Navigates to a single location, or lists several in the Find tool window.
@@ -1545,10 +1553,8 @@ impl IdeApp {
             0 => self.set_status(empty_msg),
             1 => self.navigate_to(&locs[0].path.clone(), locs[0].range),
             _ => {
-                let items: Vec<(String, String)> = locs.iter().map(|l| {
-                    let line = std::fs::read_to_string(&l.path).ok().map(|t| t[..usize::from(l.range.start()).min(t.len())].matches('\n').count() + 1).unwrap_or(0);
-                    (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", l.path.display(), line))
-                }).collect();
+                // Lines from the editor or analysis text: stubs are not on disk, unsaved text differs.
+                let items: Vec<(String, String)> = locs.iter().map(|l| (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", self.display_path(&l.path), self.location_line(&l.path, l.range.start())))).collect();
                 self.extract_candidates.clear();
                 self.location_choices = locs;
                 self.choice = Some(ChoicePopup { kind: ChoiceKind::Locations, title: "Choose Declaration".into(), items, selected: 0 });
@@ -1642,15 +1648,7 @@ impl IdeApp {
 
     /// Records the current position and jumps to `path:range`.
     fn navigate_to(&mut self, path: &Path, range: TextRange) {
-        if let Some(cur) = self.active.and_then(|i| self.tabs.get(i)) {
-            if let Some(p) = &cur.state.path {
-                self.back_stack.push((p.clone(), cur.state.primary().head()));
-                self.forward_stack.clear();
-                if self.back_stack.len() > 100 {
-                    self.back_stack.remove(0);
-                }
-            }
-        }
+        self.mark_nav_jump();
         self.open_file(path);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
             let start = tab.state.doc.clamp(range.start());
@@ -1666,33 +1664,12 @@ impl IdeApp {
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else { return };
         let locs = features::definition_at(&analysis, &file, offset);
-        match locs.first() {
-            Some(loc) => {
-                let (path, range) = (loc.path.clone(), loc.range);
-                self.navigate_to(&path, range);
-            }
-            None => self.set_status("Cannot find declaration to go to"),
+        // Already on the declaration: "Go to Declaration or Usages" shows its usages.
+        if locs.iter().any(|l| l.path == file.path && l.range.contains_inclusive(offset)) {
+            self.show_usages_at(offset);
+            return;
         }
-    }
-
-    fn navigate_history(&mut self, back: bool) {
-        let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone().map(|p| (p, t.state.primary().head())));
-        let target = if back { self.back_stack.pop() } else { self.forward_stack.pop() };
-        let Some((path, off)) = target else { return };
-        if let Some(cur) = current {
-            if back {
-                self.forward_stack.push(cur);
-            } else {
-                self.back_stack.push(cur);
-            }
-        }
-        self.open_file(&path);
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-            let off = tab.state.doc.clamp(off);
-            tab.state.reveal_offset(off);
-            tab.state.set_carets(vec![crate::editor::Caret::at(off)]);
-        }
-        self.focus_editor = true;
+        self.navigate_locations(locs, "Cannot find declaration to go to");
     }
 
     fn open_completion(&mut self, explicit: bool) {
@@ -1942,6 +1919,7 @@ impl IdeApp {
                                 t.state.synced_version = None;
                             }
                         }
+                        self.nav.history.rename_file(&from, Some(&to));
                         touched += 1;
                     }
                 }
@@ -2782,19 +2760,9 @@ impl IdeApp {
                 self.set_status(format!("Copied: {value}"));
                 self.pending_copy = Some(value);
             }
-            ChoiceKind::RecentFiles => {
-                if let Some(p) = self.recent_files.get(idx).cloned() {
-                    self.open_file(&p);
-                }
-            }
-            ChoiceKind::RecentLocations => {
-                let locs = self.recent_locations();
-                if let Some((p, off)) = locs.get(idx).cloned() {
-                    self.navigate_to(&p, TextRange::empty(off));
-                }
-            }
             ChoiceKind::Bookmarks => {
                 if let Some(b) = self.bookmarks.get(idx).cloned() {
+                    self.mark_nav_jump();
                     self.open_file(&b.path);
                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                         tab.state.go_to_line(b.line, None);
@@ -2816,6 +2784,7 @@ impl IdeApp {
                     self.navigate_to(&l.path, l.range);
                 }
             }
+            ChoiceKind::Nav => self.apply_nav_choice(idx),
             ChoiceKind::QuickList => {
                 if let Some(a) = self.settings.quick_list.get(idx).and_then(|id| Keymap::action_by_id(id)) {
                     self.pending_action = Some(a);
@@ -2870,62 +2839,6 @@ impl IdeApp {
         self.choice = Some(ChoicePopup { kind: ChoiceKind::CopyPath, title: "Copy Path / Reference".into(), items, selected: 0 });
     }
 
-    fn open_recent_files(&mut self) {
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let items: Vec<(String, String)> = self.recent_files.iter().filter(|p| p.exists()).map(|p| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), p.strip_prefix(&root).unwrap_or(p).display().to_string())).collect();
-        if items.is_empty() {
-            self.set_status("No recent files");
-            return;
-        }
-        self.recent_files.retain(|p| p.exists());
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::RecentFiles, title: "Recent Files".into(), items, selected: 0 });
-    }
-
-    fn recent_locations(&self) -> Vec<(PathBuf, TextSize)> {
-        let mut out: Vec<(PathBuf, TextSize)> = Vec::new();
-        if let Some(cur) = self.active.and_then(|i| self.tabs.get(i)) {
-            if let Some(p) = &cur.state.path {
-                out.push((p.clone(), cur.state.primary().head()));
-            }
-        }
-        for (p, off) in self.back_stack.iter().rev() {
-            if !out.iter().any(|(q, o)| q == p && o == off) {
-                out.push((p.clone(), *off));
-            }
-        }
-        if let Some((p, off)) = &self.last_edit_location {
-            if !out.iter().any(|(q, o)| q == p && o == off) {
-                out.push((p.clone(), *off));
-            }
-        }
-        out.truncate(30);
-        out
-    }
-
-    fn open_recent_locations(&mut self) {
-        let locs = self.recent_locations();
-        let mut items: Vec<(String, String)> = Vec::new();
-        for (p, off) in &locs {
-            let (line, text) = match self.tabs.iter().find(|t| t.state.path.as_deref() == Some(p.as_path())) {
-                Some(t) => {
-                    let l = t.state.doc.line_of(t.state.doc.clamp(*off));
-                    (l + 1, t.state.doc.line_text(l).trim().to_string())
-                }
-                None => {
-                    let text = std::fs::read_to_string(p).unwrap_or_default();
-                    let o = rustpy_core::floor_char_boundary(&text, usize::from(*off));
-                    let l = text[..o].matches('\n').count();
-                    (l + 1, text.lines().nth(l).unwrap_or("").trim().to_string())
-                }
-            };
-            items.push((format!("{}:{}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), line), text));
-        }
-        if items.is_empty() {
-            self.set_status("No recent locations");
-            return;
-        }
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::RecentLocations, title: "Recent Locations".into(), items, selected: 0 });
-    }
 
     fn toggle_bookmark(&mut self, mnemonic: Option<char>) {
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return };
@@ -2975,6 +2888,7 @@ impl IdeApp {
             None => 0,
         };
         let b = sorted[idx].clone();
+        self.mark_nav_jump();
         self.open_file(&b.path);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
             tab.state.go_to_line(b.line, None);
@@ -3018,6 +2932,7 @@ impl IdeApp {
             }
         });
         if let Some((p, l)) = open {
+            self.mark_nav_jump();
             self.open_file(&p);
             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                 tab.state.go_to_line(l, None);
@@ -3492,8 +3407,7 @@ impl IdeApp {
         let Some((analysis, file)) = self.analysis_file(i) else { return };
         let caret = self.tabs[i].state.primary().head();
         let name = self.tabs[i].state.doc.word_range_at(caret).map(|r| self.tabs[i].state.doc.slice(r)).unwrap_or_default();
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let files = rustpy_search::project_files(&root);
+        let files = self.project_files();
         let found = usages::find_usages(&analysis, &file, caret, &files);
         if found.is_empty() {
             self.set_status(format!("No usages found for '{name}'"));
@@ -3537,6 +3451,7 @@ impl IdeApp {
                 if path.is_dir() {
                     return;
                 }
+                self.mark_nav_jump();
                 self.open_file(&path);
                 if let (Some(l), Some(tab)) = (line, self.active.and_then(|i| self.tabs.get_mut(i))) {
                     let col = column.unwrap_or(0);
@@ -3570,6 +3485,8 @@ impl IdeApp {
                 self.reload_analysis_from_disk();
                 self.find_in_files.last_query.clear();
             }
+            NavEvent::ApplyEdits { edits, label } => self.apply_file_edits(edits, &label),
+            NavEvent::ShowInFindWindow { title, matches } => self.pin_find_results(title, matches),
         }
     }
 
@@ -3938,15 +3855,18 @@ impl IdeApp {
             GoToFile => self.open_everywhere(EverywhereTab::Files),
             GoToClass | GoToSymbol => self.open_everywhere(EverywhereTab::Symbols),
             FindAction => self.open_everywhere(EverywhereTab::Actions),
-            Switcher => self.open_everywhere(EverywhereTab::Files),
+            Switcher => self.open_switcher_popup(ctx),
             GoToDeclaration if self.goto_step_definition() => {}
             GoToDeclaration => {
                 if let Some(off) = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.primary().head()) {
                     self.go_to_declaration(off);
                 }
             }
-            NavigateBack => self.navigate_history(true),
-            NavigateForward => self.navigate_history(false),
+            GoToTypeDeclaration => self.go_to_type_declaration(),
+            GoToTest => self.go_to_test(),
+            ShowUsages => self.show_usages_popup(),
+            NavigateBack => self.nav_history_step(true),
+            NavigateForward => self.nav_history_step(false),
             CodeCompletion => self.open_completion(true),
             SmartTypeCompletion => self.open_smart_completion(),
             GenerateDocstring => self.generate_docstring(),
@@ -4597,8 +4517,8 @@ impl IdeApp {
                     self.navigate_to(&path, TextRange::empty(off));
                 }
             }
-            RecentFiles => self.open_recent_files(),
-            RecentLocations => self.open_recent_locations(),
+            RecentFiles => self.open_recent_files_popup(),
+            RecentLocations => self.open_recent_locations_popup(),
             ToggleBookmark => self.toggle_bookmark(None),
             ToggleBookmarkWithMnemonic => self.dialog = Dialog::BookmarkDescription { index: usize::MAX, text: String::new() },
             ShowBookmarks => self.open_bookmarks_popup(),
@@ -4610,6 +4530,10 @@ impl IdeApp {
             Generate => self.open_generate(),
             Run => self.run_action(false),
             RunContext => self.run_action(true),
+            ExecuteInConsole => self.execute_selection_in_console(),
+            RunFileInConsole => self.run_file_in_console(),
+            RunCell => self.run_cell_at_caret(false),
+            RunCellAndAdvance => self.run_cell_at_caret(true),
             Debug => self.debug_action(false),
             DebugContext => self.debug_action(true),
             Stop => self.stop_or_pick(),
@@ -4962,7 +4886,7 @@ impl IdeApp {
         if self.param_info.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.param_info = None;
         }
-        if self.everywhere.visible || self.find_in_files.visible {
+        if self.everywhere.visible || self.find_in_files.visible || self.nav.popup_visible() {
             // Let the popup's text field keep focus; the editor must not see these keys.
             let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
             if pressed_esc {
@@ -5081,7 +5005,7 @@ impl IdeApp {
                 }
                 ui.separator();
                 ui.menu_button("Find", |ui| {
-                    for a in [Action::Find, Action::Replace, Action::FindNext, Action::FindPrevious, Action::FindWordAtCaret, Action::FindInFiles, Action::ReplaceInFiles, Action::SearchStructurally, Action::ReplaceStructurally, Action::FindUsages] {
+                    for a in [Action::Find, Action::Replace, Action::FindNext, Action::FindPrevious, Action::FindWordAtCaret, Action::FindInFiles, Action::ReplaceInFiles, Action::SearchStructurally, Action::ReplaceStructurally, Action::FindUsages, Action::ShowUsages] {
                         item(ui, &mut pending, a);
                     }
                 });
@@ -5130,7 +5054,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Navigate", |ui| {
-                for a in [Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
+                for a in [Action::SearchEverywhere, Action::FindAction, Action::GoToClass, Action::GoToFile, Action::GoToSymbol, Action::GoToLine, Action::GoToDeclaration, Action::GotoImplementation, Action::GoToTypeDeclaration, Action::GoToTest, Action::FileStructure, Action::RecentFiles, Action::RecentLocations, Action::Switcher, Action::NavigateBack, Action::NavigateForward, Action::NextError, Action::PreviousError, Action::NextTab, Action::PreviousTab, Action::SelectInProjectView, Action::GotoSuperMethod, Action::TypeHierarchy, Action::MethodHierarchy, Action::CallHierarchy, Action::ShowUmlDiagram] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5181,6 +5105,10 @@ impl IdeApp {
             });
             ui.menu_button("Run", |ui| {
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::ChooseRunConfiguration, Action::ChooseDebugConfiguration, Action::Rerun, Action::RunAnything, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun] {
+                    item(ui, &mut pending, a);
+                }
+                ui.separator();
+                for a in [Action::ExecuteInConsole, Action::RunFileInConsole, Action::RunCell, Action::RunCellAndAdvance] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5786,7 +5714,7 @@ impl IdeApp {
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
         self.update_blame(i);
         let annotations: Option<Vec<(String, u8, String)>> = self.blame.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, l)| l.clone());
-        let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2 })).collect();
+        let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2, rustpy_run::LineCoverage::Partial => 3 })).collect();
         let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
         let events;
         let keyboard = self.editor_keyboard();
@@ -6138,6 +6066,7 @@ impl IdeApp {
             }
         });
         if let Some(r) = jump {
+            self.mark_nav_jump();
             let tab = &mut self.tabs[i];
             tab.state.reveal_offset(r.start());
             tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
@@ -6512,6 +6441,7 @@ impl IdeApp {
             BottomTool::Coverage => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                self.coverage_panel.python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone());
                 let events = self.coverage_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {
@@ -6653,17 +6583,15 @@ impl IdeApp {
                     }
                 }
             }
-            BottomTool::Find => self.usages_view(ui),
+            BottomTool::Find => self.find_tool_view(ui),
             BottomTool::Problems => self.problems_view(ui),
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                if !self.py_console.is_running() && !self.safe_mode {
-                    let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                    let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
-                    let mut env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
-                    env.push(("PYTHONPATH".into(), cwd.to_string_lossy().into_owned()));
-                    self.py_console.start(&python, &cwd, &env, &cwd);
+                // The first start waits for interpreter discovery, so the console
+                // runs the project's Python rather than the fallback.
+                let discovering = self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_some());
+                if !self.safe_mode && !discovering && self.py_console.take_start_request() && self.ensure_py_console() {
                     self.py_console.request_focus();
                 }
                 if self.safe_mode && !self.py_console.is_running() {
@@ -6708,6 +6636,7 @@ impl IdeApp {
                     open = false;
                 }
                 if go {
+                    self.mark_nav_jump();
                     let mut parts = text.split(':');
                     let line = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
                     let col = parts.next().and_then(|s| s.trim().parse::<usize>().ok());
@@ -6775,6 +6704,7 @@ impl IdeApp {
                     });
                 });
                 if let Some(r) = jump {
+                    self.mark_nav_jump();
                     let tab = &mut self.tabs[i];
                     tab.state.reveal_offset(r.start());
                     tab.state.set_carets(vec![crate::editor::Caret::new(r.start(), r.end())]);
@@ -7402,6 +7332,7 @@ impl IdeApp {
                                 }
                             }
                             self.invalidate_analysis_paths(&[path.clone(), new_path.clone()]);
+                            self.nav.history.rename_file(&path, Some(&new_path));
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
@@ -7450,6 +7381,7 @@ impl IdeApp {
                                 self.close_tab(i);
                             }
                             self.invalidate_analysis_paths(std::slice::from_ref(&path));
+                            self.nav.history.rename_file(&path, None);
                             if let Some(p) = &mut self.project {
                                 p.tree.invalidate_all();
                             }
@@ -8533,6 +8465,7 @@ impl eframe::App for IdeApp {
                                 b.line = n;
                             }
                         }
+                        self.nav.history.shift_lines(&path, first_edit_line.saturating_sub(1), delta);
                     }
                     self.last_line_counts.insert(path, new_lines);
                 }
@@ -8548,6 +8481,7 @@ impl eframe::App for IdeApp {
                 }
             }
         }
+        self.observe_navigation();
         self.refresh_git(now);
         if self.run_panel.poll() || self.run_panel.has_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -8758,6 +8692,10 @@ impl eframe::App for IdeApp {
                             Err(e) => self.set_status(format!("Cannot open file manager: {e}")),
                         }
                     }
+                    Some(TreeAction::FindInDirectory(dir, replace)) => {
+                        let seed = self.selected_text_seed();
+                        self.find_in_files.open_in_directory(dir, replace, seed);
+                    }
                     Some(TreeAction::SelectDir(_)) | None => {}
                 }
             });
@@ -8792,11 +8730,15 @@ impl eframe::App for IdeApp {
             let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
             self.find_in_files.open_files = self.tabs.iter().filter_map(|t| t.state.path.clone()).collect();
             self.find_in_files.current_dir = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.as_ref()).and_then(|p| p.parent().map(Path::to_path_buf));
-            let evs: Vec<NavEvent> = self.everywhere.ui(&ctx, &theme, &root, &keymap).into_iter().chain(self.find_in_files.ui(&ctx, &theme, &root)).collect();
+            self.find_in_files.excluded = self.project.as_ref().map(|p| p.tree.excluded.iter().cloned().collect()).unwrap_or_default();
+            let tabs = &self.tabs;
+            let buffer_text = |p: &Path| Self::buffer_text(tabs, p);
+            let evs: Vec<NavEvent> = self.everywhere.ui(&ctx, &theme, &root, &keymap).into_iter().chain(self.find_in_files.ui(&ctx, &theme, &root, &buffer_text)).collect();
             for ev in evs {
                 self.handle_nav_event(ev, &ctx);
             }
         }
+        self.nav_popups(&ctx);
         self.launcher_ui(&ctx);
         self.frame_count += 1;
         if self.run_on_start && self.frame_count == 3 {
@@ -9094,8 +9036,8 @@ RustPy is a PyCharm-style IDE written in Rust. The workspace is organized as in 
 ## Navigation
 
 - `Shift Shift` Search Everywhere, `Ctrl+Shift+N` Go to File, `Ctrl+N` Go to Class, `Ctrl+Alt+Shift+N` Go to Symbol.
-- `Ctrl+B` Go to Declaration, `Ctrl+Alt+B` Implementations, `Ctrl+U` Super Method, `Ctrl+H` Type Hierarchy, `Ctrl+Alt+H` Call Hierarchy.
-- `Ctrl+E` Recent Files, `Ctrl+Shift+E` Recent Locations, `F11` Bookmarks.
+- `Ctrl+B` Go to Declaration (on a declaration it shows the usages, like `Ctrl+Alt+F7` Show Usages), `Ctrl+Shift+B` Type Declaration, `Ctrl+Shift+T` Go to Test, `Ctrl+Alt+B` Implementations, `Ctrl+U` Super Method, `Ctrl+H` Type Hierarchy, `Ctrl+Alt+H` Call Hierarchy.
+- `Ctrl+E` Recent Files, `Ctrl+Tab` Switcher, `Ctrl+Shift+E` Recent Locations, `Ctrl+Alt+←/→` Back/Forward, `F11` Bookmarks.
 
 ## Settings
 

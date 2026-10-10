@@ -14,6 +14,9 @@ use rustpy_text::{Document, Edit, EditGroup, Selection};
 use super::syntax_support::{self, FoldRegion, StructureItem};
 use super::textmate::{TextMateHighlight, FRAME_BUDGET, LOOKAHEAD_LINES};
 
+/// Lines Copy as Rich Text may tokenize beyond what the view already has.
+const RICH_COPY_EXTRA_LINES: usize = 3_000;
+
 /// Language of the edited file (drives highlighting and smart keys).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
@@ -459,9 +462,17 @@ impl EditorState {
             let spans = match self.language {
                 _ if self.is_large_file() => Vec::new(),
                 _ if self.textmate.is_some() => {
-                    // What Copy as Rich Text needs; usually tokenized already.
+                    // What Copy as Rich Text needs; usually tokenized already. At most
+                    // a few thousand more lines (about a second of work) are tokenized
+                    // here on the UI thread; the rest is copied without colors.
                     let last = self.carets.iter().map(|c| self.doc.line_of(c.range().end())).max().unwrap_or(0);
-                    self.textmate.as_mut().map(|tm| tm.spans_through(&self.doc, last)).unwrap_or_default()
+                    self.textmate
+                        .as_mut()
+                        .map(|tm| {
+                            let last = last.min(tm.up_to_date_lines() + RICH_COPY_EXTRA_LINES);
+                            tm.spans_through(&self.doc, last)
+                        })
+                        .unwrap_or_default()
                 }
                 Language::Python => {
                     let text = self.doc.text();

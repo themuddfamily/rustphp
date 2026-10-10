@@ -57,6 +57,13 @@ impl RunConfig {
         Self { name, kind: RunConfigKind::Pytest { target: target.to_string(), keywords: String::new() }, working_dir: Some(root.to_path_buf()), temporary: true, ..Default::default() }
     }
 
+    /// The script of a Python-script configuration, resolved as a run resolves
+    /// it: a relative path against the working directory (else `project_root`).
+    pub fn script_path(&self, project_root: &Path) -> Option<PathBuf> {
+        let RunConfigKind::Python { script } = &self.kind else { return None };
+        Some(if script.is_absolute() { script.clone() } else { self.working_dir.as_deref().unwrap_or(project_root).join(script) })
+    }
+
     /// Icon-ish short kind label.
     pub fn kind_label(&self) -> &'static str {
         match self.kind {
@@ -121,11 +128,11 @@ impl RunConfig {
 
     /// Whether both configurations run the same thing: the same script or
     /// shell script, the same module with the same parameters, or the same
-    /// test target (and `-k` keywords). Paths are compared the way the
-    /// process resolves them: scripts against the working directory, test
+    /// test target (whatever their `-k` keywords). Paths are compared the way
+    /// the process resolves them: scripts against the working directory, test
     /// targets against the project root.
     pub fn same_target(&self, other: &RunConfig, project_root: &Path) -> bool {
-        let script = |cfg: &RunConfig, p: &Path| lexical(&if p.is_absolute() { p.to_path_buf() } else { cfg.working_dir_in(project_root).join(p) });
+        let script = |cfg: &RunConfig, p: &Path| if p.is_absolute() { p.to_path_buf() } else { cfg.working_dir_in(project_root).join(p) };
         let test = |t: &str| {
             let t = t.trim().replace('\\', "/");
             let (file, rest) = match t.split_once("::") {
@@ -136,15 +143,14 @@ impl RunConfig {
             format!("{}{rest}", full.to_string_lossy())
         };
         match (&self.kind, &other.kind) {
-            (RunConfigKind::Python { script: a }, RunConfigKind::Python { script: b }) | (RunConfigKind::ShellScript { script: a }, RunConfigKind::ShellScript { script: b }) => script(self, a) == script(other, b),
+            (RunConfigKind::Python { script: a }, RunConfigKind::Python { script: b }) | (RunConfigKind::ShellScript { script: a }, RunConfigKind::ShellScript { script: b }) => same_file(&script(self, a), &script(other, b)),
             (RunConfigKind::PythonModule { module: a }, RunConfigKind::PythonModule { module: b }) => a.trim() == b.trim() && self.parameters.trim() == other.parameters.trim(),
-            (RunConfigKind::Pytest { target: a, keywords: ka }, RunConfigKind::Pytest { target: b, keywords: kb }) => test(a) == test(b) && ka.trim() == kb.trim(),
-            (RunConfigKind::Unittest { target: a }, RunConfigKind::Unittest { target: b }) => test(a) == test(b),
+            (RunConfigKind::Pytest { target: a, .. }, RunConfigKind::Pytest { target: b, .. }) | (RunConfigKind::Unittest { target: a }, RunConfigKind::Unittest { target: b }) => test(a) == test(b),
             _ => false,
         }
     }
 
-    /// A name no configuration in `existing` uses: `base`, else `base (2)`, `base (3)`, …
+    /// A name no configuration in `existing` uses: `base`, else `base (1)`, `base (2)`, …
     /// (a trailing ` (N)` of `base` is replaced rather than nested).
     pub fn unique_name(base: &str, existing: &[&str]) -> String {
         let taken = |n: &str| existing.contains(&n);
@@ -155,7 +161,7 @@ impl RunConfig {
             Some((s, rest)) if rest.strip_suffix(')').is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())) => s,
             _ => base,
         };
-        (2..).map(|i| format!("{stem} ({i})")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
+        (1..).map(|i| format!("{stem} ({i})")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
     }
 
     /// Splits `parameters` honoring simple quoting.
@@ -188,17 +194,20 @@ impl RunConfig {
     }
 }
 
-/// `path` with `.` and `..` components resolved lexically (no file system access).
+/// `path` with `.` and `..` removed lexically (no file system access); `/..` is `/`.
 fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
                 }
-            }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
             other => out.push(other.as_os_str()),
         }
     }
@@ -418,26 +427,57 @@ impl RunConfigStore {
     /// permanent configuration is returned as it is. A temporary one made by
     /// the IDE (editor or Project view context, a test, Run Anything) must
     /// not replace another configuration: with `reuse`, an existing
-    /// configuration that runs the same target is returned instead (its
-    /// parameters and environment apply, as PyCharm reuses context
-    /// configurations); otherwise `cfg` gets a unique name (`name (2)`) when
-    /// a permanent configuration, or one with another target, has its name.
+    /// configuration that runs the same target is returned instead (the
+    /// selected one first, then one of the same name, then permanent ones),
+    /// so its parameters, environment and "Run with Python Console" apply, as
+    /// PyCharm reuses context configurations; otherwise `cfg` gets a unique
+    /// name (`name (1)`) when a permanent configuration, or one with another
+    /// target, has its name.
     pub fn resolve_temporary(&self, mut cfg: RunConfig, reuse: bool, project_root: &Path) -> RunConfig {
         if !cfg.temporary {
             return cfg;
         }
         if reuse {
-            // The configuration of the same name first, then permanent ones.
-            if let Some(existing) = self.configs.iter().filter(|c| c.same_target(&cfg, project_root)).min_by_key(|c| (c.name != cfg.name, c.temporary)) {
+            let selected = self.selected.as_deref();
+            if let Some(existing) = self.configs.iter().filter(|c| c.same_target(&cfg, project_root)).min_by_key(|c| (Some(c.name.as_str()) != selected, c.name != cfg.name, c.temporary)) {
                 return existing.clone();
             }
         }
         if self.configs.iter().any(|c| c.name == cfg.name && (!c.temporary || !c.same_target(&cfg, project_root))) {
-            let names: Vec<&str> = self.configs.iter().map(|c| c.name.as_str()).collect();
-            cfg.name = RunConfig::unique_name(&cfg.name, &names);
+            cfg.name = self.unique_name(&cfg.name);
         }
         cfg
     }
+
+    /// The configuration that runs `script` from its editor or the Project view
+    /// (Ctrl+Shift+F10, Ctrl+Shift+F9, the gutter ▶): the script's existing
+    /// configuration, else a new temporary one (see [`Self::resolve_temporary`]).
+    pub fn context_config_for_script(&self, script: &Path, project_root: &Path) -> RunConfig {
+        self.resolve_temporary(RunConfig::for_script(script), true, project_root)
+    }
+
+    /// Configuration for running the tests `target` from the editor
+    /// (Ctrl+Shift+F10, gutter ▶): an existing configuration for that target,
+    /// else a new temporary one named `name` (see [`Self::resolve_temporary`]).
+    pub fn context_config_for_pytest(&self, target: &str, name: Option<&str>, project_root: &Path) -> RunConfig {
+        let mut cfg = RunConfig::for_pytest(target, project_root);
+        if let Some(name) = name {
+            cfg.name = name.to_string();
+        }
+        self.resolve_temporary(cfg, true, project_root)
+    }
+
+    /// `name`, or `name (1)`, `name (2)`… when a configuration already has it.
+    pub fn unique_name(&self, name: &str) -> String {
+        let names: Vec<&str> = self.configs.iter().map(|c| c.name.as_str()).collect();
+        RunConfig::unique_name(name, &names)
+    }
+}
+
+/// True when `a` and `b` name the same file: equal once `.` and `..` are
+/// removed, or after resolving symbolic links when both exist.
+fn same_file(a: &Path, b: &Path) -> bool {
+    lexical(a) == lexical(b) || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 #[cfg(test)]
@@ -525,10 +565,11 @@ mod tests {
     #[test]
     fn unique_names() {
         assert_eq!(RunConfig::unique_name("main", &[]), "main");
-        assert_eq!(RunConfig::unique_name("main", &["main"]), "main (2)");
-        assert_eq!(RunConfig::unique_name("main", &["main", "main (2)"]), "main (3)");
-        assert_eq!(RunConfig::unique_name("main (2)", &["main", "main (2)"]), "main (3)");
-        assert_eq!(RunConfig::unique_name("a (b)", &["a (b)"]), "a (b) (2)");
+        assert_eq!(RunConfig::unique_name("main", &["main"]), "main (1)");
+        assert_eq!(RunConfig::unique_name("main", &["main", "main (1)"]), "main (2)");
+        // Copying "main (1)" gives "main (2)", not "main (1) (1)".
+        assert_eq!(RunConfig::unique_name("main (1)", &["main", "main (1)"]), "main (2)");
+        assert_eq!(RunConfig::unique_name("a (b)", &["a (b)"]), "a (b) (1)");
     }
 
     #[test]
@@ -550,11 +591,12 @@ mod tests {
         assert!(script("main.py", None).same_target(&RunConfig::for_script(Path::new("/proj/main.py")), root));
         assert!(script("../app/main.py", Some("/proj/tools")).same_target(&script("/proj/app/./main.py", None), root));
         assert!(!script("main.py", Some("/proj/app")).same_target(&script("/proj/main.py", None), root));
-        // Test targets are relative to the root; keywords must match.
+        assert!(script("../../x.py", Some("/proj/a/b")).same_target(&script("/proj/x.py", None), root));
+        // Test targets are relative to the root; a stored `-k` configuration of the target counts.
         let pytest = |t: &str, k: &str| RunConfig { kind: RunConfigKind::Pytest { target: t.into(), keywords: k.into() }, ..Default::default() };
         assert!(pytest("tests/test_a.py::TestK::test_x", "").same_target(&pytest("./tests/test_a.py::TestK::test_x", ""), root));
         assert!(pytest("/proj/tests", "").same_target(&pytest("tests", ""), root));
-        assert!(!pytest("tests", "slow").same_target(&pytest("tests", ""), root));
+        assert!(pytest("tests", "slow").same_target(&pytest("tests", ""), root));
         assert!(!pytest("tests/test_a.py::test_x", "").same_target(&pytest("tests/test_a.py::test_y", ""), root));
         // Modules compare their parameters (doctest runs name the file there).
         let module = |m: &str, p: &str| RunConfig { kind: RunConfigKind::PythonModule { module: m.into() }, parameters: p.into(), ..Default::default() };
@@ -579,13 +621,13 @@ mod tests {
         // The Project view's "pytest in tests" (target `tests`) must not replace the
         // permanent "pytest in tests" (target `tests/unit`): it gets its own name.
         let ctx = store.resolve_temporary(RunConfig::for_pytest("tests", root), true, root);
-        assert_eq!((ctx.name.as_str(), ctx.temporary), ("pytest in tests (2)", true));
+        assert_eq!((ctx.name.as_str(), ctx.temporary), ("pytest in tests (1)", true));
         store.upsert(ctx);
         assert!(store.configs.contains(&custom), "the permanent configuration survives");
         // Without reuse (Run Anything, Debug from the test tree) a same-named
         // permanent configuration is never replaced, even with the same target.
         let same = RunConfig { name: "main".into(), kind: RunConfigKind::Python { script: "/proj/main.py".into() }, temporary: true, ..Default::default() };
-        assert_eq!(store.resolve_temporary(same, false, root).name, "main (2)");
+        assert_eq!(store.resolve_temporary(same, false, root).name, "main (1)");
         // A temporary configuration of the same target is refreshed in place.
         let tmp = RunConfig::for_pytest("tests/test_a.py::test_x", root);
         store.upsert(tmp.clone());
@@ -594,7 +636,7 @@ mod tests {
         assert_eq!(store.resolve_temporary(again.clone(), false, root), again);
         // ...but another script of the same file name gets a unique name.
         store.upsert(RunConfig::for_script(Path::new("/proj/a/run.py")));
-        assert_eq!(store.resolve_temporary(RunConfig::for_script(Path::new("/proj/b/run.py")), true, root).name, "run (2)");
+        assert_eq!(store.resolve_temporary(RunConfig::for_script(Path::new("/proj/b/run.py")), true, root).name, "run (1)");
         // Permanent configurations (the dialog's Run) are launched as edited.
         let mut edited = main.clone();
         edited.parameters = "--port 81".into();
@@ -613,5 +655,108 @@ mod tests {
         assert_eq!(cfg.input_problem(dir.path()), None);
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
         assert!(cfg.input_problem(dir.path()).is_some_and(|p| p.contains("missing.txt")));
+    }
+
+    fn script_cfg(name: &str, script: &str, temporary: bool) -> RunConfig {
+        RunConfig { name: name.into(), kind: RunConfigKind::Python { script: script.into() }, temporary, ..Default::default() }
+    }
+
+    #[test]
+    fn context_runs_reuse_the_scripts_configuration() {
+        let root = Path::new("/proj");
+        let mut store = RunConfigStore::default();
+        // A stored configuration that runs job.py in the Python Console with arguments.
+        let mut job = script_cfg("Job (console)", "/proj/job.py", false);
+        job.run_with_console = true;
+        job.parameters = "a b".into();
+        store.upsert(job.clone());
+        store.upsert(script_cfg("other", "/proj/other.py", false));
+        // Ctrl+Shift+F10 in job.py runs that configuration, not a fresh one.
+        assert_eq!(store.context_config_for_script(Path::new("/proj/job.py"), root), job);
+        assert_eq!(store.context_config_for_script(Path::new("/proj/./sub/../job.py"), root), job);
+        // A relative script resolves against the working directory, else the project root.
+        store.configs.clear();
+        let mut rel = script_cfg("rel", "tools/run.py", false);
+        rel.run_with_console = true;
+        store.upsert(rel.clone());
+        assert!(store.context_config_for_script(Path::new("/proj/tools/run.py"), root).run_with_console);
+        rel.working_dir = Some("/proj/tools".into());
+        store.upsert(rel.clone());
+        assert!(!store.context_config_for_script(Path::new("/proj/tools/run.py"), root).run_with_console);
+        assert!(store.context_config_for_script(Path::new("/proj/tools/tools/run.py"), root).run_with_console);
+        // The selected configuration wins over other matches; permanent ones over temporary ones.
+        store.configs.clear();
+        store.upsert(script_cfg("temp", "/proj/main.py", true));
+        store.upsert(script_cfg("kept", "/proj/main.py", false));
+        store.selected = None;
+        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "kept");
+        store.selected = Some("temp".into());
+        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "temp");
+        store.selected = Some("other".into());
+        assert_eq!(store.context_config_for_script(Path::new("/proj/main.py"), root).name, "kept");
+    }
+
+    #[test]
+    fn new_context_configurations_do_not_replace_others() {
+        let root = Path::new("/proj");
+        let mut store = RunConfigStore::default();
+        // A permanent configuration named "main" that runs another script.
+        let mut other = script_cfg("main", "/proj/app/main.py", false);
+        other.parameters = "--port 80".into();
+        store.upsert(other.clone());
+        let cfg = store.context_config_for_script(Path::new("/proj/main.py"), root);
+        assert_eq!((cfg.name.as_str(), cfg.temporary), ("main (1)", true));
+        assert_eq!(cfg.script_path(root).as_deref(), Some(Path::new("/proj/main.py")));
+        store.upsert(cfg);
+        assert_eq!(store.configs.iter().find(|c| c.name == "main"), Some(&other), "the other configuration is kept");
+        assert_eq!(store.unique_name("main"), "main (2)");
+        assert_eq!(store.unique_name("fresh"), "fresh");
+        // Without a clash the configuration is named after the script.
+        assert_eq!(RunConfigStore::default().context_config_for_script(Path::new("/proj/main.py"), root), RunConfig::for_script(Path::new("/proj/main.py")));
+        // Persisting keeps the permanent configuration (temporary ones are not saved).
+        let dir = tempfile::tempdir().unwrap();
+        store.save(dir.path()).unwrap();
+        assert_eq!(RunConfigStore::load(dir.path()).configs, vec![other]);
+    }
+
+    #[test]
+    fn same_file_compares_normalised_paths() {
+        assert!(same_file(Path::new("/a/b/../c.py"), Path::new("/a/c.py")));
+        assert!(same_file(Path::new("/a/./c.py"), Path::new("/a/c.py")));
+        assert!(same_file(Path::new("/../a.py"), Path::new("/a.py")));
+        assert!(!same_file(Path::new("/a/c.py"), Path::new("/b/c.py")));
+        assert!(!same_file(Path::new("../../x.py"), Path::new("x.py")));
+        // Through a symbolic link.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("real.py"), "").unwrap();
+            std::os::unix::fs::symlink(dir.path().join("real.py"), dir.path().join("link.py")).unwrap();
+            assert!(same_file(&dir.path().join("link.py"), &dir.path().join("real.py")));
+        }
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    #[test]
+    fn pytest_context_runs_reuse_and_never_replace_stored_configs() {
+        let root = Path::new("/p");
+        let mut store = RunConfigStore::default();
+        let mut stored = RunConfig::for_pytest("test_x.py", root);
+        stored.temporary = false;
+        if let RunConfigKind::Pytest { keywords, .. } = &mut stored.kind {
+            *keywords = "fast".into();
+        }
+        let stored_name = stored.name.clone();
+        store.upsert(stored);
+        // The same target: the stored configuration (with its keywords) is used.
+        let c = store.context_config_for_pytest("test_x.py", None, root);
+        assert!(matches!(&c.kind, RunConfigKind::Pytest { keywords, .. } if keywords == "fast"));
+        // Another target with a clashing name gets a unique name.
+        let c = store.context_config_for_pytest("test_y.py", Some(&stored_name), root);
+        assert_ne!(c.name, stored_name);
     }
 }

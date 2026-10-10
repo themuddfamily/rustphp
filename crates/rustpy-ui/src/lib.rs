@@ -31,6 +31,8 @@ pub mod run_context;
 pub mod run_anything;
 pub mod run_config_dialog;
 pub mod search_ui;
+pub mod nav_history;
+pub mod switcher;
 pub mod terminal_panel;
 pub mod text_selection;
 pub mod theme;

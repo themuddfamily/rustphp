@@ -1,25 +1,15 @@
 //! Launching run configurations (roadmap §3.1–3.4): what a launch puts on
 //! `PYTHONPATH`, pytest / unittest configurations in the Test Runner with
 //! their options, Run / Debug / Coverage / Profile of gutter targets and
-//! context configurations, Emulate terminal and Run with Python Console,
-//! `$Prompt$`, Run Anything commands, Rerun, the Stop picker and the
-//! Run/Debug Configurations dialog.
+//! context configurations, Emulate terminal, Run with Python Console (see
+//! `console_exec.rs`), `$Prompt$`, Run Anything commands, Rerun, the Stop
+//! picker and the Run/Debug Configurations dialog.
 
 use super::*;
 use crate::run_anything::{quote_args, CommandPlan, CommandSpec, LauncherEvent, LauncherInput, StopItem};
 use crate::run_config_dialog::{DialogInput, RunCfgEvent};
 use crate::run_context::{self, RunMode};
 use rustpy_test::{Framework, TestRunOptions};
-
-/// A Python string literal (JSON string syntax is valid Python).
-fn py_literal<T: serde::Serialize + ?Sized>(v: &T) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| "''".into())
-}
-
-/// `runfile(path, args)` for "Run with Python Console": runs the script as
-/// `__main__` in the console's namespace, so its variables stay available.
-/// It lives in `builtins` (as in PyCharm), out of the Variables view.
-const RUNFILE_HELPER: &str = "def runfile(filename, args=None):\n    import sys\n    sys.argv = [filename] + list(args or [])\n    namespace = globals()\n    namespace['__file__'] = filename\n    with open(filename, encoding='utf-8') as f:\n        source = f.read()\n    exec(compile(source, filename, 'exec'), namespace)\n__import__('builtins').runfile = runfile\ndel runfile\n";
 
 fn is_test_kind(cfg: &RunConfig) -> bool {
     matches!(cfg.kind, RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. })
@@ -139,7 +129,14 @@ impl IdeApp {
             return;
         }
         if launch.run_with_console && matches!(launch.kind, RunConfigKind::Python { .. }) {
-            self.run_in_console(&launch);
+            // `runfile` in the Python Console (console_exec.rs): expanded parameters,
+            // the resolved working directory and the configuration's own
+            // environment (.env files included; the console has the roots already).
+            let root = self.project_root();
+            let mut console = launch.clone();
+            console.working_dir = Some(launch.working_dir_in(&root));
+            console.env = cfg.load_env(&root).0;
+            self.run_config_in_console(&console);
             return;
         }
         let Some(p) = &self.project else { return };
@@ -256,7 +253,7 @@ impl IdeApp {
         let id = self.next_session_id;
         self.next_session_id += 1;
         if mode == RunMode::Coverage {
-            match rustpy_run::run_with_coverage(id, &launch, interp.as_ref(), &root) {
+            match rustpy_run::coverage::run_with_coverage_opts(id, &launch, interp.as_ref(), &root, &self.coverage_panel.options()) {
                 Ok(run) => {
                     self.coverage_panel.start(run);
                     self.bottom = Some(BottomTool::Coverage);
@@ -290,27 +287,8 @@ impl IdeApp {
         }
     }
 
-    /// "Run with Python Console": runs the script in a fresh Python Console
-    /// session, so its variables stay available afterwards.
-    fn run_in_console(&mut self, launch: &RunConfig) {
-        let Some(p) = &self.project else { return };
-        let RunConfigKind::Python { script } = &launch.kind else { return };
-        let (python, _, cwd, env) = RunSession::command_for(launch, p.interpreter.as_ref(), &p.root);
-        let root = p.root.clone();
-        let script = if script.is_absolute() { script.clone() } else { cwd.join(script) };
-        let env: Vec<(String, String)> = env.into_iter().collect();
-        self.py_console.start(&python, &cwd, &env, &root);
-        // Like PyCharm: a `runfile(...)` line in the console, the helper defined quietly.
-        self.py_console.execute_quietly(&format!("exec({})", py_literal(RUNFILE_HELPER)));
-        let args = RunConfig::split_args(&launch.parameters);
-        let script = py_literal(&script.to_string_lossy());
-        let call = if args.is_empty() { format!("runfile({script})") } else { format!("runfile({script}, args={})", py_literal(&args)) };
-        self.py_console.execute(&call);
-        self.py_console.request_focus();
-        self.bottom = Some(BottomTool::PythonConsole);
-    }
-
-    /// ▶ lines of a Python editor, cached per tab and document version.
+    /// ▶ lines of a Python editor (tests, main guard, doctests, `#%%` cells),
+    /// cached per tab and document version.
     pub(super) fn python_run_lines(&mut self, i: usize) -> Vec<usize> {
         let tab = &self.tabs[i];
         let (id, version, path) = (tab.view.id, tab.state.doc.version(), tab.state.path.clone().unwrap_or_default());
@@ -324,7 +302,10 @@ impl IdeApp {
         let text = tab.state.doc.text();
         // The editor's syntax tree for this version: typing does not parse the file again.
         let parse = self.tabs[i].state.syntax().clone();
-        let lines: Vec<usize> = run_context::gutter_targets_in(&root, &path, &text, &parse).into_iter().map(|(l, _)| l).collect();
+        let mut lines: Vec<usize> = run_context::gutter_targets_in(&root, &path, &text, &parse).into_iter().map(|(l, _)| l).collect();
+        lines.extend(crate::editor::console_code::cell_marker_lines(&text));
+        lines.sort_unstable();
+        lines.dedup();
         let open: Vec<egui::Id> = self.tabs.iter().map(|t| t.view.id).collect();
         let cache = &mut self.run_panel.launcher.gutter_cache;
         cache.retain(|k, _| open.contains(k));
@@ -337,6 +318,11 @@ impl IdeApp {
         let language = self.tabs[i].state.language;
         if language == Language::Http {
             self.run_http_at(i, line);
+            return;
+        }
+        if language == Language::Python && crate::editor::console_code::is_cell_marker(&self.tabs[i].state.doc.line_text(line)) {
+            // A `#%%` cell runs in the Python Console (console_exec.rs).
+            self.run_cell(i, line, false);
             return;
         }
         let Some(path) = self.tabs[i].state.path.clone() else { return };
@@ -728,24 +714,6 @@ impl IdeApp {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-
-    use super::{py_literal, RUNFILE_HELPER};
-
-    /// "Run with Python Console": the script runs as `__main__` with its
-    /// arguments, its variables stay in the console namespace, and the helper
-    /// itself does not.
-    #[test]
-    fn runfile_helper_runs_scripts_in_the_console_namespace() {
-        let dir = crate::run_context::tests::ScratchDir::new("runfile");
-        let script = dir.0.join("s.py");
-        std::fs::write(&script, "import sys\nvalue = 7\nif __name__ == '__main__':\n    print('main', sys.argv[1:], __file__ == sys.argv[0])\n").unwrap();
-        let call = format!("runfile({}, args=['a b'])", py_literal(&script.to_string_lossy()));
-        let program = format!("ns = {{'__name__': '__main__'}}\nexec({}, ns)\nexec({}, ns)\nprint('value', ns['value'], 'runfile' in ns)\n", py_literal(RUNFILE_HELPER), py_literal(&call));
-        let Ok(out) = std::process::Command::new("python3").arg("-c").arg(&program).output() else { return };
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("main ['a b'] True"), "{text} {}", String::from_utf8_lossy(&out.stderr));
-        assert!(text.contains("value 7 False"), "{text}");
-    }
 
     /// Every action of the Run menu has its own `handle_action` arm ("Debug…"
     /// used to end in the "is not implemented yet" catch-all).

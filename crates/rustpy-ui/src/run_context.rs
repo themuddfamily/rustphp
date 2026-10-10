@@ -176,7 +176,8 @@ pub fn gutter_targets_in(root: &Path, path: &Path, text: &str, parse: &Parse) ->
     for t in located_tests_in(root, path, text, parse) {
         out.push((t.line, GutterTarget::Test { id: t.id, name: t.name, kind: t.kind }));
     }
-    if out.is_empty() && !text.trim().is_empty() {
+    // (`#%%` cells have their own ▶, which runs the cell in the Python Console.)
+    if out.is_empty() && !text.trim().is_empty() && crate::editor::console_code::cell_marker_lines(text).is_empty() {
         // A script without a main guard: the first statement line.
         if let Some(first) = text.lines().position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
             out.push((first, GutterTarget::Script));

@@ -27,6 +27,7 @@
 
 mod behave;
 mod discover;
+pub mod related;
 mod runner;
 mod trial;
 

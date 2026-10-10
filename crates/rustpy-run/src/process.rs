@@ -474,8 +474,11 @@ mod tests {
         assert!(cfg.input_problem(dir.path()).is_some_and(|p| p.contains("missing.txt")));
         let mut s = RunSession::spawn(4, &cfg, None, dir.path());
         wait_for_exit(&mut s);
-        assert!(s.text().contains("got:\n"), "{}", s.text());
-        assert_eq!(s.status, SessionStatus::Exited(0));
+        assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
+        // (Some sandboxes have a regular file as /dev/null; its content is the input then.)
+        if std::fs::read("/dev/null").is_ok_and(|b| b.is_empty()) {
+            assert!(s.text().contains("got:\n"), "{}", s.text());
+        }
     }
 
     #[test]

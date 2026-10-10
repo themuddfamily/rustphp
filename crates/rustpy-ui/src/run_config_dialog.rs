@@ -68,7 +68,7 @@ pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConf
     RunConfig { name: RunConfig::unique_name(base, &names(store)), kind: kind_value, parameters, working_dir: Some(root.to_path_buf()), temporary: false, ..Default::default() }
 }
 
-/// Adds a copy of the configuration `name` ("name (2)", permanent) and selects it.
+/// Adds a copy of the configuration `name` ("name (1)", permanent) and selects it.
 pub fn copy_config(store: &mut RunConfigStore, name: &str) -> Option<String> {
     let mut copy = store.configs.iter().find(|c| c.name == name)?.clone();
     copy.name = RunConfig::unique_name(name, &names(store));
@@ -450,7 +450,7 @@ mod tests {
         let labels: Vec<(&str, &str)> = store.configs.iter().map(|c| (c.name.as_str(), c.kind_label())).collect();
         assert_eq!(labels, vec![("Unnamed", "Python"), ("pytest", "pytest"), ("Unittests", "unittest"), ("Doctests", "Python"), ("Shell Script", "Shell")]);
         assert_eq!(store.configs[3].kind, RunConfigKind::PythonModule { module: "doctest".into() });
-        assert_eq!(new_config(NewKind::Pytest, &store, root).name, "pytest (2)");
+        assert_eq!(new_config(NewKind::Pytest, &store, root).name, "pytest (1)");
     }
 
     #[test]
@@ -460,11 +460,11 @@ mod tests {
         cfg.env.insert("A".into(), "1".into());
         store.configs.push(cfg);
         store.configs.push(RunConfig { name: "other".into(), ..Default::default() });
-        assert_eq!(copy_config(&mut store, "pytest in tests").as_deref(), Some("pytest in tests (2)"));
-        assert_eq!(store.configs[1].name, "pytest in tests (2)");
+        assert_eq!(copy_config(&mut store, "pytest in tests").as_deref(), Some("pytest in tests (1)"));
+        assert_eq!(store.configs[1].name, "pytest in tests (1)");
         assert_eq!(store.configs[1].env.get("A").map(String::as_str), Some("1"));
         assert!(!store.configs[1].temporary, "copies are permanent");
-        assert_eq!(store.selected.as_deref(), Some("pytest in tests (2)"));
+        assert_eq!(store.selected.as_deref(), Some("pytest in tests (1)"));
         assert_eq!(copy_config(&mut store, "missing"), None);
     }
 
