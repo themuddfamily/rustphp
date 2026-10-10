@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use egui::{Color32, Sense, Vec2};
 use rustpy_debug::{DebugSession, DebugState, Variable};
-use rustpy_run::OutputKind;
 
+use crate::debug_console::{self, ConsoleInput};
 use crate::theme::UiTheme;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -93,7 +93,7 @@ impl DebugPanel {
                     DebugState::Failed(_) => theme.error,
                     _ => theme.text_dim,
                 };
-                ui.label(egui::RichText::new(status).color(color));
+                ui.add(egui::Label::new(egui::RichText::new(status).color(color)).truncate());
             });
         });
         ui.separator();
@@ -257,27 +257,21 @@ impl DebugPanel {
         let bottom_h = 30.0;
         let avail = ui.available_height() - bottom_h;
         egui::ScrollArea::vertical().id_salt("debug_console").auto_shrink([false, false]).max_height(avail.max(40.0)).stick_to_bottom(true).show(ui, |ui| {
-            for chunk in &session.output {
-                let color = match chunk.kind {
-                    OutputKind::Stderr => theme.error,
-                    OutputKind::System => theme.text_dim,
-                    OutputKind::Stdout => theme.text,
-                };
-                for line in chunk.text.lines() {
-                    ui.label(egui::RichText::new(line).font(mono.clone()).color(color));
-                }
-            }
+            debug_console::show_output(ui, theme, &mono, &session.output);
             for (kind, text) in &session.repl_results {
                 let (prefix, color) = if kind == "input" { (">>> ", theme.accent) } else { ("", theme.text) };
                 ui.label(egui::RichText::new(format!("{prefix}{text}")).font(mono.clone()).color(color));
             }
         });
+        // Program input while it runs, an expression while it is suspended.
+        let input = ConsoleInput::for_state(&session.state);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(">>>").color(theme.accent).font(mono.clone()));
-            let resp = ui.add_enabled(session.is_stopped(), egui::TextEdit::singleline(&mut self.repl_input).desired_width(f32::INFINITY).font(mono.clone()).hint_text("Evaluate expression in the current frame (program must be suspended)"));
-            if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.repl_input.trim().is_empty() {
-                let expr = std::mem::take(&mut self.repl_input);
-                session.evaluate_repl(expr.trim());
+            ui.label(egui::RichText::new(input.prompt()).color(theme.accent).font(mono.clone()));
+            let resp = ui.add_enabled(input != ConsoleInput::Closed, egui::TextEdit::singleline(&mut self.repl_input).desired_width(f32::INFINITY).font(mono.clone()).hint_text(input.hint()));
+            if (resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if debug_console::submit(session, &self.repl_input) {
+                    self.repl_input.clear();
+                }
                 resp.request_focus();
             }
         });
