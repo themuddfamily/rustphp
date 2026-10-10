@@ -9,7 +9,10 @@ use super::*;
 use crate::run_anything::{quote_args, CommandPlan, CommandSpec, LauncherEvent, LauncherInput, StopItem};
 use crate::run_config_dialog::{DialogInput, RunCfgEvent};
 use crate::run_context::{self, RunMode};
+use crate::run_panel::RerunPlan;
 use rustpy_test::{Framework, TestRunOptions};
+
+const SAFE_MODE: &str = "Safe mode: this project is not trusted yet (File → Trust Project to allow running code)";
 
 fn is_test_kind(cfg: &RunConfig) -> bool {
     matches!(cfg.kind, RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. })
@@ -73,7 +76,7 @@ impl IdeApp {
 
     fn launch_resolved(&mut self, cfg: RunConfig, mode: RunMode, reuse: bool) {
         if self.safe_mode {
-            self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
+            self.set_status(SAFE_MODE);
             return;
         }
         let cfg = match &mut self.project {
@@ -98,14 +101,22 @@ impl IdeApp {
         self.launch_now(cfg, mode);
     }
 
+    /// Why `cfg` cannot be launched in `mode`: safe mode, or (like PyCharm) a
+    /// missing "Redirect input from" file, which an emulated terminal does not use.
+    fn launch_problem(&self, cfg: &RunConfig, mode: RunMode) -> Option<String> {
+        if self.safe_mode {
+            return Some(SAFE_MODE.into());
+        }
+        if is_test_kind(cfg) || (mode == RunMode::Run && cfg.emulate_terminal) {
+            return None;
+        }
+        cfg.input_problem(&self.project_root())
+    }
+
     fn launch_now(&mut self, cfg: RunConfig, mode: RunMode) {
-        // Like PyCharm, a missing "Redirect input from" file stops the launch
-        // (an emulated terminal does not use it).
-        if !is_test_kind(&cfg) && !(mode == RunMode::Run && cfg.emulate_terminal) {
-            if let Some(problem) = cfg.input_problem(&self.project_root()) {
-                self.set_status(problem);
-                return;
-            }
+        if let Some(problem) = self.launch_problem(&cfg, mode) {
+            self.set_status(problem);
+            return;
         }
         match mode {
             RunMode::Run => self.start_run(cfg),
@@ -149,6 +160,7 @@ impl IdeApp {
         self.next_session_id += 1;
         let session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &launch, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root) };
         self.run_panel.add_session(session);
+        self.run_panel.record_launch(id, cfg);
         self.bottom = Some(BottomTool::Run);
     }
 
@@ -220,6 +232,7 @@ impl IdeApp {
     /// Starts a debug session for a configuration (without saving it).
     pub(super) fn start_debug(&mut self, cfg: RunConfig) {
         self.save_all();
+        let requested = cfg.clone();
         let Some(cfg) = self.process_test_cfg(cfg) else { return };
         let launch = self.launch_cfg(&cfg);
         self.report_env_errors(&launch);
@@ -241,6 +254,7 @@ impl IdeApp {
                 self.debug = Some(s);
                 self.debug_panel = DebugPanel::default();
                 self.bottom = Some(BottomTool::Debug);
+                self.run_panel.launcher.debug_launched = Some(requested);
             }
             Err(e) => self.set_status(format!("Cannot start debugger: {e}")),
         }
@@ -424,7 +438,8 @@ impl IdeApp {
         }
         if self.bottom == Some(BottomTool::Debug) {
             if let Some(name) = self.debug.as_ref().map(|d| d.name.clone()) {
-                match self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == name).cloned()) {
+                let stored = self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == name).cloned());
+                match stored.or_else(|| self.run_panel.launcher.debug_launched.clone().filter(|c| c.name == name)) {
                     Some(cfg) => self.launch_config(cfg, RunMode::Debug),
                     None => self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists")),
                 }
@@ -450,20 +465,26 @@ impl IdeApp {
     }
 
     /// Runs the configuration or Run Anything command of a Run session again
-    /// (a running session is stopped and replaced).
+    /// (see [`crate::run_panel::RunPanel::rerun_plan`]). What to run is
+    /// resolved first: a running session is stopped and replaced only when
+    /// its replacement can start.
     pub(super) fn rerun_session(&mut self, id: u64) {
-        let Some(s) = self.run_panel.sessions.iter_mut().find(|s| s.id == id) else { return };
-        let name = s.name.clone();
-        if s.is_running() {
-            s.stop();
-            self.run_panel.sessions.retain(|s| s.id != id);
-        }
-        if let Some(cfg) = self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == name).cloned()) {
-            self.launch_config(cfg, RunMode::Run);
-        } else if let Some(spec) = self.run_panel.launcher.commands.get(&name).cloned() {
-            self.spawn_command_session(&name, spec);
-        } else {
+        let Some(name) = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()) else { return };
+        let configs = self.project.as_ref().map(|p| p.run_configs.configs.as_slice()).unwrap_or_default();
+        let Some(plan) = self.run_panel.rerun_plan(id, configs) else {
             self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists"));
+            return;
+        };
+        if let RerunPlan::Config(cfg) = &plan {
+            if let Some(problem) = self.launch_problem(cfg, RunMode::Run) {
+                self.set_status(problem);
+                return;
+            }
+        }
+        self.run_panel.replace_running(id);
+        match plan {
+            RerunPlan::Config(cfg) => self.launch_config(cfg, RunMode::Run),
+            RerunPlan::Command(name, spec) => self.spawn_command_session(&name, spec),
         }
     }
 
@@ -633,7 +654,7 @@ impl IdeApp {
     /// Executes a Run Anything command line (see [`crate::run_anything::plan_command`]).
     fn run_anything_command(&mut self, line: &str, debug: bool) {
         if self.safe_mode {
-            self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
+            self.set_status(SAFE_MODE);
             return;
         }
         let Some(p) = &self.project else { return };

@@ -99,11 +99,7 @@ impl RunSession {
             RunConfigKind::Unittest { target } => {
                 args.extend(interp_opts);
                 args.extend(["-m".to_string(), "unittest".to_string()]);
-                if !target.is_empty() {
-                    args.push(crate::config::unittest_cli_target(target, project_root));
-                } else {
-                    args.push("discover".into());
-                }
+                args.extend(crate::config::unittest_cli_args(target, project_root));
             }
             RunConfigKind::ShellScript { script } => {
                 program = PathBuf::from(if cfg!(windows) { "cmd" } else { "sh" });
@@ -478,6 +474,30 @@ mod tests {
         // (Some sandboxes have a regular file as /dev/null; its content is the input then.)
         if std::fs::read("/dev/null").is_ok_and(|b| b.is_empty()) {
             assert!(s.text().contains("got:\n"), "{}", s.text());
+        }
+    }
+
+    /// Debug, Coverage and Profile run unittest targets as processes: a
+    /// directory target runs its tests, as a plain directory or a package
+    /// (`python -m unittest tests` used to report "Ran 0 tests").
+    #[test]
+    fn unittest_directory_target_runs_its_tests() {
+        let Ok(py) = which::which("python3") else { return };
+        for package in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("tests")).unwrap();
+            if package {
+                std::fs::write(root.join("tests/__init__.py"), "").unwrap();
+                std::fs::write(root.join("tests/helpers.py"), "VALUE = 1\n").unwrap();
+            }
+            let import = if package { "from tests.helpers import VALUE" } else { "VALUE = 1" };
+            std::fs::write(root.join("tests/test_a.py"), format!("import unittest\n{import}\n\n\nclass A(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(VALUE, 1)\n\n    def test_two(self):\n        pass\n")).unwrap();
+            let cfg = RunConfig { name: "u".into(), kind: RunConfigKind::Unittest { target: "tests".into() }, interpreter: Some(py.clone()), ..Default::default() };
+            let mut s = RunSession::spawn(10, &cfg, None, &root);
+            wait_for_exit(&mut s);
+            assert_eq!(s.status, SessionStatus::Exited(0), "package={package}: {}", s.text());
+            assert!(s.text().contains("Ran 2 tests"), "package={package}: {}", s.text());
         }
     }
 

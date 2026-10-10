@@ -198,6 +198,12 @@ pub struct Launcher {
     history_root: Option<PathBuf>,
     /// Run Anything commands by Run-window session name (Rerun repeats them).
     pub commands: HashMap<String, CommandSpec>,
+    /// The configuration each Run-window session was started from, by
+    /// session id, and the one of the last debug session: Rerun uses them
+    /// when the configuration itself is gone (temporary configurations are
+    /// evicted by newer context launches).
+    pub launched: HashMap<u64, RunConfig>,
+    pub debug_launched: Option<RunConfig>,
     /// ▶ gutter lines per editor tab: `(document version, path, lines)`.
     pub gutter_cache: HashMap<egui::Id, (u64, PathBuf, Vec<usize>)>,
     /// The chooser row last scrolled into view (keyboard selection).
