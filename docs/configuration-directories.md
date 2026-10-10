@@ -342,8 +342,10 @@ rebuilds both.
 A shared bundle (*Export* on the Settings page) carries the symbols of the standard library
 (optionally of site-packages too) by content hash, without local paths. With *Include
 site-packages* every package installed there is exported, private ones included; other
-`sys.path` entries (the sources of editable installs, `PYTHONPATH`) and pip's editable-install
-hooks (`__editable__*` modules) never are. Imported, or placed in a `shared-indexes` folder next
+`sys.path` entries (the sources of editable installs, `PYTHONPATH`) and the import hooks that
+build backends put in site-packages for editable installs, named after your projects
+(setuptools' `__editable__*`, hatchling's and pdm's `_editable_impl_*`, meson-python's and
+scikit-build-core's `_<project>_editable*` modules), never are. Imported, or placed in a `shared-indexes` folder next
 to the RustPy executable, it lets another installation build its library index without parsing
 the files it contains. Bundles come from anywhere, so loading one is bounded: a file larger than
 any index (about 256 MB), a body that expands more than 8× its compressed size beyond its first
