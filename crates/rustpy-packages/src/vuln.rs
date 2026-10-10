@@ -496,8 +496,9 @@ pub fn parse_osv_vuln(json: &str) -> Option<Vulnerability> {
 // Network
 // ---------------------------------------------------------------------------
 
+/// Agent for api.osv.dev with the IDE's proxy and certificate settings (`rustpy_net`).
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(TIMEOUT).timeout(TIMEOUT).max_idle_connections_per_host(DETAIL_THREADS).user_agent(USER_AGENT).build()
+    rustpy_net::agent_builder(OSV_QUERYBATCH_URL).timeout_connect(TIMEOUT).timeout(TIMEOUT).max_idle_connections_per_host(DETAIL_THREADS).user_agent(USER_AGENT).build()
 }
 
 /// Reads a response body (capped at 64 MiB).
@@ -522,7 +523,7 @@ fn describe(err: ureq::Error) -> anyhow::Error {
                 d => anyhow!("OSV returned HTTP {code} {status}: {}", shorten(d, 200)),
             }
         }
-        ureq::Error::Transport(t) => anyhow!("cannot reach OSV: {t}"),
+        ureq::Error::Transport(t) => anyhow!("cannot reach OSV: {}", rustpy_net::describe_transport_error(&t)),
     }
 }
 

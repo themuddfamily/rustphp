@@ -33,6 +33,8 @@ rustpy-notebook.workspace = true
 rustpy-deploy.workspace = true
 rustpy-gherkin.workspace = true
 rustpy-spell.workspace = true
+rustpy-net.workspace = true
+rustpy-secrets.workspace = true
 base64 = "0.22"
 arboard = { version = "3", default-features = false }
 rustpy-console.workspace = true

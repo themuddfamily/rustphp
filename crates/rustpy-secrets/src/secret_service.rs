@@ -133,7 +133,10 @@ impl SecretService {
 
 impl Backend for SecretService {
     fn name(&self) -> String {
-        "Secret Service keyring".into()
+        match self.collection_label().filter(|l| !l.trim().is_empty()) {
+            Some(label) => format!("Secret Service keyring (collection \"{}\")", label.trim()),
+            None => "Secret Service keyring".into(),
+        }
     }
 
     fn get(&self, key: &str) -> Result<Option<String>, SafeError> {
