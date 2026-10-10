@@ -23,9 +23,11 @@ pub mod packages_panel;
 pub mod services_panel;
 pub mod test_panel;
 pub mod editor;
+pub mod git_jobs;
 pub mod git_panel;
 pub mod history_store;
 pub mod project_tree;
+pub mod refactor_preview;
 pub mod run_panel;
 pub mod scratches;
 pub mod search_ui;
@@ -36,6 +38,13 @@ pub mod text_selection;
 pub mod theme;
 
 use std::path::PathBuf;
+
+/// Run as `GIT_ASKPASS`/`SSH_ASKPASS` by a git process of the IDE: forwards
+/// the prompt to the running IDE and returns the exit code (`None`: a normal
+/// start). The binary calls it before anything else.
+pub fn askpass_helper_main() -> Option<i32> {
+    rustpy_vcs::askpass::helper_main()
+}
 
 /// Entry point used by the `rustpy` binary.
 pub fn run(args: Vec<String>) -> anyhow::Result<()> {

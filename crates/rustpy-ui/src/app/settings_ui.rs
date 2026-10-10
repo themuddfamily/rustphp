@@ -1535,7 +1535,7 @@ impl IdeApp {
                 });
             }
         });
-        ui.checkbox(&mut self.settings.vcs.confirm_before_push, "Confirm before push");
+        ui.checkbox(&mut self.settings.vcs.confirm_before_push, "Confirm before push").on_hover_text("Push in the Git tool window and Commit and Push open the Push dialog instead of pushing at once (Git › Push… always shows it)");
         if let Some(p) = &self.project {
             ui.label(egui::RichText::new(match &p.git { Some(_) => format!("Repository: {}", p.root.display()), None => "No Git repository in this project (Git › Enable Version Control Integration)".into() }).color(self.theme.text_dim).small());
         }

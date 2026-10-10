@@ -144,44 +144,6 @@ impl IdeApp {
         }
     }
 
-    /// Rename (dialog): edits open tabs and files on disk. A closed file is
-    /// only written when every edited range still holds the old name; if one
-    /// does not (the file changed since it was analysed), nothing is renamed.
-    pub(super) fn rename_everywhere(&mut self, new_name: &str) -> Result<usize, String> {
-        self.sync_open_tabs_now();
-        let Some(i) = self.active else { return Err("No editor".into()) };
-        let Some((analysis, file)) = self.analysis_file(i) else { return Err("No analysis".into()) };
-        let caret = self.tabs[i].state.primary().head();
-        let files = self.project_files();
-        let old_name = usages::symbol_at(&analysis, &file, caret).map(|s| s.name().to_string()).ok_or("Cannot find a symbol to rename")?;
-        let by_file = usages::rename(&analysis, &file, caret, new_name, &files)?;
-        // Check every closed file before changing anything.
-        let mut disk: Vec<(PathBuf, String)> = Vec::new();
-        for (path, edits) in &by_file {
-            if self.tab_of(path).is_some() {
-                continue;
-            }
-            let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let new_text = usages::apply_rename_edits(&text, edits, &old_name).map_err(|e| format!("{}: {e}", path.display()))?;
-            disk.push((path.clone(), new_text));
-        }
-        let mut count = 0;
-        for (path, edits) in by_file {
-            count += edits.len();
-            if let Some(t) = self.tab_of(&path) {
-                self.tabs[t].state.apply_text_edits(edits, "Rename");
-            }
-        }
-        for (path, text) in disk {
-            std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-            analysis.invalidate_path(&path);
-        }
-        if let Some(p) = &mut self.project {
-            p.git_refreshed = -100.0;
-        }
-        Ok(count)
-    }
-
     // ----- Safe Delete -----------------------------------------------------
 
     /// Alt+Delete: deletes the definition at the caret when nothing in the

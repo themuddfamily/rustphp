@@ -16,6 +16,7 @@ use rustpy_semantic::Analysis;
 mod console_exec;
 mod editor_actions;
 mod find_bar;
+mod git_ops;
 mod indent_status;
 mod local_history;
 #[cfg(test)]
@@ -24,7 +25,10 @@ mod navigation;
 mod project_dialogs;
 mod project_open;
 mod project_setup;
+mod push_dialog;
 mod refactor_ui;
+mod remotes_dialog;
+mod rename_ui;
 mod save_ui;
 mod scratches_ui;
 mod settings_ui;
@@ -271,7 +275,12 @@ enum Dialog {
     None,
     GoToLine(String),
     FileStructure { query: String, selected: usize },
-    Rename { name: String, error: Option<String> },
+    /// Refactor › Rename… (when the rename cannot be done in place).
+    Rename(Box<rename_ui::RenameDialogState>),
+    /// Refactoring Preview of a rename.
+    RenamePreview(Box<rename_ui::RenamePreviewState>),
+    /// An in-place rename merged, captured or shadowed names: keep or undo.
+    RenameProblems(Box<rename_ui::RenameProblemsState>),
     EvaluateExpression(String),
     Breakpoints,
     QuickDefinition { title: String, path: PathBuf, line: usize, text: String },
@@ -285,6 +294,10 @@ enum Dialog {
     RunConfigurations,
     InterpreterPicker,
     Branches,
+    /// Git › Push….
+    Push(Box<push_dialog::PushState>),
+    /// Git › Manage Remotes….
+    Remotes(Box<remotes_dialog::RemotesState>),
     ConfirmClose { tab: usize, then_exit: bool },
     NewFile(String),
     /// New file with a template kind in a directory.
@@ -441,8 +454,8 @@ pub struct IdeApp {
     notebook_synced: f64,
     /// Cached step definitions: (time, definitions).
     step_defs_cache: Option<(f64, Vec<rustpy_gherkin::StepDef>)>,
-    /// Active in-place rename: (editor id, original name).
-    inplace_rename: Option<(egui::Id, String)>,
+    /// Active in-place rename.
+    inplace_rename: Option<rename_ui::InplaceRename>,
     /// How often each completion was accepted (ranks the popup).
     completion_stats: std::collections::HashMap<String, u32>,
     /// Messages from background jobs (shown in the status bar when they finish).
@@ -1609,31 +1622,6 @@ impl IdeApp {
             }
             Err(e) => self.set_status(format!("Cannot write {}: {e}", target.display())),
         }
-    }
-
-    /// `git push` (setting the upstream on a first push) on a worker thread.
-    fn push_in_background(&mut self) {
-        let Some((root, args)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), g.push_args()))) else {
-            self.set_status("Not a Git repository");
-            return;
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let msg = match rustpy_vcs::GitRepo::run_git_in(&root, &args) {
-                Ok(o) => format!("Pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
-                Err(e) => {
-                    let text = e.to_string();
-                    if text.contains("could not read Username") || text.contains("Permission denied") || text.contains("Authentication failed") {
-                        format!("Push failed: authentication required (configure an SSH key or a credential helper): {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
-                    } else {
-                        format!("Push failed: {}", text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim())
-                    }
-                }
-            };
-            let _ = tx.send(msg);
-        });
-        self.background_status.push(rx);
-        self.set_status("Pushing…");
     }
 
     /// Re-scans the project's Python files for HTTP routes.
@@ -3542,12 +3530,6 @@ impl IdeApp {
         self.bottom = Some(BottomTool::Find);
     }
 
-    /// Applies rename edits across open tabs and files on disk (closed files
-    /// only when they still match what was analysed).
-    fn apply_rename(&mut self, new_name: &str) -> Result<usize, String> {
-        self.rename_everywhere(new_name)
-    }
-
     fn selected_text_seed(&self) -> Option<String> {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
         let k = tab.state.primary();
@@ -4002,46 +3984,8 @@ impl IdeApp {
             }
             FindUsages => self.find_usages(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
-            Rename => {
-                self.sync_open_tabs_now();
-                let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.doc.word_range_at(t.state.primary().head()).map(|r| t.state.doc.slice(r)));
-                match current {
-                    Some(name) => {
-                        // In-place rename when every usage is in this file: multi-caret editing of all occurrences.
-                        // Symbols that cannot be renamed go to the dialog, which explains why.
-                        let in_place: Option<Vec<TextRange>> = if self.settings.refactoring.rename_in_place {
-                            self.active.and_then(|i| self.analysis_file(i).map(|(a, f)| (a, f, self.tabs[i].state.primary().head()))).filter(|(a, f, caret)| usages::check_rename_at(a, f, *caret).is_ok()).and_then(|(a, f, caret)| {
-                                let files = self.project_files();
-                                let all = usages::find_usages(&a, &f, caret, &files);
-                                let local: Vec<TextRange> = all.iter().filter(|u| u.path == f.path).map(|u| u.range).collect();
-                                if !all.is_empty() && local.len() == all.len() { Some(local) } else { None }
-                            })
-                        } else {
-                            None
-                        };
-                        match in_place {
-                            Some(ranges) if !ranges.is_empty() => {
-                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                    // Primary caret on the occurrence under the caret.
-                                    let head = tab.state.primary().head();
-                                    let mut ranges = ranges.clone();
-                                    if let Some(k) = ranges.iter().position(|r| r.contains_inclusive(head)) {
-                                        let r = ranges.remove(k);
-                                        ranges.insert(0, r);
-                                    }
-                                    let carets: Vec<crate::editor::Caret> = ranges.iter().map(|r| crate::editor::Caret::new(r.start(), r.end())).collect();
-                                    tab.state.set_carets(carets);
-                                    tab.state.last_op = crate::editor::state::LastOp::Other;
-                                    self.inplace_rename = Some((tab.view.id, name.clone()));
-                                }
-                                self.set_status(format!("Rename in place: type the new name for `{name}` ({} occurrence(s)), Enter or Esc to finish", ranges.len()));
-                            }
-                            _ => self.dialog = Dialog::Rename { name, error: None },
-                        }
-                    }
-                    None => self.set_status("Place the caret on a symbol to rename"),
-                }
-            }
+            // In place when every usage is certain and in this file, else the dialog (rename_ui).
+            Rename => self.start_rename(),
             OptimizeImports => {
                 if let Some(i) = self.active {
                     if let Some((_, file)) = self.analysis_file(i) {
@@ -4378,7 +4322,7 @@ impl IdeApp {
             CloseProject => self.close_project(),
             GetFromVcs => {
                 let dir = self.project.as_ref().and_then(|p| p.root.parent().map(Path::to_path_buf)).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
-                self.dialog = Dialog::CloneRepo(Box::new(CloneState { url: String::new(), dir: dir.display().to_string(), rx: None, log: String::new() }));
+                self.dialog = Dialog::CloneRepo(Box::new(CloneState::new(dir)));
             }
             CodeCleanup => self.code_cleanup(),
             CheckRegExp => {
@@ -4760,20 +4704,10 @@ impl IdeApp {
                     }
                 }
             }
-            Push => self.push_in_background(),
-            UpdateProject => {
-                let msg = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))).map(|(g, root)| {
-                    crate::git_panel::snapshot_working_tree(g, root, "Before update", false);
-                    match g.run_git(&["pull", "--ff-only"]) {
-                        Ok(o) => format!("Updated: {}", o.lines().last().unwrap_or("done")),
-                        Err(e) => e.to_string(),
-                    }
-                });
-                if let Some(m) = msg {
-                    self.set_status(m);
-                    self.reload_changed_files();
-                }
-            }
+            Push => self.open_push_dialog(),
+            UpdateProject => self.start_git_op(crate::git_jobs::GitOp::Pull),
+            GitFetch => self.start_git_op(crate::git_jobs::GitOp::Fetch),
+            ManageRemotes => self.open_remotes_dialog(),
             ToggleRunView => self.toggle_bottom(BottomTool::Run),
             ToggleStructureView => {
                 self.settings.appearance.show_tool_window_bars = true;
@@ -5275,7 +5209,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Git", |ui| {
-                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::VcsPopup, Action::GitBranches, Action::ShowDiff, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView] {
+                for a in [Action::Commit, Action::Push, Action::UpdateProject, Action::GitFetch, Action::VcsPopup, Action::GitBranches, Action::ManageRemotes, Action::ShowDiff, Action::ShowFileHistory, Action::Annotate, Action::StashChanges, Action::AddToGitignore, Action::ToggleGitView] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5621,23 +5555,7 @@ impl IdeApp {
         }
         // In-place rename: Enter/Escape finish it (instead of typing a newline at
         // every occurrence); clicking away (one caret left) ends it as well.
-        if let Some((tab_id, old_name)) = self.inplace_rename.clone() {
-            let tab = &self.tabs[i];
-            if tab.view.id != tab_id || tab.state.carets.len() < 2 {
-                self.inplace_rename = None;
-            } else if ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || inp.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                let tab = &mut self.tabs[i];
-                let head = tab.state.primary().head();
-                let new_name = tab.state.doc.word_range_at(head).map(|r| tab.state.doc.slice(r)).unwrap_or_default();
-                tab.state.set_carets(vec![crate::editor::Caret::at(head)]);
-                self.inplace_rename = None;
-                if new_name.is_empty() || new_name == old_name {
-                    self.set_status("Rename finished");
-                } else {
-                    self.set_status(format!("Renamed `{old_name}` to `{new_name}`"));
-                }
-            }
-        }
+        self.inplace_rename_frame(i, ui);
         let opts = self.edit_options();
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
@@ -6058,7 +5976,8 @@ impl IdeApp {
                     ui.label(egui::RichText::new(u.path.strip_prefix(&root).unwrap_or(&u.path).display().to_string()).strong().color(theme.text));
                     last = Some(u.path.as_path());
                 }
-                let kind = if u.is_definition { "def " } else if u.is_write { "write " } else { "read " };
+                // "dynamic": matched by name on an object of unknown type.
+                let kind = if u.is_definition { "def " } else if u.dynamic { "dynamic " } else if u.is_write { "write " } else { "read " };
                 let resp = ui.horizontal(|ui| {
                     ui.add_space(14.0);
                     ui.label(egui::RichText::new(format!("{:>4}", u.line + 1)).monospace().color(theme.text_dim));
@@ -6258,7 +6177,8 @@ impl IdeApp {
                             self.reload_analysis_from_disk();
                             refresh = true;
                         }
-                        GitEvent::Push => self.push_in_background(),
+                        GitEvent::Push => self.quick_push(),
+                        GitEvent::Run(op) => self.start_git_op(op),
                         GitEvent::GenerateCommitMessage => {
                             let (diff, recent) = {
                                 let git = self.project.as_ref().and_then(|p| p.git.as_ref());
@@ -6904,44 +6824,9 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Rename { mut name, error } => {
-                let mut open = true;
-                let mut do_rename = false;
-                let mut cancel = false;
-                let theme = self.theme.clone();
-                egui::Window::new("Rename").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("Rename symbol and its usages to:");
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(280.0));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        do_rename = true;
-                    }
-                    if let Some(e) = &error {
-                        ui.label(egui::RichText::new(e).color(theme.error));
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Refactor").clicked() {
-                            do_rename = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                if do_rename {
-                    match self.apply_rename(name.trim()) {
-                        Ok(n) => {
-                            self.set_status(format!("Renamed {n} occurrence(s) to '{}'", name.trim()));
-                            self.focus_editor = true;
-                        }
-                        Err(e) => self.dialog = Dialog::Rename { name, error: Some(e) },
-                    }
-                } else if open && !cancel {
-                    self.dialog = Dialog::Rename { name, error };
-                } else {
-                    self.focus_editor = true;
-                }
-            }
+            Dialog::Rename(st) => self.rename_dialog(ctx, st),
+            Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
+            Dialog::RenameProblems(st) => self.rename_problems_dialog(ctx, st),
             Dialog::RunConfigurations => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -7090,6 +6975,8 @@ impl IdeApp {
                     self.dialog = Dialog::RunConfigurations;
                 }
             }
+            Dialog::Push(st) => self.push_dialog(ctx, st),
+            Dialog::Remotes(st) => self.remotes_dialog(ctx, st),
             Dialog::Branches => {
                 let mut open = true;
                 let theme = self.theme.clone();
@@ -8482,6 +8369,7 @@ impl eframe::App for IdeApp {
         }
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
+        self.poll_git_jobs(&ctx);
         self.tasks_tick(&ctx);
         self.sync_textmate_bundles(&ctx);
         {
