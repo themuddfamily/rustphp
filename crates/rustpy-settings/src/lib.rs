@@ -349,8 +349,12 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     pub editor: EditorSettings,
     pub keymap: String,
-    /// Keymap overrides: `(action id, shortcuts)`; an empty list unbinds the action.
+    /// Keymap overrides of the selected preset (`keymap`): `(action id, shortcuts)`;
+    /// an empty list unbinds the action.
     pub custom_shortcuts: Vec<(String, Vec<String>)>,
+    /// The overrides of the other presets, `(preset, overrides)`: each preset keeps
+    /// its own changes, which come back when it is selected again.
+    pub keymap_overrides: Vec<(String, Vec<(String, Vec<String>)>)>,
     pub inspections: InspectionSettings,
     pub terminal: TerminalSettings,
     pub vcs: VcsSettings,
@@ -467,6 +471,38 @@ impl Settings {
         true
     }
 
+    /// The selected keymap preset ("Default" when unset).
+    pub fn keymap_name(&self) -> &str {
+        if self.keymap.is_empty() { "Default" } else { &self.keymap }
+    }
+
+    /// Selects keymap preset `name`: the shortcut changes of the current preset
+    /// are put aside, and `name`'s own changes (if any) become `custom_shortcuts`.
+    pub fn switch_keymap(&mut self, name: &str) {
+        let current = self.keymap_name().to_string();
+        if current == name {
+            return;
+        }
+        self.keymap_overrides.retain(|(p, _)| *p != current);
+        let mine = std::mem::take(&mut self.custom_shortcuts);
+        if !mine.is_empty() {
+            self.keymap_overrides.push((current, mine));
+        }
+        if let Some(i) = self.keymap_overrides.iter().position(|(p, _)| p == name) {
+            self.custom_shortcuts = self.keymap_overrides.remove(i).1;
+        }
+        self.keymap = name.to_string();
+    }
+
+    /// Whether preset `name` has shortcut changes.
+    pub fn keymap_modified(&self, name: &str) -> bool {
+        if name == self.keymap_name() {
+            !self.custom_shortcuts.is_empty()
+        } else {
+            self.keymap_overrides.iter().any(|(p, o)| p == name && !o.is_empty())
+        }
+    }
+
     pub fn open_project_in(&self) -> OpenProjectIn {
         match self.open_project_in.as_str() {
             "current" => OpenProjectIn::CurrentWindow,
@@ -573,6 +609,31 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_keymap_preset_keeps_its_own_changes() {
+        let mut s = Settings::default();
+        assert_eq!(s.keymap_name(), "Default");
+        s.custom_shortcuts = vec![("SaveDocument".into(), vec!["Ctrl+Alt+S".into()])];
+        s.switch_keymap("VS Code");
+        assert_eq!(s.keymap, "VS Code");
+        assert!(s.custom_shortcuts.is_empty(), "Default's change does not follow into VS Code");
+        assert!(s.keymap_modified("Default") && !s.keymap_modified("VS Code"));
+        s.custom_shortcuts = vec![("GotoFile".into(), vec!["Ctrl+E".into()])];
+        s.switch_keymap("Default");
+        assert_eq!(s.custom_shortcuts, vec![("SaveDocument".to_string(), vec!["Ctrl+Alt+S".to_string()])]);
+        s.switch_keymap("VS Code");
+        assert_eq!(s.custom_shortcuts, vec![("GotoFile".to_string(), vec!["Ctrl+E".to_string()])]);
+        // Selecting the current preset changes nothing; a preset without changes stores nothing.
+        s.switch_keymap("VS Code");
+        assert_eq!(s.custom_shortcuts.len(), 1);
+        s.custom_shortcuts.clear();
+        s.switch_keymap("Eclipse");
+        assert!(s.keymap_overrides.iter().all(|(p, _)| p != "VS Code"), "{:?}", s.keymap_overrides);
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.keymap_overrides, s.keymap_overrides);
+    }
 
     #[test]
     fn settings_roundtrip() {

@@ -96,9 +96,23 @@ pub(super) struct SettingsUi {
     pub keymap_conflict: Option<(Action, KeyChord, Action)>,
     /// "Find by shortcut": the next pressed chord becomes the filter.
     pub find_by_shortcut: bool,
+    /// The shortcut "Find by shortcut" looks for (only actions bound to it are listed).
+    pub find_chord: Option<KeyChord>,
+    /// Keymap › Export / Import file.
+    pub keymap_file: String,
+    /// The selected preset without the user's changes: `(preset, keymap)`.
+    pub keymap_base: Option<(String, Keymap)>,
     /// State when the dialog opened (or was last applied): Cancel restores it.
     pub snapshot: Option<Box<SettingsSnapshot>>,
     pub trusted_location_input: String,
+}
+
+impl SettingsUi {
+    /// Whether the Keymap page is waiting for a shortcut: the IDE must then not
+    /// run the action the keys are bound to (nor close the dialog on Esc).
+    pub fn captures_keys(&self) -> bool {
+        self.page == SettingsPage::Keymap && (self.recording.is_some() || self.find_by_shortcut)
+    }
 }
 
 /// What the Settings dialog can change in place: restored on Cancel.
@@ -117,17 +131,12 @@ pub(super) fn scaled_text_styles(ui_font_size: f32) -> std::collections::BTreeMa
     egui::Style::default().text_styles.into_iter().map(|(k, f)| (k, FontId::new(f.size * scale, f.family))).collect()
 }
 
-/// Shortcut overrides of `keymap` relative to the defaults, as stored in settings.
-fn custom_shortcuts_of(keymap: &Keymap) -> Vec<(String, Vec<String>)> {
-    Action::ALL.iter().copied().filter(|a| !keymap.is_default(*a)).map(|a| (a.id().to_string(), keymap.shortcuts(a).iter().map(|c| c.to_string()).collect())).collect()
-}
-
 /// Whether `page` shows a value that differs between `old` and `new`.
 pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) -> bool {
     let (a, b) = (&old.editor, &new.editor);
     match page {
         SettingsPage::Appearance => old.appearance != new.appearance || old.reopen_last_project != new.reopen_last_project || old.confirm_exit != new.confirm_exit || old.show_tips_on_startup != new.show_tips_on_startup || old.open_project_in() != new.open_project_in(),
-        SettingsPage::Keymap => old.custom_shortcuts != new.custom_shortcuts || old.quick_list != new.quick_list,
+        SettingsPage::Keymap => old.keymap != new.keymap || old.custom_shortcuts != new.custom_shortcuts || old.keymap_overrides != new.keymap_overrides || old.quick_list != new.quick_list,
         SettingsPage::EditorGeneral => {
             let strip = |e: &rustpy_settings::EditorSettings| {
                 let mut e = e.clone();
@@ -250,23 +259,29 @@ def main(name: str = "world") -> None:
 "#;
 
 impl IdeApp {
-    /// Applies `settings.custom_shortcuts` on top of the default keymap.
+    /// Applies `settings.custom_shortcuts` on top of the selected preset.
     pub(super) fn apply_custom_shortcuts(&mut self) {
-        for (id, chords) in &self.settings.custom_shortcuts {
-            if let Some(action) = Keymap::action_by_id(id) {
-                self.keymap.clear_action(action);
-                for c in chords {
-                    if let Some(chord) = KeyChord::parse(c) {
-                        self.keymap.bind(chord, action);
-                    }
-                }
+        self.keymap.apply_overrides(&self.settings.custom_shortcuts);
+    }
+
+    /// The selected keymap preset without the user's changes (cached).
+    fn keymap_base(&mut self) -> Keymap {
+        let name = self.settings.keymap_name().to_string();
+        match &self.settings_ui.keymap_base {
+            Some((n, km)) if *n == name => km.clone(),
+            _ => {
+                let km = Keymap::preset(&name);
+                self.settings_ui.keymap_base = Some((name, km.clone()));
+                km
             }
         }
     }
 
-    /// Mirrors the keymap's overrides into the settings (saved by Apply / OK).
+    /// Mirrors the keymap's changes relative to the selected preset into the
+    /// settings (saved by Apply / OK).
     fn store_custom_shortcuts(&mut self) {
-        self.settings.custom_shortcuts = custom_shortcuts_of(&self.keymap);
+        let base = self.keymap_base();
+        self.settings.custom_shortcuts = self.keymap.overrides_from(&base);
     }
 
     pub(super) fn apply_ui_font_size(&mut self, ctx: &egui::Context) {
@@ -848,84 +863,98 @@ impl IdeApp {
 
     fn page_keymap(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
+        let base = self.keymap_base();
         ui.horizontal(|ui| {
             ui.label("Keymap:");
-            let current = if self.settings.keymap.is_empty() { "Default".to_string() } else { self.settings.keymap.clone() };
+            let current = self.settings.keymap_name().to_string();
+            let label = |n: &str| if self.settings.keymap_modified(n) { format!("{n} (modified)") } else { n.to_string() };
             let mut pick: Option<&'static str> = None;
-            egui::ComboBox::from_id_salt("keymap_preset").selected_text(&current).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("keymap_preset").selected_text(label(&current)).show_ui(ui, |ui| {
                 for n in Keymap::preset_names() {
-                    if ui.selectable_label(current == n, n).clicked() {
+                    if ui.selectable_label(current == n, label(n)).clicked() {
                         pick = Some(n);
                     }
                 }
             });
             if let Some(n) = pick {
-                self.settings.keymap = n.to_string();
+                // Each preset keeps its own changes (they come back when it is selected again).
+                self.settings.switch_keymap(n);
                 self.keymap = Keymap::preset(n);
                 self.apply_custom_shortcuts();
-                let _ = self.settings.save();
+                self.settings_ui.keymap_conflict = None;
             }
             ui.add(egui::TextEdit::singleline(&mut self.settings_ui.keymap_filter).hint_text("Filter actions").desired_width(200.0));
-            if ui.selectable_label(self.settings_ui.find_by_shortcut, "Find by shortcut").on_hover_text("Press a shortcut to list the actions bound to it").clicked() {
+            let find = ui.selectable_label(self.settings_ui.find_by_shortcut, "⌨ Find by shortcut").on_hover_text("Press a shortcut to list the action bound to it");
+            if find.clicked() {
                 self.settings_ui.find_by_shortcut = !self.settings_ui.find_by_shortcut;
+                self.settings_ui.recording = None;
+                // A focused button would also take Space / Enter as a click.
+                find.surrender_focus();
             }
-            if ui.button("Reset to preset").on_hover_text("Drop your own shortcut changes").clicked() {
-                self.keymap = Keymap::preset(&self.settings.keymap);
+            if ui.add_enabled(!self.settings.custom_shortcuts.is_empty(), egui::Button::new("Reset to preset")).on_hover_text("Drop your shortcut changes of this keymap").clicked() {
+                self.keymap = Keymap::preset(self.settings.keymap_name());
                 self.settings.custom_shortcuts.clear();
+                self.settings_ui.keymap_conflict = None;
             }
         });
         if self.settings_ui.find_by_shortcut {
-            ui.colored_label(theme.accent, "Press the shortcut to look up…");
+            ui.colored_label(theme.accent, "Press the shortcut to look up… (Esc cancels)");
             let pressed = ui.input(|i| i.events.iter().find_map(|e| match e {
-                egui::Event::Key { key, pressed: true, modifiers, .. } if !matches!(key, egui::Key::Escape) => Some(KeyChord::new(*key, *modifiers)),
+                egui::Event::Key { key, pressed: true, modifiers, .. } if !crate::actions::is_modifier_key(*key) => Some(KeyChord::new(*key, *modifiers)),
                 _ => None,
             }));
             if let Some(chord) = pressed {
-                self.settings_ui.keymap_filter = chord.to_string();
                 self.settings_ui.find_by_shortcut = false;
+                if chord != KeyChord::new(egui::Key::Escape, egui::Modifiers::NONE) {
+                    self.settings_ui.find_chord = Some(chord);
+                }
             }
+        }
+        if let Some(chord) = self.settings_ui.find_chord {
+            ui.horizontal(|ui| {
+                ui.label("Actions with the shortcut");
+                ui.label(egui::RichText::new(chord.to_string()).strong());
+                if ui.small_button("Show all").clicked() {
+                    self.settings_ui.find_chord = None;
+                }
+            });
         }
         if let Some((action, chord, owner)) = self.settings_ui.keymap_conflict {
             ui.horizontal(|ui| {
                 ui.colored_label(theme.warning, format!("{chord} is already assigned to \"{}\".", owner.text()));
-                if ui.button(format!("Move it to \"{}\"", action.text())).clicked() {
-                    self.keymap.bind(chord, action);
+                if ui.button(format!("Reassign to \"{}\"", action.text())).on_hover_text(format!("\"{}\" loses the shortcut", owner.text())).clicked() {
+                    self.keymap.set_shortcut(action, chord);
                     self.settings_ui.keymap_conflict = None;
                     self.store_custom_shortcuts();
                 }
-                if ui.button("Keep both (shortcut stays with the other action)").clicked() {
+                if ui.button("Cancel").on_hover_text("Leave the shortcut with the other action").clicked() {
                     self.settings_ui.keymap_conflict = None;
                 }
             });
         }
         if let Some(rec) = self.settings_ui.recording {
             ui.colored_label(theme.warning, format!("Press the new shortcut for \"{}\" (Esc cancels, Backspace removes)…", rec.text()));
-            let mut done = false;
-            ui.input(|i| {
-                for ev in &i.events {
-                    if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
-                        if matches!(key, egui::Key::Escape) {
-                            done = true;
-                        } else if matches!(key, egui::Key::Backspace) && modifiers.is_none() {
-                            self.keymap.clear_action(rec);
-                            done = true;
-                        } else {
-                            let chord = KeyChord::new(*key, *modifiers);
-                            match self.keymap.lookup(chord) {
-                                Some(owner) if owner != rec => self.settings_ui.keymap_conflict = Some((rec, chord, owner)),
-                                _ => {
-                                    self.keymap.clear_action(rec);
-                                    self.keymap.bind(chord, rec);
-                                }
-                            }
-                            done = true;
+            let pressed = ui.input(|i| i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } if !crate::actions::is_modifier_key(*key) => Some((*key, *modifiers)),
+                _ => None,
+            }));
+            if let Some((key, modifiers)) = pressed {
+                self.settings_ui.recording = None;
+                if key == egui::Key::Escape {
+                    // cancelled
+                } else if key == egui::Key::Backspace && modifiers.is_none() {
+                    self.keymap.clear_action(rec);
+                    self.store_custom_shortcuts();
+                } else {
+                    let chord = KeyChord::new(key, modifiers);
+                    match self.keymap.conflict(chord, rec) {
+                        Some(owner) => self.settings_ui.keymap_conflict = Some((rec, chord, owner)),
+                        None => {
+                            self.keymap.set_shortcut(rec, chord);
+                            self.store_custom_shortcuts();
                         }
                     }
                 }
-            });
-            if done {
-                self.settings_ui.recording = None;
-                self.store_custom_shortcuts();
             }
         }
         ui.horizontal(|ui| {
@@ -935,8 +964,44 @@ impl IdeApp {
                 self.settings.quick_list = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
             }
         });
+        ui.horizontal(|ui| {
+            if self.settings_ui.keymap_file.is_empty() {
+                self.settings_ui.keymap_file = dirs::home_dir().unwrap_or_default().join("rustpy-keymap.json").display().to_string();
+            }
+            ui.label("File:");
+            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.keymap_file).desired_width(320.0));
+            if ui.button("Export").on_hover_text("Write the keymap's name and your changes to the file").clicked() {
+                let json = Keymap::export_json(self.settings.keymap_name(), &self.settings.custom_shortcuts);
+                let path = PathBuf::from(self.settings_ui.keymap_file.trim());
+                self.settings_ui.message = Some(match std::fs::write(&path, json) {
+                    Ok(()) => format!("Keymap exported to {}", path.display()),
+                    Err(e) => format!("Cannot write {}: {e}", path.display()),
+                });
+            }
+            if ui.button("Import").on_hover_text("Select the file's keymap and apply its changes (OK or Apply keeps them)").clicked() {
+                let path = PathBuf::from(self.settings_ui.keymap_file.trim());
+                let result = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| Keymap::import_json(&t));
+                self.settings_ui.message = Some(match result {
+                    Ok((preset, overrides, skipped)) => {
+                        self.settings.switch_keymap(&preset);
+                        self.settings.custom_shortcuts = overrides;
+                        self.keymap = Keymap::preset(&preset);
+                        self.apply_custom_shortcuts();
+                        self.store_custom_shortcuts();
+                        let note = match skipped.len() {
+                            0 => String::new(),
+                            1 => format!(" (skipped: {})", skipped[0]),
+                            n => format!(" ({n} entries skipped: {})", skipped.join("; ")),
+                        };
+                        format!("Imported {} over {preset}{note}", path.display())
+                    }
+                    Err(e) => format!("Cannot import {}: {e}", path.display()),
+                });
+            }
+        });
         ui.separator();
         let filter = self.settings_ui.keymap_filter.trim().to_lowercase();
+        let find_chord = self.settings_ui.find_chord;
         let mut change: Option<Action> = None;
         let mut reset: Option<Action> = None;
         egui::Grid::new("keymap_grid").num_columns(4).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -947,34 +1012,47 @@ impl IdeApp {
             ui.end_row();
             for &a in Action::ALL {
                 let text = a.text();
-                if !filter.is_empty() && !text.to_lowercase().contains(&filter) && !a.id().to_lowercase().contains(&filter) && !self.keymap.shortcut_text(a).to_lowercase().contains(&filter) {
+                let shortcuts = self.keymap.shortcuts(a);
+                if let Some(chord) = find_chord {
+                    if !shortcuts.contains(&chord) {
+                        continue;
+                    }
+                }
+                let shortcut_text = shortcuts.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
+                if !filter.is_empty() && !text.to_lowercase().contains(&filter) && !a.id().to_lowercase().contains(&filter) && !shortcut_text.to_lowercase().contains(&filter) {
                     continue;
                 }
                 ui.label(text);
-                let shortcuts = self.keymap.shortcuts(a).iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
-                let custom = !self.keymap.is_default(a);
-                ui.label(egui::RichText::new(shortcuts).color(if custom { theme.accent } else { theme.text }));
+                // Changed relative to the selected preset.
+                let custom = !self.keymap.same_shortcuts(&base, a);
+                ui.label(egui::RichText::new(shortcut_text).color(if custom { theme.accent } else { theme.text }));
                 ui.label(egui::RichText::new(a.id()).color(theme.text_dim).small());
                 ui.horizontal(|ui| {
-                    if ui.small_button("Change…").clicked() {
+                    let recording = self.settings_ui.recording == Some(a);
+                    let b = ui.selectable_label(recording, "Change…");
+                    if b.clicked() {
                         change = Some(a);
+                        b.surrender_focus();
                     }
-                    if custom && ui.small_button("Reset").clicked() {
+                    if custom && ui.small_button("Reset").on_hover_text("Back to the preset's shortcuts").clicked() {
                         reset = Some(a);
                     }
                 });
                 ui.end_row();
             }
         });
+        if find_chord.is_some_and(|c| self.keymap.lookup(c).is_none()) {
+            ui.label(egui::RichText::new("No action has this shortcut.").color(theme.text_dim));
+        }
         if let Some(a) = change {
             self.settings_ui.recording = Some(a);
+            self.settings_ui.find_by_shortcut = false;
+            self.settings_ui.keymap_conflict = None;
         }
         if let Some(a) = reset {
             self.keymap.clear_action(a);
-            for s in a.default_shortcuts() {
-                if let Some(c) = KeyChord::parse(s) {
-                    self.keymap.bind(c, a);
-                }
+            for c in base.shortcuts(a) {
+                self.keymap.bind(*c, a);
             }
             self.store_custom_shortcuts();
         }

@@ -4842,6 +4842,9 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.dialog, Dialog::Settings) && self.settings_ui.captures_keys() {
+            return; // Settings › Keymap is recording a shortcut: the keys are not commands
+        }
         // Double Shift → Search Everywhere.
         let shift_pressed = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::ShiftLeft | egui::Key::ShiftRight, pressed: true, repeat: false, modifiers, .. } if !modifiers.ctrl && !modifiers.alt)));
         if shift_pressed {
