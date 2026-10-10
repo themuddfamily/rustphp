@@ -17,6 +17,7 @@ mod console_exec;
 mod editor_actions;
 mod find_bar;
 mod indent_status;
+mod index_ui;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
@@ -447,6 +448,8 @@ pub struct IdeApp {
     completion_stats: std::collections::HashMap<String, u32>,
     /// Messages from background jobs (shown in the status bar when they finish).
     background_status: Vec<std::sync::mpsc::Receiver<String>>,
+    /// Persistent symbol indexes of the project and its interpreter's libraries.
+    symbol_indexes: crate::symbol_index::SymbolIndexes,
     learn_seen_version: Option<u64>,
     /// Tasks & Contexts of the open project (loaded lazily).
     tasks: Option<rustpy_settings::tasks::TaskStore>,
@@ -506,7 +509,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), symbol_indexes: Default::default(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -1150,8 +1153,9 @@ impl IdeApp {
         let v = tab.state.doc.version();
         if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
             if let Some(file) = analysis.file_for_path(&path) {
-                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.symbols.iter().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect() };
-                let problems = inspections::inspect(&analysis, &file, &opts);
+                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.import_fix_symbols().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect() };
+                let mut problems = inspections::inspect(&analysis, &file, &opts);
+                index_ui::add_library_import_fixes(&mut problems, &file, &self.everywhere.index);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
                 tab.state.extra_diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
                 if grammar_on {
@@ -1258,6 +1262,7 @@ impl IdeApp {
                     p.tree.invalidate_all();
                     p.git_refreshed = -100.0;
                 }
+                self.symbol_indexes.files_changed();
                 self.reconcile_external_changes();
             }
         }
@@ -1823,14 +1828,20 @@ impl IdeApp {
         let cs = rustpy_semantic::completion2::CompletionSettings { show_as_you_type: prefs.show_as_you_type, case_sensitive: prefs.case_sensitive, match_middle: prefs.match_middle, hide_used: prefs.hide_used };
         let items = if prefix.is_empty() { items } else { rustpy_semantic::completion2::filter_items(items, prefix, &cs) };
         let items = rank_by_usage(items, prefix, &self.completion_stats);
-        // Second press of Ctrl+Space: add importable names from the project and the stdlib.
+        // Second press of Ctrl+Space: add importable names from the project and the libraries.
         let mut imports: Vec<Option<(String, String)>> = vec![None; items.len()];
         let mut items = items;
         // (Also when the first press found nothing and the lookup stayed closed.)
         let second_press = self.completion.explicit && (self.completion.visible || (self.completion.doc_version == tab.state.doc.version() && self.completion.caret == caret));
-        if explicit && second_press && !prefix.is_empty() {
-            let files = self.project_files();
-            for ic in rustpy_semantic::completion2::second_press_complete(&analysis, &file, caret, &files) {
+        // A first press that finds nothing offers the indexed names at once (as
+        // PyCharm does); project modules, which may need parsing, wait for a
+        // deliberate second press.
+        let first_empty = !second_press && items.is_empty();
+        if explicit && (second_press || first_empty) && !prefix.is_empty() {
+            let files = if second_press { self.project_files() } else { Vec::new() };
+            // Installed packages and the rest of the stdlib, from the library index.
+            let library = self.everywhere.index.import_names(prefix, 200);
+            for ic in rustpy_semantic::completion2::second_press_complete_with(&analysis, &file, caret, &files, &library) {
                 items.push(ic.item);
                 imports.push(Some((ic.module, ic.name)));
             }
@@ -3562,20 +3573,17 @@ impl IdeApp {
         // Wall-clock seconds (an idle UI renders few frames).
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         if let Some(p) = &self.project {
-            if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) {
-                if now - self.everywhere.symbols_scanned_at > 5.0 {
+            if matches!(tab, EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols) {
+                // The project index lists the symbols; until it is built (or
+                // after it was deleted), a line scan of the project does.
+                if self.everywhere.index.project.is_none() && now - self.everywhere.symbols_scanned_at > 5.0 {
                     self.everywhere.symbols = crate::search_ui::scan_symbols(&p.root);
                     self.everywhere.symbols_scanned_at = now;
                 }
                 // Open editors' current text wins: unsaved functions are found too.
                 let root = p.root.clone();
-                for t in &self.tabs {
-                    let Some(path) = t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)) else { continue };
-                    if t.state.doc.is_modified() {
-                        self.everywhere.symbols.retain(|(_, _, sp, _)| sp != path);
-                        self.everywhere.symbols.extend(crate::search_ui::symbols_in_text(path, &t.state.doc.text()));
-                    }
-                }
+                let unsaved = self.tabs.iter().filter(|t| t.state.doc.is_modified()).filter_map(|t| t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)).map(|p| (p.clone(), t.state.doc.text())));
+                self.everywhere.set_unsaved(unsaved);
             }
         }
         self.everywhere.open(tab);
@@ -3977,7 +3985,8 @@ impl IdeApp {
             }
             SearchEverywhere => self.open_everywhere(EverywhereTab::All),
             GoToFile => self.open_everywhere(EverywhereTab::Files),
-            GoToClass | GoToSymbol => self.open_everywhere(EverywhereTab::Symbols),
+            GoToClass => self.open_everywhere(EverywhereTab::Classes),
+            GoToSymbol => self.open_everywhere(EverywhereTab::Symbols),
             FindAction => self.open_everywhere(EverywhereTab::Actions),
             Switcher => self.open_switcher_popup(ctx),
             GoToDeclaration if self.goto_step_definition() => {}
@@ -4121,6 +4130,8 @@ impl IdeApp {
                     p.tree.invalidate_all();
                     p.git_refreshed = -100.0;
                 }
+                self.symbol_indexes.refresh_project(std::time::Duration::ZERO);
+                self.symbol_indexes.refresh_library(std::time::Duration::ZERO);
                 self.set_status("Synchronized with the file system");
             }
             InvalidateCaches => {
@@ -4134,7 +4145,9 @@ impl IdeApp {
                         t.state.synced_version = None;
                     }
                     self.apply_interpreter_paths();
-                    self.set_status("Caches invalidated: analysis rebuilt");
+                    self.symbol_indexes.rebuild_project();
+                    self.symbol_indexes.rebuild_library();
+                    self.set_status("Caches invalidated: analysis rebuilt, symbol indexes rebuilding");
                 }
             }
             StartStopMacroRecording => {
@@ -5448,6 +5461,7 @@ impl IdeApp {
                 if ui.add(egui::Label::new(egui::RichText::new(label).color(theme.text)).sense(Sense::click())).on_hover_text("Python interpreter — click to change").clicked() {
                     self.dialog = Dialog::InterpreterPicker;
                 }
+                self.index_status_widget(ui);
             });
         });
     }
@@ -8484,6 +8498,7 @@ impl eframe::App for IdeApp {
         self.poll_pending_venv(&ctx);
         self.tasks_tick(&ctx);
         self.sync_textmate_bundles(&ctx);
+        self.index_tick(&ctx);
         {
             let theme = self.theme.clone();
             let root = self.project.as_ref().map(|p| p.root.clone());
@@ -8898,6 +8913,7 @@ impl eframe::App for IdeApp {
                     "templates" => settings_ui::SettingsPage::LiveTemplates,
                     "interpreter" => settings_ui::SettingsPage::Interpreter,
                     "inspections" => settings_ui::SettingsPage::Inspections,
+                    "shared-indexes" => settings_ui::SettingsPage::SharedIndexes,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;

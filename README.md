@@ -17,7 +17,8 @@ open (`[ ]`); its status log records what changed.
 - **Code insight** (own parser and type inference, typeshed stubs): completion (basic, smart,
   second-press auto-import, usage-ranked), parameter info, quick documentation, ~60 inspections
   with quick fixes, intentions, grammar checks, regex injection, run-time type collection.
-- **Navigation and refactoring:** Search Everywhere, go to class/file/symbol/action, find usages,
+- **Navigation and refactoring:** Search Everywhere, go to class/file/symbol/action (with
+  "Include non-project items" over persistent library indexes and shared index bundles), find usages,
   structural search and replace, type/method/call hierarchies, rename (in place), extract
   variable/method/constant, inline, change signature, move, pull up/push down, safe delete.
 - **Run, debug, test:** run configurations, debugpy-based debugger (breakpoints, frames, variables,
@@ -77,6 +78,7 @@ The workspace is split into crates under [crates/](crates):
 | `rustpy-vcs` | Git integration (libgit2) |
 | `rustpy-packages`, `rustpy-http`, `rustpy-db`, `rustpy-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
 | `rustpy-search`, `rustpy-templates`, `rustpy-regex`, `rustpy-grammar` | Find in files, live templates, regex injection, grammar checks |
+| `rustpy-index` | Persistent symbol indexes of interpreter libraries and projects, shared index bundles |
 | `rustpy-ai` | AI Assistant backend (Anthropic Messages API, streaming) |
 | `rustpy-settings`, `rustpy-core` | Settings and project files, shared types |
 

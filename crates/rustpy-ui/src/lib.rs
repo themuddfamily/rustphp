@@ -31,6 +31,7 @@ pub mod scratches;
 pub mod search_ui;
 pub mod nav_history;
 pub mod switcher;
+pub mod symbol_index;
 pub mod terminal_panel;
 pub mod text_selection;
 pub mod theme;
