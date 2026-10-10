@@ -13,7 +13,7 @@ mod workflow;
 
 pub use graph::GraphCommit;
 pub use ops::{add_to_gitignore, BlameLine, FileDiff, MergeOutcome, ResetMode, StashEntry};
-pub use workflow::{failure_reason, CheckoutOutcome, SyncOutcome, UpdateMethod};
+pub use workflow::{failure_reason, CheckoutBlockers, CheckoutOutcome, SyncOutcome, UpdateMethod};
 
 /// Working-tree status of a file (PyCharm "file status colors").
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,9 +48,21 @@ pub struct StatusEntry {
     /// The file's current path (the new path of a rename).
     pub path: PathBuf,
     pub status: FileStatus,
+    /// The change is in the index. For a rename: the new path is tracked (as
+    /// after `git mv`), not just a new file that looks like the deleted one.
     pub staged: bool,
     /// The previous path of a renamed or moved file.
     pub old_path: Option<PathBuf>,
+}
+
+impl StatusEntry {
+    /// Whether the entry's file is not under version control yet: an untracked
+    /// file, or a rename found only in the working tree (a deleted tracked file
+    /// plus a similar new file nobody added). Like PyCharm's unversioned files,
+    /// such entries are not included in a commit unless the user checks them.
+    pub fn is_unversioned(&self) -> bool {
+        self.status == FileStatus::Untracked || (self.status == FileStatus::Renamed && !self.staged)
+    }
 }
 
 /// A changed region relative to HEAD, in current-document line numbers (0-based).
@@ -157,7 +169,8 @@ impl GitRepo {
             } else if s.is_wt_deleted() || s.is_index_deleted() {
                 (FileStatus::Deleted, s.is_index_deleted() && !s.is_wt_deleted())
             } else if s.is_wt_renamed() || s.is_index_renamed() {
-                (FileStatus::Renamed, s.is_index_renamed())
+                // A working-tree rename pairs a deleted file with an untracked one.
+                (FileStatus::Renamed, s.is_index_renamed() && !s.is_wt_renamed())
             } else if s.is_wt_modified() || s.is_index_modified() || s.is_wt_typechange() || s.is_index_typechange() {
                 (FileStatus::Modified, s.is_index_modified() && !s.is_wt_modified())
             } else if s.is_ignored() {
@@ -269,8 +282,40 @@ impl GitRepo {
         self.create_branch_from(name, "HEAD", checkout)
     }
 
+    /// The full reference name of the branch `name` as the Branches popup lists
+    /// it: `refs/heads/<name>` for a local branch, `refs/remotes/<name>` for a
+    /// remote-tracking one, otherwise `name` unchanged (a tag, a commit, `HEAD`).
+    /// Git's revision lookup tries `refs/tags/<name>` before the branches, so a
+    /// tag named like a branch would otherwise be checked out, merged or compared
+    /// instead of the branch.
+    pub fn branch_spec(&self, name: &str) -> String {
+        for full in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
+            if self.repo.find_reference(&full).is_ok() {
+                return full;
+            }
+        }
+        name.to_string()
+    }
+
+    /// `name` as an argument for the git CLI: the short name, which gives git's
+    /// usual messages and conflict labels (`origin/main`), unless git would
+    /// resolve it to another commit than the branch (a tag of the same name);
+    /// then the full reference name.
+    pub(crate) fn branch_cli_arg(&self, name: &str) -> String {
+        let spec = self.branch_spec(name);
+        let commit = |rev: &str| self.repo.revparse_single(rev).ok().and_then(|o| o.peel_to_commit().ok()).map(|c| c.id());
+        if spec != name && commit(name) != commit(&spec) {
+            spec
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// Checks out `name`. A local branch wins over a tag or revision of the same
+    /// name (like `git checkout`) and HEAD is attached to it; anything else (a
+    /// tag, a commit, a remote-tracking branch) is checked out detached.
     pub fn checkout_branch(&self, name: &str) -> anyhow::Result<()> {
-        let (object, reference) = self.repo.revparse_ext(name)?;
+        let (object, reference) = self.repo.revparse_ext(&self.branch_spec(name))?;
         self.repo.checkout_tree(&object, Some(git2::build::CheckoutBuilder::new().safe()))?;
         match reference {
             Some(r) => self.repo.set_head(r.name().unwrap_or(name))?,
@@ -502,13 +547,53 @@ impl GitRepo {
         Ok(git2::Signature::now(&name, &email)?)
     }
 
-    /// Reverts a file to its HEAD content (Rollback). A renamed file is rolled
-    /// back as a whole: its old path comes back and the new one goes.
+    /// Reverts a file to its HEAD content (Rollback), in the working tree and the
+    /// index (like `git checkout HEAD -- <path>`). A renamed file is rolled back
+    /// as a whole: its old path comes back and the new one goes.
     pub fn rollback(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(old) = self.status().unwrap_or_default().into_iter().find(|e| e.path == path).and_then(|e| e.old_path) {
+        let mut paths = vec![path.to_path_buf()];
+        if let Some(old) = self.renamed_from(path) {
             self.rollback_file(&old)?;
+            paths.push(old);
         }
-        self.rollback_file(path)
+        self.rollback_file(path)?;
+        self.reset_index_to_head(&paths)
+    }
+
+    /// Rollback that keeps files which are not in HEAD: a new file is only
+    /// unstaged, and a renamed file gets its old path back from HEAD while the
+    /// new file stays as an unversioned copy.
+    pub fn rollback_keeping_new(&self, path: &Path) -> anyhow::Result<()> {
+        let mut paths = vec![path.to_path_buf()];
+        if let Some(old) = self.renamed_from(path) {
+            self.rollback_file(&old)?;
+            paths.push(old);
+        }
+        self.reset_index_to_head(&paths)
+    }
+
+    /// The old path of `path` when Git sees it as renamed.
+    fn renamed_from(&self, path: &Path) -> Option<PathBuf> {
+        self.status().unwrap_or_default().into_iter().find(|e| e.path == path).and_then(|e| e.old_path)
+    }
+
+    /// Resets the index entries of `paths` to HEAD (entries not in HEAD are removed).
+    fn reset_index_to_head(&self, paths: &[PathBuf]) -> anyhow::Result<()> {
+        let rels: Vec<PathBuf> = paths.iter().filter_map(|p| self.rel(p)).collect();
+        if rels.is_empty() {
+            return Ok(());
+        }
+        match self.repo.head().ok().and_then(|h| h.peel_to_commit().ok()) {
+            Some(head) => self.repo.reset_default(Some(head.as_object()), rels.iter().map(PathBuf::as_path))?,
+            None => {
+                let mut index = self.repo.index()?;
+                for rel in &rels {
+                    let _ = index.remove_path(rel);
+                }
+                index.write()?;
+            }
+        }
+        Ok(())
     }
 
     fn rollback_file(&self, path: &Path) -> anyhow::Result<()> {
@@ -529,6 +614,46 @@ impl GitRepo {
                 Ok(())
             }
         }
+    }
+
+    /// Records that `from` (a file or a folder) was renamed or moved to `to` by
+    /// the IDE, like `git mv` after the fact: the index entries move to the new
+    /// path with their staged content, so Local Changes shows one rename that is
+    /// committed as such. Untracked files and conflicted entries are left alone;
+    /// the working tree is not touched. Returns the number of entries moved.
+    pub fn track_move(&self, from: &Path, to: &Path) -> anyhow::Result<usize> {
+        let (Some(from_rel), Some(to_rel)) = (self.rel(from), self.rel(to)) else { return Ok(0) };
+        if from_rel.as_os_str().is_empty() || to_rel.as_os_str().is_empty() {
+            return Ok(0);
+        }
+        let mut index = self.repo.index()?;
+        // Pick up index changes made by the git CLI.
+        index.read(false)?;
+        let entries: Vec<git2::IndexEntry> = index.iter().collect();
+        let stage = |e: &git2::IndexEntry| (e.flags >> 12) & 0x3;
+        let conflicted: std::collections::HashSet<Vec<u8>> = entries.iter().filter(|e| stage(e) != 0).map(|e| e.path.clone()).collect();
+        let mut moved = 0;
+        for mut entry in entries {
+            if stage(&entry) != 0 || conflicted.contains(&entry.path) {
+                continue;
+            }
+            let rel = PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned());
+            let Ok(rest) = rel.strip_prefix(&from_rel) else { continue };
+            let new_rel = if rest.as_os_str().is_empty() { to_rel.clone() } else { to_rel.join(rest) };
+            // Only where the file really is now (the IDE moved it).
+            if !self.root.join(&new_rel).is_file() || self.root.join(&rel).exists() {
+                continue;
+            }
+            let old_path = entry.path.clone();
+            entry.path = new_rel.to_string_lossy().replace('\\', "/").into_bytes();
+            index.add(&entry)?;
+            index.remove_path(Path::new(&String::from_utf8_lossy(&old_path).into_owned()))?;
+            moved += 1;
+        }
+        if moved > 0 {
+            index.write()?;
+        }
+        Ok(moved)
     }
 
     /// Removes `path` from the index and keeps the working-tree file: rolls back a

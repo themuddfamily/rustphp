@@ -4,7 +4,7 @@
 //! Project and Pull with merge or rebase, rebase onto/continue/skip, and
 //! finishing an interrupted merge, cherry-pick or revert.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context};
 use git2::{BranchType, ErrorClass, ErrorCode, RepositoryState};
@@ -49,6 +49,43 @@ pub struct CheckoutOutcome {
     pub conflicts: Vec<PathBuf>,
     /// The stash entry is still `stash@{0}` because re-applying it failed or conflicted.
     pub stash_kept: bool,
+}
+
+/// What stops a checkout (see [`GitRepo::checkout_blockers`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckoutBlockers {
+    /// Tracked files whose local changes the checkout would overwrite (Smart
+    /// Checkout stashes and re-applies them).
+    pub changed: Vec<PathBuf>,
+    /// Untracked files the branch has its own version of. Smart Checkout does
+    /// not stash untracked files, so these must be moved or deleted first.
+    pub untracked: Vec<PathBuf>,
+}
+
+impl CheckoutBlockers {
+    /// Status line for untracked files that block checking out `name`.
+    pub fn untracked_message(&self, root: &Path, name: &str) -> String {
+        let names: Vec<String> = self.untracked.iter().map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string()).collect();
+        let mut list = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        if names.len() > 3 {
+            list.push_str(&format!(" and {} more", names.len() - 3));
+        }
+        format!("Untracked files would be overwritten by checking out '{name}': {list}. Move or delete them first, then check out again")
+    }
+}
+
+/// Whether `text` has a complete Git conflict block (`<<<<<<<` … `>>>>>>>` lines).
+fn has_conflict_markers(text: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(text);
+    let mut open = false;
+    for line in text.lines() {
+        if line.starts_with("<<<<<<<") {
+            open = true;
+        } else if open && line.starts_with(">>>>>>>") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Result of an update, pull, rebase or continue run through the git CLI.
@@ -158,7 +195,7 @@ impl GitRepo {
         if self.repo.find_branch(name, BranchType::Local).is_ok() {
             bail!("a branch named '{name}' already exists");
         }
-        let (object, reference) = self.repo.revparse_ext(start_point).with_context(|| format!("unknown revision '{start_point}'"))?;
+        let (object, reference) = self.repo.revparse_ext(&self.branch_spec(start_point)).with_context(|| format!("unknown revision '{start_point}'"))?;
         let commit = object.peel_to_commit()?;
         let mut branch = self.repo.branch(name, &commit, false)?;
         let remote = reference.as_ref().filter(|r| r.is_remote()).and_then(|r| r.shorthand().ok().map(str::to_owned));
@@ -173,19 +210,68 @@ impl GitRepo {
         Ok(())
     }
 
-    /// Smart Checkout: checks out `name`; when uncommitted changes would be
-    /// overwritten they are stashed (untracked files included), the branch is
-    /// checked out and the stash is re-applied. Conflicts while re-applying are
-    /// left in the index for the conflict resolver and the stash is kept, so
-    /// nothing is lost.
+    /// What stops checking out `name` (read-only): tracked files with local
+    /// changes that the checkout rewrites, and untracked files where the branch
+    /// has a different file (or a file where they sit in a folder, or a folder
+    /// where they are a file).
+    pub fn checkout_blockers(&self, name: &str) -> anyhow::Result<CheckoutBlockers> {
+        let target = self.repo.revparse_single(&self.branch_spec(name))?.peel_to_tree()?;
+        let head = self.repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        // The paths a checkout rewrites: everything that differs between HEAD and the target.
+        let diff = self.repo.diff_tree_to_tree(head.as_ref(), Some(&target), None)?;
+        let mut rewritten: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for d in diff.deltas() {
+            for f in [d.old_file(), d.new_file()] {
+                if let Some(p) = f.path() {
+                    rewritten.insert(p.to_path_buf());
+                }
+            }
+        }
+        let is_blob = |rel: &Path| target.get_path(rel).is_ok_and(|e| e.kind() == Some(git2::ObjectType::Blob));
+        let mut opts = git2::StatusOptions::new();
+        opts.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);
+        let mut out = CheckoutBlockers::default();
+        for e in self.repo.statuses(Some(&mut opts))?.iter() {
+            let Ok(rel) = e.path().map(PathBuf::from) else { continue };
+            let s = e.status();
+            if s.is_wt_new() {
+                let differs = match target.get_path(&rel) {
+                    Ok(entry) if entry.kind() == Some(git2::ObjectType::Blob) => {
+                        let ours = std::fs::read(self.root.join(&rel)).unwrap_or_default();
+                        self.repo.find_blob(entry.id()).map(|b| b.content() != ours.as_slice()).unwrap_or(true)
+                    }
+                    Ok(_) => true,
+                    Err(_) => rel.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && is_blob(a)),
+                };
+                if differs {
+                    out.untracked.push(self.root.join(&rel));
+                }
+            } else if !s.is_ignored() && rewritten.contains(&rel) {
+                out.changed.push(self.root.join(&rel));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Smart Checkout, as in PyCharm: checks out `name`; when local changes to
+    /// tracked files would be overwritten they are stashed, the branch is checked
+    /// out and the stash is re-applied. Untracked files are never stashed: when
+    /// the branch would overwrite some, nothing is done and the error names them.
+    /// Conflicts while re-applying are left for the conflict resolver and the
+    /// stash is kept; it is dropped only after it went back cleanly.
     pub fn smart_checkout(&self, name: &str) -> anyhow::Result<CheckoutOutcome> {
         match self.checkout_branch(name) {
             Ok(()) => return Ok(CheckoutOutcome::default()),
             Err(e) if Self::is_checkout_conflict(&e) => {}
             Err(e) => return Err(e),
         }
+        let blockers = self.checkout_blockers(name)?;
+        if !blockers.untracked.is_empty() {
+            bail!("{}", blockers.untracked_message(&self.root, name));
+        }
         let from = self.current_branch().unwrap_or_else(|| "HEAD".into());
-        self.stash_push(Some(&format!("RustPy smart checkout: {from} → {name}")), true)?;
+        self.stash_push(Some(&format!("RustPy smart checkout: {from} → {name}")), false)?;
+        let stash = self.stash_list()?.into_iter().next().map(|s| s.id).ok_or_else(|| anyhow!("the local changes could not be stashed"))?;
         if let Err(e) = self.checkout_branch(name) {
             let restored = self.stash_pop(0).is_ok();
             return Err(e.context(if restored { format!("cannot check out '{name}'; local changes restored") } else { format!("cannot check out '{name}'; local changes are in stash@{{0}}") }));
@@ -198,8 +284,18 @@ impl GitRepo {
         };
         match applied {
             Ok(()) => {
-                out.conflicts = self.conflicts().unwrap_or_default();
-                if out.conflicts.is_empty() {
+                let mut conflicts = self.conflicts().unwrap_or_default();
+                // Belt and braces: conflict markers in a file the stash changed
+                // count even when the index has no conflict entry for it.
+                for path in self.stash_marker_conflicts(&stash) {
+                    if !conflicts.contains(&path) {
+                        conflicts.push(path);
+                    }
+                }
+                out.conflicts = conflicts;
+                // Only our own stash entry is ever dropped, and only after a clean re-apply.
+                let ours = self.stash_list().ok().and_then(|l| l.into_iter().next()).is_some_and(|s| s.id == stash);
+                if out.conflicts.is_empty() && ours {
                     self.stash_drop(0)?;
                 } else {
                     out.stash_kept = true;
@@ -208,6 +304,25 @@ impl GitRepo {
             Err(_) => out.stash_kept = true,
         }
         Ok(out)
+    }
+
+    /// Files the stash `id` changed that now hold conflict markers their stashed
+    /// version did not have.
+    fn stash_marker_conflicts(&self, id: &str) -> Vec<PathBuf> {
+        let Some(stash) = git2::Oid::from_str(id).ok().and_then(|oid| self.repo.find_commit(oid).ok()) else { return Vec::new() };
+        let (Ok(tree), Some(base)) = (stash.tree(), stash.parent(0).ok().and_then(|p| p.tree().ok())) else { return Vec::new() };
+        let Ok(diff) = self.repo.diff_tree_to_tree(Some(&base), Some(&tree), None) else { return Vec::new() };
+        let mut out = Vec::new();
+        for d in diff.deltas() {
+            let Some(rel) = d.new_file().path() else { continue };
+            let path = self.root.join(rel);
+            let Ok(now) = std::fs::read(&path) else { continue };
+            let stashed = self.repo.find_blob(d.new_file().id()).map(|b| b.content().to_vec()).unwrap_or_default();
+            if has_conflict_markers(&now) && !has_conflict_markers(&stashed) {
+                out.push(path);
+            }
+        }
+        out
     }
 
     fn stash_apply_unstaged(&self, index: usize) -> anyhow::Result<()> {
@@ -320,7 +435,10 @@ impl GitRepo {
     /// Merges or rebases the current branch onto `target` with the git CLI.
     fn integrate(&self, target: &str, method: UpdateMethod, autostash: bool) -> anyhow::Result<SyncOutcome> {
         let head = self.repo.head().context("the repository has no commits yet")?.peel_to_commit()?.id();
-        let theirs = self.repo.revparse_single(target).with_context(|| format!("unknown revision '{target}'"))?.peel_to_commit()?.id();
+        // A branch name means the branch, even when a tag has the same name.
+        let theirs = self.repo.revparse_single(&self.branch_spec(target)).with_context(|| format!("unknown revision '{target}'"))?.peel_to_commit()?.id();
+        let arg = self.branch_cli_arg(target);
+        let target = arg.as_str();
         let (ahead, behind) = self.repo.graph_ahead_behind(head, theirs)?;
         if behind == 0 {
             return Ok(SyncOutcome { up_to_date: true, ..SyncOutcome::default() });

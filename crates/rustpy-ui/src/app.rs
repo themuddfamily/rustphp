@@ -742,6 +742,7 @@ impl IdeApp {
 
     /// Reloads editors whose files changed on disk (after rollback/pull/checkout).
     fn reload_changed_files(&mut self) {
+        let mut reloaded = Vec::new();
         for tab in &mut self.tabs {
             let Some(path) = &tab.state.path else { continue };
             if path.starts_with("<typeshed>") {
@@ -750,11 +751,16 @@ impl IdeApp {
             if let Ok(bytes) = std::fs::read(path) {
                 let on_disk = Document::from_bytes(&bytes).text();
                 if on_disk != tab.state.doc.text() && !tab.state.doc.is_modified() {
+                    reloaded.push(path.clone());
                     let carets = tab.state.carets.clone();
                     tab.state.doc.reset(&on_disk);
                     tab.state.set_carets(carets);
                 }
             }
+        }
+        // The editor now holds the disk version: remember its time like a load.
+        for path in reloaded {
+            self.record_mtime(&path);
         }
         if let Some(p) = &mut self.project {
             p.git_refreshed = -100.0;
@@ -2044,6 +2050,9 @@ impl IdeApp {
                         let _ = std::fs::create_dir_all(parent);
                     }
                     if std::fs::rename(&from, &to).is_ok() {
+                        if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                            let _ = g.track_move(&from, &to);
+                        }
                         // Tabs of the moved file, or of files inside a moved package.
                         for t in &mut self.tabs {
                             if let Some(rest) = t.state.path.as_ref().and_then(|p| p.strip_prefix(&from).ok()).map(Path::to_path_buf) {
@@ -4758,7 +4767,7 @@ impl IdeApp {
             ChooseRunConfiguration | EditRunConfigurations => self.dialog = Dialog::RunConfigurations,
             ToggleGitView | VcsPopup => self.toggle_bottom(BottomTool::Git),
             Commit | ToggleCommitView => {
-                self.save_all();
+                self.save_for_vcs();
                 self.bottom = Some(BottomTool::Git);
                 self.git_panel.tab = crate::git_panel::GitTab::LocalChanges;
                 self.git_panel.focus_message = true;
@@ -6443,7 +6452,6 @@ impl IdeApp {
                 }
             }
             BottomTool::Git => {
-                self.save_before_git_panel_input(ui);
                 let now = ui.input(|i| i.time);
                 let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                 let events = {
@@ -6480,6 +6488,8 @@ impl IdeApp {
                             refresh = true;
                         }
                         GitEvent::Push => self.push_in_background(),
+                        GitEvent::ForcePush => self.force_push_in_background(),
+                        GitEvent::Commit { push } => self.commit_from_git_panel(push, now),
                         GitEvent::Update => self.update_project(),
                         GitEvent::GenerateCommitMessage => {
                             let (diff, recent) = {
@@ -7536,6 +7546,9 @@ impl IdeApp {
                     let new_path = path.with_file_name(name.trim());
                     match std::fs::rename(&path, &new_path) {
                         Ok(()) => {
+                            if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                                let _ = g.track_move(&path, &new_path);
+                            }
                             for t in &mut self.tabs {
                                 if let Some(rest) = t.state.path.as_ref().and_then(|p| p.strip_prefix(&path).ok()).map(Path::to_path_buf) {
                                     t.state.path = Some(if rest.as_os_str().is_empty() { new_path.clone() } else { new_path.join(rest) });
@@ -8612,13 +8625,13 @@ impl eframe::App for IdeApp {
                 if let Some(p) = &mut self.project {
                     p.git_refreshed = -100.0;
                 }
-                self.after_background_job();
             }
             for m in done {
                 self.set_status(m);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        self.poll_git_jobs(&ctx);
         {
             let on = self.settings.semantic_highlighting;
             let rb = self.settings.editor.rainbow_brackets;

@@ -61,9 +61,44 @@ fn describe_checkout(name: &str, out: &CheckoutOutcome) -> String {
     }
 }
 
-/// Whether a pointer button went down inside `area` this frame.
-fn pressed_in(ui: &egui::Ui, area: egui::Rect) -> bool {
-    ui.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| area.contains(p)))
+/// Whether saving an editor before a VCS operation would overwrite a change
+/// made on disk since the editor loaded or saved the file: the file waits for
+/// the "File Changed on Disk" decision (`pending`), or its modification time is
+/// no longer the one recorded then (`known` vs `now`) and the disk content
+/// differs from the editor's (`disk_differs`, only asked in that case), or it
+/// was deleted since.
+fn changed_on_disk(pending: bool, known: Option<std::time::SystemTime>, now: Option<std::time::SystemTime>, disk_differs: impl FnOnce() -> bool) -> bool {
+    if pending {
+        return true;
+    }
+    match (known, now) {
+        (Some(known), Some(now)) => known != now && disk_differs(),
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// File names for a status line (at most three, then "and N more").
+fn file_names(paths: &[PathBuf]) -> String {
+    let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())).collect();
+    let mut out = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > 3 {
+        out.push_str(&format!(" and {} more", names.len() - 3));
+    }
+    out
+}
+
+/// Status line for a checkout refused because of local files. Smart Checkout is
+/// offered (`blocked`) for local changes to tracked files; untracked files the
+/// branch would overwrite are named instead, as they are never stashed.
+fn refused_checkout(git: &GitRepo, name: &str, blocked: &mut Option<String>, changes_message: String) -> String {
+    match git.checkout_blockers(name) {
+        Ok(b) if !b.untracked.is_empty() => b.untracked_message(git.root(), name),
+        _ => {
+            *blocked = Some(name.to_string());
+            changes_message
+        }
+    }
 }
 
 /// Why a git operation failed, in one line (git's `error:`/`fatal:` line).
@@ -117,15 +152,39 @@ impl IdeApp {
             };
             let _ = tx.send(msg);
         });
-        self.background_status.push(rx);
+        self.git_panel.jobs.push(rx);
         self.set_status(busy);
     }
 
-    /// After a background job: reload editors whose files changed and show
-    /// conflicts an update or pull stopped on.
-    pub(super) fn after_background_job(&mut self) {
+    /// Finishes the git jobs (Update Project, Pull) whose worker is done: shows
+    /// their message, reloads editors whose files changed and, when a job left
+    /// conflicts, opens Git › Local Changes on them. Other background jobs (Push,
+    /// Docker commands) never switch tool windows.
+    pub(super) fn poll_git_jobs(&mut self, ctx: &egui::Context) {
+        if self.git_panel.jobs.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        self.git_panel.jobs.retain(|rx| match rx.try_recv() {
+            Ok(m) => {
+                done.push(m);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if done.is_empty() {
+            return;
+        }
+        for m in done {
+            self.set_status(m);
+        }
         self.reload_changed_files();
         self.git_panel.last_refresh = -100.0;
+        if let Some(p) = &mut self.project {
+            p.git_refreshed = -100.0;
+        }
         let conflicted = self.project.as_ref().and_then(|p| p.git.as_ref()).is_some_and(|g| !g.conflicts().unwrap_or_default().is_empty());
         if conflicted {
             self.bottom = Some(BottomTool::Git);
@@ -133,16 +192,99 @@ impl IdeApp {
         }
     }
 
-    /// The Git tool window commits, rolls back, stashes and checks out files on
-    /// disk, so (like PyCharm before VCS actions) the editors are saved when the
-    /// pointer is pressed in the tool window's content (the rest of `ui`), before
-    /// a button's click fires on release. Otherwise Commit would record the saved
-    /// text rather than what the editor shows, and Rollback would leave the edits
-    /// in a buffer that is not reloaded.
-    pub(super) fn save_before_git_panel_input(&mut self, ui: &egui::Ui) {
-        if pressed_in(ui, ui.available_rect_before_wrap()) && self.tabs.iter().any(|t| t.state.doc.is_modified()) {
-            self.save_all();
+    /// Whether the file of modified tab `i` changed on disk since the editor
+    /// loaded or saved it (see [`changed_on_disk`]). The file watcher's queue
+    /// is not consulted: it also lists the editor's own saves, while the
+    /// recorded modification time tells them apart.
+    fn tab_changed_on_disk(&self, i: usize) -> bool {
+        let Some(path) = self.tabs[i].state.path.as_deref() else { return false };
+        let pending = matches!(&self.dialog, Dialog::ExternalChange(p) if p == path);
+        let now = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        changed_on_disk(pending, self.disk_mtimes.get(path).copied(), now, || std::fs::read(path).map(|b| Document::from_bytes(&b).text() != self.tabs[i].state.doc.text()).unwrap_or(true))
+    }
+
+    /// Saves the modified editors before a VCS operation reads or rewrites their
+    /// files (Commit, checkout, merge, rebase, Update Project), as PyCharm does,
+    /// so the operation sees what the editors show. A file changed on disk that
+    /// the user has not decided about yet ("File Changed on Disk") is never
+    /// overwritten: such tabs are skipped, named in the status bar and returned.
+    pub(super) fn save_for_vcs(&mut self) -> Vec<PathBuf> {
+        let mut skipped = Vec::new();
+        for i in 0..self.tabs.len() {
+            if !self.tabs[i].state.doc.is_modified() {
+                continue;
+            }
+            if self.tab_changed_on_disk(i) {
+                skipped.extend(self.tabs[i].state.path.clone());
+                continue;
+            }
+            self.save_tab(i);
         }
+        if !skipped.is_empty() {
+            self.set_status(format!("Not saved: {} changed on disk; choose a version in 'File Changed on Disk' first", file_names(&skipped)));
+        }
+        skipped
+    }
+
+    /// Commit / Commit and Push… in the Git tool window: saves the editors first
+    /// (see [`IdeApp::save_for_vcs`]) so the commit has what they show, then
+    /// commits the checked changes. When a checked file's editor could not be
+    /// saved the commit is cancelled rather than committing a version the user
+    /// did not choose.
+    pub(super) fn commit_from_git_panel(&mut self, push: bool, now: f64) {
+        let skipped = self.save_for_vcs();
+        let gp = &self.git_panel;
+        let in_commit = |p: &PathBuf| gp.checked.contains(p) || gp.entries.iter().any(|e| e.old_path.as_ref() == Some(p) && gp.checked.contains(&e.path));
+        let blocked: Vec<PathBuf> = skipped.iter().filter(|p| in_commit(p)).cloned().collect();
+        if !blocked.is_empty() {
+            self.set_status(format!("Commit cancelled: {} changed on disk and in the editor; choose a version in 'File Changed on Disk', then commit again", file_names(&blocked)));
+            return;
+        }
+        let result = {
+            let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else { return };
+            let result = self.git_panel.commit_checked(git, now);
+            if push && result.as_ref().is_ok_and(|done| done.rewrote_pushed) {
+                self.git_panel.ask_force_push(git);
+            }
+            result
+        };
+        if let Some(p) = &mut self.project {
+            p.git_refreshed = -100.0;
+        }
+        match result {
+            Ok(done) => {
+                let mut status = done.status;
+                if !skipped.is_empty() {
+                    status.push_str(&format!(" (not saved: {}, changed on disk)", file_names(&skipped)));
+                }
+                self.set_status(status);
+                if push && !done.rewrote_pushed {
+                    self.push_in_background();
+                }
+            }
+            Err(e) => self.set_status(e),
+        }
+    }
+
+    /// Force push (`--force-with-lease`) once the user confirmed replacing an
+    /// amended commit that was already pushed; refused by the remote when
+    /// someone else pushed to the branch since the last fetch.
+    pub(super) fn force_push_in_background(&mut self) {
+        let Some((root, mut args)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), g.push_args()))) else {
+            self.set_status("Not a Git repository");
+            return;
+        };
+        args.push("--force-with-lease".to_string());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let msg = match GitRepo::run_git_in(&root, &args) {
+                Ok(o) => format!("Force pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
+                Err(e) => format!("Force push failed: {}", short_error(&e)),
+            };
+            let _ = tx.send(msg);
+        });
+        self.background_status.push(rx);
+        self.set_status("Force pushing…");
     }
 
     /// Update Project (Ctrl+T, Git › Pull): asks for merge or rebase unless
@@ -161,7 +303,7 @@ impl IdeApp {
     }
 
     fn run_update(&mut self, method: UpdateMethod, autostash: bool) {
-        self.save_all();
+        self.save_for_vcs();
         self.spawn_git_job("Updating project…", "Before update", move |repo| match repo.update(method, autostash) {
             Ok(out) => describe_sync("Update Project", &out),
             Err(e) => format!("Update Project failed: {}", short_error(&e)),
@@ -380,7 +522,7 @@ impl IdeApp {
     /// (a prompt is waiting or the input needs fixing).
     fn run_branch_op(&mut self, op: BranchOp) -> bool {
         if op.changes_files() {
-            self.save_all();
+            self.save_for_vcs();
         }
         let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else { return false };
         // Checkout, merge and rebase rewrite files: copy the changed ones to Local History first.
@@ -403,8 +545,7 @@ impl IdeApp {
                     }
                     Err(e) if GitRepo::is_checkout_conflict(&e) => {
                         self.git_panel.new_branch_name.clear();
-                        blocked = Some(name.clone());
-                        format!("Created branch '{name}'; local changes block checking it out")
+                        refused_checkout(git, &name, &mut blocked, format!("Created branch '{name}'; local changes block checking it out"))
                     }
                     Err(e) => {
                         keep_open = true;
@@ -414,18 +555,14 @@ impl IdeApp {
             }
             BranchOp::Checkout(name) => match git.checkout_branch(&name) {
                 Ok(()) => format!("Checked out '{name}'"),
-                Err(e) if GitRepo::is_checkout_conflict(&e) => {
-                    blocked = Some(name.clone());
-                    format!("Local changes block checking out '{name}'")
-                }
+                Err(e) if GitRepo::is_checkout_conflict(&e) => refused_checkout(git, &name, &mut blocked, format!("Local changes block checking out '{name}'")),
                 Err(e) => e.to_string(),
             },
             BranchOp::CheckoutRemote(remote_ref) => match git.checkout_remote_branch(&remote_ref) {
                 Ok(m) => m,
                 Err(e) if GitRepo::is_checkout_conflict(&e) => {
                     let local = git.split_remote_ref(&remote_ref).map(|(_, b)| b).unwrap_or(remote_ref.clone());
-                    blocked = Some(local.clone());
-                    format!("Local changes block checking out '{local}' (tracking '{remote_ref}')")
+                    refused_checkout(git, &local, &mut blocked, format!("Local changes block checking out '{local}' (tracking '{remote_ref}')"))
                 }
                 Err(e) => e.to_string(),
             },
@@ -451,8 +588,7 @@ impl IdeApp {
                 }
                 Err(e) if GitRepo::is_checkout_conflict(&e) => {
                     self.git_panel.branch_from = None;
-                    blocked = Some(name.clone());
-                    format!("Created branch '{name}'; local changes block checking it out")
+                    refused_checkout(git, &name, &mut blocked, format!("Created branch '{name}'; local changes block checking it out"))
                 }
                 Err(e) => {
                     keep_open = true;
@@ -585,17 +721,25 @@ mod tests {
     }
 
     #[test]
-    fn only_a_press_inside_the_tool_window_counts() {
-        let ctx = egui::Context::default();
-        let area = egui::Rect::from_min_size(egui::pos2(0.0, 300.0), egui::vec2(800.0, 300.0));
-        let mut seen = Vec::new();
-        for pos in [egui::pos2(100.0, 400.0), egui::pos2(100.0, 100.0)] {
-            for pressed in [true, false] {
-                let events = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }];
-                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| seen.push(pressed_in(ui, area)));
-                out.textures_delta.clear();
-            }
-        }
-        assert_eq!(seen, vec![true, false, false, false], "press inside, release inside, press outside, release outside");
+    fn editors_are_not_saved_over_changes_made_on_disk() {
+        use std::time::{Duration, SystemTime};
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let t1 = t0 + Duration::from_secs(5);
+        let never = || -> bool { panic!("the content is only compared when the times differ") };
+        // Unchanged since the editor loaded or saved it: save.
+        assert!(!changed_on_disk(false, Some(t0), Some(t0), never));
+        // A "File Changed on Disk" decision is pending: never save over it.
+        assert!(changed_on_disk(true, Some(t0), Some(t0), never));
+        // Rewritten on disk (another tool, a merge, Update Project) and different: keep it.
+        assert!(changed_on_disk(false, Some(t0), Some(t1), || true));
+        // Only touched (same text as the editor): saving loses nothing.
+        assert!(!changed_on_disk(false, Some(t0), Some(t1), || false));
+        // Deleted on disk since: do not recreate it behind the user's back.
+        assert!(changed_on_disk(false, Some(t0), None, never));
+        // Never recorded (new file): nothing to protect.
+        assert!(!changed_on_disk(false, None, Some(t1), never));
+        assert!(!changed_on_disk(false, None, None, never));
+        assert_eq!(file_names(&[PathBuf::from("/p/a.py"), PathBuf::from("/p/pkg/b.py")]), "a.py, b.py");
+        assert_eq!(file_names(&(0..5).map(|i| PathBuf::from(format!("/p/f{i}.py"))).collect::<Vec<_>>()), "f0.py, f1.py, f2.py and 2 more");
     }
 }

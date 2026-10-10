@@ -16,8 +16,9 @@ use crate::theme::UiTheme;
 enum Confirm {
     /// Rollback of one file. `deletes`: the file is not in HEAD, so a rollback
     /// deletes it; then only `delete_local` (off by default) allows that, otherwise
-    /// the file is just unstaged.
-    Rollback { path: PathBuf, deletes: bool, delete_local: bool },
+    /// the file is just unstaged. `renamed_from`: the file is a rename of that
+    /// path, which the rollback restores either way.
+    Rollback { path: PathBuf, deletes: bool, delete_local: bool, renamed_from: Option<PathBuf> },
     /// Delete an unversioned file.
     DeleteUnversioned(PathBuf),
     /// Reset Current Branch to Here › Hard.
@@ -27,6 +28,8 @@ enum Confirm {
     Abort(String),
     /// Skip the commit a rebase stopped on.
     SkipCommit,
+    /// Push an amended commit that replaces one already on the upstream branch.
+    ForcePush(String),
 }
 
 impl Confirm {
@@ -38,18 +41,20 @@ impl Confirm {
             Confirm::DropStash { .. } => "Drop Stash",
             Confirm::Abort(_) => "Abort Operation",
             Confirm::SkipCommit => "Skip Commit",
+            Confirm::ForcePush(_) => "Force Push",
         }
     }
 
     fn button(&self) -> &'static str {
         match self {
-            Confirm::Rollback { deletes: true, delete_local: false, .. } => "Unstage",
+            Confirm::Rollback { deletes: true, delete_local: false, renamed_from: None, .. } => "Unstage",
             Confirm::Rollback { .. } => "Rollback",
             Confirm::DeleteUnversioned(_) => "Delete",
             Confirm::ResetHard(_) => "Reset",
             Confirm::DropStash { .. } => "Drop",
             Confirm::Abort(_) => "Abort",
             Confirm::SkipCommit => "Skip",
+            Confirm::ForcePush(_) => "Force Push",
         }
     }
 
@@ -57,18 +62,20 @@ impl Confirm {
         let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
         match self {
             Confirm::Rollback { path, deletes: false, .. } => format!("Discard the changes to {} and restore the committed version?", rel(path)),
+            Confirm::Rollback { path, deletes: true, renamed_from: Some(old), .. } => format!("{} was renamed from {}: rolling it back restores {} as committed. {} is kept as an unversioned file unless you delete it below.", rel(path), rel(old), rel(old), rel(path)),
             Confirm::Rollback { path, deletes: true, .. } => format!("{} is not in the last commit: rolling it back removes it from Git. The local file is kept unless you delete it below.", rel(path)),
             Confirm::DeleteUnversioned(path) => format!("Delete the unversioned file {}?", rel(path)),
             Confirm::ResetHard(id) => format!("Reset the current branch to {} and discard all uncommitted changes in tracked files?", &id[..7.min(id.len())]),
             Confirm::DropStash { index, message } => format!("Drop stash@{{{index}}} ({message})? Its changes cannot be recovered."),
             Confirm::Abort(op) => format!("Abort the {op} in progress? Conflict resolutions and other changes made during it are discarded."),
             Confirm::SkipCommit => "Skip the commit the rebase stopped on? Its changes are left out of the rebased branch and the conflict resolutions made for it are discarded.".to_string(),
+            Confirm::ForcePush(upstream) => format!("The amended commit replaces one that is already on {upstream}, so a normal push is rejected. Force push with --force-with-lease? It is refused if someone else pushed to {upstream} since your last fetch."),
         }
     }
 
     /// Whether the working tree content is copied to Local History first.
     fn keeps_history(&self) -> bool {
-        !matches!(self, Confirm::DropStash { .. } | Confirm::Rollback { deletes: true, delete_local: false, .. })
+        !matches!(self, Confirm::DropStash { .. } | Confirm::Rollback { deletes: true, delete_local: false, .. } | Confirm::ForcePush(_))
     }
 
     /// What the dialog says about Local History (None: nothing is kept).
@@ -119,6 +126,21 @@ pub enum GitEvent {
     Push,
     /// Pull: Update Project with merge or rebase (run in the background by the app).
     Update,
+    /// Commit / Commit and Push… was clicked: the app saves the editors, then
+    /// calls [`GitPanel::commit_checked`] (and pushes when `push`).
+    Commit { push: bool },
+    /// Force push (`--force-with-lease`) after amending a pushed commit, confirmed by the user.
+    ForcePush,
+}
+
+/// What [`GitPanel::commit_checked`] did.
+#[derive(Debug, PartialEq)]
+pub struct Committed {
+    /// Status line ("Committed 2 file(s) as 1a2b3c4").
+    pub status: String,
+    /// An amend replaced a commit that is already on the upstream branch, so a
+    /// normal push would be rejected.
+    pub rewrote_pushed: bool,
 }
 
 /// "Create Tag…" prompt for a Log row.
@@ -172,6 +194,9 @@ pub struct GitPanel {
     pub focus_message: bool,
     pub new_branch_name: String,
     pub branch_popup: bool,
+    /// Git jobs on worker threads (Update Project, Pull): their status lines
+    /// arrive here (see `IdeApp::poll_git_jobs`).
+    pub jobs: Vec<std::sync::mpsc::Receiver<String>>,
     /// Destructive operation waiting for confirmation.
     confirm: Option<Confirm>,
     /// Local History note of the pending confirmation, keyed by its message.
@@ -182,7 +207,7 @@ pub struct GitPanel {
 
 impl Default for GitPanel {
     fn default() -> Self {
-        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, log_limit: LOG_PAGE, log_query: String::new(), pending_tag: None, conflicts: Vec::new(), operation: None, prefilled: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, branch_from: None, blocked_checkout: None, unified_preview: false, local_diff: None, entries: Vec::new(), seen: HashSet::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, confirm: None, confirm_note: None, root: PathBuf::new() }
+        Self { tab: GitTab::LocalChanges, graph: Vec::new(), all_branches: false, log_filter: None, log_limit: LOG_PAGE, log_query: String::new(), pending_tag: None, conflicts: Vec::new(), operation: None, prefilled: None, stashes: Vec::new(), stash_message: String::new(), stash_untracked: false, branch_from: None, blocked_checkout: None, unified_preview: false, local_diff: None, entries: Vec::new(), seen: HashSet::new(), checked: HashSet::new(), message: String::new(), amend: false, log: Vec::new(), selected_commit: None, commit_files: Vec::new(), selected_file: None, diff_text: String::new(), last_refresh: -100.0, focus_message: false, new_branch_name: String::new(), branch_popup: false, check_grammar: true, jobs: Vec::new(), confirm: None, confirm_note: None, root: PathBuf::new() }
     }
 }
 
@@ -243,7 +268,9 @@ impl GitPanel {
         self.seen = self.entries.iter().map(|e| e.path.clone()).collect();
         self.checked.retain(|p| self.seen.contains(p));
         for e in &self.entries {
-            if !previous.contains(&e.path) && e.status != FileStatus::Untracked && e.status != FileStatus::Ignored {
+            // Unversioned files (also a deleted file plus a look-alike nobody
+            // added, shown as a rename) start unchecked, as in PyCharm.
+            if !previous.contains(&e.path) && !e.is_unversioned() && e.status != FileStatus::Ignored {
                 self.checked.insert(e.path.clone());
             }
         }
@@ -291,6 +318,44 @@ impl GitPanel {
                 self.log = self.graph.iter().map(rustpy_vcs::GraphCommit::to_info).collect();
             }
         }
+    }
+
+    /// Whether Commit and Commit and Push… are enabled: a message is required
+    /// (also when amending, so the last commit's message cannot be wiped) and at
+    /// least one checked change, unless amending (rewording the last commit).
+    pub fn can_commit(&self) -> bool {
+        !self.message.trim().is_empty() && (!self.checked.is_empty() || self.amend)
+    }
+
+    /// Commits the checked changes with the message, amending the last commit
+    /// when Amend is on (the app saves the editors first). Clears the message and
+    /// Amend afterwards; on failure nothing changes and the reason is returned.
+    pub fn commit_checked(&mut self, repo: &GitRepo, now: f64) -> Result<Committed, String> {
+        if !self.can_commit() {
+            return Err(if self.message.trim().is_empty() { "Commit failed: enter a commit message".to_string() } else { "Commit failed: no changes are checked".to_string() });
+        }
+        let mut paths: Vec<PathBuf> = self.checked.iter().cloned().collect();
+        paths.sort();
+        let amend = self.amend;
+        // Amending a commit that is already on the upstream branch rewrites
+        // published history: pushing it afterwards needs a force push.
+        let rewrote_pushed = amend && matches!(repo.ahead_behind(), Some((0, _)));
+        match repo.commit(&paths, self.message.trim(), amend) {
+            Ok(id) => {
+                let short = &id[..7.min(id.len())];
+                let status = if amend { format!("Amended the last commit ({} file(s)) as {short}", paths.len()) } else { format!("Committed {} file(s) as {short}", paths.len()) };
+                self.message.clear();
+                self.amend = false;
+                self.refresh(repo, now);
+                Ok(Committed { status, rewrote_pushed })
+            }
+            Err(e) => Err(format!("Commit failed: {e}")),
+        }
+    }
+
+    /// Asks before force pushing an amended commit that replaced a pushed one.
+    pub fn ask_force_push(&mut self, repo: &GitRepo) {
+        self.confirm = Some(Confirm::ForcePush(repo.upstream_of_current().unwrap_or_else(|| "the remote branch".to_string())));
     }
 
     /// Shows the history of one file in the Log tab.
@@ -394,7 +459,10 @@ impl GitPanel {
         let base = history_store::base_dir();
         let rel = |p: &Path| p.strip_prefix(&root).unwrap_or(p).display().to_string();
         let msg = match &c {
-            Confirm::Rollback { path, deletes: true, delete_local: false } => repo.unstage(path).map(|_| format!("Unstaged {} (the file was kept)", rel(path))),
+            Confirm::Rollback { path, deletes: true, delete_local: false, renamed_from } => repo.rollback_keeping_new(path).map(|_| match renamed_from {
+                Some(old) => format!("Restored {} ({} was kept as an unversioned file)", rel(old), rel(path)),
+                None => format!("Unstaged {} (the file was kept)", rel(path)),
+            }),
             Confirm::Rollback { path, deletes, .. } => {
                 history_store::snapshot_paths(&base, Some(&root), std::slice::from_ref(path), "Before rollback", *deletes);
                 repo.rollback(path).map(|_| format!("Rolled back {}", rel(path)))
@@ -415,6 +483,10 @@ impl GitPanel {
             Confirm::Abort(op) => {
                 snapshot_working_tree(repo, &root, &format!("Before {op} abort"), false);
                 repo.abort_operation().map(|_| format!("{} aborted", capitalize(op)))
+            }
+            Confirm::ForcePush(_) => {
+                events.push(GitEvent::ForcePush);
+                return;
             }
             Confirm::SkipCommit => {
                 snapshot_working_tree(repo, &root, "Before rebase skip", false);
@@ -474,29 +546,14 @@ impl GitPanel {
                     self.message = repo.head_message().unwrap_or_default();
                 }
                 let n = self.checked.len();
-                let can = (!self.message.trim().is_empty() && n > 0) || self.amend;
-                if ui.add_enabled(can, egui::Button::new(format!("Commit ({n})"))).clicked() {
-                    let paths: Vec<PathBuf> = self.checked.iter().cloned().collect();
-                    match repo.commit(&paths, self.message.trim(), self.amend) {
-                        Ok(id) => {
-                            events.push(GitEvent::Status(format!("Committed {} file(s) as {}", paths.len(), &id[..7])));
-                            self.message.clear();
-                            self.amend = false;
-                            self.refresh(repo, now);
-                        }
-                        Err(e) => events.push(GitEvent::Status(format!("Commit failed: {e}"))),
-                    }
+                let can = self.can_commit();
+                let why = if self.message.trim().is_empty() { "Enter a commit message" } else { "Check the changes to commit" };
+                // The app saves the editors first, then commits (see `commit_checked`).
+                if ui.add_enabled(can, egui::Button::new(format!("Commit ({n})"))).on_disabled_hover_text(why).clicked() {
+                    events.push(GitEvent::Commit { push: false });
                 }
-                if ui.add_enabled(!self.message.trim().is_empty() && !self.checked.is_empty(), egui::Button::new("Commit and Push…")).clicked() {
-                    let paths: Vec<PathBuf> = self.checked.iter().cloned().collect();
-                    match repo.commit(&paths, self.message.trim(), false) {
-                        Ok(_) => {
-                            self.message.clear();
-                            self.refresh(repo, now);
-                            events.push(GitEvent::Push);
-                        }
-                        Err(e) => events.push(GitEvent::Status(format!("Commit failed: {e}"))),
-                    }
+                if ui.add_enabled(can, egui::Button::new("Commit and Push…")).on_disabled_hover_text(why).clicked() {
+                    events.push(GitEvent::Commit { push: true });
                 }
             });
             ui.separator();
@@ -651,7 +708,9 @@ impl GitPanel {
                                 ui.close();
                             }
                         });
-                        ui.label(egui::RichText::new(e.status.label()).color(theme.text_dim).small());
+                        // A rename nobody added yet is unversioned, which is why it starts unchecked.
+                        let what = if e.status == FileStatus::Renamed && e.is_unversioned() { "Renamed, unversioned" } else { e.status.label() };
+                        ui.label(egui::RichText::new(what).color(theme.text_dim).small());
                     });
                 }
             }
@@ -673,7 +732,8 @@ impl GitPanel {
                 events.push(GitEvent::OpenFile(p));
             }
             if let Some(p) = rollback {
-                self.confirm = Some(Confirm::Rollback { deletes: repo.head_text(&p).is_none(), delete_local: false, path: p });
+                let renamed_from = self.entries.iter().find(|e| e.path == p).and_then(|e| e.old_path.clone());
+                self.confirm = Some(Confirm::Rollback { deletes: repo.head_text(&p).is_none(), delete_local: false, path: p, renamed_from });
             }
             if let Some(p) = delete {
                 self.confirm = Some(Confirm::DeleteUnversioned(p));
@@ -1019,18 +1079,26 @@ mod tests {
     #[test]
     fn confirmations_describe_what_happens() {
         let root = Path::new("/p");
-        let added = Confirm::Rollback { path: root.join("new.py"), deletes: true, delete_local: false };
+        let added = Confirm::Rollback { path: root.join("new.py"), deletes: true, delete_local: false, renamed_from: None };
         assert_eq!(added.button(), "Unstage", "an added file is kept unless the box is ticked");
         assert!(!added.keeps_history());
         assert!(added.message(root).contains("new.py"));
-        let delete = Confirm::Rollback { path: root.join("new.py"), deletes: true, delete_local: true };
+        let delete = Confirm::Rollback { path: root.join("new.py"), deletes: true, delete_local: true, renamed_from: None };
         assert_eq!(delete.button(), "Rollback");
         assert!(delete.keeps_history());
-        let modified = Confirm::Rollback { path: root.join("a.py"), deletes: false, delete_local: false };
+        let modified = Confirm::Rollback { path: root.join("a.py"), deletes: false, delete_local: false, renamed_from: None };
         assert!(modified.message(root).starts_with("Discard the changes to a.py"));
+        let renamed = Confirm::Rollback { path: root.join("geometry.py"), deletes: true, delete_local: false, renamed_from: Some(root.join("shapes.py")) };
+        assert_eq!(renamed.button(), "Rollback", "the old file comes back either way");
+        assert!(renamed.message(root).contains("restores shapes.py") && renamed.message(root).contains("geometry.py is kept"), "{}", renamed.message(root));
         assert!(Confirm::ResetHard("0123456789abcdef".into()).message(root).contains("0123456"));
         assert!(!Confirm::DropStash { index: 0, message: "wip".into() }.keeps_history());
         assert!(Confirm::Abort("merge".into()).keeps_history());
+        assert_eq!(Confirm::SkipCommit.button(), "Skip");
+        assert!(Confirm::SkipCommit.keeps_history(), "a skipped commit's resolutions are copied to Local History first");
+        let force = Confirm::ForcePush("origin/main".into());
+        assert!(force.message(root).contains("--force-with-lease") && force.message(root).contains("origin/main"));
+        assert!(!force.keeps_history());
     }
 
     #[test]
@@ -1236,5 +1304,105 @@ mod tests {
         assert_eq!(change_label(&e, &root), "pkg/c.py (renamed from b.py)");
         let e = StatusEntry { path: root.join("a.py"), status: FileStatus::Modified, staged: false, old_path: None };
         assert_eq!(change_label(&e, &root), "a.py");
+    }
+
+    #[test]
+    fn a_rename_nobody_added_starts_unchecked() {
+        let (t, repo) = TempRepo::new("unversioned-rename");
+        t.commit(&repo, "a.py", "line1\nline2\nline3\nline4\n", "initial");
+        // A deleted tracked file plus a similar new file that was never added.
+        std::fs::remove_file(t.0.join("a.py")).unwrap();
+        std::fs::write(t.0.join("secrets.py"), "line1\nline2\nline3\nline4\nTOKEN = 'x'\n").unwrap();
+        std::fs::write(t.0.join("new.py"), "n\n").unwrap();
+        let mut panel = GitPanel::default();
+        panel.refresh(&repo, 0.0);
+        let rename = panel.entries.iter().find(|e| e.status == FileStatus::Renamed).expect("listed as one rename");
+        assert!(rename.is_unversioned());
+        assert!(panel.checked.is_empty(), "neither the look-alike nor the untracked file is committed by default: {:?}", panel.checked);
+        assert!(!panel.can_commit());
+        // Checking it commits the rename as a whole.
+        panel.checked.insert(t.0.join("secrets.py"));
+        panel.message = "Rename a to secrets".into();
+        let done = panel.commit_checked(&repo, 1.0).unwrap();
+        assert!(done.status.starts_with("Committed 1 file(s)"), "{}", done.status);
+        assert_eq!(repo.head_text(&t.0.join("a.py")), None);
+        assert!(repo.head_text(&t.0.join("secrets.py")).is_some());
+        assert_eq!(panel.entries.len(), 1, "only the untracked new.py is left: {:?}", panel.entries);
+    }
+
+    #[test]
+    fn commit_needs_a_message_even_when_amending() {
+        let (t, repo) = TempRepo::new("amend-message");
+        t.commit(&repo, "a.py", "a\n", "initial");
+        t.commit(&repo, "b.py", "b\n", "Third commit: runme");
+        let mut panel = GitPanel::default();
+        panel.refresh(&repo, 0.0);
+        // Amend with the message box emptied: refused, the last message stays.
+        panel.amend = true;
+        panel.message = "   ".into();
+        assert!(!panel.can_commit());
+        assert!(panel.commit_checked(&repo, 1.0).is_err());
+        assert_eq!(repo.head_message().unwrap().trim(), "Third commit: runme");
+        assert!(panel.amend, "nothing changed");
+        // Rewording without checked changes is fine with a message.
+        panel.message = "Third commit: runme (reworded)".into();
+        assert!(panel.can_commit());
+        let done = panel.commit_checked(&repo, 2.0).unwrap();
+        assert!(done.status.starts_with("Amended the last commit"), "{}", done.status);
+        assert!(!done.rewrote_pushed, "no upstream");
+        assert_eq!(repo.log(10).unwrap().len(), 2, "amended, not a new commit");
+        assert_eq!(repo.head_message().unwrap().trim(), "Third commit: runme (reworded)");
+        assert!(!panel.amend && panel.message.is_empty(), "Amend and the message are reset");
+        // A normal commit needs a message and a checked change.
+        std::fs::write(t.0.join("a.py"), "a2\n").unwrap();
+        panel.refresh(&repo, 3.0);
+        assert!(!panel.can_commit(), "no message");
+        panel.message = "Change a".into();
+        assert!(panel.can_commit());
+        panel.checked.clear();
+        assert!(!panel.can_commit(), "nothing checked");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git").args(args).current_dir(dir).env("GIT_AUTHOR_NAME", "Ann").env("GIT_AUTHOR_EMAIL", "ann@example.com").env("GIT_COMMITTER_NAME", "Ann").env("GIT_COMMITTER_EMAIL", "ann@example.com").output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn amending_a_pushed_commit_asks_for_a_force_push() {
+        if !std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let (t, repo) = TempRepo::new("amend-pushed");
+        t.commit(&repo, "a.py", "a\n", "initial");
+        let bare = t.0.with_extension("origin.git");
+        let _ = std::fs::remove_dir_all(&bare);
+        git(&t.0, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(&t.0, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let branch = repo.current_branch().unwrap();
+        git(&t.0, &["push", "-q", "-u", "origin", &branch]);
+        let mut panel = GitPanel::default();
+        panel.refresh(&repo, 0.0);
+        // Commit and Push… with Amend on: the commit is amended, not duplicated.
+        std::fs::write(t.0.join("a.py"), "a amended\n").unwrap();
+        panel.refresh(&repo, 1.0);
+        panel.amend = true;
+        panel.message = repo.head_message().unwrap();
+        let done = panel.commit_checked(&repo, 2.0).unwrap();
+        assert!(done.rewrote_pushed, "the amended commit replaced one already on origin");
+        assert_eq!(repo.log(10).unwrap().len(), 1);
+        assert_eq!(repo.head_text(&t.0.join("a.py")).as_deref(), Some("a amended\n"));
+        panel.ask_force_push(&repo);
+        assert!(matches!(&panel.confirm, Some(Confirm::ForcePush(up)) if up.ends_with(&branch)), "{:?}", panel.confirm);
+        // Amending a commit that was never pushed needs no force push.
+        std::fs::write(t.0.join("b.py"), "b\n").unwrap();
+        panel.refresh(&repo, 3.0);
+        panel.checked.insert(t.0.join("b.py"));
+        panel.message = "local only".into();
+        assert!(!panel.commit_checked(&repo, 4.0).unwrap().rewrote_pushed);
+        panel.amend = true;
+        panel.message = "local only, reworded".into();
+        assert!(!panel.commit_checked(&repo, 5.0).unwrap().rewrote_pushed);
+        std::fs::remove_dir_all(&bare).ok();
     }
 }

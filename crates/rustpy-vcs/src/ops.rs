@@ -543,7 +543,9 @@ impl GitRepo {
     /// Merges `name` (branch or revision) into HEAD: fast-forward when possible,
     /// otherwise a merge commit; conflicts leave the merge in progress.
     pub fn merge_branch(&self, name: &str) -> anyhow::Result<MergeOutcome> {
-        let (obj, reference) = self.repo.revparse_ext(name)?;
+        // The branch, not a tag that happens to have its name.
+        let spec = self.branch_spec(name);
+        let (obj, reference) = self.repo.revparse_ext(&spec)?;
         let annotated = match &reference {
             Some(r) => self.repo.reference_to_annotated_commit(r)?,
             None => self.repo.find_annotated_commit(obj.peel_to_commit()?.id())?,
@@ -567,7 +569,7 @@ impl GitRepo {
         }
         if let Err(e) = self.repo.merge(&[&annotated], None, Some(git2::build::CheckoutBuilder::new().safe())) {
             // CLI fallback (e.g. checkout refused by libgit2).
-            match self.run_git(&["merge", "--no-edit", name]) {
+            match self.run_git(&["merge", "--no-edit", &self.branch_cli_arg(name)]) {
                 Ok(_) => {
                     return Ok(MergeOutcome { fast_forward: false, up_to_date: false, conflicts: Vec::new(), merge_commit: self.repo.head().ok().and_then(|h| h.target()).map(|o| o.to_string()) });
                 }
@@ -696,7 +698,7 @@ impl GitRepo {
 
     /// Files that differ between `branch` and HEAD (changes from the branch to the current tree).
     pub fn compare_with_branch(&self, branch: &str) -> anyhow::Result<Vec<FileDiff>> {
-        self.diff_commits(branch, "HEAD")
+        self.diff_commits(&self.branch_spec(branch), "HEAD")
     }
 
     // ---- remotes -------------------------------------------------------------
