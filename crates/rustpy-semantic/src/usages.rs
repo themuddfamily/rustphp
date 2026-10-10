@@ -19,9 +19,18 @@ pub struct Usage {
     pub path: PathBuf,
     pub range: TextRange,
     pub line: usize,
+    /// Byte offset of the usage in `line_text`.
+    pub column: usize,
     pub line_text: String,
     pub is_write: bool,
     pub is_definition: bool,
+    /// Matched by name only: an attribute of a receiver whose type is
+    /// unknown (`worker.run()` with an unannotated `worker`), or a keyword
+    /// argument of a call that does not resolve. It may belong to another
+    /// symbol of the same name, so Rename leaves it out unless chosen.
+    pub dynamic: bool,
+    /// An occurrence in a comment or string literal, not code.
+    pub non_code: bool,
 }
 
 /// The symbol under the caret, resolved to its definition(s).
@@ -44,6 +53,28 @@ impl Symbol {
             Symbol::Name { name, .. } | Symbol::Member { name, .. } | Symbol::Keyword { name } => name,
         }
     }
+
+    /// What the symbol is, for dialogs ("Rename method 'run'…").
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Symbol::Name { def, .. } => {
+                let b = def.binding();
+                let in_class = def.file.scopes.scope(b.scope).kind == ScopeKind::Class;
+                match &b.kind {
+                    BindingKind::Function if in_class => "method",
+                    BindingKind::Function => "function",
+                    BindingKind::Class => "class",
+                    BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam => "parameter",
+                    BindingKind::Import(_) => "import",
+                    _ if in_class => "class attribute",
+                    _ => "variable",
+                }
+            }
+            Symbol::Member { decl: Some((f, r)), .. } if f.scopes.binding_at(r.start()).is_some_and(|(_, b)| b.range == *r && matches!(b.kind, BindingKind::Function)) => "method",
+            Symbol::Member { .. } => "attribute",
+            Symbol::Keyword { .. } => "keyword argument",
+        }
+    }
 }
 
 /// Identifies the symbol at `offset`.
@@ -64,7 +95,14 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
             if attr.attr().as_ref() != Some(&tok) {
                 return None;
             }
-            let owner = inf.type_of_expr(file, &attr.object()?);
+            let owner = member_owner(inf.type_of_expr(file, &attr.object()?));
+            // `module.name` is the module's own `name`: its other usages are
+            // plain names in that module and `from module import name` elsewhere.
+            if let Type::Module(fid) = &owner {
+                if let Some(def) = db.file(*fid).and_then(|m| inf.resolve_in_module(&m, &name, 0)) {
+                    return Some(Symbol::Name { def, name });
+                }
+            }
             let decl = member_decl(db, &inf, &owner, &name);
             Some(Symbol::Member { owner, name, decl })
         }
@@ -88,6 +126,18 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
         }
         _ => None,
     }
+}
+
+/// The receiver type a member is looked up on: `Job | None` (or with an
+/// unknown part) is a `Job`, whose member the attribute must be.
+fn member_owner(owner: Type) -> Type {
+    if let Type::Union(parts) = &owner {
+        let known: Vec<&Type> = parts.iter().filter(|t| !matches!(t, Type::None | Type::Unknown | Type::Any)).collect();
+        if let [only] = known.as_slice() {
+            return (*only).clone();
+        }
+    }
+    owner
 }
 
 fn enclosing_class_of_binding(file: &FileInfo, scope: crate::scope::ScopeId) -> Option<crate::types::ClassRef> {
@@ -125,19 +175,69 @@ fn member_decl(db: &Analysis, inf: &Inferer<'_>, owner: &Type, name: &str) -> Op
     }
 }
 
-fn line_info(file: &FileInfo, range: TextRange) -> (usize, String) {
-    let start: usize = range.start().into();
+/// `(line, column, line text)` of `range`'s start.
+fn line_info(file: &FileInfo, range: TextRange) -> (usize, usize, String) {
     let text = &file.text;
-    let line = text[..start.min(text.len())].matches('\n').count();
-    let line_start = text[..start.min(text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let mut start: usize = usize::from(range.start()).min(text.len());
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let line = text[..start].matches('\n').count();
+    let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
     let line_end = text[line_start..].find('\n').map(|i| line_start + i).unwrap_or(text.len());
-    (line, text[line_start..line_end].to_string())
+    (line, start - line_start, text[line_start..line_end].to_string())
 }
 
 /// A usage of `range` in `file`, with its line for display.
 pub fn usage_at(file: &FileInfo, range: TextRange, is_write: bool, is_definition: bool) -> Usage {
-    let (line, line_text) = line_info(file, range);
-    Usage { path: file.path.clone(), range, line, line_text, is_write, is_definition }
+    let (line, column, line_text) = line_info(file, range);
+    Usage { path: file.path.clone(), range, line, column, line_text, is_write, is_definition, dynamic: false, non_code: false }
+}
+
+/// How an attribute access relates to a member being searched for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum MemberMatch {
+    No,
+    /// The receiver's type is the member's class, a base or a subclass.
+    Static,
+    /// The receiver's type is unknown: same name, possibly another symbol.
+    Dynamic,
+}
+
+/// Does `receiver.<name>` refer to the member of `owner` (whose class is
+/// `owner_class`)? Unions match through any of their members.
+fn member_match(inf: &Inferer<'_>, receiver: &Type, owner: &Type, owner_class: Option<&crate::types::ClassRef>) -> MemberMatch {
+    match (receiver, owner) {
+        (Type::Module(a), Type::Module(b)) => {
+            if a == b {
+                MemberMatch::Static
+            } else {
+                MemberMatch::No
+            }
+        }
+        (Type::Union(parts), _) => {
+            let mut best = MemberMatch::No;
+            for p in parts {
+                match member_match(inf, p, owner, owner_class) {
+                    MemberMatch::Static => return MemberMatch::Static,
+                    MemberMatch::Dynamic => best = MemberMatch::Dynamic,
+                    MemberMatch::No => {}
+                }
+            }
+            best
+        }
+        _ => match (receiver.class_ref(), owner_class) {
+            (Some(a), Some(b)) => {
+                if a == b || inf.mro(a).iter().any(|c| c == b) || inf.mro(b).iter().any(|c| c == a) {
+                    MemberMatch::Static
+                } else {
+                    MemberMatch::No
+                }
+            }
+            _ if matches!(receiver, Type::Unknown | Type::Any) => MemberMatch::Dynamic,
+            _ => MemberMatch::No,
+        },
+    }
 }
 
 /// A function parameter that keyword arguments at call sites can name.
@@ -313,13 +413,13 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                 for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::KEYWORD_ARG) {
                     let Some(tok) = ast::token(&node, SyntaxKind::IDENT).filter(|t| t.text() == name) else { continue };
                     let hit = match keyword_target(db, &inf, file, &tok) {
-                        KeywordTarget::Param(d) => d.file.path == def.file.path && d.binding == def.binding,
+                        KeywordTarget::Param(d) => (d.file.path == def.file.path && d.binding == def.binding).then_some(false),
                         // An untyped receiver (`obj.method(key=1)`): matched by the callee name, like method usages.
-                        KeywordTarget::Unresolved => callee_name(&node).is_some_and(|c| kp.callee_names.contains(&c)),
-                        KeywordTarget::NoParam => false,
+                        KeywordTarget::Unresolved => callee_name(&node).is_some_and(|c| kp.callee_names.contains(&c)).then_some(true),
+                        KeywordTarget::NoParam => None,
                     };
-                    if hit {
-                        out.push(usage_at(file, tok.text_range(), false, false));
+                    if let Some(dynamic) = hit {
+                        out.push(Usage { dynamic, ..usage_at(file, tok.text_range(), false, false) });
                     }
                 }
                 if def.file.path == file.path {
@@ -345,16 +445,10 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                 }
                 let Some(obj) = attr.object() else { continue };
                 let base = inf.type_of_expr(file, &obj);
-                let same = match (&base, owner) {
-                    (Type::Module(a), Type::Module(b)) => a == b,
-                    _ => match (base.class_ref(), owner_class.as_ref()) {
-                        (Some(a), Some(b)) => a == b || inf.mro(a).iter().any(|c| c == b) || inf.mro(b).iter().any(|c| c == a),
-                        _ => base.is_unknown(),
-                    },
-                };
-                if same {
+                let matched = member_match(&inf, &base, owner, owner_class.as_ref());
+                if matched != MemberMatch::No {
                     let is_write = node.parent().is_some_and(|p| matches!(p.kind(), SyntaxKind::ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT) && p.children().next().as_ref() == Some(&node));
-                    out.push(usage_at(file, tok.text_range(), is_write, false));
+                    out.push(Usage { dynamic: matched == MemberMatch::Dynamic, ..usage_at(file, tok.text_range(), is_write, false) });
                 }
             }
             // Methods declared in subclasses/same class body with this name (overrides) are definitions.
@@ -442,7 +536,6 @@ pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, projec
     out
 }
 
-/// Text edits for renaming the symbol at `offset`, grouped by file.
 /// Rename edits grouped by file: `(path, [(range, new text)])`.
 pub type RenameEdits = Vec<(PathBuf, Vec<(TextRange, String)>)>;
 
@@ -455,7 +548,10 @@ fn is_library_file(db: &Analysis, f: &FileInfo) -> bool {
 /// Refuses symbols that renaming at their usages would break: definitions
 /// in libraries (renaming `len` or `list.append` would only rewrite the
 /// project's calls), module imports (`import os`: use Rename Module) and
-/// imports that do not resolve. Local import aliases (`as h`) can be renamed.
+/// imports that do not resolve, and attributes of objects of unknown type
+/// (`worker.run` with an untyped `worker`: no declaration to rename, and
+/// every same-named attribute in the project would be a guess). Local
+/// import aliases (`as h`) can be renamed.
 pub fn check_rename_target(db: &Analysis, sym: &Symbol) -> Result<(), String> {
     match sym {
         Symbol::Name { def, name } => {
@@ -471,6 +567,9 @@ pub fn check_rename_target(db: &Analysis, sym: &Symbol) -> Result<(), String> {
             }
         }
         Symbol::Member { name, decl: Some((f, _)), .. } if is_library_file(db, f) => Err(format!("Cannot rename '{name}': it is defined in a library ({})", f.path.display())),
+        Symbol::Member { name, owner: Type::Unknown | Type::Any, decl: None } => Err(format!("Cannot find the declaration of '{name}': the type of the object it is accessed on is unknown. Rename it at its definition")),
+        // `pkg.sub` with `sub` a submodule: renaming the attribute alone would break the import.
+        Symbol::Member { name, owner: Type::Module(_), decl: None } => Err(format!("The module does not define '{name}': to rename a submodule, use Refactor › Rename Module")),
         _ => Ok(()),
     }
 }
@@ -484,27 +583,61 @@ pub fn check_rename_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) ->
     }
 }
 
+/// Rename edits for the symbol at `offset`: its code usages only (no
+/// dynamic usages, comments or strings), refused when the new name
+/// conflicts. [`rename_plan`] gives the full picture for a preview.
 pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf]) -> Result<RenameEdits, String> {
-    let offset = crate::clamp_offset(file, offset);
-    if !rustpy_core::is_ident_start(new_name.chars().next().unwrap_or(' ')) || !new_name.chars().all(rustpy_core::is_ident_continue) {
-        return Err(format!("'{new_name}' is not a valid Python identifier"));
+    let plan = rename_plan(db, file, offset, new_name, project_files, RenameOptions::default())?;
+    if let Some(c) = plan.conflicts.first() {
+        return Err(c.message.clone());
     }
-    if crate::features::PYTHON_KEYWORDS.contains(&new_name) {
-        return Err(format!("'{new_name}' is a keyword"));
+    Ok(rename_edits(plan.code.iter(), new_name))
+}
+
+/// What Rename searches besides code.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct RenameOptions {
+    /// Settings › Refactoring › "Search in comments and strings".
+    pub search_in_comments: bool,
+}
+
+/// A reason renaming would change what the code means.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameConflict {
+    pub path: PathBuf,
+    pub range: TextRange,
+    pub line: usize,
+    /// Byte offset of `range` in `line_text`.
+    pub column: usize,
+    pub line_text: String,
+    pub message: String,
+}
+
+/// Everything a rename would touch, for the Refactoring Preview.
+#[derive(Clone, Debug, Default)]
+pub struct RenamePlan {
+    pub old_name: String,
+    pub new_name: String,
+    /// Definitions and references resolved to the symbol.
+    pub code: Vec<Usage>,
+    /// Same-named attributes of receivers of unknown type and keyword
+    /// arguments of unresolved calls: possibly other symbols.
+    pub dynamic: Vec<Usage>,
+    /// Whole-word occurrences in comments and strings.
+    pub text: Vec<Usage>,
+    pub conflicts: Vec<RenameConflict>,
+}
+
+impl RenamePlan {
+    /// Whether the user should look before renaming: dynamic usages and
+    /// text occurrences are not certain, conflicts change behaviour.
+    pub fn needs_preview(&self) -> bool {
+        !self.dynamic.is_empty() || !self.text.is_empty() || !self.conflicts.is_empty()
     }
-    if let Some(sym) = symbol_at(db, file, offset) {
-        check_rename_target(db, &sym)?;
-        // Renaming onto another name of the same scope would merge two symbols.
-        if let Symbol::Name { def, name } = &sym {
-            if name != new_name && !def.file.scopes.bindings_in(def.binding().scope, new_name).is_empty() {
-                return Err(format!("'{new_name}' is already defined in the scope of '{name}'"));
-            }
-        }
-    }
-    let usages = find_usages(db, file, offset, project_files);
-    if usages.is_empty() {
-        return Err("Cannot find a symbol to rename".into());
-    }
+}
+
+/// Edits renaming `usages` to `new_name`, grouped by file, sorted, without duplicates.
+pub fn rename_edits<'a>(usages: impl IntoIterator<Item = &'a Usage>, new_name: &str) -> RenameEdits {
     let mut by_file: RenameEdits = Vec::new();
     for u in usages {
         match by_file.iter_mut().find(|(p, _)| *p == u.path) {
@@ -516,7 +649,328 @@ pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &
         edits.sort_by_key(|(r, _)| r.start());
         edits.dedup_by_key(|(r, _)| *r);
     }
-    Ok(by_file)
+    by_file
+}
+
+/// Whether `new_name` can name a Python symbol (an identifier, not a keyword).
+pub fn check_new_name(new_name: &str) -> Result<(), String> {
+    if !rustpy_core::is_ident_start(new_name.chars().next().unwrap_or(' ')) || !new_name.chars().all(rustpy_core::is_ident_continue) {
+        return Err(format!("'{new_name}' is not a valid Python identifier"));
+    }
+    if crate::features::PYTHON_KEYWORDS.contains(&new_name) {
+        return Err(format!("'{new_name}' is a keyword"));
+    }
+    Ok(())
+}
+
+/// The rename of the symbol at `offset` to `new_name`: code usages,
+/// dynamic usages, comment/string occurrences (with
+/// `opts.search_in_comments`) and conflicts.
+pub fn rename_plan(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf], opts: RenameOptions) -> Result<RenamePlan, String> {
+    let offset = crate::clamp_offset(file, offset);
+    check_new_name(new_name)?;
+    let sym = symbol_at(db, file, offset).ok_or("Cannot find a symbol to rename")?;
+    check_rename_target(db, &sym)?;
+    let old_name = sym.name().to_string();
+    if old_name == new_name {
+        return Err(format!("The symbol is already named '{new_name}'"));
+    }
+    let usages = find_usages(db, file, offset, project_files);
+    if usages.is_empty() {
+        return Err("Cannot find a symbol to rename".into());
+    }
+    let (dynamic, code): (Vec<Usage>, Vec<Usage>) = usages.into_iter().partition(|u| u.dynamic);
+    if code.is_empty() {
+        // Only same-named attributes of unknown objects: nothing certain to rename.
+        return Err(format!("Cannot find the declaration of '{old_name}'"));
+    }
+    let text = if opts.search_in_comments { text_occurrences_of(db, &sym, &code, &dynamic, project_files) } else { Vec::new() };
+    let conflicts = rename_conflicts(db, &sym, &code, new_name, project_files);
+    Ok(RenamePlan { old_name, new_name: new_name.to_string(), code, dynamic, text, conflicts })
+}
+
+/// Ranges for an in-place rename of the symbol at `offset` (multi-caret
+/// editing in this file): its usages and, with `search_in_comments`, its
+/// occurrences in comments and strings, as PyCharm's in-place rename does.
+/// `None` when the rename needs the dialog: a usage or an occurrence in
+/// another file, or a dynamic usage (it may belong to another symbol).
+pub fn inplace_rename_ranges(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf], search_in_comments: bool) -> Option<Vec<TextRange>> {
+    let offset = crate::clamp_offset(file, offset);
+    let sym = symbol_at(db, file, offset)?;
+    check_rename_target(db, &sym).ok()?;
+    let usages = find_usages(db, file, offset, project_files);
+    if usages.is_empty() || usages.iter().any(|u| u.path != file.path || u.dynamic) {
+        return None;
+    }
+    let mut ranges: Vec<TextRange> = usages.iter().map(|u| u.range).collect();
+    if search_in_comments {
+        let text = text_occurrences_of(db, &sym, &usages, &[], project_files);
+        if text.iter().any(|u| u.path != file.path) {
+            return None;
+        }
+        ranges.extend(text.iter().map(|u| u.range));
+        ranges.sort_by_key(|r| r.start());
+        ranges.dedup();
+    }
+    Some(ranges)
+}
+
+/// Problems of an in-place rename the user has finished typing: `ranges`
+/// are the occurrences in `file` (which now read `new_name`), all of them
+/// usages of the one symbol that was called `old_name`. Reports names that
+/// merged with an existing `new_name` of the scope, usages now captured by
+/// another `new_name`, and references to an outer or builtin `new_name`
+/// that the renamed symbol now shadows.
+pub fn inplace_rename_conflicts(file: &FileInfo, ranges: &[TextRange], old_name: &str, new_name: &str) -> Vec<RenameConflict> {
+    let scopes = &file.scopes;
+    let renamed = |r: TextRange| ranges.contains(&r);
+    let mut out: Vec<RenameConflict> = Vec::new();
+    let mut push = |range: TextRange, message: String| {
+        if !out.iter().any(|c| c.range == range) {
+            let (line, column, line_text) = line_info(file, range);
+            out.push(RenameConflict { path: file.path.clone(), range, line, column, line_text, message });
+        }
+    };
+    let defs: Vec<crate::scope::BindingId> = (0..scopes.bindings.len()).map(|i| crate::scope::BindingId(i as u32)).filter(|id| {
+        let b = scopes.binding(*id);
+        b.name.as_str() == new_name && b.is_definition() && renamed(b.range)
+    }).collect();
+    let mut merged = false;
+    let mut def_scopes: Vec<crate::scope::ScopeId> = defs.iter().map(|d| scopes.binding(*d).scope).collect();
+    def_scopes.dedup();
+    for scope in &def_scopes {
+        if let Some(other) = scopes.bindings_in(*scope, new_name).iter().map(|id| scopes.binding(*id)).find(|b| b.is_definition() && !renamed(b.range)) {
+            merged = true;
+            let line = line_info(file, other.range).0 + 1;
+            push(other.range, format!("'{new_name}' was already defined here (line {line}): '{old_name}' and '{new_name}' are now one variable"));
+        }
+    }
+    for r in scopes.references.iter().filter(|r| r.name.as_str() == new_name) {
+        let resolved = scopes.resolve(r.scope, new_name);
+        let to_renamed = resolved.is_some_and(|ids| ids.iter().any(|id| defs.contains(id)));
+        if renamed(r.range) {
+            // A usage of the renamed symbol must still reach it.
+            if let Some(other) = resolved.filter(|_| !to_renamed && !defs.is_empty()).and_then(|ids| ids.first()) {
+                let line = line_info(file, scopes.binding(*other).range).0 + 1;
+                push(r.range, format!("This usage of '{old_name}' now refers to the '{new_name}' defined on line {line}"));
+            }
+        } else if to_renamed && !merged {
+            push(r.range, format!("'{new_name}' here now refers to the renamed '{old_name}' instead of an outer or builtin '{new_name}'"));
+        }
+    }
+    out.sort_by_key(|c| c.range.start());
+    out
+}
+
+/// Whole-word occurrences of `name` in the comments and string literals
+/// of `file` (inside `within` when given).
+pub fn text_occurrences(file: &FileInfo, name: &str, within: Option<TextRange>) -> Vec<Usage> {
+    let mut out = Vec::new();
+    if name.is_empty() || !file.text.contains(name) {
+        return out;
+    }
+    for el in file.parse.syntax_node().descendants_with_tokens() {
+        let Some(tok) = el.as_token() else { continue };
+        if !matches!(tok.kind(), SyntaxKind::COMMENT | SyntaxKind::STRING | SyntaxKind::FSTRING_MIDDLE | SyntaxKind::TSTRING_MIDDLE) {
+            continue;
+        }
+        let range = tok.text_range();
+        if within.is_some_and(|w| !w.contains_range(range)) {
+            continue;
+        }
+        let text = tok.text();
+        for (i, _) in text.match_indices(name) {
+            let before = text[..i].chars().next_back();
+            let after = text[i + name.len()..].chars().next();
+            if before.is_some_and(rustpy_core::is_ident_continue) || after.is_some_and(rustpy_core::is_ident_continue) {
+                continue;
+            }
+            let start = range.start() + TextSize::new(i as u32);
+            let r = TextRange::new(start, start + TextSize::new(name.len() as u32));
+            out.push(Usage { non_code: true, ..usage_at(file, r, false, false) });
+        }
+    }
+    out
+}
+
+/// Comment and string occurrences of `sym`'s name that are not already
+/// usages: in the enclosing function for a local symbol, else project-wide.
+fn text_occurrences_of(db: &Analysis, sym: &Symbol, code: &[Usage], dynamic: &[Usage], project_files: &[PathBuf]) -> Vec<Usage> {
+    let name = sym.name();
+    let known = |u: &Usage| code.iter().chain(dynamic).any(|c| c.path == u.path && c.range.start() < u.range.end() && u.range.start() < c.range.end());
+    // A local variable or parameter: only its function (docstring, comments).
+    let local_scope = match sym {
+        Symbol::Name { def, .. } => {
+            let s = def.file.scopes.scope(def.binding().scope);
+            (!matches!(s.kind, ScopeKind::Module | ScopeKind::Class)).then(|| (def.file.clone(), s.range))
+        }
+        _ => None,
+    };
+    let mut out: Vec<Usage> = Vec::new();
+    match local_scope {
+        Some((f, range)) => out.extend(text_occurrences(&f, name, Some(range)).into_iter().filter(|u| !known(u))),
+        None => {
+            let mut seen = std::collections::HashSet::new();
+            let files = code.iter().map(|u| u.path.clone()).chain(project_files.iter().cloned());
+            for path in files {
+                if path.extension().and_then(|e| e.to_str()) != Some("py") || !seen.insert(path.clone()) {
+                    continue;
+                }
+                let Some(f) = db.file_for_path(&path) else { continue };
+                if is_library_file(db, &f) {
+                    continue;
+                }
+                out.extend(text_occurrences(&f, name, None).into_iter().filter(|u| !known(u)));
+            }
+        }
+    }
+    out
+}
+
+/// Where renaming `sym` to `new_name` would change behaviour:
+/// - the new name is already bound in the symbol's scope (two symbols merge);
+/// - a usage would be captured by an inner binding of the new name;
+/// - the renamed symbol would shadow an outer or builtin `new_name` used
+///   inside its scope;
+/// - a module importing the symbol by name already binds the new name;
+/// - the class (or a base or subclass) of a member already has `new_name`.
+fn rename_conflicts(db: &Analysis, sym: &Symbol, code: &[Usage], new_name: &str, project_files: &[PathBuf]) -> Vec<RenameConflict> {
+    let inf = Inferer::new(db);
+    let mut out: Vec<RenameConflict> = Vec::new();
+    let mut push = |f: &FileInfo, range: TextRange, message: String| {
+        if out.iter().any(|c| c.path == f.path && c.range == range && c.message == message) {
+            return;
+        }
+        let (line, column, line_text) = line_info(f, range);
+        out.push(RenameConflict { path: f.path.clone(), range, line, column, line_text, message });
+    };
+    match sym {
+        Symbol::Name { def, name } => {
+            let target = inf.follow_imports(def.clone());
+            // The symbol's own scope (and, through an import, the defining one).
+            let mut scopes = vec![(def.file.clone(), def.binding().scope)];
+            if (target.file.path != def.file.path || target.binding != def.binding) && target.binding().name.as_str() == name {
+                scopes.push((target.file.clone(), target.binding().scope));
+            }
+            for (f, scope) in &scopes {
+                if let Some(id) = f.scopes.bindings_in(*scope, new_name).iter().find(|id| f.scopes.binding(**id).is_definition()) {
+                    let other = f.scopes.binding(*id);
+                    push(f, other.range, format!("'{new_name}' is already defined in the scope of '{name}'"));
+                }
+            }
+            // Files where the name is bound by `from m import name` (no alias).
+            for u in code {
+                let Some(f) = db.file_for_path(&u.path) else { continue };
+                let module = f.scopes.module_scope();
+                let imported_here = f.scopes.bindings_in(module, name).iter().any(|id| matches!(&f.scopes.binding(*id).kind, BindingKind::Import(info) if info.alias.is_none() && info.name.as_deref() == Some(name.as_str())));
+                if imported_here && !scopes.iter().any(|(sf, _)| sf.path == f.path) {
+                    if let Some(id) = f.scopes.bindings_in(module, new_name).iter().find(|id| f.scopes.binding(**id).is_definition()) {
+                        push(&f, f.scopes.binding(*id).range, format!("'{new_name}' is already defined in {}, which imports '{name}'", f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                    }
+                    scopes.push((f.clone(), module));
+                }
+            }
+            for (f, scope) in &scopes {
+                // Name references captured by an inner binding of the new name
+                // (keyword arguments, imports and `module.attr` are not looked up
+                // through scopes).
+                for u in code.iter().filter(|u| u.path == f.path && !u.is_definition) {
+                    let Some(r) = f.scopes.reference_at(u.range.start()).filter(|r| r.range == u.range) else { continue };
+                    if !reaches_scope(f, r.scope, *scope) {
+                        continue;
+                    }
+                    if let Some(id) = binding_before(f, r.scope, *scope, new_name) {
+                        let inner = f.scopes.binding(id);
+                        push(f, u.range, format!("This usage of '{name}' would refer to the '{new_name}' defined on line {}", line_info(f, inner.range).0 + 1));
+                    }
+                }
+                // Outer or builtin names the renamed symbol would shadow (a
+                // `new_name` of the same scope is reported as a merge above).
+                if f.scopes.bindings_in(*scope, new_name).iter().any(|id| f.scopes.binding(*id).is_definition()) {
+                    continue;
+                }
+                for r in f.scopes.references.iter().filter(|r| r.name.as_str() == new_name) {
+                    if reaches_scope(f, r.scope, *scope) && binding_before(f, r.scope, *scope, new_name).is_none() {
+                        push(f, r.range, format!("'{new_name}' here would refer to the renamed '{name}' instead of the current '{new_name}'"));
+                    }
+                }
+            }
+        }
+        Symbol::Member { owner, name, .. } => {
+            let Some(cls) = owner.class_ref() else { return out };
+            let mut classes: Vec<crate::types::ClassRef> = inf.mro(cls).iter().cloned().collect();
+            if !classes.contains(cls) {
+                classes.insert(0, cls.clone());
+            }
+            // Subclasses in files that use the member.
+            let mut seen = std::collections::HashSet::new();
+            for path in code.iter().map(|u| u.path.clone()).chain(project_files.iter().cloned()) {
+                if !seen.insert(path.clone()) || path.extension().and_then(|e| e.to_str()) != Some("py") {
+                    continue;
+                }
+                let Some(f) = db.file_for_path(&path) else { continue };
+                if !f.text.contains(new_name) || is_library_file(db, &f) {
+                    continue;
+                }
+                for s in f.scopes.scopes.iter().filter(|s| s.kind == ScopeKind::Class) {
+                    let c = crate::types::ClassRef { file: f.id, range: s.range, name: s.name.clone().unwrap_or_default() };
+                    if !classes.contains(&c) && inf.mro(&c).iter().any(|b| b == cls) {
+                        classes.push(c);
+                    }
+                }
+            }
+            for c in &classes {
+                let Some(info) = inf.class_info(c) else { continue };
+                let Some(m) = info.members.get(new_name) else { continue };
+                let Some(f) = db.file(m.file) else { continue };
+                // Overriding a dunder method of `object` or another library base is intended.
+                if new_name.starts_with("__") && *c != *cls && is_library_file(db, &f) {
+                    continue;
+                }
+                push(&f, m.range, format!("Class '{}' already has a member '{new_name}' (renaming '{name}' would merge or override it)", c.name));
+            }
+        }
+        Symbol::Keyword { .. } => {}
+    }
+    out
+}
+
+/// The first binding of `name` met walking from `from` towards `stop`
+/// (exclusive), with Python's rule that class bodies are not enclosing
+/// scopes for nested functions.
+fn binding_before(f: &FileInfo, from: crate::scope::ScopeId, stop: crate::scope::ScopeId, name: &str) -> Option<crate::scope::BindingId> {
+    let mut cur = Some(from);
+    let mut first = true;
+    while let Some(id) = cur {
+        if id == stop {
+            return None;
+        }
+        let s = f.scopes.scope(id);
+        if !(s.kind == ScopeKind::Class && !first) {
+            if let Some(b) = f.scopes.bindings_in(id, name).iter().find(|b| f.scopes.binding(**b).is_definition()) {
+                return Some(*b);
+            }
+        }
+        first = false;
+        cur = s.parent;
+    }
+    None
+}
+
+/// Whether name lookup from `from` passes through `target` (a class body
+/// is only seen from directly inside it).
+fn reaches_scope(f: &FileInfo, from: crate::scope::ScopeId, target: crate::scope::ScopeId) -> bool {
+    let mut cur = Some(from);
+    let mut first = true;
+    while let Some(id) = cur {
+        let s = f.scopes.scope(id);
+        if id == target {
+            return first || s.kind != ScopeKind::Class;
+        }
+        first = false;
+        cur = s.parent;
+    }
+    false
 }
 
 /// Applies rename edits computed for `old_name` to `text` (the current
@@ -698,5 +1152,214 @@ mod tests {
         let func = f.parse.syntax_node().descendants().find(|n| n.kind() == SyntaxKind::FUNC_DEF).unwrap();
         let found: Vec<&str> = docstring_param_ranges(&f, func.text_range(), "name").iter().map(|r| &src[usize::from(r.start())..usize::from(r.end())]).collect();
         assert_eq!(found, vec!["name"; 5]);
+    }
+
+    fn plan(db: &Analysis, paths: &[PathBuf], file: usize, src: &str, needle: &str, new_name: &str, search_in_comments: bool) -> Result<RenamePlan, String> {
+        let f = db.file_for_path(&paths[file]).unwrap();
+        rename_plan(db, &f, TextSize::new(src.find(needle).unwrap() as u32), new_name, paths, RenameOptions { search_in_comments })
+    }
+
+    fn texts<'a>(src: &'a str, usages: &[Usage]) -> Vec<&'a str> {
+        usages.iter().map(|u| u.line_text.trim()).map(|l| &src[src.find(l).unwrap()..src.find(l).unwrap() + l.len()]).collect()
+    }
+
+    #[test]
+    fn untyped_receivers_are_dynamic_usages_that_rename_leaves_alone() {
+        let jobs = "class Job:\n    def run(self):\n        return 1\n\n\nclass Robot:\n    def run(self):\n        return 2\n\n\ndef start(job: Job, maybe: Job | None):\n    job.run()\n    maybe.run()\n\n\ndef anything(worker):\n    worker.run()\n\n\nJob().run()\nRobot().run()\n";
+        let (db, paths) = setup(&[("jobs.py", jobs)]);
+        let p = plan(&db, &paths, 0, jobs, "run(self):\n        return 1", "execute", false).unwrap();
+        // The definition, typed calls (including through `Job | None`): code.
+        assert_eq!(texts(jobs, &p.code), vec!["def run(self):", "job.run()", "maybe.run()", "Job().run()"]);
+        // `worker` is untyped: maybe a Job, maybe a Robot.
+        assert_eq!(texts(jobs, &p.dynamic), vec!["worker.run()"]);
+        assert!(p.dynamic[0].dynamic && !p.code.iter().any(|u| u.dynamic));
+        assert!(p.needs_preview());
+        // Find Usages still lists the dynamic usage.
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let all = find_usages(&db, &f, TextSize::new(jobs.find("run(self):\n        return 1").unwrap() as u32), &paths);
+        assert_eq!(all.iter().filter(|u| u.dynamic).count(), 1);
+        // The plain rename only touches the code usages.
+        let r = rename(&db, &f, TextSize::new(jobs.find("run(self):\n        return 1").unwrap() as u32), "execute", &paths).unwrap();
+        let out = apply(jobs, edits_for(&r, "jobs.py"));
+        assert!(out.contains("worker.run()") && out.contains("Robot().run()") && out.contains("Job().execute()") && out.contains("maybe.execute()"), "{out}");
+        // In place only when nothing is uncertain.
+        assert_eq!(inplace_rename_ranges(&db, &f, TextSize::new(jobs.find("run(self):\n        return 1").unwrap() as u32), &paths, false), None);
+        let robot_run = TextSize::new(jobs.find("run(self):\n        return 2").unwrap() as u32);
+        assert_eq!(inplace_rename_ranges(&db, &f, robot_run, &paths, false), None, "worker.run() may be a Robot too");
+    }
+
+    #[test]
+    fn comment_and_string_occurrences_are_found_when_asked() {
+        let main = "def helper(count):\n    \"\"\"Run helper `count` times.\n\n    :param count: how often (count > 0)\n    \"\"\"\n    # the count, not the counter\n    return count * 2\n\n\n# helper is used by other.py; helpers and _helper are other names\nNAME = \"helper\"\n";
+        let other = "from main import helper\n\nprint(f\"calling helper: {helper(1)}\")  # helper!\n";
+        let (db, paths) = setup(&[("main.py", main), ("other.py", other)]);
+        // Off: nothing beyond code.
+        let p = plan(&db, &paths, 0, main, "helper(count)", "assist", false).unwrap();
+        assert!(p.text.is_empty());
+        assert!(!p.needs_preview());
+        // On: whole words in comments and strings, project-wide for a module-level name.
+        let p = plan(&db, &paths, 0, main, "helper(count)", "assist", true).unwrap();
+        let found: Vec<(String, usize)> = p.text.iter().map(|u| (u.path.file_name().unwrap().to_string_lossy().into_owned(), u.line)).collect();
+        assert_eq!(found, vec![("main.py".to_string(), 1), ("main.py".to_string(), 9), ("main.py".to_string(), 10), ("other.py".to_string(), 2), ("other.py".to_string(), 2)], "{:?}", p.text);
+        assert!(p.text.iter().all(|u| u.non_code && &main_or_other(main, other, u)[usize::from(u.range.start())..usize::from(u.range.end())] == "helper"));
+        assert!(p.needs_preview());
+        // A parameter: only inside its function, and the docstring entry
+        // (already a code usage) is not listed twice.
+        let p = plan(&db, &paths, 0, main, "count):", "times", true).unwrap();
+        assert_eq!(p.text.iter().map(|u| u.line).collect::<Vec<_>>(), vec![1, 3, 5], "{:?}", p.text);
+        assert!(p.code.iter().any(|u| u.line == 3), "the :param entry is code");
+        // In place: the three code usages, plus (when asked) the three
+        // occurrences in the function's docstring and comment.
+        let f = db.file_for_path(&paths[0]).unwrap();
+        assert_eq!(inplace_rename_ranges(&db, &f, TextSize::new(main.find("count):").unwrap() as u32), &paths, true).map(|r| r.len()), Some(6));
+        assert_eq!(inplace_rename_ranges(&db, &f, TextSize::new(main.find("count):").unwrap() as u32), &paths, false).map(|r| r.len()), Some(3));
+    }
+
+    fn main_or_other<'a>(main: &'a str, other: &'a str, u: &Usage) -> &'a str {
+        if u.path.ends_with("main.py") {
+            main
+        } else {
+            other
+        }
+    }
+
+    #[test]
+    fn conflicts_with_existing_names_are_reported() {
+        let src = "total = 0\n\n\ndef add(n):\n    count = n\n    total_ = total + count\n    return total_\n\n\ndef report(items):\n    size = len(items)\n    return size\n\n\nclass Job:\n    def run(self):\n        pass\n\n    def stop(self):\n        pass\n\n\nclass Cron(Job):\n    def pause(self):\n        pass\n";
+        let (db, paths) = setup(&[("m.py", src)]);
+        // A global used in a function that has a local of the new name: captured.
+        let p = plan(&db, &paths, 0, src, "total = 0", "count", false).unwrap();
+        assert_eq!(p.conflicts.len(), 1, "{:?}", p.conflicts);
+        assert!(p.conflicts[0].message.contains("would refer to the 'count' defined on line 5"), "{}", p.conflicts[0].message);
+        assert!(rename(&db, &db.file_for_path(&paths[0]).unwrap(), TextSize::new(0), "count", &paths).is_err(), "the plain rename refuses");
+        // A local renamed to a builtin it calls: the call would be shadowed.
+        let p = plan(&db, &paths, 0, src, "size = len", "len", false).unwrap();
+        assert_eq!(p.conflicts.len(), 1, "{:?}", p.conflicts);
+        assert!(p.conflicts[0].message.contains("'len' here would refer to the renamed 'size'"));
+        // Merging two names of one scope.
+        let p = plan(&db, &paths, 0, src, "size = len", "items", false).unwrap();
+        assert!(p.conflicts.iter().any(|c| c.message.contains("already defined in the scope of 'size'")), "{:?}", p.conflicts);
+        // A method renamed to another member of its class, or of a subclass.
+        let p = plan(&db, &paths, 0, src, "run(self)", "stop", false).unwrap();
+        assert!(p.conflicts.iter().any(|c| c.message.starts_with("Class 'Job' already has a member 'stop'")), "{:?}", p.conflicts);
+        let p = plan(&db, &paths, 0, src, "run(self)", "pause", false).unwrap();
+        assert!(p.conflicts.iter().any(|c| c.message.starts_with("Class 'Cron' already has a member 'pause'")), "{:?}", p.conflicts);
+        // No conflict for a fresh name.
+        assert!(plan(&db, &paths, 0, src, "run(self)", "execute", false).unwrap().conflicts.is_empty());
+        assert!(plan(&db, &paths, 0, src, "total = 0", "grand_total", false).unwrap().conflicts.is_empty());
+        // The same name is no rename at all.
+        assert!(plan(&db, &paths, 0, src, "total = 0", "total", false).is_err());
+    }
+
+    #[test]
+    fn a_module_importing_the_symbol_must_not_bind_the_new_name() {
+        let main = "def helper():\n    return 1\n";
+        let other = "from main import helper\n\n\ndef assist():\n    return helper()\n";
+        let aliased = "from main import helper as h\n\nassist = 2\nh()\n";
+        let (db, paths) = setup(&[("main.py", main), ("other.py", other), ("aliased.py", aliased)]);
+        let p = plan(&db, &paths, 0, main, "helper", "assist", false).unwrap();
+        assert_eq!(p.conflicts.len(), 1, "{:?}", p.conflicts);
+        assert!(p.conflicts[0].path.ends_with("other.py") && p.conflicts[0].message.contains("other.py, which imports 'helper'"), "{:?}", p.conflicts);
+    }
+
+    #[test]
+    fn renaming_from_a_module_attribute_renames_the_definition_and_its_imports() {
+        let main = "def helper():\n    return 1\n\n\ndef twice():\n    return helper() + helper()\n";
+        let other = "import main\n\nmain.helper()\n";
+        let third = "from main import helper\n\nhelper()\n";
+        let (db, paths) = setup(&[("main.py", main), ("other.py", other), ("third.py", third)]);
+        let o = db.file_for_path(&paths[1]).unwrap();
+        let at_attr = TextSize::new(other.find("helper").unwrap() as u32);
+        let r = rename(&db, &o, at_attr, "assist", &paths).unwrap();
+        assert_eq!(apply(main, edits_for(&r, "main.py")), "def assist():\n    return 1\n\n\ndef twice():\n    return assist() + assist()\n");
+        assert_eq!(apply(other, edits_for(&r, "other.py")), "import main\n\nmain.assist()\n");
+        assert_eq!(apply(third, edits_for(&r, "third.py")), "from main import assist\n\nassist()\n");
+        assert_eq!(symbol_at(&db, &o, at_attr).unwrap().kind(), "function");
+    }
+
+    #[test]
+    fn submodules_reached_as_attributes_are_not_renamed_as_names() {
+        let main = "import pkg.sub\n\npkg.sub.run()\n";
+        let (db, paths) = setup(&[("pkg/__init__.py", ""), ("pkg/sub.py", "def run():\n    pass\n"), ("main.py", main)]);
+        let f = db.file_for_path(&paths[2]).unwrap();
+        let at_sub = TextSize::new(main.rfind("sub").unwrap() as u32);
+        let err = rename_plan(&db, &f, at_sub, "other", &paths, RenameOptions::default()).unwrap_err();
+        assert!(err.contains("Rename Module"), "{err}");
+        // A function of the submodule is renamed with its definition.
+        let at_run = TextSize::new(main.find("run").unwrap() as u32);
+        let r = rename(&db, &f, at_run, "go", &paths).unwrap();
+        assert_eq!(apply(main, edits_for(&r, "main.py")), "import pkg.sub\n\npkg.sub.go()\n");
+        assert_eq!(apply("def run():\n    pass\n", edits_for(&r, "sub.py")), "def go():\n    pass\n");
+    }
+
+    #[test]
+    fn members_of_unknown_objects_have_no_declaration_to_rename() {
+        let src = "class Job:\n    def run(self):\n        pass\n\n\ndef anything(worker, maybe: Job | None):\n    worker.run()\n    maybe.run()\n";
+        let (db, paths) = setup(&[("w.py", src)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let at = |needle: &str| TextSize::new((src.find(needle).unwrap() + needle.len() - "run()".len()) as u32);
+        let err = rename_plan(&db, &f, at("worker.run()"), "go", &paths, RenameOptions::default()).unwrap_err();
+        assert!(err.contains("Cannot find the declaration of 'run'"), "{err}");
+        assert!(check_rename_at(&db, &f, at("worker.run()")).is_err());
+        assert_eq!(inplace_rename_ranges(&db, &f, at("worker.run()"), &paths, false), None);
+        // `Job | None` is a Job: renaming from it renames `Job.run`.
+        let p = rename_plan(&db, &f, at("maybe.run()"), "go", &paths, RenameOptions::default()).unwrap();
+        assert_eq!(texts(src, &p.code), vec!["def run(self):", "maybe.run()"]);
+        assert_eq!(texts(src, &p.dynamic), vec!["worker.run()"]);
+        assert_eq!(symbol_at(&db, &f, at("maybe.run()")).unwrap().kind(), "method");
+    }
+
+    #[test]
+    fn inplace_rename_takes_comments_of_this_file_only() {
+        let main = "def solo(count):\n    # count must be positive\n    return count\n\n\nsolo(1)\n";
+        let other = "# solo is defined in main.py\n";
+        let (db, paths) = setup(&[("main.py", main), ("other.py", other)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let count = TextSize::new(main.find("count").unwrap() as u32);
+        // A parameter: its comment in the function is renamed with it.
+        assert_eq!(inplace_rename_ranges(&db, &f, count, &paths, true).map(|r| r.len()), Some(3));
+        assert_eq!(inplace_rename_ranges(&db, &f, count, &paths, false).map(|r| r.len()), Some(2));
+        // A module-level function mentioned in another file's comment needs the dialog.
+        assert_eq!(inplace_rename_ranges(&db, &f, TextSize::new(4), &paths, true), None);
+        assert_eq!(inplace_rename_ranges(&db, &f, TextSize::new(4), &paths, false).map(|r| r.len()), Some(2));
+    }
+
+    /// `src` without its `«»` markers, and the ranges they enclosed.
+    fn marked(src: &str) -> (String, Vec<TextRange>) {
+        let (mut out, mut ranges, mut start) = (String::new(), Vec::new(), 0u32);
+        for c in src.chars() {
+            match c {
+                '«' => start = out.len() as u32,
+                '»' => ranges.push(TextRange::new(TextSize::new(start), TextSize::new(out.len() as u32))),
+                c => out.push(c),
+            }
+        }
+        (out, ranges)
+    }
+
+    fn inplace_problems(src: &str, old: &str, new: &str) -> Vec<String> {
+        let (text, ranges) = marked(src);
+        let (db, paths) = setup(&[("m.py", &text)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        inplace_rename_conflicts(&f, &ranges, old, new).into_iter().map(|c| format!("{}: {}", c.line + 1, c.message)).collect()
+    }
+
+    #[test]
+    fn inplace_rename_problems_are_found_after_typing() {
+        // `total` renamed to `count`, which the function already has.
+        let p = inplace_problems("def add(n):\n    count = n\n    «count» = 2\n    return count + «count»\n", "total", "count");
+        assert_eq!(p, vec!["2: 'count' was already defined here (line 2): 'total' and 'count' are now one variable"]);
+        // A global renamed to the name of a local of a function using it.
+        let p = inplace_problems("«count» = 0\n\n\ndef add(n):\n    count = n\n    return «count» + count\n", "total", "count");
+        assert_eq!(p, vec!["6: This usage of 'total' now refers to the 'count' defined on line 5"]);
+        // A local renamed to a builtin the function calls.
+        let p = inplace_problems("def report(items):\n    «len» = len(items)\n    return «len»\n", "size", "len");
+        assert_eq!(p, vec!["2: 'len' here now refers to the renamed 'size' instead of an outer or builtin 'len'"]);
+        // A fresh name.
+        assert!(inplace_problems("def f(a):\n    «b» = a\n    return «b» * 2\n", "x", "b").is_empty());
+        // A parameter renamed to another parameter of its function.
+        let p = inplace_problems("def f(a, «a»):\n    return «a»\n", "c", "a");
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("now one variable"), "{p:?}");
     }
 }

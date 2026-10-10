@@ -426,7 +426,7 @@ impl IdeApp {
             std::fs::write(root.join("main.py"), main).map_err(|e| e.to_string())?;
         }
         if st.git_init {
-            let _ = std::process::Command::new("git").arg("init").arg("-q").current_dir(root).output();
+            let _ = std::process::Command::new(rustpy_vcs::git_program()).arg("init").arg("-q").current_dir(root).output();
             let _ = std::fs::write(root.join(".gitignore"), ".venv/\n__pycache__/\n.rustpy/\n*.pyc\n");
         }
         // Framework scaffolds (PyCharm Pro project types).

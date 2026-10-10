@@ -27,6 +27,7 @@ pub mod git_jobs;
 pub mod git_panel;
 pub mod history_store;
 pub mod project_tree;
+pub mod refactor_preview;
 pub mod run_panel;
 pub mod search_ui;
 pub mod terminal_panel;

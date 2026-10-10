@@ -24,6 +24,7 @@ mod project_setup;
 mod push_dialog;
 mod refactor_ui;
 mod remotes_dialog;
+mod rename_ui;
 mod settings_ui;
 mod signature_ui;
 mod structural_ui;
@@ -273,7 +274,12 @@ enum Dialog {
     None,
     GoToLine(String),
     FileStructure { query: String, selected: usize },
-    Rename { name: String, error: Option<String> },
+    /// Refactor › Rename… (when the rename cannot be done in place).
+    Rename(Box<rename_ui::RenameDialogState>),
+    /// Refactoring Preview of a rename.
+    RenamePreview(Box<rename_ui::RenamePreviewState>),
+    /// An in-place rename merged, captured or shadowed names: keep or undo.
+    RenameProblems(Box<rename_ui::RenameProblemsState>),
     EvaluateExpression(String),
     Breakpoints,
     QuickDefinition { title: String, path: PathBuf, line: usize, text: String },
@@ -443,8 +449,8 @@ pub struct IdeApp {
     notebook_synced: f64,
     /// Cached step definitions: (time, definitions).
     step_defs_cache: Option<(f64, Vec<rustpy_gherkin::StepDef>)>,
-    /// Active in-place rename: (editor id, original name).
-    inplace_rename: Option<(egui::Id, String)>,
+    /// Active in-place rename.
+    inplace_rename: Option<rename_ui::InplaceRename>,
     /// How often each completion was accepted (ranks the popup).
     completion_stats: std::collections::HashMap<String, u32>,
     /// Messages from background jobs (shown in the status bar when they finish).
@@ -3550,12 +3556,6 @@ impl IdeApp {
         self.bottom = Some(BottomTool::Find);
     }
 
-    /// Applies rename edits across open tabs and files on disk (closed files
-    /// only when they still match what was analysed).
-    fn apply_rename(&mut self, new_name: &str) -> Result<usize, String> {
-        self.rename_everywhere(new_name)
-    }
-
     fn selected_text_seed(&self) -> Option<String> {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
         let k = tab.state.primary();
@@ -3964,46 +3964,8 @@ impl IdeApp {
             }
             FindUsages => self.find_usages(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
-            Rename => {
-                self.sync_open_tabs_now();
-                let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.doc.word_range_at(t.state.primary().head()).map(|r| t.state.doc.slice(r)));
-                match current {
-                    Some(name) => {
-                        // In-place rename when every usage is in this file: multi-caret editing of all occurrences.
-                        // Symbols that cannot be renamed go to the dialog, which explains why.
-                        let in_place: Option<Vec<TextRange>> = if self.settings.refactoring.rename_in_place {
-                            self.active.and_then(|i| self.analysis_file(i).map(|(a, f)| (a, f, self.tabs[i].state.primary().head()))).filter(|(a, f, caret)| usages::check_rename_at(a, f, *caret).is_ok()).and_then(|(a, f, caret)| {
-                                let files = self.project_files();
-                                let all = usages::find_usages(&a, &f, caret, &files);
-                                let local: Vec<TextRange> = all.iter().filter(|u| u.path == f.path).map(|u| u.range).collect();
-                                if !all.is_empty() && local.len() == all.len() { Some(local) } else { None }
-                            })
-                        } else {
-                            None
-                        };
-                        match in_place {
-                            Some(ranges) if !ranges.is_empty() => {
-                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                    // Primary caret on the occurrence under the caret.
-                                    let head = tab.state.primary().head();
-                                    let mut ranges = ranges.clone();
-                                    if let Some(k) = ranges.iter().position(|r| r.contains_inclusive(head)) {
-                                        let r = ranges.remove(k);
-                                        ranges.insert(0, r);
-                                    }
-                                    let carets: Vec<crate::editor::Caret> = ranges.iter().map(|r| crate::editor::Caret::new(r.start(), r.end())).collect();
-                                    tab.state.set_carets(carets);
-                                    tab.state.last_op = crate::editor::state::LastOp::Other;
-                                    self.inplace_rename = Some((tab.view.id, name.clone()));
-                                }
-                                self.set_status(format!("Rename in place: type the new name for `{name}` ({} occurrence(s)), Enter or Esc to finish", ranges.len()));
-                            }
-                            _ => self.dialog = Dialog::Rename { name, error: None },
-                        }
-                    }
-                    None => self.set_status("Place the caret on a symbol to rename"),
-                }
-            }
+            // In place when every usage is certain and in this file, else the dialog (rename_ui).
+            Rename => self.start_rename(),
             OptimizeImports => {
                 if let Some(i) = self.active {
                     if let Some((_, file)) = self.analysis_file(i) {
@@ -5762,23 +5724,7 @@ impl IdeApp {
         }
         // In-place rename: Enter/Escape finish it (instead of typing a newline at
         // every occurrence); clicking away (one caret left) ends it as well.
-        if let Some((tab_id, old_name)) = self.inplace_rename.clone() {
-            let tab = &self.tabs[i];
-            if tab.view.id != tab_id || tab.state.carets.len() < 2 {
-                self.inplace_rename = None;
-            } else if ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || inp.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                let tab = &mut self.tabs[i];
-                let head = tab.state.primary().head();
-                let new_name = tab.state.doc.word_range_at(head).map(|r| tab.state.doc.slice(r)).unwrap_or_default();
-                tab.state.set_carets(vec![crate::editor::Caret::at(head)]);
-                self.inplace_rename = None;
-                if new_name.is_empty() || new_name == old_name {
-                    self.set_status("Rename finished");
-                } else {
-                    self.set_status(format!("Renamed `{old_name}` to `{new_name}`"));
-                }
-            }
-        }
+        self.inplace_rename_frame(i, ui);
         let opts = self.edit_options();
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
@@ -6176,7 +6122,8 @@ impl IdeApp {
                     ui.label(egui::RichText::new(u.path.strip_prefix(&root).unwrap_or(&u.path).display().to_string()).strong().color(theme.text));
                     last = Some(u.path.as_path());
                 }
-                let kind = if u.is_definition { "def " } else if u.is_write { "write " } else { "read " };
+                // "dynamic": matched by name on an object of unknown type.
+                let kind = if u.is_definition { "def " } else if u.dynamic { "dynamic " } else if u.is_write { "write " } else { "read " };
                 let resp = ui.horizontal(|ui| {
                     ui.add_space(14.0);
                     ui.label(egui::RichText::new(format!("{:>4}", u.line + 1)).monospace().color(theme.text_dim));
@@ -7010,44 +6957,9 @@ impl IdeApp {
                     self.focus_editor = true;
                 }
             }
-            Dialog::Rename { mut name, error } => {
-                let mut open = true;
-                let mut do_rename = false;
-                let mut cancel = false;
-                let theme = self.theme.clone();
-                egui::Window::new("Rename").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label("Rename symbol and its usages to:");
-                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(280.0));
-                    r.request_focus();
-                    if (r.lost_focus() || r.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        do_rename = true;
-                    }
-                    if let Some(e) = &error {
-                        ui.label(egui::RichText::new(e).color(theme.error));
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("Refactor").clicked() {
-                            do_rename = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                if do_rename {
-                    match self.apply_rename(name.trim()) {
-                        Ok(n) => {
-                            self.set_status(format!("Renamed {n} occurrence(s) to '{}'", name.trim()));
-                            self.focus_editor = true;
-                        }
-                        Err(e) => self.dialog = Dialog::Rename { name, error: Some(e) },
-                    }
-                } else if open && !cancel {
-                    self.dialog = Dialog::Rename { name, error };
-                } else {
-                    self.focus_editor = true;
-                }
-            }
+            Dialog::Rename(st) => self.rename_dialog(ctx, st),
+            Dialog::RenamePreview(st) => self.rename_preview_dialog(ctx, st),
+            Dialog::RenameProblems(st) => self.rename_problems_dialog(ctx, st),
             Dialog::RunConfigurations => {
                 let mut open = true;
                 let theme = self.theme.clone();
