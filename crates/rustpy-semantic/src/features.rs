@@ -509,6 +509,8 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                 let base = inf.type_of_expr(file, &obj);
                 let check = match &base {
                     Type::Module(_) => true,
+                    // An instance of `type` is some class: any class attribute may exist.
+                    Type::Instance(c, _) if c.name == "type" && inf.builtin_class("type").as_ref() == Some(c) => false,
                     Type::Instance(c, _) | Type::Class(c, _) => !has_dynamic_getattr(&inf, c),
                     _ => false,
                 };

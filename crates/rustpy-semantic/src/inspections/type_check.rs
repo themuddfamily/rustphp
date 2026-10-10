@@ -121,9 +121,14 @@ fn declared_global(file: &FileInfo, name: &str) -> bool {
     file.scopes.scopes.iter().any(|s| s.globals.iter().any(|g| g == name) || s.nonlocals.iter().any(|g| g == name))
 }
 
-/// True when `expr` is a name bound exactly once in its scope.
+/// True when exactly one binding of `expr` (a name) reaches it, so its
+/// inferred type is precise (flow-sensitive; names bound once in their
+/// scope where flow analysis does not apply).
 fn single_binding(file: &FileInfo, expr: &ast::Expr) -> bool {
     let ast::Expr::Name(n) = expr else { return false };
+    if let Some(ids) = crate::narrow::reaching_bindings(file, n) {
+        return ids.len() == 1 && !declared_global(file, &n.name_text());
+    }
     let Some(r) = file.scopes.reference_at(n.text_range().start()) else { return false };
     let Some(bid) = r.resolved else { return false };
     let b = file.scopes.binding(bid);

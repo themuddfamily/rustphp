@@ -1,0 +1,739 @@
+//! Flow-sensitive name types and type narrowing (roadmap §2.2 "Narrowing"):
+//! `isinstance`/`issubclass` (classes, tuples, `X | Y`), `is None` /
+//! `is not None` / `== None`, truthiness, `callable()`, `type(x) is C`,
+//! `==`/`!=`/`in` with literals, `not`, `and`/`or`, walrus subjects; applied
+//! inside `if`/`elif`/`while` bodies, after early exits and `assert`
+//! (through [`crate::flow`]), and inside `and`/`or` operands, conditional
+//! expressions and comprehension conditions.
+
+use std::sync::Arc;
+
+use rustpy_core::TextRange;
+use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::{SyntaxKind, SyntaxNode};
+
+use crate::db::FileInfo;
+use crate::flow::{self, Pred, Reach};
+use crate::infer::Inferer;
+use crate::scope::{BindingId, ScopeId};
+use crate::types::{ClassRef, LiteralValue, Type};
+
+impl Inferer<'_> {
+    /// Type of a name expression: the bindings that reach it in its scope
+    /// (narrowed by the conditions on the way), then narrowed by the
+    /// expression around it.
+    pub(crate) fn name_type(&self, file: &Arc<FileInfo>, n: &ast::NameExpr) -> Type {
+        let name = n.name_text();
+        let scope = self.scope_of(file, n.syntax());
+        let flow = if file.is_stub { None } else { flow::flow_scope(file, scope).map(|s| flow::flow_of(file, s)) };
+        let start = n.name_token().map(|t| t.text_range().start());
+        if let (Some(flow), Some(start)) = (&flow, start) {
+            // A binding target: the value it binds.
+            if let Some(id) = flow.targets.get(&start) {
+                return self.type_of_binding(file, *id);
+            }
+        }
+        let reached = match (&flow, start) {
+            (Some(flow), Some(start)) => flow.refs.get(&start).and_then(|rs| self.reach_type(file, scope, &name, rs)),
+            _ => None,
+        };
+        let ty = reached.unwrap_or_else(|| match self.resolve_name(file, scope, &name) {
+            Some(def) => self.type_of_binding(&def.file, def.binding),
+            None => Type::Unknown,
+        });
+        self.narrow_by_context(file, n.syntax(), &name, ty)
+    }
+
+    /// The value read by an augmented assignment (`x += …`), flow-sensitively.
+    pub(crate) fn aug_assign_read_type(&self, file: &Arc<FileInfo>, b: &crate::scope::Binding) -> Option<Type> {
+        if file.is_stub {
+            return None;
+        }
+        let scope = flow::flow_scope(file, b.scope)?;
+        let flow = flow::flow_of(file, scope);
+        let rs = flow.refs.get(&b.range.start())?;
+        self.reach_type(file, b.scope, &b.name, rs)
+    }
+
+    /// Union of the narrowed types of the values that can reach a point.
+    /// `None` when nothing reaches it (unbound): callers fall back to name
+    /// resolution.
+    fn reach_type(&self, file: &Arc<FileInfo>, scope: ScopeId, name: &str, reaches: &[Reach]) -> Option<Type> {
+        if reaches.is_empty() {
+            return None;
+        }
+        let mut bases = Vec::new();
+        let mut types = Vec::new();
+        let mut cyclic = false;
+        for r in reaches {
+            let base = match r.binding {
+                Some(id) => {
+                    // A loop-carried value still being computed adds nothing new.
+                    if self.binding_in_progress(file, id) {
+                        self.note_cycle();
+                        cyclic = true;
+                        continue;
+                    }
+                    self.type_of_binding(file, id)
+                }
+                None => match self.resolve_name(file, scope, name) {
+                    Some(def) => self.type_of_binding(&def.file, def.binding),
+                    None => Type::Unknown,
+                },
+            };
+            let narrowed = self.apply_preds(file, base.clone(), &r.preds, name);
+            bases.push(base);
+            // Paths whose conditions contradict each other are impossible.
+            if !matches!(narrowed, Type::Never) {
+                types.push(narrowed);
+            }
+        }
+        if bases.is_empty() {
+            return cyclic.then_some(Type::Unknown);
+        }
+        // Unreachable code: show the declared types rather than nothing.
+        Some(Type::union(if types.is_empty() { bases } else { types }))
+    }
+
+    fn apply_preds(&self, file: &Arc<FileInfo>, ty: Type, preds: &[Pred], name: &str) -> Type {
+        let mut ty = ty;
+        for p in preds {
+            if let Some(cond) = expr_at(file, p.cond) {
+                ty = self.narrow_cond(file, &ty, &cond, p.positive, name, 0);
+            }
+        }
+        ty
+    }
+
+    /// Narrowing from the expression around a name: earlier `and`/`or`
+    /// operands, the test of a conditional expression, comprehension
+    /// conditions.
+    fn narrow_by_context(&self, file: &Arc<FileInfo>, node: &SyntaxNode, name: &str, declared: Type) -> Type {
+        let mut ty = declared.clone();
+        let mut child = node.clone();
+        for anc in node.ancestors().skip(1) {
+            match anc.kind() {
+                SyntaxKind::BOOL_OP_EXPR => {
+                    if let Some(b) = ast::BoolOpExpr::cast(anc.clone()) {
+                        let is_and = !b.is_or();
+                        for op in b.operands() {
+                            if op.syntax() == &child {
+                                break;
+                            }
+                            // `a and b`: `a` was true; `a or b`: `a` was false.
+                            ty = self.narrow_cond(file, &ty, &op, is_and, name, 0);
+                        }
+                    }
+                }
+                SyntaxKind::CONDITIONAL_EXPR => {
+                    if let Some(c) = ast::ConditionalExpr::cast(anc.clone()) {
+                        if let Some(cond) = c.condition() {
+                            if c.true_expr().is_some_and(|e| e.syntax() == &child) {
+                                ty = self.narrow_cond(file, &ty, &cond, true, name, 0);
+                            } else if c.false_expr().is_some_and(|e| e.syntax() == &child) {
+                                ty = self.narrow_cond(file, &ty, &cond, false, name, 0);
+                            }
+                        }
+                    }
+                }
+                SyntaxKind::LIST_COMP | SyntaxKind::SET_COMP | SyntaxKind::GENERATOR_EXPR | SyntaxKind::DICT_COMP => {
+                    // The element runs after every condition; a clause after the earlier ones.
+                    let is_clause = matches!(child.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF);
+                    for c in anc.children().filter(|c| c.kind() == SyntaxKind::COMP_IF) {
+                        if is_clause && c.text_range().start() >= child.text_range().start() {
+                            break;
+                        }
+                        if let Some(cond) = c.children().find_map(ast::Expr::cast) {
+                            ty = self.narrow_cond(file, &ty, &cond, true, name, 0);
+                        }
+                    }
+                }
+                SyntaxKind::LAMBDA_EXPR | SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF => break,
+                k if ast::Stmt::can_cast(k) => break,
+                _ => {}
+            }
+            child = anc;
+        }
+        if matches!(ty, Type::Never) { declared } else { ty }
+    }
+
+    /// Narrows the type `ty` of `name` knowing that `cond` is `positive`.
+    fn narrow_cond(&self, file: &Arc<FileInfo>, ty: &Type, cond: &ast::Expr, positive: bool, name: &str, depth: usize) -> Type {
+        if depth > 12 {
+            return ty.clone();
+        }
+        match cond.clone().unparen() {
+            ast::Expr::Not(n) => match n.operand() {
+                Some(o) => self.narrow_cond(file, ty, &o, !positive, name, depth + 1),
+                None => ty.clone(),
+            },
+            ast::Expr::BoolOp(b) => {
+                let ops: Vec<ast::Expr> = b.operands().collect();
+                let is_and = !b.is_or();
+                if is_and == positive {
+                    // Every operand of `and` held / every operand of `or` failed.
+                    ops.iter().fold(ty.clone(), |t, o| self.narrow_cond(file, &t, o, positive, name, depth + 1))
+                } else {
+                    // Some operand decided the result: the earlier ones went the other way.
+                    let mut parts = Vec::new();
+                    let mut prefix = ty.clone();
+                    for o in &ops {
+                        parts.push(self.narrow_cond(file, &prefix, o, positive, name, depth + 1));
+                        prefix = self.narrow_cond(file, &prefix, o, !positive, name, depth + 1);
+                    }
+                    union_live(parts)
+                }
+            }
+            e @ (ast::Expr::Name(_) | ast::Expr::Named(_)) => {
+                if is_subject(&e, name) {
+                    self.narrow_truthy(ty, positive)
+                } else {
+                    ty.clone()
+                }
+            }
+            ast::Expr::Call(c) => self.narrow_call(file, ty, &c, positive, name),
+            ast::Expr::Compare(c) => self.narrow_compare(file, ty, &c, positive, name),
+            _ => ty.clone(),
+        }
+    }
+
+    fn narrow_call(&self, file: &Arc<FileInfo>, ty: &Type, c: &ast::CallExpr, positive: bool, name: &str) -> Type {
+        let callee = match c.callee() {
+            Some(ast::Expr::Name(n)) => n.name_text(),
+            _ => return ty.clone(),
+        };
+        let args: Vec<ast::Expr> = c.arg_list().map(|a| a.positional().collect()).unwrap_or_default();
+        match callee.as_str() {
+            "isinstance" | "issubclass" if args.len() == 2 && is_subject(&args[0], name) => {
+                let mut targets = Vec::new();
+                if !self.class_targets(file, &args[1], &mut targets, 0) {
+                    return ty.clone();
+                }
+                self.narrow_to_classes(ty, &targets, positive, callee == "issubclass")
+            }
+            "callable" if args.len() == 1 && is_subject(&args[0], name) => self.narrow_callable(ty, positive),
+            _ => ty.clone(),
+        }
+    }
+
+    fn narrow_compare(&self, file: &Arc<FileInfo>, ty: &Type, c: &ast::CompareExpr, positive: bool, name: &str) -> Type {
+        let ops: Vec<String> = c.ops().map(|o| o.text()).collect();
+        let operands: Vec<ast::Expr> = c.operands().map(|o| o.unparen()).collect();
+        if ops.len() != 1 || operands.len() != 2 {
+            return ty.clone();
+        }
+        let (l, r) = (&operands[0], &operands[1]);
+        let is_none = |e: &ast::Expr| matches!(e, ast::Expr::Literal(x) if x.kind() == Some(SyntaxKind::NONE_KW));
+        match ops[0].as_str() {
+            op @ ("is" | "==" | "is not" | "!=") => {
+                let equal = matches!(op, "is" | "==") == positive;
+                let (subject_l, subject_r) = (is_subject(l, name), is_subject(r, name));
+                if (subject_l && is_none(r)) || (subject_r && is_none(l)) {
+                    return self.narrow_none(ty, equal);
+                }
+                // `type(x) is C`
+                if equal {
+                    for (call, other) in [(l, r), (r, l)] {
+                        if let ast::Expr::Call(call) = call {
+                            let is_type_call = matches!(call.callee(), Some(ast::Expr::Name(n)) if n.name_text() == "type");
+                            let args: Vec<ast::Expr> = call.arg_list().map(|a| a.positional().collect()).unwrap_or_default();
+                            if is_type_call && args.len() == 1 && is_subject(&args[0], name) {
+                                if let Type::Class(c, a) = self.type_of_expr(file, other) {
+                                    return Type::Instance(c, a);
+                                }
+                            }
+                        }
+                    }
+                }
+                // `x == "literal"`
+                let other = if subject_l { Some(r) } else if subject_r { Some(l) } else { None };
+                match other.map(|o| self.type_of_expr(file, o)) {
+                    Some(Type::Literal(lit)) => self.narrow_literal(ty, &lit, equal),
+                    _ => ty.clone(),
+                }
+            }
+            op @ ("in" | "not in") => {
+                let inside = (op == "in") == positive;
+                if !inside || !is_subject(l, name) {
+                    return ty.clone();
+                }
+                let elems: Vec<ast::Expr> = match r {
+                    ast::Expr::Tuple(t) => t.elements().collect(),
+                    ast::Expr::List(t) => t.elements().collect(),
+                    ast::Expr::Set(t) => t.elements().collect(),
+                    _ => return ty.clone(),
+                };
+                let mut lits = Vec::new();
+                for e in &elems {
+                    match self.type_of_expr(file, e) {
+                        Type::Literal(l) => lits.push(Type::Literal(l)),
+                        Type::None => lits.push(Type::None),
+                        _ => return ty.clone(),
+                    }
+                }
+                let members = members(ty);
+                let out: Vec<Type> = members
+                    .into_iter()
+                    .filter(|m| match m {
+                        Type::None => lits.contains(&Type::None),
+                        Type::Literal(_) => lits.contains(m),
+                        _ => true,
+                    })
+                    .collect();
+                union_live(out)
+            }
+            _ => ty.clone(),
+        }
+    }
+
+    fn narrow_none(&self, ty: &Type, is_none: bool) -> Type {
+        let members = members(ty);
+        if is_none {
+            let maybe_none = members.iter().any(|m| matches!(m, Type::None | Type::Unknown | Type::Any | Type::TypeVar(_)) || matches!(m, Type::Instance(c, _) if c.name == "object"));
+            if maybe_none { Type::None } else { Type::Never }
+        } else {
+            union_live(members.into_iter().filter(|m| !m.is_none()).collect())
+        }
+    }
+
+    fn narrow_truthy(&self, ty: &Type, positive: bool) -> Type {
+        let members = members(ty);
+        let out: Vec<Type> = if positive {
+            members.into_iter().filter(|m| !m.is_none() && truthiness(m) != Some(false)).collect()
+        } else {
+            members.into_iter().filter(|m| truthiness(m) != Some(true)).collect()
+        };
+        union_live(out)
+    }
+
+    fn narrow_literal(&self, ty: &Type, lit: &LiteralValue, equal: bool) -> Type {
+        let members = members(ty);
+        let out: Vec<Type> = if equal {
+            members
+                .into_iter()
+                .filter(|m| match m {
+                    Type::Literal(l) => l == lit,
+                    Type::None => false,
+                    _ => true,
+                })
+                .collect()
+        } else {
+            members.into_iter().filter(|m| !matches!(m, Type::Literal(l) if l == lit)).collect()
+        };
+        union_live(out)
+    }
+
+    fn narrow_callable(&self, ty: &Type, positive: bool) -> Type {
+        let members = members(ty);
+        let out: Vec<Type> = members
+            .into_iter()
+            .filter(|m| match self.is_callable_member(m) {
+                Some(c) => c == positive,
+                None => true,
+            })
+            .collect();
+        union_live(out)
+    }
+
+    /// Whether a value of type `m` is callable (`None`: cannot tell).
+    fn is_callable_member(&self, m: &Type) -> Option<bool> {
+        match m {
+            Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_) | Type::Class(..) => Some(true),
+            Type::None | Type::Literal(_) | Type::Tuple(_) | Type::Module(_) => Some(false),
+            Type::Instance(..) => Some(self.lookup_member(m, "__call__").is_some()),
+            _ => None,
+        }
+    }
+
+    /// Collects the classes tested by the second argument of `isinstance`
+    /// (as instance types; `None` for `NoneType`). False if any is unknown.
+    fn class_targets(&self, file: &Arc<FileInfo>, e: &ast::Expr, out: &mut Vec<Type>, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        match e.clone().unparen() {
+            ast::Expr::Tuple(t) => t.elements().all(|x| self.class_targets(file, &x, out, depth + 1)),
+            ast::Expr::Binary(b) if b.op().map(|t| t.kind()) == Some(SyntaxKind::PIPE) => [b.lhs(), b.rhs()].into_iter().all(|x| x.is_some_and(|x| self.class_targets(file, &x, out, depth + 1))),
+            ast::Expr::Literal(l) if l.kind() == Some(SyntaxKind::NONE_KW) => {
+                out.push(Type::None);
+                true
+            }
+            ast::Expr::Call(c) if matches!(c.callee(), Some(ast::Expr::Name(n)) if n.name_text() == "type") && c.arg_list().and_then(|a| a.positional().next()).is_some_and(|a| matches!(a, ast::Expr::Literal(l) if l.kind() == Some(SyntaxKind::NONE_KW))) => {
+                out.push(Type::None);
+                true
+            }
+            other => match self.type_of_expr(file, &other) {
+                Type::Class(c, args) => {
+                    out.push(self.class_instance(c, args));
+                    true
+                }
+                Type::Tuple(ts) => ts.into_iter().all(|t| match t {
+                    Type::Class(c, args) => {
+                        out.push(self.class_instance(c, args));
+                        true
+                    }
+                    _ => false,
+                }),
+                _ => false,
+            },
+        }
+    }
+
+    fn class_instance(&self, c: ClassRef, args: Vec<Type>) -> Type {
+        if c.name == "NoneType" {
+            return Type::None;
+        }
+        let args = if args.is_empty() { self.class_info(&c).map(|i| i.type_params.iter().map(|_| Type::Unknown).collect()).unwrap_or_default() } else { args };
+        Type::Instance(c, args)
+    }
+
+    /// `isinstance(x, targets)` (or `issubclass` when `class_objects`).
+    fn narrow_to_classes(&self, ty: &Type, targets: &[Type], positive: bool, class_objects: bool) -> Type {
+        // Work on instance types; `issubclass` subjects are class objects.
+        let to_instance = |m: &Type| -> Type {
+            match m {
+                Type::Class(c, a) if class_objects => Type::Instance(c.clone(), a.clone()),
+                other => other.clone(),
+            }
+        };
+        let back = |m: Type| -> Type {
+            match m {
+                Type::Instance(c, a) if class_objects => Type::Class(c, a),
+                other => other,
+            }
+        };
+        let members: Vec<Type> = members(ty).iter().map(to_instance).collect();
+        let result: Vec<Type> = if positive {
+            let mut out = Vec::new();
+            for m in &members {
+                match self.member_class(m) {
+                    MemberClass::Unknown => {
+                        // `isinstance(x, type)` says no more than "some class".
+                        if !(targets.len() == 1 && matches!(&targets[0], Type::Instance(c, _) if c.name == "type")) || matches!(m, Type::Never) {
+                            out.extend(targets.iter().cloned());
+                        } else {
+                            out.push(m.clone());
+                        }
+                    }
+                    MemberClass::NoneType => {
+                        if targets.iter().any(|t| t.is_none() || is_object(t)) {
+                            out.push(Type::None);
+                        }
+                    }
+                    MemberClass::Known(c) => {
+                        if targets.iter().any(|t| self.is_instance_of(&c, t)) {
+                            out.push(m.clone());
+                        } else {
+                            // A subclass of the declared type.
+                            for t in targets {
+                                if let Type::Instance(tc, _) = t {
+                                    if self.is_subclass(tc, &c) && !out.contains(t) {
+                                        out.push(t.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MemberClass::Other => {
+                        if targets.iter().any(is_object) {
+                            out.push(m.clone());
+                        }
+                    }
+                }
+            }
+            if out.is_empty() {
+                targets.to_vec()
+            } else {
+                out
+            }
+        } else {
+            let out: Vec<Type> = members
+                .iter()
+                .filter(|m| match self.member_class(m) {
+                    MemberClass::Known(c) => !targets.iter().any(|t| self.is_instance_of(&c, t)),
+                    MemberClass::NoneType => !targets.iter().any(|t| t.is_none() || is_object(t)),
+                    _ => true,
+                })
+                .cloned()
+                .collect();
+            if out.is_empty() {
+                return Type::Never;
+            }
+            out
+        };
+        Type::union(result.into_iter().map(back).collect())
+    }
+
+    fn member_class(&self, m: &Type) -> MemberClass {
+        match m {
+            Type::Instance(c, _) | Type::SelfType(c) => MemberClass::Known(c.clone()),
+            Type::Literal(l) => self.builtin_class(literal_class(l)).map(MemberClass::Known).unwrap_or(MemberClass::Unknown),
+            Type::Tuple(_) => self.builtin_class("tuple").map(MemberClass::Known).unwrap_or(MemberClass::Unknown),
+            Type::Class(..) => self.builtin_class("type").map(MemberClass::Known).unwrap_or(MemberClass::Unknown),
+            Type::None => MemberClass::NoneType,
+            // `Never`: earlier tests ruled out the inferred type (often only a
+            // guess from a default value); a later `isinstance` still tells.
+            Type::Unknown | Type::Any | Type::TypeVar(_) | Type::Never => MemberClass::Unknown,
+            _ => MemberClass::Other,
+        }
+    }
+
+    /// Whether instances of class `c` are instances of the target type.
+    fn is_instance_of(&self, c: &ClassRef, target: &Type) -> bool {
+        match target {
+            Type::Instance(t, _) => {
+                if self.is_subclass(c, t) {
+                    return true;
+                }
+                // `@runtime_checkable` protocols match structurally.
+                self.class_info(t).is_some_and(|i| i.is_protocol) && self.is_compatible(&Type::Instance(c.clone(), Vec::new()), target)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_subclass(&self, c: &ClassRef, of: &ClassRef) -> bool {
+        c == of || (of.name == "object" && self.builtin_class("object").as_ref() == Some(of)) || self.mro(c).iter().any(|k| k == of)
+    }
+}
+
+enum MemberClass {
+    Known(ClassRef),
+    NoneType,
+    Unknown,
+    /// Functions, modules and other values without a modelled class.
+    Other,
+}
+
+/// Union of the possible types, `Never` when none is left.
+fn union_live(ts: Vec<Type>) -> Type {
+    let live: Vec<Type> = ts.into_iter().filter(|t| !matches!(t, Type::Never)).collect();
+    if live.is_empty() { Type::Never } else { Type::union(live) }
+}
+
+fn members(ty: &Type) -> Vec<Type> {
+    match ty {
+        Type::Union(ts) => ts.clone(),
+        t => vec![t.clone()],
+    }
+}
+
+fn is_object(t: &Type) -> bool {
+    matches!(t, Type::Instance(c, _) if c.name == "object")
+}
+
+/// Known truthiness of a value of type `m`.
+fn truthiness(m: &Type) -> Option<bool> {
+    match m {
+        Type::None => Some(false),
+        Type::Literal(LiteralValue::Bool(b)) => Some(*b),
+        Type::Literal(LiteralValue::Int(i)) => Some(*i != 0),
+        Type::Literal(LiteralValue::Str(s)) | Type::Literal(LiteralValue::Bytes(s)) => Some(!s.is_empty()),
+        Type::Tuple(ts) => Some(!ts.is_empty()),
+        Type::Class(..) | Type::Module(_) | Type::Function(_) | Type::BoundMethod(..) | Type::Overloaded(_) => Some(true),
+        _ => None,
+    }
+}
+
+fn literal_class(l: &LiteralValue) -> &'static str {
+    match l {
+        LiteralValue::Int(_) => "int",
+        LiteralValue::Str(_) => "str",
+        LiteralValue::Bytes(_) => "bytes",
+        LiteralValue::Bool(_) => "bool",
+    }
+}
+
+/// Whether `e` is the narrowed name itself (or a walrus binding it).
+fn is_subject(e: &ast::Expr, name: &str) -> bool {
+    match e.clone().unparen() {
+        ast::Expr::Name(n) => n.name_text() == name,
+        ast::Expr::Named(w) => w.target().is_some_and(|t| t.name_text() == name),
+        _ => false,
+    }
+}
+
+/// The expression node with exactly `range`.
+fn expr_at(file: &FileInfo, range: TextRange) -> Option<ast::Expr> {
+    let root = file.parse.syntax_node();
+    let start = match root.covering_element(range) {
+        rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
+        rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
+    };
+    start.ancestors().find(|a| a.text_range() == range && ast::Expr::can_cast(a.kind())).and_then(ast::Expr::cast)
+}
+
+/// Bindings that can reach the name expression `n` in its scope, if flow
+/// analysis covers it (`None` otherwise, e.g. in lambdas or stubs).
+pub fn reaching_bindings(file: &FileInfo, n: &ast::NameExpr) -> Option<Vec<BindingId>> {
+    if file.is_stub {
+        return None;
+    }
+    let tok = n.name_token()?;
+    let scope = flow::flow_scope(file, file.scopes.scope_at(tok.text_range().start()))?;
+    let info = flow::flow_of(file, scope);
+    let rs = info.refs.get(&tok.text_range().start())?;
+    if rs.iter().any(|r| r.binding.is_none()) {
+        return None;
+    }
+    let mut out: Vec<BindingId> = rs.iter().filter_map(|r| r.binding).collect();
+    out.dedup();
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    use crate::db::Analysis;
+
+    /// Type of the expression on the last line.
+    fn infer(src: &str) -> String {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let file = db.file(id).unwrap();
+        let inf = Inferer::new(&db);
+        let module = ast::Module::cast(file.parse.syntax_node()).unwrap();
+        let last = module.statements().last().unwrap();
+        let ast::Stmt::Expr(e) = last else { panic!("last statement must be an expression") };
+        inf.type_of_expr(&file, &e.expr().unwrap()).to_string()
+    }
+
+    /// Type of the `nth` occurrence of the expression `needle` in `src`.
+    fn infer_at(src: &str, needle: &str, nth: usize) -> String {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let file = db.file(id).unwrap();
+        let inf = Inferer::new(&db);
+        let off = src.match_indices(needle).nth(nth).unwrap_or_else(|| panic!("{needle} #{nth} not found")).0;
+        // Surrounding whitespace in the needle only disambiguates.
+        let lead = needle.len() - needle.trim_start().len();
+        let range = TextRange::at(rustpy_core::TextSize::new((off + lead) as u32), rustpy_core::TextSize::new(needle.trim().len() as u32));
+        let e = expr_at(&file, range).unwrap_or_else(|| panic!("no expression at {needle}"));
+        inf.type_of_expr(&file, &e).to_string()
+    }
+
+    #[test]
+    fn reassigned_names_use_the_binding_that_reaches_them() {
+        let src = "line = 'a,b'\nparts = line.split(',')\nparts.append('c')\nparts = ','.join(parts)\nparts\n";
+        assert_eq!(infer_at(src, "parts", 1), "list[str]");
+        assert_eq!(infer_at(src, "parts", 3), "list[str]");
+        assert_eq!(infer(src), "str");
+        // Hover on a binding target shows what it binds.
+        assert_eq!(infer_at(src, "parts", 2), "str");
+        assert_eq!(infer_at(src, "parts", 0), "list[str]");
+    }
+
+    #[test]
+    fn branches_join_into_unions() {
+        assert_eq!(infer("import random\nx = None\nif random.random() > 0.5:\n    x = 1\nx\n"), "int | None");
+        assert_eq!(infer("import random\nif random.random():\n    v = 'a'\nelse:\n    v = 2\nv\n"), "str | int");
+        assert_eq!(infer("x = 0\nfor i in range(3):\n    x = 'a'\nx\n"), "int | str");
+        assert_eq!(infer("try:\n    v = int('1')\nexcept ValueError:\n    v = None\nv\n"), "int | None");
+    }
+
+    #[test]
+    fn none_checks_narrow_optionals() {
+        let src = "class Foo:\n    def go(self) -> int: ...\ndef f(x: Foo | None):\n    if x is not None:\n        x\n    if x is None:\n        return\n    x\n";
+        assert_eq!(infer_at(src, "        x\n", 0), "Foo");
+        assert_eq!(infer_at(src, "    x\n", 1), "Foo");
+        let src = "import re\ndef f(s: str):\n    m = re.match('a', s)\n    if not m:\n        raise ValueError(s)\n    m\n";
+        assert_eq!(infer_at(src, "m\n", 0), "Match[str]");
+        let src = "from typing import Optional\ndef f(x: Optional[int]):\n    assert x is not None\n    x\n";
+        assert_eq!(infer_at(src, "x\n", 0), "int");
+        let src = "def f(x: int | None):\n    while x is None:\n        x = 1\n    x\n";
+        assert_eq!(infer_at(src, "x\n", 0), "int");
+    }
+
+    #[test]
+    fn isinstance_and_other_guards() {
+        let src = "def f(x: int | str | None, y):\n    if isinstance(x, str):\n        x\n    elif isinstance(x, (int, float)):\n        x\n    else:\n        x\n    if isinstance(y, list):\n        y\n";
+        assert_eq!(infer_at(src, "x\n", 0), "str");
+        assert_eq!(infer_at(src, "x\n", 1), "int");
+        assert_eq!(infer_at(src, "x\n", 2), "None");
+        assert_eq!(infer_at(src, "y\n", 0), "list");
+        let src = "def f(x: int | str):\n    if not isinstance(x, int):\n        return\n    x\n";
+        assert_eq!(infer_at(src, "x\n", 0), "int");
+        let src = "def f(x: int | str):\n    if type(x) is str:\n        x\n";
+        assert_eq!(infer_at(src, "x\n", 0), "str");
+        let src = "from typing import Callable\ndef f(x: Callable[[], int] | None):\n    if callable(x):\n        x\n";
+        assert_eq!(infer_at(src, "x\n", 0), "() -> int");
+        let src = "from typing import Literal\ndef f(m: Literal['r', 'w'] | None):\n    if m == 'r':\n        m\n    if m in ('r', 'w'):\n        m\n";
+        assert_eq!(infer_at(src, "m\n", 0), "Literal[\"r\"]");
+        assert_eq!(infer_at(src, "m\n", 1), "Literal[\"r\"] | Literal[\"w\"]");
+    }
+
+    #[test]
+    fn expression_context_narrows() {
+        let src = "class Foo:\n    name: str\ndef f(x: Foo | None, xs: list[Foo | None]):\n    a = x is not None and x.name\n    b = x.name if x else ''\n    c = [y.name for y in xs if y is not None]\n";
+        assert_eq!(infer_at(src, "x.name", 0), "str");
+        assert_eq!(infer_at(src, "x", 3), "Foo");
+        assert_eq!(infer_at(src, "y.name", 0), "str");
+        assert_eq!(infer_at(src, "y", 0), "Foo");
+    }
+
+    #[test]
+    fn early_exits_in_loops_and_outer_names() {
+        let src = "def f(items: list[int | None]):\n    for it in items:\n        if it is None:\n            continue\n        it\n";
+        assert_eq!(infer_at(src, "it\n", 0), "int");
+        let src = "from typing import Optional\nCONFIG: Optional[str] = None\ndef f():\n    if CONFIG is not None:\n        CONFIG\n";
+        assert_eq!(infer_at(src, "CONFIG\n", 0), "str");
+    }
+
+    #[test]
+    fn rebound_names_get_no_false_warnings_and_hover_is_narrowed() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        let src = "def f(line: str, x: str):\n    parts = line.split(',')\n    parts.append(x)\n    parts = ','.join(parts)\n    return parts.upper()\n";
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let file = db.file(id).unwrap();
+        let msgs: Vec<String> = crate::features::diagnostics(&db, &file).into_iter().map(|d| d.message).collect();
+        assert!(!msgs.iter().any(|m| m.contains("append") || m.contains("upper")), "{msgs:?}");
+        let src = "class Foo:\n    def go(self) -> int: ...\ndef f(x: Foo | None):\n    if x is not None:\n        x.go()\n";
+        let id = db.set_file_text(Path::new("/proj/n.py"), src);
+        let file = db.file(id).unwrap();
+        let off = rustpy_core::TextSize::new(src.find("x.go").unwrap() as u32);
+        let h = crate::features::hover_at(&db, &file, off).unwrap();
+        assert_eq!(h.signature, "x: Foo");
+        // Completion after `x.` offers Foo's members.
+        let src2 = format!("{src}        x.\n");
+        let id = db.set_file_text(Path::new("/proj/n.py"), &src2);
+        let file = db.file(id).unwrap();
+        let items = crate::features::complete(&db, &file, rustpy_core::TextSize::new(src2.len() as u32 - 1));
+        assert!(items.iter().any(|i| i.label == "go"), "{:?}", items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn type_checks_use_narrowed_and_reaching_types() {
+        let run = |src: &str| -> Vec<String> {
+            let db = Analysis::for_project(Path::new("/proj"));
+            let id = db.set_file_text(Path::new("/proj/m.py"), src);
+            let file = db.file(id).unwrap();
+            crate::inspections::inspect(&db, &file, &Default::default()).into_iter().filter(|p| p.diagnostic.code == "PyTypeChecker").map(|p| p.diagnostic.message).collect()
+        };
+        // No "got 'int | None'" inside a None check.
+        assert!(run("def g(n: int) -> int:\n    return n\n\n\ndef f(x: int | None):\n    if x is not None:\n        g(x)\n").is_empty());
+        // A rebound name is checked with the binding that reaches the call.
+        let m = run("def g(n: int) -> int:\n    return n\n\n\nv = 1\ng(v)\nv = 'a'\ng(v)\n");
+        assert_eq!(m, vec!["Expected type 'int', got 'str' instead".to_string()]);
+    }
+
+    #[test]
+    fn slots_and_explicit_dunder_new() {
+        let src = "class D:\n    __slots__ = ('_v', '_w')\n    def __new__(cls, v):\n        self = object.__new__(cls)\n        self._v = v\n        return self\n    def get(self):\n        return self._v, self._w\ndef make():\n    d = object.__new__(D)\n    d._v = 1\n    return d\nmake()\n";
+        assert_eq!(infer(src), "D");
+        let db = Analysis::for_project(Path::new("/proj"));
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let file = db.file(id).unwrap();
+        let msgs: Vec<String> = crate::features::diagnostics(&db, &file).into_iter().map(|d| d.message).collect();
+        assert!(msgs.is_empty(), "{msgs:?}");
+    }
+
+    #[test]
+    fn loop_carried_values_do_not_poison_types() {
+        let src = "total = 0\nfor i in range(3):\n    total = total + i\ntotal\n";
+        assert_eq!(infer(src), "int");
+        let src = "n = 0\nwhile n < 3:\n    n += 1\nn\n";
+        assert_eq!(infer(src), "int");
+    }
+}

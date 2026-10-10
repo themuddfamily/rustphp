@@ -25,13 +25,15 @@ pub struct FileInfo {
     pub is_stub: bool,
     /// Whether the text comes from an open editor (vs. loaded from disk).
     pub is_open: bool,
+    /// Flow analysis of this version's scopes, computed on demand.
+    pub(crate) flow: crate::flow::FlowCache,
 }
 
 impl FileInfo {
     fn new(id: FileId, path: PathBuf, module_name: Option<String>, text: String, is_stub: bool, is_open: bool) -> Self {
         let parse = rustpy_syntax::parse(&text);
         let scopes = scope::build(&parse);
-        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open }
+        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, flow: Default::default() }
     }
     pub fn is_package_init(&self) -> bool {
         self.path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == "__init__")

@@ -167,6 +167,15 @@ impl ClassInfo {
                     for t in a.targets() {
                         self.class_var_target(file, &t, value, None, cscope);
                     }
+                    // `__slots__ = ('a', 'b')` declares the instance attributes.
+                    if a.targets().iter().any(|t| matches!(t, ast::Expr::Name(n) if n.name_text() == "__slots__")) {
+                        for s in a.value().into_iter().flat_map(|v| v.syntax().descendants().filter_map(ast::StringExpr::cast).collect::<Vec<_>>()) {
+                            let name = SmolStr::new(s.value());
+                            if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                                self.members.entry(name.clone()).or_insert(Member { name, kind: MemberKind::InstanceVar, file: file.id, range: s.text_range(), binding: None, value: None, annotation: None, is_stub: file.is_stub });
+                            }
+                        }
+                    }
                 }
                 ast::Stmt::AnnAssign(a) => {
                     if let Some(t) = a.target() {
