@@ -105,6 +105,7 @@ impl Config {
             naming: i.naming,
             missing_docstrings: i.missing_docstrings,
             python_version,
+            ..Default::default()
         }
     }
 
