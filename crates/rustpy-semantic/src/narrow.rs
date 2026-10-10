@@ -730,6 +730,23 @@ mod tests {
     }
 
     #[test]
+    fn augmented_assignments_bind_the_operation_result() {
+        assert_eq!(infer("total = 0\ntotal += 1.5\ntotal\n"), "float");
+        assert_eq!(infer("total = 0\nfor i in range(3):\n    total += 1.5\ntotal\n"), "int | float");
+        assert_eq!(infer("items = [1]\nitems += [2]\nitems\n"), "list[int]");
+        assert_eq!(infer("s = 'a'\ns *= 3\ns\n"), "str");
+    }
+
+    #[test]
+    fn only_the_normal_path_continues_after_try_finally() {
+        let src = "x = 1\ntry:\n    x = 'a'\nfinally:\n    x\nx\n";
+        // Inside `finally` the body may have stopped early; after it, it completed.
+        assert_eq!(infer_at(src, "    x\n", 0), "str | int");
+        assert_eq!(infer(src), "str");
+        assert_eq!(infer("x = 1\ntry:\n    x = 'a'\nexcept ValueError:\n    pass\nfinally:\n    pass\nx\n"), "str | int");
+    }
+
+    #[test]
     fn loop_carried_values_do_not_poison_types() {
         let src = "total = 0\nfor i in range(3):\n    total = total + i\ntotal\n";
         assert_eq!(infer(src), "int");

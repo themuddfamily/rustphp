@@ -699,14 +699,14 @@ impl<'a> Walker<'a> {
         let after = self.merge(ends);
         match t.finally_clause() {
             Some(fin) => {
-                // `finally` also runs after exceptions and early exits.
-                let fin_in = self.merge(vec![after.clone(), Some(handler_in)]);
-                let fin_end = self.block(fin.body(), fin_in);
-                if after.is_some() {
-                    fin_end
-                } else {
-                    None
-                }
+                // Only the normal path continues after the statement (an
+                // unhandled exception leaves through `finally`) …
+                let cont = if after.is_some() { self.block(fin.body(), after.clone()) } else { None };
+                // … but `finally` also runs after exceptions and early exits:
+                // walked last, its references see every path.
+                let fin_in = self.merge(vec![after, Some(handler_in)]);
+                let _ = self.block(fin.body(), fin_in);
+                cont
             }
             None => after,
         }

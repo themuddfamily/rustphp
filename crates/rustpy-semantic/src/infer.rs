@@ -271,12 +271,15 @@ impl<'a> Inferer<'a> {
             }
             BindingKind::Annotation => b.annotation.map(|a| self.annotation_type_range(file, a)).unwrap_or(Type::Unknown),
             BindingKind::AugAssignment => {
-                if let Some(t) = self.aug_assign_read_type(file, b) {
-                    return t;
-                }
-                let ids = file.scopes.bindings_in(b.scope, &b.name);
-                let prev = ids.iter().rev().find(|x| file.scopes.binding(**x).range.start() < b.range.start() && file.scopes.binding(**x).is_definition()).copied();
-                prev.map(|p| self.type_of_binding(file, p)).unwrap_or(Type::Unknown)
+                let old = match self.aug_assign_read_type(file, b) {
+                    Some(t) => t,
+                    None => {
+                        let ids = file.scopes.bindings_in(b.scope, &b.name);
+                        let prev = ids.iter().rev().find(|x| file.scopes.binding(**x).range.start() < b.range.start() && file.scopes.binding(**x).is_definition()).copied();
+                        prev.map(|p| self.type_of_binding(file, p)).unwrap_or(Type::Unknown)
+                    }
+                };
+                self.aug_assign_result(file, b, old)
             }
             BindingKind::For | BindingKind::CompTarget => match b.value {
                 Some(v) => self.iter_type(&self.type_of_range(file, v)),
@@ -807,6 +810,38 @@ impl<'a> Inferer<'a> {
             return Type::Class(self.builtin_class("type").unwrap_or_else(unknown_class), vec![]);
         }
         Type::Unknown
+    }
+
+    /// The value `x op= v` binds: `x.__iop__(v)`, else `x op v` (with the
+    /// reflected operator); `old`, the value read, when neither is known.
+    fn aug_assign_result(&self, file: &Arc<FileInfo>, b: &crate::scope::Binding, old: Type) -> Type {
+        use SyntaxKind as K;
+        if old.is_unknown() {
+            return old;
+        }
+        let Some(stmt) = node_with_range(&file.parse.syntax_node(), b.node_range, |n| n.kind() == K::AUG_ASSIGN_STMT) else { return old };
+        let Some(op) = stmt.children_with_tokens().filter_map(|e| e.into_token()).map(|t| t.kind()).find(|k| k.is_augmented_assign_op()) else { return old };
+        let (binary, inplace) = match op {
+            K::PLUS_EQ => (K::PLUS, "__iadd__"),
+            K::MINUS_EQ => (K::MINUS, "__isub__"),
+            K::STAR_EQ => (K::STAR, "__imul__"),
+            K::SLASH_EQ => (K::SLASH, "__itruediv__"),
+            K::SLASH_SLASH_EQ => (K::SLASH_SLASH, "__ifloordiv__"),
+            K::PERCENT_EQ => (K::PERCENT, "__imod__"),
+            K::STAR_STAR_EQ => (K::STAR_STAR, "__ipow__"),
+            K::AT_EQ => (K::AT, "__imatmul__"),
+            K::AMP_EQ => (K::AMP, "__iand__"),
+            K::PIPE_EQ => (K::PIPE, "__ior__"),
+            K::CARET_EQ => (K::CARET, "__ixor__"),
+            K::SHL_EQ => (K::SHL, "__ilshift__"),
+            K::SHR_EQ => (K::SHR, "__irshift__"),
+            _ => return old,
+        };
+        let Some(rhs) = b.value.map(|v| self.type_of_range(file, v)) else { return old };
+        let lhs = self.widen(old.clone());
+        let inplace_result = if matches!(lhs, Type::Union(_)) { None } else { self.dunder_call_checked(&lhs, inplace, std::slice::from_ref(&self.widen(rhs.clone()))).filter(|t| !t.is_unknown()) };
+        let result = inplace_result.unwrap_or_else(|| self.binary_op(binary, &lhs, &rhs));
+        if result.is_unknown() { old } else { self.widen(result) }
     }
 
     fn dunder_call(&self, recv: &Type, name: &str, args: &[Type]) -> Option<Type> {
