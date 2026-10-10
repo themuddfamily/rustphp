@@ -12,8 +12,7 @@ that list. This file tells the next agent where the work stands and how to conti
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
-- Two feature branches are **not merged** (see "Next steps" 1 and 2). They are on `origin`
-  as `unmerged/git-remotes-push-dialog-rename-preview` and
+- One feature branch is **not merged** (see "Next steps" 2). It is on `origin` as
   `unmerged/file-templates-fonts-external-tools`.
 - Several merged branches never finished their adversarial review. Their open findings are
   in `docs/review-backlog.md`.
@@ -83,58 +82,13 @@ dispatch, and the id map in `app.rs` (`"shared-indexes" => SettingsPage::SharedI
 
 ## Next steps, in order
 
-### 1. Merge `unmerged/git-remotes-push-dialog-rename-preview`
+### 1. Done: the git-remotes branch is merged (`fd7610a`)
 
-Local branch: `worktree-wf_3c332952-e29-2`. It adds a PyCharm-style Push dialog, Git ›
-Manage Remotes, background clone with cancel, a git ask-pass helper (`GIT_ASKPASS`/
-`SSH_ASKPASS` prompts forwarded to the IDE), a configurable git executable
-(`rustpy_vcs::git_program()`), and the Rename dialog with a Refactoring Preview (dynamic
-usages, comment/string occurrences, conflicts).
-
-`git merge worktree-wf_3c332952-e29-2` conflicts in 9 files. Recommended resolution:
-
-- `crates/rustpy-semantic/src/usages.rs`: keep both sides' helpers (main's
-  `class_attribute`/`generated_init_field`/`related_classes` **and** the branch's
-  `member_owner`). In `rename_using`, keep main's checks (`check_identifier`,
-  `rename_check(..).check(new_name)`, `check_rename_target`) and its cancellable `search(..)`,
-  and add the branch's `RenameOptions`/`RenameConflict`/`RenamePlan`/`rename_plan`. Keep
-  both sets of tests.
-- In-place rename: main's engine (`app/inplace_rename.rs`, also used for names introduced by
-  refactorings) stays. Take the branch's Rename **dialog** and preview from
-  `app/rename_ui.rs`, make `open_rename` `pub(super)`, and call it from
-  `inplace_rename_to_dialog()` and from the dialog fallback of `rename_at_caret()`. Delete
-  the branch's own in-place code (`InplaceRename`, `begin_inplace_rename`,
-  `revert_inplace_rename`, `inplace_rename_frame`, `finish_inplace_rename`, the
-  `RenameProblems` dialog), or the method names clash. `app/background.rs` has its own
-  background Rename (`start_rename`, `poll_rename`, `Dialog::Rename { name, error }`), which
-  conflicts with the branch's `Dialog::Rename(Box<RenameDialogState>)`. Keep one dialog (the
-  branch's) and port the background usage search into its `plan_rename` if it is slow.
-- Git, `app.rs` and `git_panel.rs`:
-  - Both sides added a `GitPanel` field named `jobs` (main: `Vec<Receiver<String>>`
-    status lines; branch: `GitJobs` with a Git console tab). Rename the branch's field to
-    `git_jobs` everywhere (`git_panel.rs`, `app/git_ops.rs`).
-  - Both define `IdeApp::poll_git_jobs`. Rename the branch's.
-  - `GitEvent`: take the union (main: `Push`, `Fetch`, `Update`, `Commit { push }`,
-    `ForcePush`; branch: `Run(GitOp)`).
-  - `Action::Push` should open the Push dialog, as Ctrl+Shift+K does in PyCharm. The Git
-    tool window's Push button can keep main's background push.
-  - Update Project and the Branches dialog stay main's.
-  - Add the branch's `GitFetch` and `ManageRemotes` actions.
-- `crates/rustpy/src/main.rs`: keep main's CLI `main()` (`rustpy_cli`) and call
-  `rustpy_ui::askpass_helper_main()` first, before the `lsp` branch. In
-  `crates/rustpy-ui/src/lib.rs`, keep main's `run()` and add the branch's
-  `askpass_helper_main`.
-- `crates/rustpy-vcs/src/lib.rs`: take the union of modules and re-exports (`merge_text`,
-  `workflow`, `job`, `push`).
-- `app/project_dialogs.rs`:
-  - keep main's `NEW_PROJECT_GITIGNORE` and use the branch's `git_program()`;
-  - Clone dialog: use the branch's background clone and keep main's focus on the URL field;
-  - keep both test modules.
-- `app/settings_ui.rs`: keep main's Version Control page and add the branch's hover text on
-  "Confirm before push".
-
-Then run clippy and the tests, and do a smoke check of Ctrl+Shift+K and of Shift+F6 twice
-(in place, then the dialog).
+Push dialog (Ctrl+Shift+K), Git › Manage Remotes, ask-pass prompts, background clone, and
+the Rename dialog with its Refactoring Preview are on `main`. Shift+F6 still renames in place
+through `app/inplace_rename.rs` and opens the dialog (`rename_ui::open_rename`) when that is
+not possible. `GitPanel::git_jobs` holds the Git console jobs; `GitPanel::jobs` holds main's
+worker status lines.
 
 ### 2. Merge `unmerged/file-templates-fonts-external-tools`
 
@@ -246,8 +200,8 @@ Recurring conflict spots:
 ## Housekeeping
 
 - Agent worktrees from earlier work are still under `.claude/worktrees/`, with local
-  branches named `worktree-wf_*`. Everything in them is merged, except the two branches
-  above. Build output in them was deleted to free disk space (cargo `target` folders reach
+  branches named `worktree-wf_*`. Everything in them is merged, except the file-templates
+  branch above. Build output in them was deleted to free disk space (cargo `target` folders reach
   5–20 GB each). Remove worktrees you no longer need with
   `git worktree remove --force <path>`, then `git worktree prune`.
 - `docs/review-backlog.md` and the status log in `roadmap.md` are the running record. Keep

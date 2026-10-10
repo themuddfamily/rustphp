@@ -131,8 +131,6 @@ State: reworked onto main; its review did not complete.
 
 ## Not merged (pushed as branches)
 
-These re-implement areas that merged work also changed; they need real integration:
+This re-implements areas that merged work also changed; it needs real integration (the git-remotes and platform branches were merged on 2026-10-10):
 
-- `unmerged/platform-notifications-layout-structure`: notifications, tool-window layout persistence, Project Structure (content/test/resource roots), excluded folders.
-- `unmerged/git-remotes-push-dialog-rename-preview`: Push dialog, Manage Remotes, background clone, Rename dialog with Refactoring Preview and conflict detection.
 - `unmerged/file-templates-fonts-external-tools`: File and Code Templates settings, Save File as Template, editor/UI font families, External Tools without shell scripts, keymap presets per keymap.
