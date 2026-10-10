@@ -87,6 +87,7 @@ impl SystemFonts {
     pub fn scan() -> SystemFonts {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        let mut ids: HashMap<(PathBuf, u32), fontdb::ID> = HashMap::new();
         let faces: Vec<(String, bool, Face)> = db
             .faces()
             .filter_map(|f| {
@@ -95,12 +96,13 @@ impl SystemFonts {
                     fontdb::Source::Binary(_) => return None,
                 };
                 let name = f.families.first()?.0.clone();
+                ids.insert((path.clone(), f.index), f.id);
                 Some((name, f.monospaced, Face { path, index: f.index, weight: f.weight.0, italic: f.style != fontdb::Style::Normal }))
             })
             .collect();
-        drop(db); // unmaps the font files
         let mut fonts = Self::from_faces(faces);
-        fonts.fallbacks = fonts.pick_fallbacks(|face, c| font_bytes(&face.path).is_some_and(|b| has_char(b, face.index, c)));
+        // Coverage is read through fontdb's memory map: no candidate file is read whole.
+        fonts.fallbacks = fonts.pick_fallbacks(|face, c| ids.get(&(face.path.clone(), face.index)).and_then(|id| db.with_face_data(*id, |data, index| has_char(data, index, c))).unwrap_or(false));
         fonts
     }
 
@@ -213,12 +215,17 @@ pub fn without_ligatures(font: &[u8], index: u32) -> Option<Vec<u8>> {
 static LOADED: Mutex<Option<HashMap<String, &'static [u8]>>> = Mutex::new(None);
 
 fn cached(key: String, make: impl FnOnce() -> Option<Vec<u8>>) -> Option<&'static [u8]> {
+    if let Some(bytes) = LOADED.lock().ok()?.get_or_insert_with(HashMap::new).get(&key) {
+        return Some(bytes);
+    }
+    // Made without the lock: reading a big font file takes a while.
+    let made = make()?;
     let mut guard = LOADED.lock().ok()?;
     let map = guard.get_or_insert_with(HashMap::new);
     if let Some(bytes) = map.get(&key) {
-        return Some(bytes);
+        return Some(bytes); // another thread was quicker
     }
-    let bytes: &'static [u8] = Box::leak(make()?.into_boxed_slice());
+    let bytes: &'static [u8] = Box::leak(made.into_boxed_slice());
     map.insert(key, bytes);
     Some(bytes)
 }
@@ -491,6 +498,19 @@ mod tests {
         // A family that lacks the script is skipped for the next one.
         let none = f.pick_fallbacks(|_, _| false);
         assert_eq!(none.into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["DejaVu Sans"], "only the group without a sample character");
+    }
+
+    #[test]
+    fn scanning_the_installed_fonts_gives_consistent_families() {
+        // Whatever this machine has installed (possibly nothing).
+        let f = SystemFonts::scan();
+        for family in &f.families {
+            assert!(!family.faces.is_empty(), "{}", family.name);
+            assert!(f.family(&family.name.to_uppercase()).is_some());
+        }
+        for (name, face) in &f.fallbacks {
+            assert!(f.family(name).is_some_and(|fam| fam.faces.contains(face)), "{name}");
+        }
     }
 
     #[test]
