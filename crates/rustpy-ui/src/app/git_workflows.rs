@@ -432,7 +432,8 @@ impl IdeApp {
             egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
                 ui.label(egui::RichText::new("Local Branches").strong().color(theme.text_dim));
                 for b in &local {
-                    let text = if b.is_current { format!("● {}", b.name) } else { format!("   {}", b.name) };
+                    // "•" as in other current-item lists ("●" is missing from the UI font).
+                    let text = if b.is_current { format!("• {}", b.name) } else { format!("   {}", b.name) };
                     let resp = ui
                         .horizontal(|ui| {
                             let r = ui.selectable_label(b.is_current, egui::RichText::new(text).color(theme.text));

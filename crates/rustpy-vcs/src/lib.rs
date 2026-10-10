@@ -480,9 +480,10 @@ impl GitRepo {
         let message = if message.trim().is_empty() && in_operation { self.merge_message().unwrap_or_default() } else { message.to_string() };
         let oid = if amend {
             let head = head.ok_or_else(|| anyhow!("nothing to amend"))?;
-            // An empty message keeps the amended commit's message.
+            // An empty message keeps the amended commit's message, and the
+            // author stays (like `git commit --amend`); the committer is us.
             let message = Some(message.as_str()).filter(|m| !m.trim().is_empty());
-            head.amend(Some("HEAD"), Some(&sig), Some(&sig), None, message, Some(&tree))?
+            head.amend(Some("HEAD"), None, Some(&sig), None, message, Some(&tree))?
         } else {
             if message.trim().is_empty() {
                 bail!("the commit message is empty");
@@ -1040,6 +1041,20 @@ mod tests {
         let head = r.log(1).unwrap().remove(0);
         assert!(head.summary.starts_with("Revert \"x\""), "{}", head.summary);
         assert_eq!(r.current_operation(), None);
+    }
+
+    #[test]
+    fn amending_keeps_the_author() {
+        let (dir, r) = repo();
+        let a = dir.path().join("a.py");
+        commit_as(&r, &a, "line1\nbob\nline3\n", "Bob's fix", "Bob");
+        std::fs::write(&a, "line1\nbob, amended\nline3\n").unwrap();
+        r.commit(std::slice::from_ref(&a), "Bob's fix, amended", true).unwrap();
+        let head = r.repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!((head.author().name().unwrap_or(""), head.committer().name().unwrap_or("")), ("Bob", "Test"), "author kept, committer updated");
+        assert_eq!(head.summary().ok().flatten(), Some("Bob's fix, amended"));
+        assert_eq!(r.head_text(&a).as_deref(), Some("line1\nbob, amended\nline3\n"));
+        assert_eq!(r.log(10).unwrap().len(), 2, "amended, not added");
     }
 
     #[test]

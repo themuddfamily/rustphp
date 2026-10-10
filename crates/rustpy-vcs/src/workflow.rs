@@ -271,7 +271,11 @@ impl GitRepo {
         }
         let from = self.current_branch().unwrap_or_else(|| "HEAD".into());
         self.stash_push(Some(&format!("RustPy smart checkout: {from} → {name}")), false)?;
-        let stash = self.stash_list()?.into_iter().next().map(|s| s.id).ok_or_else(|| anyhow!("the local changes could not be stashed"))?;
+        let Some(stash) = self.stash_list().ok().and_then(|l| l.into_iter().next()).map(|s| s.id) else {
+            // Stashed, but the entry cannot be read back: put the changes back rather than going on blind.
+            let restored = self.stash_pop(0).is_ok();
+            bail!("cannot check out '{name}': the stash could not be read; {}", if restored { "local changes restored" } else { "local changes are in stash@{0}" });
+        };
         if let Err(e) = self.checkout_branch(name) {
             let restored = self.stash_pop(0).is_ok();
             return Err(e.context(if restored { format!("cannot check out '{name}'; local changes restored") } else { format!("cannot check out '{name}'; local changes are in stash@{{0}}") }));
