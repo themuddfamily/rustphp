@@ -4581,7 +4581,7 @@ impl IdeApp {
                 let id = self.next_session_id;
                 self.next_session_id += 1;
                 if action == RunWithCoverage {
-                    match rustpy_run::run_with_coverage(id, &cfg, interp.as_ref(), &root) {
+                    match rustpy_run::coverage::run_with_coverage_opts(id, &cfg, interp.as_ref(), &root, &self.coverage_panel.options()) {
                         Ok(run) => {
                             self.coverage_panel.start(run);
                             self.bottom = Some(BottomTool::Coverage);
@@ -5830,7 +5830,7 @@ impl IdeApp {
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
         self.update_blame(i);
         let annotations: Option<Vec<(String, u8, String)>> = self.blame.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, l)| l.clone());
-        let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2 })).collect();
+        let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2, rustpy_run::LineCoverage::Partial => 3 })).collect();
         let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
         let events;
         {
@@ -6561,6 +6561,7 @@ impl IdeApp {
             BottomTool::Coverage => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+                self.coverage_panel.python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone());
                 let events = self.coverage_panel.ui(ui, &theme, mono, &root);
                 for ev in events {
                     match ev {

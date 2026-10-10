@@ -69,7 +69,8 @@ pub struct ViewConfig<'a> {
     pub bookmarks: &'a [(usize, Option<char>)],
     /// Git blame annotations per line (0-based): `(text, color band, tooltip)`.
     pub annotations: Option<&'a [(String, u8, String)]>,
-    /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded.
+    /// Coverage per line (0-based, sorted): 0 = covered, 1 = missed, 2 = excluded,
+    /// 3 = partially covered (a branch never ran).
     pub coverage: &'a [(usize, u8)],
 }
 
@@ -601,6 +602,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 let color = match cfg.coverage[idx].1 {
                     0 => Color32::from_rgb(0x4C, 0xA6, 0x4C),
                     1 => Color32::from_rgb(0xD0, 0x50, 0x50),
+                    3 => Color32::from_rgb(0xD8, 0xB4, 0x3C),
                     _ => Color32::from_rgb(0x80, 0x80, 0x80),
                 };
                 let y = row_y(row);
