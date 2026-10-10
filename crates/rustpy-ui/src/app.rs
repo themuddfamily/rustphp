@@ -115,6 +115,8 @@ struct CompletionPopup {
     /// Caret when the lookup was (re)computed: moving it without typing closes the lookup.
     caret: TextSize,
     explicit: bool,
+    /// Where the lookup was drawn last frame (a click in it must not close it).
+    rect: Option<Rect>,
 }
 
 /// `(path, document version, per-line annotations)` for the Annotate gutter.
@@ -1852,7 +1854,7 @@ impl IdeApp {
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
             log::info!("debug-completion: open explicit={explicit} prefix={prefix:?} prefix_start={prefix_start} caret={caret:?} first={:?}", items.iter().take(3).map(|i| (i.label.to_string(), i.insert.clone())).collect::<Vec<_>>());
         }
-        self.completion = CompletionPopup { visible: !items.is_empty(), items, imports, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), explicit };
+        self.completion = CompletionPopup { visible: !items.is_empty(), items, imports, selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), rect: None, explicit };
         if explicit && !self.completion.visible {
             self.set_status("No suggestions");
         }
@@ -1878,7 +1880,7 @@ impl IdeApp {
         let prefix_start = before.rfind(|c: char| !rustpy_core::is_ident_continue(c)).map(|i| i + before[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)).unwrap_or(0);
         let items = rustpy_semantic::completion2::smart_complete(&analysis, &file, caret);
         let n = items.len();
-        self.completion = CompletionPopup { visible: n > 0, items, imports: vec![None; n], selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), explicit: true };
+        self.completion = CompletionPopup { visible: n > 0, items, imports: vec![None; n], selected: 0, prefix_start: TextSize::new(prefix_start as u32), doc_version: tab.state.doc.version(), caret: tab.state.primary().head(), rect: None, explicit: true };
         if n == 0 {
             self.set_status("No smart suggestions here");
         }
@@ -5969,7 +5971,10 @@ impl IdeApp {
         if self.completion.visible && self.completion.doc_version == version && caret != self.completion.caret {
             self.completion.visible = false;
         }
-        if self.completion.visible && (!focused || caret < self.completion.prefix_start || !self.tabs[i].state.doc.slice(TextRange::new(self.completion.prefix_start, caret)).chars().all(rustpy_core::is_ident_continue)) {
+        // Pressing the mouse on the lookup takes focus from the editor: keep the
+        // lookup until the click on an item lands.
+        let on_lookup = self.completion.rect.is_some_and(|r| ui.input(|inp| inp.pointer.interact_pos().is_some_and(|p| r.contains(p))));
+        if self.completion.visible && ((!focused && !on_lookup) || caret < self.completion.prefix_start || !self.tabs[i].state.doc.slice(TextRange::new(self.completion.prefix_start, caret)).chars().all(rustpy_core::is_ident_continue)) {
             self.completion.visible = false;
         }
         if self.completion.visible {
@@ -6163,10 +6168,11 @@ impl IdeApp {
         pos.x = pos.x.min(screen.right() - width - 4.0).max(screen.left());
         let mut clicked: Option<usize> = None;
         let mut hovered_item: Option<usize> = None;
-        egui::Area::new(ui.id().with("completion_popup")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+        let area = egui::Area::new(ui.id().with("completion_popup")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
                 ui.set_width(width);
-                egui::ScrollArea::vertical().max_height(visible_rows as f32 * row_h).auto_shrink([false, true]).show(ui, |ui| {
+                // Always as tall as the rows shown (a remembered smaller size must not clip the list).
+                egui::ScrollArea::vertical().max_height(visible_rows as f32 * row_h).min_scrolled_height(visible_rows as f32 * row_h).auto_shrink([false, true]).show(ui, |ui| {
                     for (idx, item) in items.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
                         if idx == selected {
@@ -6199,6 +6205,7 @@ impl IdeApp {
                 });
             });
         });
+        self.completion.rect = Some(area.response.rect);
         if let Some(idx) = clicked {
             self.completion.selected = idx;
             self.accept_completion(false);
@@ -9212,6 +9219,19 @@ impl eframe::App for IdeApp {
 }
 
 /// Collects TODO/FIXME comments from project text files (respects .gitignore).
+/// Byte offset of the first TODO marker in `line` that stands as a word
+/// (case-insensitive): not inside `Mastodon`, `debug` or `HackerNews`.
+fn todo_marker(line: &str) -> Option<usize> {
+    let upper = line.to_ascii_uppercase();
+    let b = upper.as_bytes();
+    ["TODO", "FIXME", "XXX", "HACK"]
+        .iter()
+        .filter_map(|m| {
+            upper.match_indices(m).map(|(p, _)| p).find(|&p| (p == 0 || !b[p - 1].is_ascii_alphanumeric()) && b.get(p + m.len()).is_none_or(|c| !c.is_ascii_alphanumeric()))
+        })
+        .min()
+}
+
 fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
     let Some(root) = root else { return Vec::new() };
     let mut out = Vec::new();
@@ -9230,8 +9250,7 @@ fn scan_todos(root: Option<PathBuf>) -> Vec<(PathBuf, usize, String)> {
         }
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         for (i, line) in text.lines().enumerate() {
-            let upper = line.to_ascii_uppercase();
-            if let Some(pos) = ["TODO", "FIXME", "XXX", "HACK"].iter().filter_map(|m| upper.find(m)).min() {
+            if let Some(pos) = todo_marker(line) {
                 let before = &line[..pos];
                 if before.contains('#') || before.contains("//") || before.contains("<!--") || ext != "py" {
                     out.push((path.to_path_buf(), i, line[pos..].trim().to_string()));
