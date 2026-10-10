@@ -28,7 +28,8 @@ pub const MAGIC: [u8; 8] = *b"RPYIDX\r\n";
 pub const FORMAT_VERSION: u32 = 1;
 /// What symbol extraction records; part of the header so that indexes built
 /// by an older extractor are rebuilt.
-pub const SCHEMA_VERSION: u32 = 1;
+/// 2: every star import of a module is recorded (1 kept only the first).
+pub const SCHEMA_VERSION: u32 = 2;
 const END: [u8; 4] = *b"END\0";
 /// Largest header metadata accepted.
 const MAX_META: u32 = 1 << 20;

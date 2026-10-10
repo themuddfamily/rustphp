@@ -1162,6 +1162,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_star_import_of_a_package_reexports() {
+        let idx = index_of(
+            &[RootKind::Stdlib],
+            &[
+                (0, "aio/__init__.py", "from .base import *\nfrom .events import *\nfrom .unix import *\n"),
+                (0, "aio/base.py", "__all__ = ['BaseLoop']\nclass BaseLoop: pass\n"),
+                (0, "aio/events.py", "__all__ = ['EventPolicy']\nclass EventPolicy: pass\n"),
+                (0, "aio/unix.py", "__all__ = ['DefaultPolicy']\nclass _UnixPolicy: pass\nDefaultPolicy = _UnixPolicy\n"),
+            ],
+        );
+        for name in ["BaseLoop", "EventPolicy", "DefaultPolicy"] {
+            let got = idx.exact_import_candidates(name, 5);
+            assert_eq!(got.iter().map(|c| c.module.as_str()).collect::<Vec<_>>(), vec!["aio"], "{name}");
+        }
+    }
+
+    #[test]
     fn exact_dunder_all_limits_exports() {
         let idx = index_of(&[RootKind::Site], &[(0, "m.py", "__all__ = ['public_one']\ndef public_one(): pass\ndef public_two(): pass\n")]);
         let got = idx.import_candidates("public", &|n: &str| n.starts_with("public"), 10);

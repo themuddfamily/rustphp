@@ -159,6 +159,11 @@ impl Extractor {
             return None;
         }
         let symbol = Symbol { name: name.to_string(), kind, flags, line: self.line_of(offset), parent, detail, origin };
+        // Star imports bind no one name: a package `__init__` has several.
+        if name == "*" {
+            self.out.symbols.push(symbol);
+            return Some(self.out.symbols.len() as u32 - 1);
+        }
         let key = (parent.map_or(0, |p| p + 1), name.to_string());
         if let Some(&existing) = self.seen.get(&key) {
             let old = &mut self.out.symbols[existing as usize];
@@ -570,6 +575,10 @@ mod tests {
             ]
         );
         assert!(fs.symbols.iter().all(|s| s.kind == SymbolKind::Import));
+        // Every star import is kept (a package `__init__` usually has several).
+        let stars = extract("from .base_events import *\nfrom .coroutines import *\nif sys.platform == 'win32':\n    from .windows_events import *\nelse:\n    from .unix_events import *\n");
+        let modules: Vec<&str> = stars.symbols.iter().filter(|s| s.name == "*").map(|s| s.detail.as_str()).collect();
+        assert_eq!(modules, vec![".base_events", ".coroutines", ".windows_events", ".unix_events"]);
     }
 
     #[test]
