@@ -31,6 +31,7 @@ pub(super) enum SettingsPage {
     FileWatchers,
     StartupTasks,
     WebBrowsers,
+    ExternalDocumentation,
     AiAssistant,
     LiveTemplates,
     TextMateBundles,
@@ -65,6 +66,7 @@ impl SettingsPage {
             SettingsPage::FileWatchers => "Tools › File Watchers",
             SettingsPage::StartupTasks => "Tools › Startup Tasks",
             SettingsPage::WebBrowsers => "Tools › Web Browsers and Preview",
+            SettingsPage::ExternalDocumentation => "Tools › Python External Documentation",
             SettingsPage::PythonTools => "Tools › Python Integrated Tools",
             SettingsPage::AiAssistant => "Tools › AI Assistant",
             SettingsPage::Inspections => "Editor › Inspections",
@@ -92,7 +94,7 @@ const TREE: &[(&str, &[(&str, SettingsPage)])] = &[
     ("Project", &[("Python Interpreter", SettingsPage::Interpreter)]),
     ("Version Control", &[("Git", SettingsPage::VersionControl)]),
     ("Build, Execution, Deployment", &[("Trusted Locations", SettingsPage::TrustedLocations)]),
-    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant), ("Shared Indexes", SettingsPage::SharedIndexes), ("Server Certificates", SettingsPage::ServerCertificates)]),
+    ("Tools", &[("Terminal", SettingsPage::Terminal), ("Python Integrated Tools", SettingsPage::PythonTools), ("External Tools", SettingsPage::ExternalTools), ("File Watchers", SettingsPage::FileWatchers), ("Startup Tasks", SettingsPage::StartupTasks), ("Web Browsers", SettingsPage::WebBrowsers), ("AI Assistant", SettingsPage::AiAssistant), ("Shared Indexes", SettingsPage::SharedIndexes), ("Server Certificates", SettingsPage::ServerCertificates), ("Python External Documentation", SettingsPage::ExternalDocumentation)]),
     ("Plugins", &[("Plugins", SettingsPage::Plugins)]),
 ];
 
@@ -274,6 +276,7 @@ pub(super) fn page_modified(page: SettingsPage, old: &Settings, new: &Settings) 
         SettingsPage::ExternalTools => old.external_tools != new.external_tools,
         SettingsPage::FileWatchers => old.file_watchers != new.file_watchers,
         SettingsPage::WebBrowsers => old.browser != new.browser,
+        SettingsPage::ExternalDocumentation => old.external_doc_urls != new.external_doc_urls,
         SettingsPage::AiAssistant => old.ai != new.ai,
         SettingsPage::Terminal => old.terminal != new.terminal,
         SettingsPage::VersionControl => old.vcs != new.vcs,
@@ -874,6 +877,7 @@ impl IdeApp {
                         });
                         ui.label(egui::RichText::new("Tools → Open in Browser (Alt+F2) opens the current file with this command.").color(self.theme.text_dim).small());
                     }
+                    SettingsPage::ExternalDocumentation => self.page_external_documentation(ui),
                     SettingsPage::PythonTools => {
                         ui.heading("Debugger and code insight");
                         ui.checkbox(&mut self.settings.collect_runtime_types, "Collect run-time types information for code insight").on_hover_text("Runs Python scripts and modules under a profiler hook that records argument and return types into .rustpy/runtime_types.json; unannotated code then gets those types in completion, hints and inspections. Slows the program down while enabled.");
@@ -1480,6 +1484,7 @@ impl IdeApp {
         ui.checkbox(&mut i.pep8, "PEP 8 coding style violation (line length, whitespace)");
         ui.checkbox(&mut i.naming, "PEP 8 naming convention violation");
         ui.checkbox(&mut i.code_smells, "Code smells: unreachable code, redeclarations, mutable defaults, shadowed builtins, statement has no effect, …");
+        ui.checkbox(&mut i.probable_bugs, "Probable bugs: unbound local variables, names shadowing outer scopes, protected member access, attributes defined outside __init__, abstract classes, coroutines not awaited");
         ui.checkbox(&mut i.security, "Security: eval/exec, shell=True, unsafe deserialization, hardcoded secrets, os.system, mktemp");
         ui.checkbox(&mut i.compatibility, "Python version compatibility (uses the project interpreter version)");
         ui.checkbox(&mut i.missing_docstrings, "Missing or empty docstring (off by default)");

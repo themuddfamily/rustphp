@@ -1398,6 +1398,16 @@ impl<'a> Inferer<'a> {
                 match name {
                     "__name__" | "__file__" | "__doc__" | "__package__" => Some(self.instance_of("str")),
                     "__dict__" => Some(self.instance_of("dict")),
+                    // PEP 562: a module-level `__getattr__` provides every other
+                    // attribute (incomplete stubs, compiled modules, lazy imports).
+                    _ if name != "__getattr__" => {
+                        let getattr = self.resolve_in_module(&m, "__getattr__", 0)?;
+                        let ret = match self.type_of_binding(&getattr.file, getattr.binding) {
+                            Type::Function(sig) => sig.ret.clone(),
+                            _ => Type::Unknown,
+                        };
+                        Some(ret)
+                    }
                     _ => None,
                 }
             }

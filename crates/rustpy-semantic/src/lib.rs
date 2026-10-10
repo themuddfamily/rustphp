@@ -2,6 +2,8 @@
 //! index, typeshed stubs and type inference (roadmap §2.2).
 
 pub mod endpoints;
+pub mod external_docs;
+pub mod runtime_docs;
 pub mod runtime_types;
 pub mod call_help;
 pub mod calls;
@@ -30,6 +32,8 @@ pub mod typeshed;
 pub mod types;
 pub mod usages;
 
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod insight_tests;
 #[cfg(test)]

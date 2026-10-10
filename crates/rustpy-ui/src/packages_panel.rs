@@ -50,7 +50,8 @@ pub struct PackagesPanel {
     /// Set when a pip task finishes, to its exit code, for callers that started it
     /// with `adopt_task`.
     finished: Option<Option<i32>>,
-    /// A pip task succeeded since the last [`Self::take_packages_changed`].
+    /// A pip task finished: installed packages may have changed (see
+    /// `take_packages_changed`).
     packages_changed: bool,
 }
 
@@ -114,7 +115,9 @@ impl PackagesPanel {
         self.start_task(rustpy_packages::install(&interp, spec, &args))
     }
 
-    /// Whether a pip task has changed the installed packages since the last call.
+    /// Whether a pip task (install, upgrade, uninstall) finished since the last
+    /// call: imports that failed may resolve now, also for an interpreter
+    /// outside the project, whose `site-packages` the file watcher does not see.
     pub fn take_packages_changed(&mut self) -> bool {
         std::mem::take(&mut self.packages_changed)
     }
@@ -218,6 +221,7 @@ impl PackagesPanel {
             if !t.is_running() {
                 let code = t.exit_code();
                 self.finished = Some(code);
+                self.packages_changed = true;
                 let label = t.kind.label();
                 self.log.push(match code {
                     Some(0) => format!("{label}: finished successfully"),

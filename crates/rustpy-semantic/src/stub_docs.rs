@@ -1,7 +1,9 @@
-//! Documentation for definitions that come from typeshed stubs (roadmap
-//! §2.6 "Quick Documentation"). Stubs carry no docstrings, so the docstring of
-//! the same qualified name is read from the interpreter's Python sources
-//! (pure-Python stdlib modules such as `re`, `json` or `subprocess`).
+//! Documentation for definitions that come from stubs (roadmap §2.6 "Quick
+//! Documentation"). Stubs carry no docstrings, so the docstring of the same
+//! qualified name is taken from the interpreter: the docstrings it reported
+//! (`runtime_docs`: builtins and compiled modules such as `math`, `time` or
+//! `itertools`), else its Python sources (pure-Python modules such as `re`,
+//! `json` or `subprocess`, and the runtime package of a PEP 561 stub package).
 
 use rustpy_core::TextRange;
 use rustpy_syntax::ast::{self, AstNode};
@@ -10,18 +12,12 @@ use rustpy_syntax::SyntaxKind;
 use crate::db::Analysis;
 use crate::types::Type;
 
-/// Docstring for a symbol of type `ty` defined in a typeshed stub, taken
-/// from the runtime source of the same module.
+/// Docstring for a symbol of type `ty` defined in a stub, taken from the
+/// interpreter's docstrings or from the runtime source of the same module.
 pub fn doc_for_type(db: &Analysis, ty: &Type) -> Option<String> {
-    let (file_id, range) = match ty {
-        Type::Function(sig) | Type::BoundMethod(sig, _) => sig.def.as_ref().map(|d| (d.file, Some(d.range)))?,
-        Type::Overloaded(sigs) => sigs.iter().find_map(|s| s.def.as_ref()).map(|d| (d.file, Some(d.range)))?,
-        Type::Class(c, _) => (c.file, Some(c.range)),
-        Type::Module(fid) => (*fid, None),
-        _ => return None,
-    };
+    let (file_id, range) = definition_of(ty)?;
     let file = db.file(file_id)?;
-    if !file.path.starts_with("<typeshed>") {
+    if !file.is_stub {
         return None;
     }
     let module = file.module_name.as_deref()?;
@@ -29,11 +25,26 @@ pub fn doc_for_type(db: &Analysis, ty: &Type) -> Option<String> {
         Some(r) => qualname_at(&file.parse.syntax_node(), r)?,
         None => Vec::new(),
     };
+    if let Some(doc) = db.runtime_docs().get(module, &qualname) {
+        return Some(doc.to_string());
+    }
     source_docstring(db, module, &qualname)
 }
 
+/// Where the function, class or module `ty` is defined: its file and the
+/// range of the `def` / `class` statement (`None` for a module).
+pub(crate) fn definition_of(ty: &Type) -> Option<(rustpy_core::FileId, Option<TextRange>)> {
+    match ty {
+        Type::Function(sig) | Type::BoundMethod(sig, _) => sig.def.as_ref().map(|d| (d.file, Some(d.range))),
+        Type::Overloaded(sigs) => sigs.iter().find_map(|s| s.def.as_ref()).map(|d| (d.file, Some(d.range))),
+        Type::Class(c, _) => Some((c.file, Some(c.range))),
+        Type::Module(fid) => Some((*fid, None)),
+        _ => None,
+    }
+}
+
 /// `["Class", "method"]` for the class or function node with `range`.
-fn qualname_at(root: &rustpy_syntax::SyntaxNode, range: TextRange) -> Option<Vec<String>> {
+pub(crate) fn qualname_at(root: &rustpy_syntax::SyntaxNode, range: TextRange) -> Option<Vec<String>> {
     let el = root.covering_element(range);
     let start = match el {
         rustpy_syntax::rowan::NodeOrToken::Node(n) => n,

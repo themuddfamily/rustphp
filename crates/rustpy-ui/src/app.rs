@@ -17,6 +17,7 @@ mod bottom_dock;
 mod choice_popup;
 mod cli_requests;
 mod console_exec;
+mod code_insight;
 mod editor_actions;
 mod find_bar;
 mod git_workflows;
@@ -462,6 +463,8 @@ pub struct IdeApp {
     rt_checked: f64,
     rt_mtime: Option<std::time::SystemTime>,
     rt_analysis: usize,
+    /// Interpreter docstrings and the External Documentation link.
+    docs: code_insight::DocsState,
     /// Last time a notebook model was written into its document.
     notebook_synced: f64,
     /// Cached step definitions: (time, definitions).
@@ -533,7 +536,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -806,12 +809,11 @@ impl IdeApp {
     /// Updates module resolution search paths from the selected interpreter.
     fn apply_interpreter_paths(&mut self) {
         let Some(p) = &self.project else { return };
-        let Some(i) = &p.interpreter else { return };
-        let paths = i.search_paths();
         let mut roots = vec![p.root.clone()];
         roots.extend(p.tree.source_roots.iter().cloned());
-        // Stub `sys.version_info` / `sys.platform` branches follow the interpreter.
-        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(roots, paths, i.major_minor()).with_platform(&i.platform));
+        // Stub `sys.version_info` / `sys.platform` branches follow the interpreter;
+        // source roots apply even without one.
+        let analysis = Analysis::new(code_insight::resolver_for(roots, p.interpreter.as_ref()));
         // Re-sync open files into the new database.
         let analysis = Arc::new(analysis);
         for tab in &mut self.tabs {
@@ -1057,7 +1059,7 @@ impl IdeApp {
         let v = tab.state.doc.version();
         if tab.state.semantic_version != Some(v) && now - self.last_edit_time > 0.3 {
             if let Some(file) = analysis.file_for_path(&path) {
-                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.import_fix_symbols().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect(), ..Default::default() };
+                let opts = InspectionOptions { max_line_length: self.settings.editor.right_margin, pep8: self.settings.inspections.pep8, unused_imports: self.settings.inspections.unused_imports, unused_variables: self.settings.inspections.unused_variables, type_checker: self.settings.inspections.type_checker, security: self.settings.inspections.security, compatibility: self.settings.inspections.compatibility, code_smells: self.settings.inspections.code_smells, naming: self.settings.inspections.naming, missing_docstrings: self.settings.inspections.missing_docstrings, probable_bugs: self.settings.inspections.probable_bugs, python_version: self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.major_minor()).unwrap_or((3, 12)), project_symbols: self.everywhere.import_fix_symbols().filter_map(|(name, _, p, _)| analysis.resolver.module_name_of(p).map(|m| (name.clone(), m))).collect(), ..Default::default() };
                 let mut problems = inspections::inspect(&analysis, &file, &opts);
                 index_ui::add_library_import_fixes(&mut problems, &file, &self.everywhere.index);
                 tab.state.quick_fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
@@ -1130,6 +1132,7 @@ impl IdeApp {
     /// Drains file-system events (debounced) and reconciles open editors with the disk.
     fn poll_fs_events(&mut self, now: f64) {
         let mut touched: Vec<PathBuf> = Vec::new();
+        let mut packages_changed = false;
         if let Some(rx) = &self.fs_events {
             while let Ok(ev) = rx.try_recv() {
                 if let Ok(ev) = ev {
@@ -1138,12 +1141,16 @@ impl IdeApp {
                     }
                     for p in ev.paths {
                         if p.components().any(|c| matches!(c.as_os_str().to_str(), Some(".git" | "__pycache__" | ".rustpy" | "target" | ".venv" | "venv"))) {
+                            packages_changed |= code_insight::is_installed_package_entry(&p);
                             continue;
                         }
                         touched.push(p);
                     }
                 }
             }
+        }
+        if packages_changed {
+            self.packages_changed();
         }
         if !touched.is_empty() {
             self.fs_dirty_since.get_or_insert(now);
@@ -2874,10 +2881,9 @@ impl IdeApp {
         items.push(("Path With Line Number".into(), format!("{}:{}", path.display(), line)));
         items.push(("File Name".into(), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         if let Some(root) = &root {
-            if let Ok(rel) = path.strip_prefix(root) {
-                let module = rel.with_extension("").components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join(".");
+            if let Some(module) = self.project.as_ref().and_then(|p| code_insight::reference_module(&p.analysis.resolver, root, &path)) {
                 let crumbs = tab.state.breadcrumbs();
-                let mut reference = module.trim_end_matches(".__init__").to_string();
+                let mut reference = module;
                 for (c, _) in &crumbs {
                     reference.push('.');
                     reference.push_str(c.trim_end_matches("()"));
@@ -3386,6 +3392,10 @@ impl IdeApp {
             self.install_package(&dist);
             return;
         }
+        if fix.title == inspections::RENAME_ELEMENT_FIX {
+            self.rename_element_fix();
+            return;
+        }
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
             tab.state.apply_text_edits(fix.edits.clone(), &fix.title);
         }
@@ -3516,6 +3526,7 @@ impl IdeApp {
             Some(info) => {
                 self.quick_doc = Some(info);
                 self.quick_doc_at = Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), off));
+                self.docs.quick_doc_url = self.external_doc_url_at_caret();
             }
             None => self.set_status("No documentation found"),
         }
@@ -3859,6 +3870,7 @@ impl IdeApp {
             SmartTypeCompletion => self.open_smart_completion(),
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => self.quick_documentation(),
+            ExternalDocumentation => self.external_documentation(),
             ShowIntentionActions => self.open_intentions(),
             ParameterInfo => self.update_param_info(true),
             FindUsages => self.find_usages(),
@@ -4972,7 +4984,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Code", |ui| {
-                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
+                for a in [Action::CodeCompletion, Action::SmartTypeCompletion, Action::ParameterInfo, Action::QuickDocumentation, Action::ExternalDocumentation, Action::ShowIntentionActions, Action::Generate, Action::SurroundWith, Action::InsertLiveTemplate, Action::CompleteStatement, Action::CommentLine, Action::CommentBlock, Action::ReformatCode, Action::CodeCleanup, Action::FillParagraph, Action::CheckRegExp, Action::GenerateDocstring, Action::UpdateCopyright, Action::OptimizeImports] {
                     item(ui, &mut pending, a);
                 }
                 ui.menu_button("AI Actions", |ui| {
@@ -5602,6 +5614,8 @@ impl IdeApp {
             let theme = self.theme.clone();
             let anchor = caret_rect.map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(200.0, 200.0));
             let mut close = false;
+            let external = self.docs.quick_doc_url.clone();
+            let mut open_external = false;
             egui::Area::new(ui.id().with("quick_doc")).order(egui::Order::Foreground).fixed_pos(anchor).show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
                     ui.set_max_width(560.0);
@@ -5615,8 +5629,15 @@ impl IdeApp {
                     });
                     ui.separator();
                     doc_ui(ui, &info, &theme);
+                    if let Some(url) = &external {
+                        ui.separator();
+                        open_external = ui.link("External documentation (Shift+F1)").on_hover_text(url).clicked();
+                    }
                 });
             });
+            if let (true, Some(url)) = (open_external, &external) {
+                self.open_url(url);
+            }
             if close {
                 self.quick_doc = None;
             }
@@ -8103,6 +8124,7 @@ impl eframe::App for IdeApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
         self.sync_runtime_types(now);
+        self.poll_runtime_docs();
         self.sync_analysis(now);
 
         egui::Panel::top("menu_bar").show(ui, |ui| self.menu_bar(ui));
@@ -8286,11 +8308,16 @@ impl eframe::App for IdeApp {
                         self.set_status(format!("Marked {} as Sources Root", path.display()));
                     }
                     Some(TreeAction::MarkExcluded(path)) => {
+                        let mut was_source_root = false;
                         if let Some(p) = &mut self.project {
-                            p.tree.source_roots.remove(&path);
+                            was_source_root = p.tree.source_roots.remove(&path);
                             p.tree.excluded.insert(path.clone());
                         }
                         self.save_workspace();
+                        if was_source_root {
+                            // Modules no longer resolve from it.
+                            self.apply_interpreter_paths();
+                        }
                         self.set_status(format!("Excluded {}", path.display()));
                     }
                     Some(TreeAction::Unmark(path)) => {

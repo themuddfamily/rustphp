@@ -261,6 +261,10 @@ pub struct InspectionSettings {
     pub code_smells: bool,
     pub naming: bool,
     pub missing_docstrings: bool,
+    /// Probable bugs: unbound locals, shadowed outer names, protected member
+    /// access, attributes defined outside `__init__`, abstract classes,
+    /// coroutines that are not awaited.
+    pub probable_bugs: bool,
     /// Grammar checks in comments, docstrings, Markdown and commit messages.
     pub grammar: bool,
     /// Spelling (typos in identifiers, comments, strings, Markdown, plain text).
@@ -269,7 +273,7 @@ pub struct InspectionSettings {
 
 impl Default for InspectionSettings {
     fn default() -> Self {
-        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, grammar: true, spelling: true }
+        Self { pep8: true, unused_imports: true, unused_variables: true, unresolved_references: true, type_checker: true, security: true, compatibility: true, code_smells: true, naming: true, missing_docstrings: false, probable_bugs: true, grammar: true, spelling: true }
     }
 }
 
@@ -336,6 +340,17 @@ impl Default for TextMateBundle {
     fn default() -> Self {
         Self { path: PathBuf::new(), enabled: true }
     }
+}
+
+/// Settings › Tools › Python External Documentation entry: the page External
+/// Documentation (Shift+F1) opens for symbols of `module` and its submodules.
+/// Placeholders: `{module.name}`, `{module.basename}`, `{element.name}`,
+/// `{element.qname}`, `{class.name}`, `{function.name}`, `{package}`, `{python.version}`.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExternalDocUrl {
+    pub module: String,
+    pub url: String,
 }
 
 /// Settings › Tools › File Watchers entry: runs a program when a matching file is saved.
@@ -479,6 +494,8 @@ pub struct Settings {
     pub plugin_catalog_url: String,
     /// Browser command for "Open in Browser" (empty = system default).
     pub browser: String,
+    /// External Documentation URL patterns that override the built-in ones.
+    pub external_doc_urls: Vec<ExternalDocUrl>,
     /// Semantic highlighting of local variables and parameters ("rainbow").
     pub semantic_highlighting: bool,
     /// Action ids shown by the Quick List popup.

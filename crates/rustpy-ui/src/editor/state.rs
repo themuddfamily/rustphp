@@ -960,10 +960,11 @@ impl EditorState {
         if edits.is_empty() {
             return false;
         }
-        let edits: Vec<Edit> = edits.into_iter().map(|(r, t)| Edit::replace(self.doc.clamp_range(r), t)).collect();
-        let carets: Vec<Caret> = self.carets.iter().map(|k| Caret::new(map_offset(&edits, k.sel.anchor, false), map_offset(&edits, k.sel.head, false))).collect();
-        let mut sorted = edits;
+        let mut sorted: Vec<Edit> = edits.into_iter().map(|(r, t)| Edit::replace(self.doc.clamp_range(r), t)).collect();
+        // `map_offset` walks the edits in document order: callers may list them
+        // in any order (a completion at the caret, then its import at the top).
         sorted.sort_by_key(|e| e.range.start());
+        let carets: Vec<Caret> = self.carets.iter().map(|k| Caret::new(map_offset(&sorted, k.sel.anchor, false), map_offset(&sorted, k.sel.head, false))).collect();
         self.last_op = LastOp::Other;
         self.apply(sorted, carets, EditGroup::Separate, Some(label))
     }
@@ -1073,6 +1074,21 @@ mod map_tests {
         assert_eq!(map_offset(&edits, ts(7), false), ts(8));
         assert_eq!(map_offset(&edits, ts(9), false), ts(9));
         assert_eq!(map_offset(&edits, ts(12), true), ts(12));
+    }
+
+    #[test]
+    fn edits_listed_out_of_order_keep_the_caret_after_the_completion() {
+        // Auto-import completion: `Use` → `User` at the caret, plus an import
+        // inserted at the top, listed in that order.
+        let src = "import os\n\nUse";
+        let mut e = EditorState::from_text(src, Language::Python);
+        e.set_carets(vec![Caret::at(ts(src.len() as u32))]);
+        let at = |s: &str| ts(src.find(s).unwrap() as u32);
+        let edits = vec![(TextRange::new(at("Use"), ts(src.len() as u32)), "User".to_string()), (TextRange::empty(at("\n\nUse")), "\nfrom app.models import User".to_string())];
+        assert!(e.apply_text_edits(edits, "Complete with import"));
+        let text = e.doc.text();
+        assert_eq!(text, "import os\nfrom app.models import User\n\nUser");
+        assert_eq!(e.primary().head(), ts(text.len() as u32), "the caret stays after the completed name");
     }
 }
 

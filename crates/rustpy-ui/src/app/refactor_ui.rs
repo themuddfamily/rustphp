@@ -102,7 +102,7 @@ impl IdeApp {
         let batch: Vec<PathBuf> = paths
             .iter()
             .filter(|p| seen.insert(p.as_path()) && !in_editor.contains(p.as_path()))
-            .filter(|p| !(p.extension().and_then(|e| e.to_str()).is_some_and(|e| e != "py" && e != "pyi") && !p.is_dir()))
+            .filter(|p| !(p.extension().is_some() && !code_insight::is_module_file(p) && !p.is_dir()))
             .cloned()
             .collect();
         if !batch.is_empty() {
