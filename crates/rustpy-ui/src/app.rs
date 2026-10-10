@@ -5467,6 +5467,7 @@ impl IdeApp {
                 ViewEvent::GutterRun(line) => self.gutter_run(i, line, crate::run_context::RunMode::Run),
                 ViewEvent::GutterRunWith(line, mode) => self.gutter_run(i, line, mode),
                 ViewEvent::GutterContext(line) => self.open_breakpoint_popup(i, line, ctx.input(|inp| inp.pointer.hover_pos())),
+                ViewEvent::OpenUrl(url) => self.open_url(&url),
             }
         }
         self.change_popup_ui(ui, i);

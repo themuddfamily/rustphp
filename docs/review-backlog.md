@@ -4,6 +4,8 @@ Findings of the adversarial reviews that were still open when the parallel work 
 (2026-10-10). Some were fixed by follow-up work that was merged without a completed review;
 check each before relying on it. The newest finding lists come first.
 
+Verified on 2026-10-10 after the merges (the stopped follow-ups had fixed these): the analysis-database deadlock, stale Alt+Enter quick fixes (`current_quick_fixes`), UI-thread usage searches waiting behind background jobs (a separate scan pool), the large-file reload bypass, overlapping git operations per repository, rendered docstrings going stale after a reload (`Document::reset` bumps the version and keeps read-only), debugger hover evaluating calls (hover never evaluates calls; Quick Evaluate does), breakpoints moving after edits during a debug session, code insight 2's exponential inference, `# noqa` placement inside strings or after a backslash, keyword-argument completion inside nested brackets, and PyDeprecation on imports of overloaded functions. Fixed afterwards: Rename refuses when an affected editor is read-only (nothing is half-applied), and links in rendered docs open through the IDE (web and mail links only).
+
 ## Core infrastructure: task manager, background analysis, Power Save Mode, indexing UI, large-file mode, freeze detector
 
 State: follow-up stopped part-way; the database deadlock is fixed.

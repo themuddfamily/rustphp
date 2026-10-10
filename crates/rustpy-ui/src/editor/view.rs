@@ -145,6 +145,15 @@ pub enum ViewEvent {
     LargePaste(String),
     /// An editor action ran inside the view (for the Features Trainer).
     Performed(Action),
+    /// A link in rendered documentation was clicked (http, https or mailto).
+    OpenUrl(String),
+}
+
+/// Whether a documentation link may be opened: web and mail links only (a
+/// library's docstring must not open `file:` or other schemes).
+pub fn is_openable_doc_link(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    ["http://", "https://", "mailto:"].iter().any(|p| lower.starts_with(p))
 }
 
 /// Pastes above this size ask for confirmation first.
@@ -1336,8 +1345,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         let press_pointer = if resp.drag_started_by(egui::PointerButton::Primary) { ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()) } else { resp.interact_pointer_pos() };
         // A link in rendered documentation opens in the browser.
         let doc_link_click = if resp.clicked_by(egui::PointerButton::Primary) && !view.sticky_consumed_click { resp.interact_pointer_pos().and_then(doc_hit).and_then(|(p, rel)| p.doc.link_at(ui.ctx(), rel)).map(str::to_string) } else { None };
-        if let Some(url) = &doc_link_click {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+        if let Some(url) = doc_link_click.as_ref().filter(|u| is_openable_doc_link(u)) {
+            // Opened by the app (Settings › Tools › Web Browsers, else the system opener).
+            events.push(ViewEvent::OpenUrl(url.clone()));
         }
         // The gutter next to a rendered docstring only has its toggle.
         let doc_gutter_click = press_pointer.is_some_and(|p| p.x < text_origin.x - 6.0 && line_at_pointer(p).is_some_and(|l| doc_at_line(l).is_some()));
@@ -2074,6 +2084,15 @@ mod clone_caret_gesture_tests {
         v.track_ctrl(true, ctrl, 5.6);
         assert!(!v.clones_caret(Key::ArrowDown, ctrl));
     }
+
+    #[test]
+    fn only_web_and_mail_doc_links_open() {
+        assert!(is_openable_doc_link("https://docs.python.org/3/") && is_openable_doc_link("HTTP://example.org") && is_openable_doc_link("mailto:a@b.c"));
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "ssh://host", "/tmp/x", "relative/page.html"] {
+            assert!(!is_openable_doc_link(bad), "{bad}");
+        }
+    }
+
 }
 
 

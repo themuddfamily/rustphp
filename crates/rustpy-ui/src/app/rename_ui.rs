@@ -211,6 +211,11 @@ impl IdeApp {
         for (path, edits) in &by_file {
             match self.tab_index_of(path) {
                 Some(t) => {
+                    // A read-only editor (a library file) would refuse its edits after
+                    // the others were changed: nothing is renamed instead.
+                    if self.tabs[t].state.doc.is_read_only() {
+                        return Err(format!("{} is read-only: nothing was renamed. Make it writable (the status bar's lock) to rename there too", file_label(path)));
+                    }
                     if !holds_old_name(&self.tabs[t].state.doc, edits, old_name) {
                         return Err(format!("{} changed since the usages were found: nothing was renamed. Run Rename again", file_label(path)));
                     }
