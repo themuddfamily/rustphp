@@ -274,7 +274,7 @@ impl IdeApp {
                 let n = occurrences.len();
                 self.sticky_highlights = occurrences;
                 let items = vec![("This one".to_string(), "Replace this occurrence only".to_string()), (format!("All {n}"), format!("Replace all {n} occurrences"))];
-                self.choice = Some(ChoicePopup { kind: ChoiceKind::ExtractOccurrences(kind, range), title: format!("{n} occurrences found"), items, selected: usize::from(all_by_default) });
+                self.choice = Some(ChoicePopup { selected: usize::from(all_by_default), ..ChoicePopup::new(ChoiceKind::ExtractOccurrences(kind, range), format!("{n} occurrences found"), items) });
                 return;
             }
         }

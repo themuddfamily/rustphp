@@ -312,7 +312,11 @@ impl IdeApp {
         egui::Window::new("New Project").collapsible(false).resizable(true).default_size([680.0, 520.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             egui::Grid::new("newproj_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("Name:");
-                ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(300.0));
+                let name = ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(300.0));
+                // Typing goes to the dialog's first field, never to the editor behind it.
+                if ui.memory(|m| m.focused().is_none()) {
+                    name.request_focus();
+                }
                 ui.end_row();
                 ui.label("Location:");
                 ui.label(egui::RichText::new(st.browser.dir.join(&st.name).display().to_string()).color(theme.text_dim));
@@ -520,7 +524,10 @@ impl IdeApp {
         egui::Window::new("Get from Version Control").collapsible(false).resizable(false).default_width(560.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             egui::Grid::new("clone_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("URL:");
-                ui.add(egui::TextEdit::singleline(&mut st.url).hint_text("https://github.com/user/repo.git").desired_width(420.0));
+                let url = ui.add(egui::TextEdit::singleline(&mut st.url).hint_text("https://github.com/user/repo.git").desired_width(420.0));
+                if ui.memory(|m| m.focused().is_none()) {
+                    url.request_focus();
+                }
                 ui.end_row();
                 ui.label("Directory:");
                 ui.add(egui::TextEdit::singleline(&mut st.dir).desired_width(420.0));

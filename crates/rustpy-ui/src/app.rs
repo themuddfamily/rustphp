@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod choice_popup;
 mod console_exec;
 mod editor_actions;
 mod find_bar;
@@ -63,7 +64,7 @@ use rustpy_text::Document;
 use crate::actions::{Action, KeyChord, Keymap};
 use crate::editor::view::{self, EditorView, ViewConfig, ViewEvent};
 use crate::editor::{EditOptions, EditorState, Language};
-use crate::project_tree::{ProjectTree, TreeAction};
+use crate::project_tree::{ProjectTree, TreeAction, TreeKey};
 use crate::theme::{rgb, UiTheme};
 
 pub struct Tab {
@@ -193,14 +194,18 @@ struct Bookmark {
     description: String,
 }
 
-/// Generic list popup at the caret (Surround With, Insert Live Template).
+/// Generic list popup at the caret or centred (Surround With, Insert Live
+/// Template, Bookmarks, …): see `choice_popup`.
 #[derive(Clone)]
 struct ChoicePopup {
     kind: ChoiceKind,
     title: String,
     /// `(key, description)` rows.
     items: Vec<(String, String)>,
+    /// Index into `items`.
     selected: usize,
+    /// Speed search typed while the popup is open (hides rows it does not match).
+    filter: String,
 }
 
 /// Hover documentation state.
@@ -1657,6 +1662,7 @@ impl IdeApp {
 
     /// Opens `path` with the caret at the start of 0-based `line`.
     fn goto_file_line(&mut self, path: &Path, line: usize) {
+        self.mark_nav_jump();
         self.open_file(path);
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
             tab.state.move_primary_to(rustpy_core::Position::new(line as u32, 0));
@@ -1682,7 +1688,7 @@ impl IdeApp {
                 let items: Vec<(String, String)> = locs.iter().map(|l| (l.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), format!("{}:{}", self.display_path(&l.path), self.location_line(&l.path, l.range.start())))).collect();
                 self.extract_candidates.clear();
                 self.location_choices = locs;
-                self.choice = Some(ChoicePopup { kind: ChoiceKind::Locations, title: "Choose Declaration".into(), items, selected: 0 });
+                self.choice = Some(ChoicePopup::new(ChoiceKind::Locations, "Choose Declaration".into(), items));
             }
         }
     }
@@ -2164,7 +2170,7 @@ impl IdeApp {
                     (format!("{}", n + 1), t)
                 }).collect();
                 self.extract_candidates = cands;
-                self.choice = Some(ChoicePopup { kind: ChoiceKind::Extract(kind), title: "Select the expression to extract".into(), items, selected: 0 });
+                self.choice = Some(ChoicePopup::new(ChoiceKind::Extract(kind), "Select the expression to extract".into(), items));
             }
         }
     }
@@ -2180,7 +2186,7 @@ impl IdeApp {
         items.push(("Change Signature…".into(), "Ctrl+F6".into()));
         items.push(("Move…".into(), "F6".into()));
         items.push(("Safe Delete…".into(), "Alt+Delete".into()));
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::RefactorThis, title: "Refactor This".into(), items, selected: 0 });
+        self.choice = Some(ChoicePopup::new(ChoiceKind::RefactorThis, "Refactor This".into(), items));
     }
 
     /// Navigate → Show Diagram: UML class diagram of the active file (plus direct bases from other files).
@@ -2816,7 +2822,7 @@ impl IdeApp {
             tab.state.set_carets(vec![crate::editor::Caret::new(lr.start() + TextSize::new(lead as u32), lr.end())]);
         }
         let items = templates::surround_templates().iter().map(|t| (t.abbreviation.clone(), t.description.clone())).collect();
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::Surround, title: "Surround With".into(), items, selected: 0 });
+        self.choice = Some(ChoicePopup::new(ChoiceKind::Surround, "Surround With".into(), items));
     }
 
     fn open_insert_live_template(&mut self) {
@@ -2824,7 +2830,7 @@ impl IdeApp {
         let ctx = self.template_context(i);
         let mut items: Vec<(String, String)> = self.templates.iter().filter(|t| t.applies_in(ctx) && !t.is_surround()).map(|t| (t.abbreviation.clone(), t.description.clone())).collect();
         items.sort();
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::LiveTemplate, title: "Insert Live Template".into(), items, selected: 0 });
+        self.choice = Some(ChoicePopup::new(ChoiceKind::LiveTemplate, "Insert Live Template".into(), items));
     }
 
     fn apply_choice(&mut self, idx: usize) {
@@ -2835,9 +2841,11 @@ impl IdeApp {
         }
         let Some(choice) = self.choice.take() else { return };
         let Some((key, _)) = choice.items.get(idx) else { return };
-        let Some(i) = self.active else { return };
+        // Bookmarks, Quick List, Copy Path, … also work with no editor open.
+        let active = self.active;
         match choice.kind {
             ChoiceKind::Surround => {
+                let Some(i) = active else { return };
                 let tab = &self.tabs[i];
                 let doc = &tab.state.doc;
                 let mut range = tab.state.primary().range();
@@ -2869,12 +2877,14 @@ impl IdeApp {
                 }
             }
             ChoiceKind::LiveTemplate => {
+                let Some(i) = active else { return };
                 let caret = self.tabs[i].state.primary().head();
                 if let Some(t) = self.templates.iter().find(|t| &t.abbreviation == key).cloned() {
                     self.expand_template(&t, TextRange::new(caret, caret), None);
                 }
             }
             ChoiceKind::PasteHistory => {
+                let Some(i) = active else { return };
                 if let Some(text) = self.clipboard_history.get(idx).cloned() {
                     let opts = self.edit_options();
                     self.tabs[i].state.paste(&text, &opts);
@@ -2964,7 +2974,7 @@ impl IdeApp {
                 items.push(("Reference".into(), reference));
             }
         }
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::CopyPath, title: "Copy Path / Reference".into(), items, selected: 0 });
+        self.choice = Some(ChoicePopup::new(ChoiceKind::CopyPath, "Copy Path / Reference".into(), items));
     }
 
 
@@ -2997,7 +3007,7 @@ impl IdeApp {
         }
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
         let items: Vec<(String, String)> = self.bookmarks.iter().map(|b| (b.mnemonic.map(|m| m.to_string()).unwrap_or_else(|| "•".into()), format!("{}:{}  {}", b.path.strip_prefix(&root).unwrap_or(&b.path).display(), b.line, b.description))).collect();
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::Bookmarks, title: "Bookmarks".into(), items, selected: 0 });
+        self.choice = Some(ChoicePopup::new(ChoiceKind::Bookmarks, "Bookmarks".into(), items));
     }
 
     fn cycle_bookmark(&mut self, next: bool) {
@@ -3289,7 +3299,7 @@ impl IdeApp {
             ("property".to_string(), "Property getter/setter for a field".to_string()),
             ("test".to_string(), "Test method".to_string()),
         ];
-        self.choice = Some(ChoicePopup { kind: ChoiceKind::Generate, title: "Generate".into(), items, selected: 0 });
+        self.choice = Some(ChoicePopup::new(ChoiceKind::Generate, "Generate".into(), items));
     }
 
     fn generate_member(&mut self, key: String) {
@@ -3382,51 +3392,6 @@ impl IdeApp {
         tab.state.apply(vec![rustpy_text::Edit::insert(at, text)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Generate"));
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.set_status(format!("Generated {key}"));
-    }
-
-    fn draw_choice(&mut self, ui: &mut egui::Ui, caret: Rect) {
-        let Some(choice) = self.choice.clone() else { return };
-        let theme = self.theme.clone();
-        let pos = Pos2::new(caret.left(), caret.bottom() + 2.0);
-        let mut clicked: Option<usize> = None;
-        let mut area = egui::Area::new(ui.id().with("choice_popup")).order(egui::Order::Foreground);
-        if choice.kind.centered() {
-            area = area.anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0));
-        } else {
-            area = area.fixed_pos(pos);
-        }
-        area.show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                ui.set_min_width(if choice.kind.centered() { 560.0 } else { 300.0 });
-                ui.label(egui::RichText::new(&choice.title).color(theme.text_dim).small());
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for (i, (key, desc)) in choice.items.iter().enumerate() {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(300.0), 22.0), Sense::click());
-                        if i == choice.selected {
-                            ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
-                        }
-                        let fg = if i == choice.selected { Color32::WHITE } else { theme.text };
-                        if i < 9 {
-                            ui.painter().text(Pos2::new(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, format!("{}.", i + 1), egui::FontId::proportional(12.0), theme.text_dim);
-                        }
-                        let key_w = if choice.kind.centered() { 180.0 } else { 92.0 };
-                        let key_galley = ui.fonts_mut(|f| f.layout_no_wrap(key.clone(), egui::FontId::monospace(13.0), fg));
-                        let key_x = rect.left() + 28.0;
-                        ui.painter().galley(Pos2::new(key_x, rect.center().y - key_galley.size().y / 2.0), key_galley.clone(), fg);
-                        let desc_x = key_x + key_galley.size().x.max(key_w - 10.0) + 10.0;
-                        ui.painter().text(Pos2::new(desc_x, rect.center().y), Align2::LEFT_CENTER, desc, egui::FontId::proportional(12.0), if i == choice.selected { Color32::WHITE } else { theme.text_dim });
-                        if resp.clicked() {
-                            clicked = Some(i);
-                        }
-                    }
-                });
-            });
-        });
-        if let Some(i) = clicked {
-            self.apply_choice(i);
-        }
     }
 
     /// Alt+Enter: collect quick fixes for problems at the caret (or on its line).
@@ -4329,7 +4294,7 @@ impl IdeApp {
                 if items.is_empty() {
                     self.set_status("Quick List is empty: add action ids in Settings › Keymap › Quick List");
                 } else {
-                    self.choice = Some(ChoicePopup { kind: ChoiceKind::QuickList, title: "Quick List".into(), items, selected: 0 });
+                    self.choice = Some(ChoicePopup::new(ChoiceKind::QuickList, "Quick List".into(), items));
                 }
             }
             TrustProject => self.trust_current_project(),
@@ -4656,7 +4621,7 @@ impl IdeApp {
                     self.set_status("Clipboard history is empty");
                 } else {
                     let items = self.clipboard_history.iter().enumerate().map(|(i, t)| (format!("{}", i + 1), preview_line(t))).collect();
-                    self.choice = Some(ChoicePopup { kind: ChoiceKind::PasteHistory, title: "Paste from History".into(), items, selected: 0 });
+                    self.choice = Some(ChoicePopup::new(ChoiceKind::PasteHistory, "Paste from History".into(), items));
                 }
             }
             CopyPath => self.open_copy_path(),
@@ -4785,12 +4750,16 @@ impl IdeApp {
                 self.left_tool = if self.left_tool == LeftTool::Structure { LeftTool::Project } else { LeftTool::Structure };
             }
             ToggleProjectView => {
-                if self.left_tool != LeftTool::Project {
+                // Alt+1 activates the Project view (it takes the keyboard); in the focused view it hides it.
+                if self.left_tool == LeftTool::Project && self.settings.appearance.show_tool_window_bars && ProjectTree::has_focus(ctx) {
+                    self.settings.appearance.show_tool_window_bars = false;
+                    self.focus_editor = true;
+                } else {
                     self.left_tool = LeftTool::Project;
                     self.settings.appearance.show_tool_window_bars = true;
-                } else {
-                    let v = &mut self.settings.appearance;
-                    v.show_tool_window_bars = !v.show_tool_window_bars;
+                    if let Some(p) = &mut self.project {
+                        p.tree.request_focus();
+                    }
                 }
             }
             ToggleTerminal => {
@@ -4846,7 +4815,10 @@ impl IdeApp {
                 if let Some(path) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
                     if let Some(p) = &mut self.project {
                         p.tree.reveal(&path);
+                        p.tree.request_focus();
                     }
+                    self.left_tool = LeftTool::Project;
+                    self.settings.appearance.show_tool_window_bars = true;
                 }
             }
             other => {
@@ -4889,13 +4861,20 @@ impl IdeApp {
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
+        // Settings › Keymap recording a shortcut owns every key (it is recorded, not run).
+        if self.capture_shortcut_keys(ui.ctx()) {
+            return;
+        }
+        // Tab / Enter template keys act only in the editor that has the keyboard
+        // (not while the Project view or a field has it).
+        let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
         // Template stops must follow the edits of the last frame before keys use them.
         if self.template_session.is_some() {
             self.sync_template_session();
         }
         // Double Shift → Search Everywhere.
         let shift_pressed = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::ShiftLeft | egui::Key::ShiftRight, pressed: true, repeat: false, modifiers, .. } if !modifiers.ctrl && !modifiers.alt)));
-        if shift_pressed {
+        if shift_pressed && !self.ide_shortcuts_blocked() {
             let now = ui.input(|i| i.time);
             if now - self.last_shift_press < 0.35 && !self.everywhere.visible {
                 self.open_everywhere(EverywhereTab::All);
@@ -4945,37 +4924,8 @@ impl IdeApp {
             self.quick_doc = None;
         }
         if self.choice.is_some() {
-            let n = self.choice.as_ref().map(|c| c.items.len()).unwrap_or(0);
-            let consume = |ui: &mut egui::Ui, key: egui::Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-            if consume(ui, egui::Key::ArrowDown) && n > 0 {
-                if let Some(c) = &mut self.choice {
-                    c.selected = (c.selected + 1).min(n - 1);
-                }
-            }
-            if consume(ui, egui::Key::ArrowUp) {
-                if let Some(c) = &mut self.choice {
-                    c.selected = c.selected.saturating_sub(1);
-                }
-            }
-            if consume(ui, egui::Key::Enter) {
-                let s = self.choice.as_ref().map(|c| c.selected).unwrap_or(0);
-                self.apply_choice(s);
-            } else if consume(ui, egui::Key::Escape) {
-                if matches!(self.choice.as_ref().map(|c| c.kind), Some(ChoiceKind::ExtractOccurrences(..))) {
-                    self.sticky_highlights.clear();
-                }
-                self.choice = None;
-                self.focus_editor = true;
-            } else {
-                for (n_key, key) in [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9].into_iter().enumerate() {
-                    if consume(ui, key) && n_key < n {
-                        ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
-                        self.apply_choice(n_key);
-                        break;
-                    }
-                }
-            }
-        } else if !self.completion.visible && ui.input(|i| i.key_pressed(egui::Key::Tab) && i.modifiers.is_none()) {
+            self.choice_popup_keys(ui);
+        } else if !self.completion.visible && editor_focused && ui.input(|i| i.key_pressed(egui::Key::Tab) && i.modifiers.is_none()) {
             let handled = if self.template_session.is_some() {
                 self.next_template_stop();
                 self.template_session.is_some() || true
@@ -4985,7 +4935,7 @@ impl IdeApp {
             if handled {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             }
-        } else if !self.completion.visible && self.caret_in_template_variable() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
+        } else if !self.completion.visible && editor_focused && self.caret_in_template_variable() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
             // Enter finishes the variable being edited (like Tab), as in PyCharm.
             self.next_template_stop();
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
@@ -5037,10 +4987,13 @@ impl IdeApp {
                 })
                 .collect()
         });
-        let editor_focused = self.active.and_then(|i| self.tabs.get(i)).map(|t| ui.memory(|m| m.has_focus(t.view.id))).unwrap_or(false);
         let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
+        let tree_focused = self.project.is_some() && ProjectTree::has_focus(ui.ctx());
         for (key, physical_key, mods) in pressed {
             let Some(action) = self.keymap.lookup_key(key, physical_key, mods) else { continue };
+            if tree_focused && TreeKey::from_key(key, mods, Some(action)).is_some() {
+                continue; // the focused Project view handles it (Rename, Delete, arrows, Enter, …)
+            }
             if self.bottom == Some(BottomTool::Run) && self.run_panel.focused && matches!(action, Action::Find | Action::FindNext | Action::FindPrevious) {
                 continue; // the Run console has its own find bar
             }
@@ -5062,7 +5015,7 @@ impl IdeApp {
                 ui.input_mut(|i| i.consume_key(mods, key));
                 continue;
             }
-            if view::is_editor_action(action) {
+            if view::is_editor_action(action) || self.ide_shortcuts_blocked() {
                 continue;
             }
             if ui.input_mut(|i| i.consume_key(mods, key)) {
@@ -5620,6 +5573,8 @@ impl IdeApp {
                 });
             });
             if let Some(r) = jump {
+                // A breadcrumb is a navigation: Back returns here however short the jump.
+                self.mark_nav_jump();
                 self.tabs[i].state.reveal_offset(r.start());
                 self.tabs[i].state.set_carets(vec![crate::editor::Caret::at(r.start())]);
                 self.focus_editor = true;
@@ -5804,10 +5759,6 @@ impl IdeApp {
             if let Some(rect) = caret_rect {
                 self.draw_intentions(ui, rect, &fixes, selected);
             }
-        }
-        if self.choice.is_some() {
-            let rect = caret_rect.unwrap_or_else(|| Rect::from_min_size(ui.max_rect().left_top() + Vec2::new(40.0, 40.0), Vec2::new(2.0, 18.0)));
-            self.draw_choice(ui, rect);
         }
         if let Some((text, since)) = self.context_info.clone() {
             if now - since < 3.0 {
@@ -6124,6 +6075,7 @@ impl IdeApp {
             }
         });
         if let Some(r) = jump {
+            self.mark_nav_jump();
             let tab = &mut self.tabs[i];
             tab.state.reveal_offset(r.start());
             tab.state.set_carets(vec![crate::editor::Caret::at(r.start())]);
@@ -6165,6 +6117,7 @@ impl IdeApp {
             }
         });
         if let Some((p, line)) = open {
+            self.mark_nav_jump();
             self.open_file(&p);
             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                 tab.state.go_to_line(line + 1, None);
@@ -6223,6 +6176,7 @@ impl IdeApp {
                             let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                             let full = crate::run_panel::resolve_output_path(&root, &path);
                             if full.is_file() {
+                                self.mark_nav_jump();
                                 self.open_file(&full);
                                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                                     tab.state.go_to_line(line, None);
@@ -6335,6 +6289,7 @@ impl IdeApp {
                     match ev {
                         HttpEvent::Status(m) => self.set_status(m),
                         HttpEvent::Navigate(p, line) => {
+                            self.mark_nav_jump();
                             self.open_file(&p);
                             if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                                 tab.state.go_to_line(line, None);
@@ -6440,6 +6395,7 @@ impl IdeApp {
                     match ev {
                         ProfilerEvent::Navigate(path, line) => {
                             if path.is_file() {
+                                self.mark_nav_jump();
                                 self.open_file(&path);
                                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                                     tab.state.go_to_line(line, None);
@@ -6553,6 +6509,7 @@ impl IdeApp {
                     match ev {
                         TestPanelEvent::Navigate(path, line) => {
                             if path.is_file() {
+                                self.mark_nav_jump();
                                 self.open_file(&path);
                                 if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                                     tab.state.go_to_line(line, None);
@@ -6765,6 +6722,7 @@ impl IdeApp {
                     self.toggle_breakpoint(&p, l - 1);
                 }
                 if let Some((p, l)) = jump {
+                    self.mark_nav_jump();
                     self.open_file(&p);
                     if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
                         tab.state.go_to_line(l, None);
@@ -7114,8 +7072,14 @@ impl IdeApp {
                         return;
                     };
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.git_panel.new_branch_name).hint_text("New branch name").desired_width(220.0));
-                        if ui.add_enabled(!self.git_panel.new_branch_name.trim().is_empty(), egui::Button::new("Create & Checkout")).clicked() {
+                        // The name field has the keyboard (like the popup's field in PyCharm) and Enter in it creates the branch.
+                        let field = ui.add(egui::TextEdit::singleline(&mut self.git_panel.new_branch_name).hint_text("New branch name").desired_width(220.0));
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if !enter && ui.memory(|m| m.focused().is_none()) {
+                            field.request_focus();
+                        }
+                        let named = !self.git_panel.new_branch_name.trim().is_empty();
+                        if ui.add_enabled(named, egui::Button::new("Create & Checkout")).clicked() || (enter && named) {
                             let name = self.git_panel.new_branch_name.trim().to_string();
                             msg = Some(match git.create_branch(&name, true) {
                                 Ok(()) => format!("Switched to new branch '{name}'"),
@@ -7222,8 +7186,11 @@ impl IdeApp {
                     if files_changed {
                         self.reload_changed_files();
                     }
+                    self.focus_editor = true;
                 } else if open {
                     self.dialog = Dialog::Branches;
+                } else {
+                    self.focus_editor = true;
                 }
             }
             Dialog::InterpreterPicker => {
@@ -8739,8 +8706,9 @@ impl eframe::App for IdeApp {
                     return;
                 }
                 let mut action = None;
+                let keyboard = self.editor_keyboard();
                 if let Some(p) = &mut self.project {
-                    action = p.tree.ui(ui, &theme);
+                    action = p.tree.ui(ui, &theme, &self.keymap, keyboard);
                 }
                 match action {
                     Some(TreeAction::OpenFile(path)) => {
@@ -8749,7 +8717,10 @@ impl eframe::App for IdeApp {
                         } else {
                             self.open_file(&path);
                         }
+                        // A single click keeps the keyboard in the Project view.
+                        self.focus_editor = false;
                     }
+                    Some(TreeAction::FocusEditor) => self.focus_editor = true,
                     Some(TreeAction::OpenFileDoubleClick(path)) => {
                         self.open_file(&path);
                         if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
@@ -8852,6 +8823,7 @@ impl eframe::App for IdeApp {
             }
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(rgb(self.scheme.editor.background))).show(ui, |ui| self.editor_area(ui));
+        self.draw_choice_popup(&ctx);
         self.dialogs(&ctx);
         {
             let theme = self.theme.clone();
