@@ -83,7 +83,12 @@ pub struct ColorScheme {
 
 impl ColorScheme {
     pub fn style(&self, tag: HighlightTag) -> TextStyle {
-        self.styles.get(&tag).copied().unwrap_or_default()
+        match self.styles.get(&tag) {
+            Some(style) => *style,
+            // Schemes saved before the tag existed gray unused code like comments.
+            None if tag == HighlightTag::Unused => TextStyle { fg: self.styles.get(&HighlightTag::Comment).and_then(|c| c.fg), ..Default::default() },
+            None => TextStyle::default(),
+        }
     }
 
     pub fn by_name(name: &str) -> Option<ColorScheme> {
@@ -141,6 +146,7 @@ impl ColorScheme {
             (T::Emphasis, TextStyle { italic: true, ..Default::default() }),
             (T::Strong, TextStyle { bold: true, ..Default::default() }),
             (T::Variable, TextStyle::fg(0x9876AA)),
+            (T::Unused, TextStyle::fg(0x72737A)),
         ];
         ColorScheme {
             name: "Darcula".into(),
@@ -225,6 +231,7 @@ impl ColorScheme {
             (T::Emphasis, TextStyle { italic: true, ..Default::default() }),
             (T::Strong, TextStyle { bold: true, ..Default::default() }),
             (T::Variable, TextStyle::fg(0x871094)),
+            (T::Unused, TextStyle::fg(0x8C8C8C)),
         ];
         ColorScheme {
             name: "IntelliJ Light".into(),
@@ -302,11 +309,30 @@ impl ColorScheme {
             (T::Heading, TextStyle::fg(0xFFFF00).bold()),
             (T::Link, TextStyle { fg: Some(Rgb::hex(0x4FC3F7)), underline: true, ..Default::default() }),
             (T::Variable, TextStyle::fg(0xC792EA)),
+            (T::Unused, TextStyle::fg(0x9A9A9A)),
             (T::Rainbow1, TextStyle::fg(0xB4FF7A)), (T::Rainbow2, TextStyle::fg(0x7AC8FF)), (T::Rainbow3, TextStyle::fg(0xFFB37A)), (T::Rainbow4, TextStyle::fg(0xE59AFF)), (T::Rainbow5, TextStyle::fg(0x7AFFF0)), (T::Rainbow6, TextStyle::fg(0xFFF27A)),
         ];
         for (t, s) in overrides {
             scheme.styles.insert(t, s);
         }
         scheme
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unused_code_is_gray_in_every_scheme() {
+        for name in ColorScheme::builtin_names() {
+            let s = ColorScheme::by_name(name).unwrap();
+            let fg = s.style(HighlightTag::Unused).fg.unwrap_or_else(|| panic!("{name}"));
+            assert_ne!(fg, s.editor.foreground, "{name}");
+        }
+        // A custom scheme saved before the tag existed falls back to the comment color.
+        let mut s = ColorScheme::darcula();
+        s.styles.remove(&HighlightTag::Unused);
+        assert_eq!(s.style(HighlightTag::Unused).fg, s.style(HighlightTag::Comment).fg);
     }
 }

@@ -104,11 +104,13 @@ pub fn keyword_target(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, to
     // Keywords of a class header (`metaclass=`) are not call arguments.
     let Some(call) = kw.parent().filter(|p| p.kind() == SyntaxKind::ARG_LIST).and_then(|l| l.parent()).and_then(ast::CallExpr::cast) else { return KeywordTarget::NoParam };
     let Some(callee) = call.callee() else { return KeywordTarget::Unresolved };
-    let sig = match inf.type_of_expr(file, &callee) {
-        Type::Function(s) | Type::BoundMethod(s, _) => Some(s),
-        Type::Overloaded(v) => v.first().cloned(),
-        Type::Class(c, _) => inf.constructor(&c).and_then(|t| t.signature().cloned()),
-        _ => None,
+    // The overload (or conditional definition) the arguments select.
+    let sigs = crate::call_help::signatures_of(inf, &inf.type_of_expr(file, &callee));
+    let sig = if sigs.len() > 1 {
+        let (pos, kws) = inf.call_args(file, &call);
+        crate::call_help::select_for_call(inf, &sigs, &pos, &kws)
+    } else {
+        sigs.into_iter().next()
     };
     let Some(def_ref) = sig.as_ref().and_then(|s| s.def.clone()) else { return KeywordTarget::Unresolved };
     let name = tok.text();
@@ -420,11 +422,9 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
             let info = HoverInfo { signature: format!("class {}{}", c.name_text(), c.arguments().map(|a| a.syntax().text().to_string()).unwrap_or_default()), docstring: c.docstring().map(|d| d.value()), origin: file.module_name.clone(), kind: Some("class") };
             return Some(info);
         }
-        SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::MATCH_CAPTURE_PATTERN | SyntaxKind::KEYWORD_ARG => {
-            let (id, _) = file.scopes.binding_at(offset).or({
-                // Keyword argument: no binding; show the parameter type if resolvable.
-                None
-            })?;
+        SyntaxKind::KEYWORD_ARG => return keyword_arg_hover(&inf, file, &parent, &name),
+        SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::MATCH_CAPTURE_PATTERN => {
+            let (id, _) = file.scopes.binding_at(offset)?;
             (inf.type_of_binding(file, id), file.module_name.clone())
         }
         _ => return None,
@@ -433,6 +433,29 @@ pub fn hover_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
     // Stubs carry no docstrings: use the interpreter's source of the same name.
     let doc = doc.or_else(|| crate::stub_docs::doc_for_type(db, &ty));
     Some(HoverInfo { signature: user_facing_types(&signature), docstring: doc, origin, kind: Some(kind) })
+}
+
+/// Hover on `name` in `f(name=…)`: the parameter of the overload the call selects.
+fn keyword_arg_hover(inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &rustpy_syntax::SyntaxNode, name: &str) -> Option<HoverInfo> {
+    let call = kw.ancestors().find_map(ast::CallExpr::cast)?;
+    let callee = call.callee()?;
+    let sigs = crate::call_help::signatures_of(inf, &inf.type_of_expr(file, &callee));
+    let (pos, kws) = inf.call_args(file, &call);
+    let sig = crate::call_help::select_for_call(inf, &sigs, &pos, &kws)?;
+    let p = sig.params.iter().find(|p| p.name == name && p.kind != crate::types::ParamKind::PositionalOnly);
+    let text = match p {
+        Some(p) => crate::call_help::param_text(p),
+        None => {
+            let kwargs = sig.params.iter().find(|p| p.kind == crate::types::ParamKind::KwArgs)?;
+            if kwargs.ty.is_unknown() { name.to_string() } else { format!("{name}: {}", kwargs.ty) }
+        }
+    };
+    let origin = match &callee {
+        ast::Expr::Name(n) => n.name_text(),
+        ast::Expr::Attribute(a) => a.attr_text(),
+        other => other.syntax().text().to_string(),
+    };
+    Some(HoverInfo { signature: user_facing_types(&text), docstring: None, origin: Some(origin), kind: Some("parameter") })
 }
 
 /// Shows types inference could not determine as `Any`, as PyCharm does.
@@ -471,141 +494,52 @@ pub fn describe(inf: &Inferer<'_>, name: &str, ty: &Type) -> (String, &'static s
     }
 }
 
-/// Parameter Info (Ctrl+P): the signature of the call enclosing `offset`.
+/// Parameter Info (Ctrl+P): the signatures of the call enclosing `offset`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignatureHelp {
-    /// Full signature text, e.g. `greet(name: str, excited: bool = False) -> str`.
+    /// Full text of the selected signature, e.g. `greet(name: str, excited: bool = False) -> str`.
     pub label: String,
     /// Byte ranges of each parameter inside `label`.
     pub params: Vec<(usize, usize)>,
     pub active: Option<usize>,
     pub docstring: Option<String>,
+    /// Number of signatures (overloads).
     pub overloads: usize,
+    /// Every signature in declaration order (overloads, conditional definitions).
+    pub signatures: Vec<SignatureLabel>,
+    /// The signature the arguments typed so far select (index into `signatures`).
+    pub active_signature: usize,
+}
+
+/// One signature of [`SignatureHelp`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignatureLabel {
+    pub label: String,
+    /// Byte ranges of each parameter inside `label`.
+    pub params: Vec<(usize, usize)>,
+    /// Parameter the argument at the caret fills (keywords map by name).
+    pub active: Option<usize>,
 }
 
 pub fn signature_help(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<SignatureHelp> {
     let offset = crate::clamp_offset(file, offset);
     let inf = Inferer::new(db);
-    let root = file.parse.syntax_node();
-    // Find the innermost ARG_LIST whose parentheses enclose the caret.
-    let mut tok = root.token_at_offset(offset).left_biased().or_else(|| root.token_at_offset(offset).right_biased())?;
-    // Trivia (spaces, newlines) attaches to the enclosing statement; step back to code.
-    while tok.kind().is_trivia() || matches!(tok.kind(), SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT) {
-        tok = tok.prev_token()?;
-    }
-    let arg_list = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::ARG_LIST && n.first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN && t.text_range().end() <= offset) && n.last_token().map(|t| t.kind() != SyntaxKind::R_PAREN || t.text_range().start() >= offset).unwrap_or(true))?;
-    let call = arg_list.parent()?;
-    let callee_ty = match call.kind() {
-        SyntaxKind::CALL_EXPR => inf.type_of_expr(file, &ast::CallExpr::cast(call.clone())?.callee()?),
-        SyntaxKind::CLASS_DEF => return None,
-        _ => return None,
-    };
-    let name = ast::CallExpr::cast(call.clone()).and_then(|c| c.callee()).map(|c| match c {
-        ast::Expr::Name(n) => n.name_text(),
-        ast::Expr::Attribute(a) => a.attr_text(),
-        other => other.syntax().text().to_string(),
-    }).unwrap_or_default();
-    // Collect argument positions typed so far.
-    let args = ast::ArgList::cast(arg_list.clone())?;
-    let mut positional_before = 0usize;
-    let mut keyword_at_caret: Option<String> = None;
-    let mut in_kw = false;
-    for a in args.args() {
-        let r = a.syntax().text_range();
-        if r.start() > offset {
-            break;
-        }
-        match &a {
-            ast::AnyArg::Keyword(k) => {
-                if r.contains_inclusive(offset) {
-                    keyword_at_caret = Some(k.name_text());
-                    in_kw = true;
-                }
-            }
-            _ => {
-                if (r.end() < offset || !r.contains_inclusive(offset))
-                    && r.end() <= offset {
-                        positional_before += 1;
-                    }
-            }
-        }
-    }
-    // Count commas before the caret directly from tokens for robustness.
-    let commas = arg_list.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::COMMA && t.text_range().end() <= offset).count();
-    let active_pos = commas.max(positional_before.saturating_sub(if in_kw { 1 } else { 0 }));
-    let sigs: Vec<Arc<crate::types::Signature>> = match &callee_ty {
-        Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => vec![s.clone()],
-        Type::Overloaded(v) => v.clone(),
-        Type::Class(c, _) => match inf.constructor(c) {
-            Some(Type::Overloaded(v)) => v,
-            Some(t) => t.signature().cloned().into_iter().collect(),
-            None => Vec::new(),
-        },
-        _ => Vec::new(),
-    };
-    let sig = sigs.first()?.clone();
-    let mut label = format!("{name}(");
-    let mut params = Vec::new();
-    let mut seen_kw_sep = false;
-    for (i, p) in sig.params.iter().enumerate() {
-        if i > 0 {
-            label.push_str(", ");
-        }
-        if p.kind == crate::types::ParamKind::KeywordOnly && !seen_kw_sep && !sig.params[..i].iter().any(|q| q.kind == crate::types::ParamKind::VarArgs) {
-            label.push_str("*, ");
-            seen_kw_sep = true;
-        }
-        let start = label.len();
-        let mut text = match p.kind {
-            crate::types::ParamKind::VarArgs => format!("*{}", p.name),
-            crate::types::ParamKind::KwArgs => format!("**{}", p.name),
-            _ => p.name.to_string(),
-        };
-        if !p.ty.is_unknown() {
-            text.push_str(&format!(": {}", p.ty));
-        }
-        if let Some(d) = &p.default_text {
-            text.push_str(if p.ty.is_unknown() { "=" } else { " = " });
-            text.push_str(d);
-        }
-        label.push_str(&text);
-        params.push((start, label.len()));
-        if p.kind == crate::types::ParamKind::PositionalOnly && sig.params.get(i + 1).map(|q| q.kind != crate::types::ParamKind::PositionalOnly).unwrap_or(true) {
-            label.push_str(", /");
-        }
-    }
-    label.push(')');
-    if !sig.ret.is_unknown() {
-        label.push_str(&format!(" -> {}", sig.ret));
-    }
-    let active = match keyword_at_caret {
-        Some(k) => sig.params.iter().position(|p| p.name == k).or_else(|| sig.params.iter().position(|p| p.kind == crate::types::ParamKind::KwArgs)),
-        None => {
-            let mut idx = None;
-            let mut seen = 0;
-            for (i, p) in sig.params.iter().enumerate() {
-                match p.kind {
-                    crate::types::ParamKind::VarArgs => {
-                        if active_pos >= seen {
-                            idx = Some(i);
-                        }
-                        break;
-                    }
-                    crate::types::ParamKind::KeywordOnly | crate::types::ParamKind::KwArgs => break,
-                    _ => {
-                        if seen == active_pos {
-                            idx = Some(i);
-                            break;
-                        }
-                        seen += 1;
-                    }
-                }
-            }
-            idx
-        }
-    };
+    let ctx = crate::call_help::call_context(&inf, file, offset)?;
+    let active_signature = ctx.active_signature(&inf);
+    let signatures: Vec<SignatureLabel> = ctx
+        .signatures
+        .iter()
+        .map(|sig| {
+            let (label, params) = crate::call_help::signature_label(&ctx.name, sig);
+            SignatureLabel { label, params, active: ctx.active_param(sig) }
+        })
+        .collect();
+    let selected = signatures.get(active_signature)?.clone();
+    // Stubs carry no docstrings: use the interpreter's source of the same name.
+    let sig = &ctx.signatures[active_signature];
     let docstring = sig.docstring.as_ref().map(|d| d.to_string()).or_else(|| crate::stub_docs::doc_for_type(db, &Type::Function(sig.clone())));
-    Some(SignatureHelp { label, params, active, docstring: docstring.map(|d| d.lines().next().unwrap_or("").to_string()), overloads: sigs.len() })
+    let docstring = docstring.map(|d| d.lines().next().unwrap_or("").to_string());
+    Some(SignatureHelp { label: selected.label, params: selected.params, active: selected.active, docstring, overloads: signatures.len(), signatures, active_signature })
 }
 
 /// Semantic diagnostics: syntax errors plus unresolved references.
@@ -652,6 +586,8 @@ pub fn diagnostics(db: &Analysis, file: &Arc<FileInfo>) -> Vec<Diagnostic> {
                 let base = inf.type_of_expr(file, &obj);
                 let check = match &base {
                     Type::Module(_) => true,
+                    // An instance of `type` is some class: any class attribute may exist.
+                    Type::Instance(c, _) if c.name == "type" && inf.builtin_class("type").as_ref() == Some(c) => false,
                     Type::Instance(c, _) | Type::Class(c, _) => checkable(c),
                     Type::Super { receiver, .. } => receiver.class_ref().is_some_and(&mut checkable),
                     _ => false,
@@ -870,6 +806,9 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         }
     }
 
+    // `name=` for the parameters of the call when an argument starts here.
+    items.extend(crate::call_help::keyword_argument_items(&inf, file, offset, prefix_start));
+
     // Names in scope (LEGB) + builtins + keywords. A function's scope runs to
     // the next statement, so on the blank lines after its body the caret's
     // indentation decides: dedented to the `def` (or further) is outside it.
@@ -989,13 +928,19 @@ fn short_detail(ty: &Type) -> String {
     }
 }
 
+/// A `name=` keyword-argument item; it sorts above other items of the same
+/// rank (a local `name` included), as in PyCharm.
+pub fn is_keyword_argument(item: &CompletionItem) -> bool {
+    item.kind == CompletionKind::Parameter && item.label.ends_with('=')
+}
+
 pub(crate) fn finish(mut items: Vec<CompletionItem>, prefix: &str) -> Vec<CompletionItem> {
     let lower = prefix.to_lowercase();
     items.retain(|i| matches_prefix(&i.label, &lower));
     items.sort_by(|a, b| {
         let a_exact = a.label.to_lowercase().starts_with(&lower);
         let b_exact = b.label.to_lowercase().starts_with(&lower);
-        b_exact.cmp(&a_exact).then(a.priority.cmp(&b.priority)).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+        b_exact.cmp(&a_exact).then(a.priority.cmp(&b.priority)).then_with(|| is_keyword_argument(b).cmp(&is_keyword_argument(a))).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
     });
     items.dedup_by(|a, b| a.label == b.label && a.kind == b.kind);
     items
@@ -1186,16 +1131,13 @@ pub fn inlay_hints(db: &Analysis, file: &Arc<FileInfo>, params: bool, types: boo
                 if positional.is_empty() || args.iter().any(|a| matches!(a, ast::AnyArg::Star(_))) {
                     continue;
                 }
-                let callee_ty = inf.type_of_expr(file, &callee);
-                let sig: Option<Arc<crate::types::Signature>> = match &callee_ty {
-                    Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => Some(s.clone()),
-                    Type::Overloaded(v) => v.first().cloned(),
-                    Type::Class(c, _) => match inf.constructor(c) {
-                        Some(Type::Overloaded(v)) => v.first().cloned(),
-                        Some(t) => t.signature().cloned(),
-                        None => None,
-                    },
-                    _ => None,
+                // The overload the arguments select.
+                let sigs = crate::call_help::signatures_of(&inf, &inf.type_of_expr(file, &callee));
+                let sig = if sigs.len() == 1 {
+                    sigs.into_iter().next()
+                } else {
+                    let (pos, kw) = inf.call_args(file, &call);
+                    crate::call_help::select_for_call(&inf, &sigs, &pos, &kw)
                 };
                 let Some(sig) = sig else { continue };
                 for (pi, arg) in positional.iter().enumerate() {

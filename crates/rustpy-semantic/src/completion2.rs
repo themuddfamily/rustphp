@@ -17,7 +17,7 @@ use crate::db::{Analysis, FileInfo};
 use crate::features::{self, CompletionItem, CompletionKind};
 use crate::infer::Inferer;
 use crate::scope::{BindingKind, ScopeId};
-use crate::types::{ParamKind, Type};
+use crate::types::Type;
 use crate::typeshed;
 
 // ---------------------------------------------------------------------------
@@ -253,49 +253,10 @@ fn call_argument_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, arg_list: &Syntax
             return None;
         }
     }
-    let call = ast::CallExpr::cast(arg_list.parent()?)?;
-    let callee = call.callee()?;
-    let callee_name = match &callee {
-        ast::Expr::Name(n) => n.name_text(),
-        ast::Expr::Attribute(a) => a.attr_text(),
-        other => other.syntax().text().to_string(),
-    };
-    let callee_ty = inf.type_of_expr(file, &callee);
-    let sig = match &callee_ty {
-        Type::Function(s) | Type::BoundMethod(s, _) | Type::Callable(s) => s.clone(),
-        Type::Overloaded(v) => v.first()?.clone(),
-        Type::Class(c, _) => match inf.constructor(c)? {
-            Type::Overloaded(v) => v.first()?.clone(),
-            t => t.signature()?.clone(),
-        },
-        _ => return None,
-    };
-    // Keyword argument: `f(name=<caret>)` (also when the value is still missing).
-    let text: &str = &file.text;
-    let pre = line_prefix(text, usize::from(anchor));
-    let kw_name = if let Some(rest) = pre.strip_suffix('=') {
-        let rest = rest.trim_end();
-        let name: String = rest.chars().rev().take_while(|c| rustpy_core::is_ident_continue(*c)).collect::<String>().chars().rev().collect();
-        let is_comparison = rest.ends_with('=') || rest.ends_with('!') || rest.ends_with('<') || rest.ends_with('>');
-        if !name.is_empty() && !is_comparison { Some(name) } else { None }
-    } else {
-        call.arg_list().into_iter().flat_map(|l| l.args().collect::<Vec<_>>()).find_map(|a| match a {
-            ast::AnyArg::Keyword(k) if k.syntax().text_range().contains_inclusive(anchor) => Some(k.name_text()),
-            _ => None,
-        })
-    };
-    if let Some(kw) = kw_name {
-        let p = sig.params.iter().find(|p| p.name == kw.as_str() && !matches!(p.kind, ParamKind::VarArgs | ParamKind::KwArgs))?;
-        return Some((p.ty.clone(), ExpectedContext::Argument(callee_name, p.name.to_string())));
-    }
-    // Positional: count the commas before the caret.
-    let index = arg_list.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::COMMA && t.text_range().end() <= anchor).count();
-    let positional: Vec<&crate::types::Param> = sig.params.iter().filter(|p| matches!(p.kind, ParamKind::PositionalOnly | ParamKind::Normal)).collect();
-    if let Some(p) = positional.get(index) {
-        return Some((p.ty.clone(), ExpectedContext::Argument(callee_name, p.name.to_string())));
-    }
-    let varargs = sig.params.iter().find(|p| p.kind == ParamKind::VarArgs)?;
-    Some((varargs.ty.clone(), ExpectedContext::Argument(callee_name, varargs.name.to_string())))
+    // The overload the arguments typed so far select; keywords map by name.
+    let ctx = crate::call_help::call_context_in(inf, file, arg_list, anchor)?;
+    let (name, ty) = ctx.expected_parameter(inf)?;
+    Some((ty, ExpectedContext::Argument(ctx.name, name.to_string())))
 }
 
 fn enclosing_return_type(inf: &Inferer<'_>, file: &Arc<FileInfo>, anchor: TextSize) -> Option<Type> {
@@ -807,7 +768,7 @@ pub fn filter_items(items: Vec<CompletionItem>, prefix: &str, settings: &Complet
         .filter(|i| !(settings.hide_used && i.label.as_str() == prefix))
         .filter_map(|i| match_score(&i.label, prefix, settings).map(|s| (s, i)))
         .collect();
-    scored.sort_by(|(sa, a), (sb, b)| sa.cmp(sb).then(a.priority.cmp(&b.priority)).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
+    scored.sort_by(|(sa, a), (sb, b)| sa.cmp(sb).then(a.priority.cmp(&b.priority)).then_with(|| features::is_keyword_argument(b).cmp(&features::is_keyword_argument(a))).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
     scored.dedup_by(|(_, a), (_, b)| a.label == b.label && a.kind == b.kind);
     scored.into_iter().map(|(_, i)| i).collect()
 }

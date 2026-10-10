@@ -61,6 +61,11 @@ pub struct FileInfo {
     pub disk_stamp: Option<DiskStamp>,
     /// When the stamp was last compared with the disk (database clock, ms).
     checked_ms: AtomicU64,
+    /// Flow analysis of this version's scopes, computed on demand.
+    pub(crate) flow: crate::flow::FlowCache,
+    /// Names of this version's `@deprecated` definitions, computed on demand
+    /// (`PyDeprecation` consults every loaded file on each inspection).
+    pub(crate) deprecated_names: std::sync::OnceLock<Vec<smol_str::SmolStr>>,
 }
 
 impl FileInfo {
@@ -74,7 +79,7 @@ impl FileInfo {
     fn with_parse(id: FileId, path: PathBuf, module_name: Option<String>, text: String, parse: Parse, is_stub: bool, is_open: bool, env: &crate::static_cond::StaticEnv) -> Self {
         let static_env = is_stub.then(|| env.clone());
         let scopes = scope::build_with(&parse, static_env.as_ref());
-        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env, disk_stamp: None, checked_ms: AtomicU64::new(0) }
+        Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env, disk_stamp: None, checked_ms: AtomicU64::new(0), flow: Default::default(), deprecated_names: std::sync::OnceLock::new() }
     }
     pub fn is_package_init(&self) -> bool {
         self.path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == "__init__")
@@ -427,6 +432,13 @@ impl Analysis {
 
     pub fn all_files(&self) -> Vec<Arc<FileInfo>> {
         self.files.read().by_id.values().cloned().collect()
+    }
+
+    /// Forgets module lookups (failed ones included) so imports resolve
+    /// again, e.g. after pip installed or removed packages. Loaded files stay.
+    pub fn invalidate_modules(&self) {
+        self.resolver.invalidate();
+        self.files.write().by_module.clear();
     }
 }
 
