@@ -225,7 +225,7 @@ pub fn run_with_profiler(id: u64, cfg: &RunConfig, interpreter: Option<&Interpre
     args.extend(inserted.iter().cloned());
     args.extend(cmd.target.iter().cloned());
     let command_line = cmd.command_line(&inserted);
-    let process = match Streamed::spawn(&cmd.python, &args, &cmd.cwd, &cmd.env) {
+    let process = match Streamed::spawn(&cmd.python, &args, &cmd.cwd, &cmd.env, cmd.stdin()) {
         Ok(p) => p,
         Err(e) => {
             let _ = std::fs::remove_file(&runner_file);

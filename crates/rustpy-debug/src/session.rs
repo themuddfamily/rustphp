@@ -122,18 +122,31 @@ fn free_port() -> anyhow::Result<u16> {
     Ok(l.local_addr()?.port())
 }
 
+/// The debuggee command for `cfg`: `python [opts] script args` becomes
+/// `python [opts] -Xfrozen_modules=off -m debugpy --listen 127.0.0.1:PORT
+/// --wait-for-client script args` (`-m module` targets stay `-m module`).
+/// Interpreter options (`-X dev`, `-O`) go before `-m debugpy`, whose own
+/// command line rejects them.
+pub fn debug_command(cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, port: u16) -> (PathBuf, Vec<String>, PathBuf, std::collections::BTreeMap<String, String>) {
+    let (program, args, cwd, env) = RunSession::command_for(cfg, interpreter, project_root);
+    let n = RunConfig::split_args(&cfg.interpreter_options).len().min(args.len());
+    let (options, target) = args.split_at(n);
+    let mut debug_args: Vec<String> = options.to_vec();
+    debug_args.extend(["-Xfrozen_modules=off".to_string(), "-m".into(), "debugpy".into(), "--listen".into(), format!("127.0.0.1:{port}"), "--wait-for-client".into()]);
+    debug_args.extend(target.iter().cloned());
+    (program, debug_args, cwd, env)
+}
+
 impl DebugSession {
     /// Launches `cfg` under `python -m debugpy --listen` and connects.
     pub fn launch(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, breakpoints: HashMap<PathBuf, Vec<Breakpoint>>, exception_breakpoints: Vec<String>) -> anyhow::Result<DebugSession> {
-        let (program, mut args, cwd, env) = RunSession::command_for(cfg, interpreter, project_root);
         let port = free_port()?;
-        // `python [opts] script args` → `python -Xfrozen_modules=off -m debugpy --listen 127.0.0.1:PORT --wait-for-client [opts] script args`
-        let mut debug_args: Vec<String> = vec!["-Xfrozen_modules=off".into(), "-m".into(), "debugpy".into(), "--listen".into(), format!("127.0.0.1:{port}"), "--wait-for-client".into()];
-        // Keep interpreter options before the script (`-m module` configs become `-m`).
-        debug_args.append(&mut args);
+        let (program, debug_args, cwd, env) = debug_command(cfg, interpreter, project_root, port);
         let (tx, rx) = unbounded();
         let mut cmd = Command::new(&program);
-        cmd.args(&debug_args).current_dir(&cwd).envs(&env).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // A "Redirect input from" file replaces the console's input pipe.
+        let stdin = rustpy_run::process::config_stdin(cfg, project_root).unwrap_or_else(Stdio::piped);
+        cmd.args(&debug_args).current_dir(&cwd).envs(&env).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("Cannot run program \"{}\": {e}", program.display()))?;
         if let Some(out) = child.stdout.take() {
             spawn_reader(out, OutputKind::Stdout, tx.clone());
@@ -680,6 +693,46 @@ mod tests {
         assert!(wait_until(&mut s, |s| matches!(s.state, DebugState::Terminated(_)), 20), "did not terminate: {:?}", s.state);
         let text: String = s.output.iter().map(|c| c.text.as_str()).collect();
         assert!(text.contains("done 42"), "{text}");
+    }
+
+    #[test]
+    fn interpreter_options_come_before_debugpy() {
+        let root = Path::new("/proj");
+        let mut cfg = RunConfig::for_script(Path::new("/proj/app.py"));
+        cfg.interpreter = Some(PathBuf::from("/usr/bin/python3"));
+        cfg.interpreter_options = "-X dev -O".into();
+        cfg.parameters = "--port 80".into();
+        let (program, args, _, _) = debug_command(&cfg, None, root, 5678);
+        assert_eq!(program, PathBuf::from("/usr/bin/python3"));
+        assert_eq!(args, vec!["-X", "dev", "-O", "-Xfrozen_modules=off", "-m", "debugpy", "--listen", "127.0.0.1:5678", "--wait-for-client", "/proj/app.py", "--port", "80"]);
+        // A test configuration debugs `-m pytest <node id>`.
+        cfg.kind = rustpy_run::RunConfigKind::Pytest { target: "tests/test_a.py::TestK::test_x".into(), keywords: String::new() };
+        cfg.interpreter_options.clear();
+        cfg.parameters.clear();
+        cfg.working_dir = None;
+        let (_, args, _, _) = debug_command(&cfg, None, root, 1);
+        assert_eq!(args[5..], ["--wait-for-client", "-m", "pytest", "tests/test_a.py::TestK::test_x"]);
+    }
+
+    #[test]
+    fn debugs_with_interpreter_options_and_redirected_input() {
+        let Ok(py) = which::which("python3") else { return };
+        if Command::new(&py).args(["-c", "import debugpy"]).output().map(|o| !o.status.success()).unwrap_or(true) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("flags.py");
+        std::fs::write(&script, "import sys\nprint('dev', sys.flags.dev_mode, 'input', sys.stdin.read().strip())\n").unwrap();
+        std::fs::write(dir.path().join("input.txt"), "from the file\n").unwrap();
+        let mut cfg = RunConfig::for_script(&script);
+        cfg.interpreter = Some(py);
+        cfg.interpreter_options = "-X dev".into();
+        cfg.redirect_input = Some(PathBuf::from("input.txt"));
+        let mut s = DebugSession::launch(3, &cfg, None, dir.path(), HashMap::new(), vec!["uncaught".into()]).expect("launch");
+        let finished = wait_until(&mut s, |s| matches!(s.state, DebugState::Terminated(_) | DebugState::Failed(_)), 30);
+        let text: String = s.output.iter().map(|c| c.text.as_str()).collect();
+        assert!(finished, "state={:?} output={text}", s.state);
+        assert!(text.contains("dev True input from the file"), "{text}");
     }
 
     #[test]

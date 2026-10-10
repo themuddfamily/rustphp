@@ -190,3 +190,41 @@ fn coverage_runs_script_when_coverage_is_installed() {
     let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("rustpy-coverage-{}-4", std::process::id()))).collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
+
+/// "Redirect input from" applies to the profiler and coverage runs too.
+#[test]
+fn measured_runs_read_the_redirected_input() {
+    let Some(py) = python() else {
+        eprintln!("python3 not found; skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("echo_input.py");
+    std::fs::write(&script, "import sys\nprint('input:', sys.stdin.read().strip())\n").unwrap();
+    std::fs::write(dir.path().join("input.txt"), "from the file\n").unwrap();
+    let mut cfg = RunConfig::for_script(&script);
+    cfg.redirect_input = Some(PathBuf::from("input.txt"));
+    let interp = interpreter(&py);
+    type Poll = Box<dyn FnMut() -> (Vec<(String, bool)>, bool)>;
+    let mut runs: Vec<(&str, Poll)> = Vec::new();
+    let mut profile = run_with_profiler(5, &cfg, Some(&interp), dir.path()).expect("profiler starts");
+    runs.push(("profiler", Box::new(move || (profile.poll(), profile.is_running()))));
+    if coverage_available(&py) {
+        let mut coverage = run_with_coverage(6, &cfg, Some(&interp), dir.path()).expect("coverage starts");
+        runs.push(("coverage", Box::new(move || (coverage.poll(), coverage.is_running()))));
+    }
+    for (name, mut poll) in runs {
+        let mut output: Vec<(String, bool)> = Vec::new();
+        let finished = wait_until(
+            || {
+                let (lines, running) = poll();
+                output.extend(lines);
+                !running
+            },
+            Duration::from_secs(90),
+        );
+        assert!(finished, "{name} run did not finish: {output:?}");
+        output.extend(poll().0);
+        assert!(output.iter().any(|(l, err)| !*err && l == "input: from the file"), "{name}: {output:?}");
+    }
+}

@@ -31,6 +31,6 @@ mod runner;
 mod trial;
 
 pub use behave::{behave_args, behave_feature_id, behave_targets, discover_feature_file_in, discover_features, is_feature_file, parse_behave_json, parse_behave_report, project_uses_behave, BehaveIndex};
-pub use discover::{discover_file, discover_file_in, discover_project, is_test_file, node_id_to_unittest_name, TestItem, TestKind};
-pub use runner::{behave_available, detect_framework, detect_framework_for, parse_failure_location, project_uses_pytest, project_uses_trial, pytest_available, trial_available, Framework, Outcome, Summary, TestEvent, TestResult, TestRun};
+pub use discover::{discover_file, discover_file_in, discover_parsed_in, discover_project, is_test_file, node_id_to_unittest_name, TestItem, TestKind};
+pub use runner::{behave_available, detect_framework, detect_framework_for, parse_failure_location, project_uses_pytest, project_uses_trial, pytest_available, trial_available, Framework, Outcome, Summary, TestEvent, TestResult, TestRun, TestRunOptions};
 pub use trial::{file_uses_trial, parse_trial_output, trial_args, trial_module_name, TrialIds, TrialParser, TRIAL_REPORTER};
