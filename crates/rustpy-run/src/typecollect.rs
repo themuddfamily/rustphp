@@ -42,7 +42,7 @@ pub fn spawn_collecting(id: u64, cfg: &RunConfig, interpreter: Option<&Interpret
     }
     let n = RunConfig::split_args(&cfg.interpreter_options).len();
     let args = wrap_args(&args, n, &collector, &output_path(project_root), project_root);
-    RunSession::spawn_command(id, &cfg.name, &program, &args, &cwd, &env)
+    RunSession::spawn_command_with_stdin(id, &cfg.name, &program, &args, &cwd, &env, crate::process::config_stdin(cfg, project_root))
 }
 
 #[cfg(test)]

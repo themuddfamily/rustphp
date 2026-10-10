@@ -118,36 +118,16 @@ impl IdeApp {
         self.focus_editor = true;
     }
 
-    /// The configuration that runs `script` from its editor or the Project view
-    /// (Ctrl+Shift+F10, Ctrl+Shift+F9, the gutter ▶): the script's existing
-    /// configuration, so "Run with Python Console", parameters and environment
-    /// apply, else a new temporary one that does not replace another.
-    pub(super) fn script_run_config(&self, script: &Path) -> RunConfig {
-        let mut cfg = match &self.project {
-            Some(p) => p.run_configs.context_config_for_script(script, &p.root),
-            None => RunConfig::for_script(script),
-        };
-        // Scratch files run from the project root (with the project
-        // interpreter) so they can import its modules.
-        if cfg.temporary && crate::scratches::is_scratch(script) {
-            if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-                cfg.working_dir = Some(root);
-            }
-        }
-        cfg
-    }
-
     /// A Python-script configuration with "Run with Python Console" runs with
     /// `runfile` in the console (parameters, working directory and environment
     /// applied) instead of in a Run tab. False for any other configuration.
+    /// Context configurations reuse the script's existing configuration (see
+    /// `RunConfigStore::resolve_temporary`); the launcher stores `cfg` before
+    /// its macros are expanded, so it is not saved here.
     pub(super) fn run_config_in_console(&mut self, cfg: &RunConfig) -> bool {
         let RunConfigKind::Python { script } = &cfg.kind else { return false };
         if !cfg.run_with_console {
             return false;
-        }
-        if let Some(p) = &mut self.project {
-            p.run_configs.upsert(cfg.clone());
-            let _ = p.run_configs.save(&p.root);
         }
         self.save_all();
         if !self.console_for_editor_code() {

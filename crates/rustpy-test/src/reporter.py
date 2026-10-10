@@ -4,14 +4,20 @@ Runs pytest or unittest and streams one JSON event per line to stdout, each
 prefixed with ``##rustpy-test## `` so the IDE can separate them from normal
 program output.  Usage (invoked by the IDE):
 
-    python -u reporter.py --framework pytest|unittest --root DIR -- [args...] [targets...]
+    python -u reporter.py --framework pytest|unittest --root DIR [--cwd DIR] -- [args...] [targets...]
+
+``--root`` is the project root (node ids are relative to it), ``--cwd`` the
+working directory of the tests (default: the root).
 
 Events: collected, start, result, done, error (see the Rust side for fields).
+A failed equality assertion adds ``expected`` / ``actual`` to its result.
 """
+import functools
 import inspect
 import io
 import json
 import os
+import pprint
 import sys
 import time
 import traceback
@@ -19,11 +25,83 @@ import unittest
 
 PREFIX = "##rustpy-test## "
 REAL_STDOUT = sys.stdout
+# Frames of this module are runner internals: unittest cuts failure tracebacks
+# at them (the equality-capturing wrappers below would show up otherwise).
+__unittest = True
+
+MAX_COMPARED_CHARS = 200000
 
 
 def emit(**event):
     REAL_STDOUT.write(PREFIX + json.dumps(event, ensure_ascii=False, default=str) + "\n")
     REAL_STDOUT.flush()
+
+
+def compared_text(value):
+    """A compared value as shown in the IDE's diff viewer: strings verbatim,
+    anything else pretty-printed (sorted dict keys), capped in size."""
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = pprint.pformat(value, width=88)
+        except Exception:
+            try:
+                text = repr(value)
+            except Exception:
+                text = "<unprintable %s>" % type(value).__name__
+    if len(text) > MAX_COMPARED_CHARS:
+        text = text[:MAX_COMPARED_CHARS] + "\n... (truncated)"
+    return text
+
+
+# The last failing unittest equality assertion: (exception, expected, actual).
+CAPTURED = {"value": None}
+
+EQUALITY_ASSERTIONS = (
+    "assertEqual",
+    "assertMultiLineEqual",
+    "assertSequenceEqual",
+    "assertListEqual",
+    "assertTupleEqual",
+    "assertSetEqual",
+    "assertDictEqual",
+    "assertCountEqual",
+)
+
+
+def install_equality_capture():
+    """Wraps the TestCase equality assertions so that a failing one records
+    its two values (``first`` is the expected value, as in PyCharm)."""
+
+    def wrap(original):
+        @functools.wraps(original)
+        def wrapper(self, first, second, *args, **kwargs):
+            __tracebackhide__ = True  # noqa: F841 - hides this frame in pytest
+            try:
+                return original(self, first, second, *args, **kwargs)
+            except AssertionError as e:
+                try:
+                    CAPTURED["value"] = (e, compared_text(first), compared_text(second))
+                except Exception:
+                    pass
+                raise
+
+        wrapper._rustpy_wrapped = True
+        return wrapper
+
+    for name in EQUALITY_ASSERTIONS:
+        original = getattr(unittest.TestCase, name, None)
+        if original is not None and not getattr(original, "_rustpy_wrapped", False):
+            setattr(unittest.TestCase, name, wrap(original))
+
+
+def captured_for(exc):
+    """``(expected, actual)`` recorded for the exception ``exc``, if any."""
+    value = CAPTURED["value"]
+    if value is not None and exc is not None and value[0] is exc:
+        return value[1], value[2]
+    return None
 
 
 def rel(path, root):
@@ -53,8 +131,42 @@ class PytestReporter:
     def __init__(self, root):
         self.root = root
         self.counts = {"passed": 0, "failed": 0, "skipped": 0, "errors": 0}
-        self.started = time.time()
+        self.started = time.perf_counter()
         self.reported = set()
+        # (expected, actual) of the failing `==` comparisons explained so far
+        # in the current test, and the exception of the phase being reported.
+        self.comparisons = []
+        self.last_exc = None
+
+    def pytest_assertrepr_compare(self, config, op, left, right):
+        # Called while pytest explains a failed `assert`; record the values of
+        # a differing `==` and keep pytest's own explanation (return None).
+        if op != "==":
+            return None
+        try:
+            differ = bool(left != right)
+        except Exception:
+            differ = True
+        if differ:
+            try:
+                self.comparisons.append((compared_text(right), compared_text(left)))
+            except Exception:
+                pass
+        return None
+
+    def pytest_runtest_makereport(self, item, call):
+        excinfo = getattr(call, "excinfo", None)
+        self.last_exc = excinfo.value if excinfo is not None else None
+        return None
+
+    def _comparison(self):
+        exc = self.last_exc
+        found = captured_for(exc)
+        if found is not None:
+            return found
+        if self.comparisons and isinstance(exc, AssertionError):
+            return self.comparisons[-1]
+        return None
 
     def pytest_itemcollected(self, item):
         try:
@@ -85,6 +197,9 @@ class PytestReporter:
             )
 
     def pytest_runtest_logstart(self, nodeid, location):
+        self.comparisons = []
+        self.last_exc = None
+        CAPTURED["value"] = None
         emit(event="start", id=nodeid)
 
     def _message(self, report):
@@ -120,6 +235,7 @@ class PytestReporter:
         message = self._message(report)
         if when == "teardown":
             message = "teardown failed: " + message
+        comparison = self._comparison() if outcome in ("failed", "error") else None
         emit(
             event="result",
             id=nodeid,
@@ -130,6 +246,8 @@ class PytestReporter:
             stdout=getattr(report, "capstdout", "") or "",
             stderr=getattr(report, "capstderr", "") or "",
             xfail=hasattr(report, "wasxfail"),
+            expected=comparison[0] if comparison else None,
+            actual=comparison[1] if comparison else None,
         )
 
     def pytest_sessionfinish(self, session, exitstatus):
@@ -137,7 +255,7 @@ class PytestReporter:
             code = int(exitstatus)
         except Exception:
             code = -1
-        emit(event="done", duration=time.time() - self.started, exit_code=code, **self.counts)
+        emit(event="done", duration=time.perf_counter() - self.started, exit_code=code, **self.counts)
 
 
 def run_pytest(root, args):
@@ -209,8 +327,9 @@ class UnittestReporter(unittest.TestResult):
 
     def startTest(self, test):
         super().startTest(test)
-        self._current = {"outcome": "passed", "message": "", "traceback": ""}
-        self._t0 = time.time()
+        self._current = {"outcome": "passed", "message": "", "traceback": "", "expected": None, "actual": None}
+        CAPTURED["value"] = None
+        self._t0 = time.perf_counter()
         self._orig = (sys.stdout, sys.stderr)
         self._bufs = (io.StringIO(), io.StringIO())
         sys.stdout, sys.stderr = self._bufs
@@ -228,15 +347,22 @@ class UnittestReporter(unittest.TestResult):
             event="result",
             id=unittest_node_id(test, self.root),
             outcome=cur["outcome"],
-            duration=time.time() - self._t0,
+            duration=time.perf_counter() - self._t0,
             message=cur["message"],
             traceback=cur["traceback"],
             stdout=out,
             stderr=err,
+            expected=cur.get("expected"),
+            actual=cur.get("actual"),
         )
         self._current = None
         self._bufs = None
         self._orig = None
+
+    def _note_comparison(self, err):
+        found = captured_for(err[1] if err else None)
+        if found is not None and self._current is not None:
+            self._current["expected"], self._current["actual"] = found
 
     def _set(self, outcome, message, tb=""):
         cur = self._current
@@ -265,12 +391,14 @@ class UnittestReporter(unittest.TestResult):
     def addFailure(self, test, err):
         super().addFailure(test, err)
         self._set("failed", self._exc_message(err), self._exc_info_to_string(err, test))
+        self._note_comparison(err)
 
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
         if err is not None:
             outcome = "failed" if issubclass(err[0], test.failureException) else "error"
             self._set(outcome, "%s: %s" % (subtest.id(), self._exc_message(err)), self._exc_info_to_string(err, test))
+            self._note_comparison(err)
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
@@ -449,19 +577,20 @@ def run_unittest(root, args):
         )
     result = UnittestReporter(root)
     result.failfast = failfast
-    started = time.time()
+    started = time.perf_counter()
     suite = unittest.TestSuite(tests)
     suite.run(result)
     counts = dict(result.counts)
     counts["errors"] += load_errors
     ok = result.wasSuccessful() and load_errors == 0
-    emit(event="done", duration=time.time() - started, exit_code=0 if ok else 1, **counts)
+    emit(event="done", duration=time.perf_counter() - started, exit_code=0 if ok else 1, **counts)
     return 0 if ok else 1
 
 
 def main(argv):
     framework = "pytest"
     root = os.getcwd()
+    cwd = None
     rest = []
     i = 0
     while i < len(argv):
@@ -471,6 +600,9 @@ def main(argv):
             i += 2
         elif a == "--root" and i + 1 < len(argv):
             root = argv[i + 1]
+            i += 2
+        elif a == "--cwd" and i + 1 < len(argv):
+            cwd = argv[i + 1]
             i += 2
         elif a == "--":
             rest = argv[i + 1 :]
@@ -482,9 +614,11 @@ def main(argv):
     if root not in sys.path:
         sys.path.insert(0, root)
     try:
-        os.chdir(root)
+        # Tests run in the configured working directory; node ids stay relative to the root.
+        os.chdir(os.path.abspath(cwd) if cwd else root)
     except OSError:
         pass
+    install_equality_capture()
     if framework == "unittest":
         return run_unittest(root, rest)
     return run_pytest(root, rest)

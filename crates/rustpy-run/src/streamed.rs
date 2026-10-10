@@ -40,6 +40,8 @@ pub(crate) struct PythonCommand {
     pub target: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
+    /// The configuration's "Redirect input from" file.
+    pub input: Option<PathBuf>,
 }
 
 impl PythonCommand {
@@ -51,7 +53,16 @@ impl PythonCommand {
         let (program, args, cwd, env) = RunSession::command_for(cfg, interpreter, project_root);
         let n = RunConfig::split_args(&cfg.interpreter_options).len().min(args.len());
         let (opts, target) = args.split_at(n);
-        Ok(PythonCommand { python: program, interpreter_options: opts.to_vec(), target: target.to_vec(), cwd, env })
+        Ok(PythonCommand { python: program, interpreter_options: opts.to_vec(), target: target.to_vec(), cwd, env, input: cfg.input_file(project_root) })
+    }
+
+    /// Standard input of the process: the redirect file (empty when it
+    /// cannot be opened), otherwise none.
+    pub(crate) fn stdin(&self) -> Stdio {
+        match &self.input {
+            Some(path) => std::fs::File::open(path).map(Stdio::from).unwrap_or_else(|_| Stdio::null()),
+            None => Stdio::null(),
+        }
     }
 
     /// `python [opts] <inserted…> <target…>` rendered for display.
@@ -77,9 +88,9 @@ pub(crate) struct Streamed {
 }
 
 impl Streamed {
-    pub(crate) fn spawn(python: &Path, args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> anyhow::Result<Streamed> {
+    pub(crate) fn spawn(python: &Path, args: &[String], cwd: &Path, env: &BTreeMap<String, String>, stdin: Stdio) -> anyhow::Result<Streamed> {
         let mut cmd = Command::new(python);
-        cmd.args(args).current_dir(cwd).envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args).current_dir(cwd).envs(env).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

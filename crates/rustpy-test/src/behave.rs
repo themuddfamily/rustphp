@@ -829,7 +829,7 @@ fn scenario_result(id: &str, feature_path: &Path, el: &Value, details: Option<&P
     if steps.iter().any(|s| step_status(s).as_deref() == Some("undefined")) {
         outcome = Outcome::Error;
     }
-    let mut result = TestResult { id: id.to_string(), outcome, duration, message: String::new(), traceback: String::new(), stdout: String::new(), stderr: String::new(), xfail: false };
+    let mut result = TestResult { id: id.to_string(), outcome, duration, message: String::new(), traceback: String::new(), stdout: String::new(), stderr: String::new(), xfail: false, expected: None, actual: None };
     if let Some(d) = details {
         result.stdout = d.stdout.trim_end().to_string();
         result.stderr = d.stderr.trim_end().to_string();

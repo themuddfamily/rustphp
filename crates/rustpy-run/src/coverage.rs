@@ -435,7 +435,7 @@ pub fn run_with_coverage_opts(id: u64, cfg: &RunConfig, interpreter: Option<&Int
     let mut env = cmd.env.clone();
     env.insert("COVERAGE_FILE".into(), data_file.to_string_lossy().into_owned());
     let command_line = cmd.command_line(&inserted);
-    let process = Streamed::spawn(&cmd.python, &args, &cmd.cwd, &env)?;
+    let process = Streamed::spawn(&cmd.python, &args, &cmd.cwd, &env, cmd.stdin())?;
     let (tx, rx) = unbounded();
     let exporter = Exporter { python: cmd.python.clone(), cwd: cmd.cwd.clone(), data_file, rcfile, keep_as: Some(kept_data_file(project_root, &cfg.name)), tx };
     Ok(CoverageRun { id, name: cfg.name.clone(), command_line, process, exporter: Some(exporter), outcome_rx: Some(rx), report: None, error: None, exit_code: None })

@@ -28,11 +28,13 @@ pub struct RunPanel {
     /// Whether the console, its find field or the input line has keyboard
     /// focus (the app then leaves Ctrl+F / F3 to the console).
     pub focused: bool,
+    /// Run Anything, the Run…/Debug… choosers and the Stop picker.
+    pub launcher: crate::run_anything::Launcher,
 }
 
 impl Default for RunPanel {
     fn default() -> Self {
-        Self { sessions: Vec::new(), active: None, scroll_to_end: true, soft_wrap: true, input: String::new(), console: ConsoleView::default(), focused: false }
+        Self { sessions: Vec::new(), active: None, scroll_to_end: true, soft_wrap: true, input: String::new(), console: ConsoleView::default(), focused: false, launcher: Default::default() }
     }
 }
 

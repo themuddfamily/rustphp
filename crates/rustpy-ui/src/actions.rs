@@ -340,6 +340,8 @@ actions! {
     DebugContext => ("DebugClass", "Debug context configuration", ["Ctrl+Shift+F9"]),
     ChooseRunConfiguration => ("ChooseRunConfiguration", "Run…", ["Alt+Shift+F10"]),
     ChooseDebugConfiguration => ("ChooseDebugConfiguration", "Debug…", ["Alt+Shift+F9"]),
+    Rerun => ("Rerun", "Rerun", ["Ctrl+F5"]),
+    RunAnything => ("RunAnything", "Run Anything…", ["Ctrl+Ctrl"]),
     EditRunConfigurations => ("editRunConfigurations", "Edit Configurations…", []),
     ExecuteInConsole => ("ExecuteInPyConsoleAction", "Execute Selection in Python Console", ["Alt+Shift+E"]),
     RunFileInConsole => ("RunFileInPythonConsole", "Run File in Python Console", []),
@@ -492,7 +494,7 @@ impl Keymap {
             for s in action.default_shortcuts() {
                 if let Some(chord) = KeyChord::parse(s) {
                     km.bind(chord, action);
-                } else if *s != "Shift+Shift" {
+                } else if !matches!(*s, "Shift+Shift" | "Ctrl+Ctrl") {
                     log::warn!("unparsable default shortcut {s:?} for {:?}", action);
                 }
             }
@@ -604,6 +606,9 @@ mod tests {
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+S").unwrap()), Some(Action::Save));
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+Z").unwrap()), Some(Action::Redo));
         assert_eq!(km.lookup(KeyChord::parse("Shift+F10").unwrap()), Some(Action::Run));
+        assert_eq!(km.lookup(KeyChord::parse("Ctrl+F5").unwrap()), Some(Action::Rerun));
+        assert_eq!(km.lookup(KeyChord::parse("Alt+Shift+F9").unwrap()), Some(Action::ChooseDebugConfiguration));
+        assert!(km.shortcuts(Action::RunAnything).is_empty(), "double Ctrl is detected by the app, not bound as a chord");
         assert!(km.shortcuts(Action::Copy).len() >= 2);
         assert_eq!(km.lookup(KeyChord::parse("Alt+Num1").unwrap()), Some(Action::ToggleProjectView));
         assert_eq!(km.lookup(KeyChord::parse("Ctrl+Alt+F7").unwrap()), Some(Action::ShowUsages));
