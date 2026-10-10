@@ -10,9 +10,9 @@
 //! - external tools: the user's tools, then plugin tools (grouped in submenus),
 //! - file templates: offered in File › New from Plugin Template and the
 //!   project view's New menu,
-//! - TextMate grammars: listed by [`textmate_grammars`] for the editor's
-//!   grammar registry, which this build does not have yet
-//!   ([`TEXTMATE_HIGHLIGHTING`]),
+//! - TextMate grammars ([`textmate_grammars`]): loaded with the TextMate
+//!   bundles (the user's bundles win), for files without a built-in
+//!   highlighter whose extension the plugin declares,
 //! - tool macros: [`tool_macro_values`] and [`expand_macros_for_shell`] fill
 //!   in `$FilePath$` and the other macros of every external tool, quoted for
 //!   the shell the tools run in.
@@ -424,18 +424,11 @@ fn render_with_now(t: &FileTemplateContribution, file_name: &str, project_name: 
 
 // ----- TextMate grammars -------------------------------------------------------
 
-/// Whether the editor highlights files with the plugins' TextMate grammars.
-/// Not yet: the editor's grammar registry (Settings › Editor › TextMate
-/// Bundles, built on `rustpy-textmate`) is not part of this build. Wiring it
-/// up means loading each [`textmate_grammars`] file into that registry,
-/// associated with the grammar's `extensions` (the plugin manifest's, which
-/// win over the grammar's own `fileTypes`), reloading when [`generation`]
-/// changes, and setting this to `true`; until then Settings › Plugins says
-/// that grammars are not used.
-pub const TEXTMATE_HIGHLIGHTING: bool = false;
-
 /// TextMate grammars of the enabled plugins (language, extensions, file,
-/// scope name), for the editor's grammar registry to load.
+/// scope name). The editor's grammar registry (`app/textmate_bundles.rs`)
+/// loads them before the user's TextMate bundles whenever [`generation`]
+/// changes: files without a built-in highlighter whose extension a plugin
+/// declares are highlighted with its grammar.
 pub fn textmate_grammars() -> Vec<GrammarContribution> {
     contributions().textmate_grammars.clone()
 }

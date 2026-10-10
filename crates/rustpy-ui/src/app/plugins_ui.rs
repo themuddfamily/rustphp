@@ -563,9 +563,6 @@ fn plugin_details(ui: &mut egui::Ui, st: &mut PluginsPage, theme: &UiTheme, p: &
                 ui.label(items.join(", "));
             });
         }
-        if !plugin_host::TEXTMATE_HIGHLIGHTING && !c.textmate_grammars.is_empty() {
-            ui.label(egui::RichText::new("The editor does not highlight with TextMate grammars yet.").color(theme.text_dim).small());
-        }
     }
     let mut warnings = p.warnings.clone();
     for k in &c.keymaps {

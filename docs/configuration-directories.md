@@ -116,7 +116,8 @@ from Disk…*), one directory per plugin named by its id, each with a `plugin.js
 plugins it does not mention are enabled. Plugins only contribute data: live templates
 (a user template with the same abbreviation wins, then the first plugin), color schemes
 (a file in `colors/` with the same name wins), keymaps, external tools (run only when you
-pick them), file templates and TextMate grammars (listed, not used for highlighting yet).
+pick them), file templates and TextMate grammars (for files without a built-in highlighter
+whose extension the plugin declares; your TextMate bundles win).
 Changes in *Settings › Plugins* apply without a restart; a plugin's scheme or keymap in use
 falls back to the default when the plugin is disabled or uninstalled. Hidden `.staging-*`,
 `.old-*` and `.state-*` entries belong to an install in progress; leftovers older than an
