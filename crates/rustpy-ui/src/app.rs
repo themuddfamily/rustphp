@@ -5353,7 +5353,7 @@ impl IdeApp {
                         }
                     }).response.on_hover_text("Indentation — click to change");
                     if read_only {
-                        ui.label(egui::RichText::new("read-only").color(theme.warning)).on_hover_text("This file is read-only (library/stub). Copy it into the project to edit.");
+                        ui.label(egui::RichText::new("read-only").color(theme.warning)).on_hover_text("This view is read-only: a library or stub file, a binary file, or a file too large to edit (large-file mode). Copy a library file into the project to edit it.");
                     }
                     ui.label(egui::RichText::new(lang_name).color(theme.text_dim));
                     if overwrite {
