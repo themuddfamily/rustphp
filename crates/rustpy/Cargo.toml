@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 rustpy-ui.workspace = true
+rustpy-lsp.workspace = true
 rustpy-settings.workspace = true
 rustpy-core.workspace = true
 anyhow.workspace = true

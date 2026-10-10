@@ -39,6 +39,7 @@ rustpy-gherkin = { path = "crates/rustpy-gherkin" }
 rustpy-spell = { path = "crates/rustpy-spell" }
 rustpy-textmate = { path = "crates/rustpy-textmate" }
 rustpy-ui = { path = "crates/rustpy-ui" }
+rustpy-lsp = { path = "crates/rustpy-lsp" }
 
 anyhow = "1"
 thiserror = "2"
@@ -78,6 +79,9 @@ egui_extras = { version = "0.36", features = ["syntect"] }
 pretty_assertions = "1"
 insta = "1"
 tempfile = "3"
+lsp-server = "0.10"
+lsp-types = "0.97"
+url = "2"
 
 [profile.dev]
 opt-level = 1

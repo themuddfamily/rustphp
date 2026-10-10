@@ -32,6 +32,9 @@ open (`[ ]`); its status log records what changed.
 - **Data science and BDD:** Jupyter notebook editor (cells, outputs, images, kernel), SciView table
   viewer for console variables, Gherkin `.feature` files with step navigation and behave runs.
 - **Proofreading and web:** spelling and grammar checks, Emmet abbreviations in HTML/CSS/templates.
+- **Other editors:** `rustpy lsp` serves the same inspections, completion, navigation, rename and
+  formatting to Neovim, Helix, VS Code or Emacs over the Language Server Protocol; see
+  [docs/lsp.md](docs/lsp.md).
 - **AI Assistant:** chat with editor context, AI actions (explain, refactor, tests, docstrings,
   fix errors) and commit-message generation on the Anthropic Messages API (default model Claude
   Opus 5.5; set `ANTHROPIC_API_KEY` or enter a key in Settings › Tools › AI Assistant).
@@ -78,6 +81,7 @@ The workspace is split into crates under [crates/](crates):
 | `rustpy-packages`, `rustpy-http`, `rustpy-db`, `rustpy-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
 | `rustpy-search`, `rustpy-templates`, `rustpy-regex`, `rustpy-grammar` | Find in files, live templates, regex injection, grammar checks |
 | `rustpy-ai` | AI Assistant backend (Anthropic Messages API, streaming) |
+| `rustpy-lsp` | Language server (`rustpy lsp`) exposing the engine to other editors |
 | `rustpy-settings`, `rustpy-core` | Settings and project files, shared types |
 
 Checks run by CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):
