@@ -227,8 +227,8 @@ impl DebugPanel {
         let name_galley = ui.fonts_mut(|f| f.layout_no_wrap(v.name.clone(), egui::FontId::proportional(13.0), name_color));
         ui.painter().galley(egui::Pos2::new(x + 14.0, y - name_galley.size().y / 2.0), name_galley.clone(), name_color);
         let mut value = v.value.clone();
-        if value.len() > 160 {
-            value.truncate(157);
+        if value.chars().count() > 160 {
+            value = value.chars().take(157).collect();
             value.push('…');
         }
         let value = value.replace('\n', "⏎");

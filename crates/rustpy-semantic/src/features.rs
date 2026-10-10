@@ -716,7 +716,7 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
     let words: Vec<&str> = pre.split_whitespace().collect();
     let is_from = words.first() == Some(&"from");
     let has_import = words.contains(&"import");
-    if (words.first() == Some(&"import") && !is_from) || (is_from && has_import && pre.ends_with(',') && false) {
+    if (words.first() == Some(&"import") && !is_from && !pre.ends_with('.')) || (is_from && has_import && pre.ends_with(',') && false) {
         for m in db.resolver.top_level_modules() {
             items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
         }
@@ -751,7 +751,7 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
     }
     // `import os.<prefix>` → submodules
     if words.first() == Some(&"import") && pre.ends_with('.') {
-        let typed = words.get(1).copied().unwrap_or("");
+        let typed = words.last().copied().unwrap_or("").rsplit(',').next().unwrap_or("");
         for m in db.resolver.submodules(typed.trim_end_matches('.')) {
             items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
         }
@@ -793,8 +793,24 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         }
     }
 
-    // Names in scope (LEGB) + builtins + keywords.
-    let scope = file.scopes.scope_at(offset);
+    // Names in scope (LEGB) + builtins + keywords. A function's scope runs to
+    // the next statement, so on the blank lines after its body the caret's
+    // indentation decides: dedented to the `def` (or further) is outside it.
+    let mut scope = file.scopes.scope_at(offset);
+    let indent = before[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    while let Some(parent) = file.scopes.scope(scope).parent {
+        let sc = file.scopes.scope(scope);
+        if !matches!(sc.kind, ScopeKind::Function | ScopeKind::Class) {
+            break;
+        }
+        let def_start = usize::from(sc.range.start()).min(text.len());
+        let def_line = text[..def_start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        // On the header line itself (`def f(): return x`) the caret is inside.
+        if line_start <= def_line || indent > def_start - def_line {
+            break;
+        }
+        scope = parent;
+    }
     let mut seen: std::collections::HashSet<SmolStr> = std::collections::HashSet::new();
     let mut cur = Some(scope);
     let mut depth = 0u8;

@@ -195,7 +195,11 @@ pub fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
     if lower_c.starts_with(&lower_q) {
         return Some(800 - candidate.len() as i32);
     }
-    if let Some(pos) = lower_c.find(&lower_q) {
+    // Substring match, by character (byte offsets of the lowercased text do
+    // not index `cand` once a name has non-ASCII characters).
+    let lc: Vec<char> = cand.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let lq: Vec<char> = q.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    if let Some(pos) = lc.windows(lq.len()).position(|w| w == lq.as_slice()) {
         let boundary = pos == 0 || !cand[pos - 1].is_alphanumeric() || (cand[pos].is_uppercase() && cand[pos - 1].is_lowercase());
         return Some(if boundary { 600 } else { 400 } - pos as i32 - candidate.len() as i32 / 4);
     }
@@ -257,6 +261,16 @@ pub fn split_line_suffix(query: &str) -> (&str, Option<(usize, Option<usize>)>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fuzzy_score_handles_non_ascii_names() {
+        // The substring position used to be a byte offset into the lowercased text.
+        assert!(fuzzy_score("größe.py", "py").is_some());
+        assert!(fuzzy_score("größe", "e").is_some());
+        assert!(fuzzy_score("ÄÖÜ_helper", "helper").is_some());
+        assert!(fuzzy_score("İstanbul", "bul").is_some());
+        assert!(fuzzy_score("größe", "xyz").is_none());
+    }
 
     #[test]
     fn finds_matches_with_options() {

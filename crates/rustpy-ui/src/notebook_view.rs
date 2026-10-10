@@ -27,6 +27,11 @@ pub struct NotebookTab {
     textures: HashMap<(String, usize), egui::TextureHandle>,
     pending_d: bool,
     scroll_to_selected: bool,
+    /// Set by the app: false while a dialog or popup owns the keyboard.
+    pub keys_enabled: bool,
+    /// Version of the tab's document the model matches (the app reloads the
+    /// model when undo/redo or a reload changes the document).
+    pub synced_version: Option<u64>,
 }
 
 pub enum NotebookEvent {
@@ -109,8 +114,17 @@ impl NotebookTab {
         Ok(Self::from_notebook(nb))
     }
 
+    /// Replaces the model after the document changed underneath (undo/redo).
+    pub fn replace_model(&mut self, nb: Notebook) {
+        self.nb = nb;
+        self.selected = self.selected.min(self.nb.cells.len().saturating_sub(1));
+        self.editing = None;
+        self.focus_cell = None;
+        self.textures.clear();
+    }
+
     pub fn from_notebook(nb: Notebook) -> NotebookTab {
-        NotebookTab { nb, selected: 0, editing: None, focus_cell: None, kernel: None, kernel_error: None, dirty: false, textures: HashMap::new(), pending_d: false, scroll_to_selected: false }
+        NotebookTab { nb, selected: 0, editing: None, focus_cell: None, kernel: None, kernel_error: None, dirty: false, textures: HashMap::new(), pending_d: false, scroll_to_selected: false, keys_enabled: true, synced_version: None }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -239,14 +253,16 @@ impl NotebookTab {
                 }
             }
         }
-        let text_focus = ui.ctx().memory(|m| m.focused()).is_some() && self.editing.is_some();
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        // Command-mode keys only when no text field anywhere has the keyboard
+        // (another tool window's input or a dialog must keep its typing).
+        let any_focus = ui.ctx().memory(|m| m.focused()).is_some();
+        if self.keys_enabled && self.editing.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             self.editing = None;
             if let Some(focused) = ui.ctx().memory(|m| m.focused()) {
                 ui.ctx().memory_mut(|m| m.surrender_focus(focused));
             }
         }
-        if !text_focus {
+        if self.keys_enabled && !any_focus && self.editing.is_none() {
             let pressed = |k: Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
             if pressed(Key::A) {
                 self.insert(self.selected, CellKind::Code);
@@ -467,8 +483,11 @@ impl NotebookTab {
                         });
                     });
                 });
-                let r = resp.response.interact(egui::Sense::click());
-                if r.clicked() {
+                // Select on a click anywhere in the cell, without a click-sensing
+                // widget on top of it (that took the press from the cell's editor
+                // and from the Markdown double-click).
+                let r = &resp.response;
+                if ui.input(|inp| inp.pointer.primary_clicked() && inp.pointer.interact_pos().is_some_and(|p| r.rect.contains(p))) {
                     select = Some(i);
                 }
                 if is_sel && self.scroll_to_selected {
