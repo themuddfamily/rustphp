@@ -5,6 +5,7 @@
 use super::*;
 
 /// A small egui directory browser (no native dialogs, works under Xvfb).
+#[derive(Clone)]
 pub(super) struct FileBrowser {
     pub dir: PathBuf,
     pub path_input: String,
@@ -116,6 +117,11 @@ impl FileBrowser {
         chosen
     }
 }
+
+/// `.gitignore` of a new project with Git: the environment, caches and the
+/// per-user RustPy files. `.rustpy/project.json` (content roots and folder
+/// marks) stays shareable, so teammates who clone get the same layout.
+pub(super) const NEW_PROJECT_GITIGNORE: &str = ".venv/\n__pycache__/\n*.pyc\n# RustPy: per-user files (project.json, the project structure, is shared)\n.rustpy/*\n!.rustpy/project.json\n";
 
 fn dirs_home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
@@ -238,6 +244,7 @@ impl IdeApp {
         self.tabs.clear();
         self.active = None;
         self.project = None;
+        self.project_index.files.clear();
         self.bottom = None;
         self.debug = None;
         self.split = None;
@@ -413,7 +420,7 @@ impl IdeApp {
         }
         if st.git_init {
             let _ = std::process::Command::new("git").arg("init").arg("-q").current_dir(root).output();
-            let _ = std::fs::write(root.join(".gitignore"), ".venv/\n__pycache__/\n.rustpy/\n*.pyc\n");
+            let _ = std::fs::write(root.join(".gitignore"), NEW_PROJECT_GITIGNORE);
         }
         // Framework scaffolds (PyCharm Pro project types).
         let mut run_cfg: Option<RunConfig> = None;
@@ -563,5 +570,27 @@ impl IdeApp {
         } else {
             self.focus_editor = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_project_gitignore_keeps_the_project_structure_shareable() {
+        let mut builder = ignore::gitignore::GitignoreBuilder::new("/p");
+        for line in NEW_PROJECT_GITIGNORE.lines() {
+            builder.add_line(None, line).unwrap();
+        }
+        let gitignore = builder.build().unwrap();
+        let ignored = |path: &str, dir: bool| gitignore.matched_path_or_any_parents(Path::new("/p").join(path), dir).is_ignore();
+        assert!(!ignored(".rustpy/project.json", false), "the project structure can be committed");
+        for per_user in [".rustpy/workspace.json", ".rustpy/deployment.json", ".rustpy/tasks.json"] {
+            assert!(ignored(per_user, false), "{per_user}");
+        }
+        assert!(ignored(".venv", true));
+        assert!(ignored("pkg/__pycache__/m.cpython-312.pyc", false));
+        assert!(!ignored("main.py", false));
     }
 }

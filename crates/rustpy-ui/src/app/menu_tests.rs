@@ -55,6 +55,19 @@ fn edit_and_context_menu_actions_are_all_handled() {
 }
 
 #[test]
+fn view_menu_and_tool_window_actions_are_all_handled() {
+    let app_src = include_str!("../app.rs");
+    let handled = handled_actions(app_src);
+    let actions = actions_in(app_src, "ui.menu_button(\"View\"", "ui.menu_button(\"Navigate\"");
+    assert!(actions.contains(&Action::ToggleDistractionFree) && actions.contains(&Action::JumpToLastToolWindow), "{actions:?}");
+    let missing: Vec<Action> = actions.into_iter().filter(|a| !view::is_editor_action(*a) && !handled.contains(&format!("{a:?}"))).collect();
+    assert!(missing.is_empty(), "View menu actions that would hit the 'not implemented' catch-all: {missing:?}");
+    for a in [Action::JumpToLastToolWindow, Action::ToggleCommitView, Action::HideAllToolWindows, Action::ToggleNotificationsView] {
+        assert!(handled.contains(&format!("{a:?}")), "{a:?} (F12, Alt+0, Ctrl+Shift+F12) needs an arm");
+    }
+}
+
+#[test]
 fn new_editor_actions_are_dispatched_by_the_editor() {
     for a in [Action::ScrollUp, Action::ScrollDown, Action::CodeBlockStart, Action::CodeBlockEnd, Action::CommentBlock, Action::MoveElementLeft, Action::MoveElementRight, Action::SortLines, Action::ReverseLines, Action::RemoveDuplicateLines, Action::TrimTrailingWhitespace, Action::ConvertIndentsToSpaces, Action::ConvertIndentsToTabs] {
         assert!(view::is_editor_action(a), "{a:?}");
