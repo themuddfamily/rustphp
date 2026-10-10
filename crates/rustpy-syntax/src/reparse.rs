@@ -212,6 +212,11 @@ fn any_error_starting_in(errors: &[Diagnostic], lo: TextSize, hi: TextSize) -> b
 const TEXT_SENSITIVE_IDENTS: &[&str] = &["match", "case", "type", "_", "r", "s", "a"];
 
 fn reparse_token(old: &Parse, edit: &Edit<'_>) -> Option<Parse> {
+    // Unbalanced brackets: the lexer's recovery reads words and indentation
+    // anywhere in the file, so even a one-token edit can change it.
+    if old.errors().iter().any(|e| is_bracket_error(&e.message)) {
+        return None;
+    }
     let root = old.syntax_node();
     let range = edit.range();
     let candidates = if range.is_empty() {
@@ -321,14 +326,16 @@ const MAX_ATTEMPTS: usize = 8;
 
 fn reparse_statements(old: &Parse, edit: &Edit<'_>) -> Option<Parse> {
     // State a statement run cannot reconstruct from the tree: trees flattened
-    // by the depth limits, and `<>` after `from __future__ import
-    // barry_as_FLUFL`. The lexer's recovery from a bracket that is never
-    // closed depends on the whole file: then only edits that cannot change
-    // bracket, string, comment or line structure are reparsed locally.
-    if old.errors().iter().any(|e| e.message.starts_with("too many nested")) || edit.new_text.contains("barry_as_FLUFL") {
+    // by the depth limits, `<>` after `from __future__ import barry_as_FLUFL`,
+    // and the lexer's recovery from brackets that are never closed (it looks
+    // at the first word and indentation of later lines across the file).
+    // Over-indented lines (and dedents to no outer level) leave levels on the
+    // lexer's indentation stack that no BLOCK shows, so a run lexed on its own
+    // could see different INDENT/DEDENT tokens.
+    if old.errors().iter().any(|e| e.message.starts_with("too many nested") || e.message.starts_with("unexpected indent") || e.message.starts_with("unindent does not match")) || edit.new_text.contains("barry_as_FLUFL") {
         return None;
     }
-    if old.errors().iter().any(|e| is_bracket_error(&e.message)) && edit.deleted().chars().chain(edit.inserted.chars()).any(|c| "()[]{}'\"#\\\n\r".contains(c)) {
+    if old.errors().iter().any(|e| is_bracket_error(&e.message)) {
         return None;
     }
     let root = old.syntax_node();

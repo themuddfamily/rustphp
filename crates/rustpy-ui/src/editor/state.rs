@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
 
 use rustpy_core::{Diagnostic, Position, TextRange, TextSize};
 use rustpy_highlight::{HighlightTag, Span};
@@ -10,6 +12,7 @@ use rustpy_syntax::Parse;
 use rustpy_text::{Document, Edit, EditGroup, Selection};
 
 use super::syntax_support::{self, FoldRegion, StructureItem};
+use super::textmate::{TextMateHighlight, FRAME_BUDGET, LOOKAHEAD_LINES};
 
 /// Language of the edited file (drives highlighting and smart keys).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -268,14 +271,24 @@ pub struct EditorState {
     pub synced_version: Option<u64>,
     /// Stack of previous selection sets for *Shrink Selection*.
     pub selection_history: Vec<Vec<Caret>>,
+    /// Carets right after the last Extend/Shrink Selection step.
+    pub selection_extended: Option<Vec<Caret>>,
+    /// Alt+J session: occurrences in the order they were added, and whether
+    /// it started from the word at the caret (then whole words only).
+    pub occurrences: Option<(Vec<TextRange>, bool)>,
+    /// Column selection mode: block anchor and head (line, column) last set
+    /// with Shift+arrows.
+    pub block: Option<(rustpy_core::Position, rustpy_core::Position)>,
     /// Navigation: caret offsets before jumps (for Back/Forward).
     pub last_edit_offset: Option<TextSize>,
+    /// TextMate grammar highlighting a file type without a built-in highlighter.
+    textmate: Option<Box<TextMateHighlight>>,
 }
 
 impl EditorState {
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), last_edit_offset: None }
+        Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None }
     }
 
     pub fn from_text(text: &str, language: Language) -> Self {
@@ -435,13 +448,21 @@ impl EditorState {
 
     // ----- highlighting -----------------------------------------------------
 
-    /// Highlight spans for the current document version (cached).
+    /// Highlight spans for the current document version (cached). With a
+    /// TextMate grammar: the tokenized lines, at least through the furthest
+    /// caret (the view tokenizes the rest lazily, see
+    /// [`Self::view_highlight_spans`]).
     pub fn highlight_spans(&mut self) -> &[Span] {
         let version = self.doc.version();
-        let stale = self.highlight.as_ref().map(|(v, _)| *v != version).unwrap_or(true);
+        let stale = self.textmate.is_some() || self.highlight.as_ref().map(|(v, _)| *v != version).unwrap_or(true);
         if stale {
             let spans = match self.language {
                 _ if self.is_large_file() => Vec::new(),
+                _ if self.textmate.is_some() => {
+                    // What Copy as Rich Text needs; usually tokenized already.
+                    let last = self.carets.iter().map(|c| self.doc.line_of(c.range().end())).max().unwrap_or(0);
+                    self.textmate.as_mut().map(|tm| tm.spans_through(&self.doc, last)).unwrap_or_default()
+                }
                 Language::Python => {
                     let text = self.doc.text();
                     let mut spans = rustpy_highlight::highlight_python(&text);
@@ -523,6 +544,76 @@ impl EditorState {
             self.highlight = Some((version, spans));
         }
         &self.highlight.as_ref().unwrap().1
+    }
+
+    /// Highlight spans for a view showing lines `first..=last`, and whether
+    /// highlighting is still in progress (the view should paint another
+    /// frame). Built-in highlighters return the spans of the whole document;
+    /// a TextMate grammar tokenizes lazily, within a time budget per frame,
+    /// and returns the spans of these lines.
+    pub fn view_highlight_spans(&mut self, first: usize, last: usize) -> (Vec<Span>, bool) {
+        if !self.is_large_file() {
+            if let Some(tm) = self.textmate.as_mut() {
+                if tm.warming_up() {
+                    return (Vec::new(), true);
+                }
+                let done = tm.update(&self.doc, last.saturating_add(LOOKAHEAD_LINES), Some(Instant::now() + FRAME_BUDGET));
+                let mut spans = tm.spans(&self.doc, first, last);
+                if self.rainbow_brackets {
+                    spans = apply_overlay(spans, tm.rainbow_overlay(&self.doc, first, last));
+                }
+                return (spans, !done);
+            }
+        }
+        (self.highlight_spans().to_vec(), false)
+    }
+
+    /// Highlights the file with a TextMate grammar whose language is called
+    /// `name`, or stops doing so (`None`). A file highlighted by a grammar is
+    /// source code in a language without built-in support
+    /// ([`Language::Other`], so plain-text checks no longer apply); its
+    /// previous language comes back when the grammar is removed.
+    pub fn set_textmate_grammar(&mut self, grammar: Option<(Arc<rustpy_textmate::Grammar>, String)>) {
+        match grammar {
+            Some((grammar, name)) => {
+                if let Some(tm) = self.textmate.as_mut().filter(|tm| Arc::ptr_eq(tm.grammar(), &grammar)) {
+                    tm.set_name(name);
+                    return;
+                }
+                let base = self.base_language();
+                self.textmate = Some(Box::new(TextMateHighlight::with_warm_up(grammar, name, base, &self.doc)));
+                self.language = Language::Other;
+            }
+            None => {
+                let Some(tm) = self.textmate.take() else { return };
+                self.language = tm.base_language();
+            }
+        }
+        self.highlight = None;
+        // Findings of the previous language (plain-text spelling and grammar).
+        self.extra_diagnostics.clear();
+        self.quick_fixes.clear();
+        self.semantic_version = None;
+    }
+
+    /// The TextMate grammar highlighting the file, if any.
+    pub fn textmate_grammar(&self) -> Option<&Arc<rustpy_textmate::Grammar>> {
+        self.textmate.as_ref().map(|tm| tm.grammar())
+    }
+
+    /// The language the file had before a TextMate grammar was attached
+    /// (its language when none is).
+    pub fn base_language(&self) -> Language {
+        self.textmate.as_ref().map_or(self.language, |tm| tm.base_language())
+    }
+
+    /// The language name for the status bar: the TextMate grammar's language
+    /// when one highlights the file.
+    pub fn language_label(&self) -> String {
+        match &self.textmate {
+            Some(tm) => tm.name().to_string(),
+            None => self.language.display_name().to_string(),
+        }
     }
 
     // ----- syntax -------------------------------------------------------------
@@ -843,6 +934,26 @@ impl EditorState {
                 _ => blocks.push((l, l)),
             }
         }
+        blocks
+    }
+
+    /// [`EditorState::selected_line_blocks`] with each block extended over the
+    /// collapsed folds whose header it contains (a folded body moves, is
+    /// duplicated or deleted with its header).
+    pub fn selected_line_blocks_with_folds(&mut self) -> Vec<(usize, usize)> {
+        let hidden = self.hidden_line_ranges();
+        let mut blocks = self.selected_line_blocks();
+        for b in &mut blocks {
+            for &(first, last) in &hidden {
+                if first > b.0 && first <= b.1 + 1 && last > b.1 {
+                    b.1 = last;
+                }
+            }
+        }
+        blocks.dedup_by(|next, prev| next.0 <= prev.1 + 1 && {
+            prev.1 = prev.1.max(next.1);
+            true
+        });
         blocks
     }
 
