@@ -8,6 +8,10 @@
 //! ("Save password" off keeps one for the session only), transfers look them
 //! up on their worker thread, and passwords that older versions wrote into
 //! deployment.json are moved into the safe ([`migrate_plaintext_passwords`]).
+//! When the password database is locked, these worker threads ask for the
+//! master password and wait for the answer ([`crate::netsec::wait_for_unlock`]);
+//! a password the safe does not take is kept for the session and stored once
+//! the database is unlocked, never written into deployment.json.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +19,9 @@ use std::sync::mpsc::{channel, Receiver};
 
 use egui::{Align2, RichText, Vec2};
 use rustpy_deploy::{AutoUpload, DeploymentConfig, Mapping, RemoteEntry, Server, ServerKind, SyncAction, SyncDirection, SyncItem};
+use rustpy_secrets::SafeError;
 
+use crate::netsec::{self, SecretOp};
 use crate::theme::UiTheme;
 
 pub enum DeployEvent {
@@ -68,30 +74,91 @@ pub fn take_passwords(cfg: &mut DeploymentConfig) -> Vec<(String, Option<String>
     out
 }
 
+/// Runs a password-safe operation; when the database is locked, asks for the
+/// master password, waits for the answer and tries once more. Blocking
+/// (keyring, the user): deployment worker threads only.
+fn with_unlock<T>(op: impl Fn() -> Result<T, SafeError>) -> Result<T, SafeError> {
+    match op() {
+        Err(SafeError::Locked) if netsec::wait_for_unlock(netsec::UNLOCK_WAIT) => op(),
+        other => other,
+    }
+}
+
+/// Appended to transfer errors when the saved password could not be read.
+const LOCKED_HINT: &str = "the password database is locked, so the saved FTP password was not used: unlock it under Settings › Appearance & Behavior › System Settings › Passwords";
+
 /// `server` with its FTP password from the password safe when the
-/// configuration has none. Blocking (keyring): worker threads only.
-fn with_stored_password(mut server: Server) -> Server {
+/// configuration has none, and whether the safe stayed locked. Blocking
+/// (keyring, the master-password prompt): worker threads only.
+fn with_stored_password(mut server: Server) -> (Server, bool) {
     let key = password_key(&server);
+    let mut locked = false;
     if let (Some(key), ServerKind::Ftp { password, .. }) = (key, &mut server.kind) {
         if password.as_deref().is_none_or(str::is_empty) {
-            match rustpy_secrets::get(&key) {
+            match with_unlock(|| rustpy_secrets::get(&key)) {
                 Ok(found) => *password = found,
+                // Not unlocked: try without (e.g. ~/.netrc); a failure then says why.
+                Err(SafeError::Locked) => locked = true,
                 Err(e) => log::warn!("deployment: cannot read the password of {} from the password safe: {e}", server.name),
             }
         }
     }
-    server
+    (server, locked)
+}
+
+/// A transport whose errors say that the saved password was not available.
+struct WithoutSavedPassword(Box<dyn rustpy_deploy::Transport>);
+
+fn hinted(e: anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!("{e:#} ({LOCKED_HINT})")
+}
+
+impl rustpy_deploy::Transport for WithoutSavedPassword {
+    fn upload(&self, local: &Path, remote: &str) -> anyhow::Result<()> {
+        self.0.upload(local, remote).map_err(hinted)
+    }
+    fn download(&self, remote: &str, local: &Path) -> anyhow::Result<()> {
+        self.0.download(remote, local).map_err(hinted)
+    }
+    fn list(&self, remote_dir: &str) -> anyhow::Result<Vec<RemoteEntry>> {
+        self.0.list(remote_dir).map_err(hinted)
+    }
+    fn delete(&self, remote: &str) -> anyhow::Result<()> {
+        self.0.delete(remote).map_err(hinted)
+    }
+    fn mkdirs(&self, remote_dir: &str) -> anyhow::Result<()> {
+        self.0.mkdirs(remote_dir).map_err(hinted)
+    }
+    fn test_connection(&self) -> anyhow::Result<String> {
+        self.0.test_connection().map_err(hinted)
+    }
+    fn coarse_times(&self) -> bool {
+        self.0.coarse_times()
+    }
+    fn list_recursive(&self, remote_dir: &str, excluded: &[String]) -> anyhow::Result<Vec<RemoteEntry>> {
+        self.0.list_recursive(remote_dir, excluded).map_err(hinted)
+    }
+    fn creates_parent_dirs(&self) -> bool {
+        self.0.creates_parent_dirs()
+    }
+    fn describe(&self) -> String {
+        self.0.describe()
+    }
 }
 
 /// The transport for `server`, with its password from the password safe.
 fn transport(server: &Server) -> anyhow::Result<Box<dyn rustpy_deploy::Transport>> {
-    rustpy_deploy::transport_for(&with_stored_password(server.clone()))
+    let (server, locked) = with_stored_password(server.clone());
+    let transport = rustpy_deploy::transport_for(&server)?;
+    Ok(if locked { Box::new(WithoutSavedPassword(transport)) } else { transport })
 }
 
 /// Moves FTP passwords that older versions stored in plain text in the
 /// project's deployment.json into the password safe and removes them from the
-/// file. A password the safe does not take stays in the file. Blocking
-/// (keyring): worker threads only. Returns a message when something moved or failed.
+/// file. A password the safe does not take stays in the file (the UI runs this
+/// again after the database is unlocked). Blocking (keyring): worker threads
+/// only, but it never waits for the master password, as it runs on the
+/// password-safe thread. Returns a message when something moved or failed.
 pub fn migrate_plaintext_passwords(root: &Path) -> Option<String> {
     let mut cfg = DeploymentConfig::load(root).ok()?;
     if cfg.plaintext_password_servers().is_empty() {
@@ -129,45 +196,53 @@ pub fn migrate_plaintext_passwords(root: &Path) -> Option<String> {
     Some(messages.join(". "))
 }
 
-/// Stores the passwords taken out of the configuration on Save; a password the
-/// safe does not take is written back into deployment.json (not lost).
-fn store_passwords(root: &Path, secrets: Vec<(String, Option<String>, bool)>, stored: Option<HashMap<String, String>>) -> JobResult {
-    let mut kept: Vec<(String, String, String)> = Vec::new();
+/// Stores the passwords taken out of the configuration on Save. A locked
+/// database first asks for the master password; a password the safe still
+/// does not take is kept for this session (and, when the database was locked,
+/// stored once it is unlocked). Passwords are never written back into
+/// deployment.json.
+fn store_passwords(secrets: Vec<(String, Option<String>, bool)>, stored: Option<HashMap<String, String>>) -> JobResult {
+    let (mut waiting, mut failed) = (0usize, Vec::new());
     for (key, password, save) in secrets {
         let result = match &password {
-            Some(p) if save => rustpy_secrets::set(&key, p),
-            Some(p) => rustpy_secrets::set_for_session(&key, p),
+            Some(p) if save => with_unlock(|| rustpy_secrets::set(&key, p)),
+            Some(p) => with_unlock(|| rustpy_secrets::set_for_session(&key, p)),
             // Cleared field: forget the stored password (only one this dialog had read).
-            None if save && stored.as_ref().is_some_and(|s| s.contains_key(&key)) => rustpy_secrets::delete(&key),
+            None if save && stored.as_ref().is_some_and(|s| s.contains_key(&key)) => with_unlock(|| rustpy_secrets::delete(&key)),
             None if save => Ok(()),
             // "Save password" off before the dialog had read the password: keep a
             // stored one for this session only.
-            None => match rustpy_secrets::get(&key) {
-                Ok(Some(p)) => rustpy_secrets::set_for_session(&key, &p),
+            None => match with_unlock(|| rustpy_secrets::get(&key)) {
+                Ok(Some(p)) => with_unlock(|| rustpy_secrets::set_for_session(&key, &p)),
                 Ok(None) => Ok(()),
                 Err(e) => Err(e),
             },
         };
-        if let (Err(e), Some(p)) = (result, password) {
-            kept.push((key, p, e.to_string()));
-        }
-    }
-    if kept.is_empty() {
-        return JobResult::Done;
-    }
-    let mut cfg = DeploymentConfig::load_or_default(root);
-    for server in &mut cfg.servers {
-        let key = password_key(server);
-        if let (Some(key), ServerKind::Ftp { password, .. }) = (key, &mut server.kind) {
-            if let Some((_, p, _)) = kept.iter().find(|(k, _, _)| *k == key) {
-                *password = Some(p.clone());
+        match (result, password) {
+            (Ok(()), _) => {}
+            (Err(e), Some(p)) => {
+                rustpy_secrets::keep_for_session(&key, &p);
+                if e == SafeError::Locked {
+                    waiting += 1;
+                    netsec::store_after_unlock(if save { SecretOp::Store { key, secret: p } } else { SecretOp::Session { key, secret: p } });
+                } else {
+                    failed.push(e.to_string());
+                }
             }
+            (Err(e), None) => failed.push(e.to_string()),
         }
     }
-    let reasons: Vec<&str> = kept.iter().map(|(_, _, e)| e.as_str()).collect();
-    match cfg.save(root) {
-        Ok(()) => JobResult::Message(format!("The password safe did not take the FTP password ({}); it is kept in plain text in .rustpy/deployment.json", reasons.join("; ")), false),
-        Err(e) => JobResult::Message(format!("The FTP password could not be stored ({}; {e:#})", reasons.join("; ")), false),
+    let mut messages = Vec::new();
+    if waiting > 0 {
+        messages.push("The password database is locked: the FTP password is used for this session and saved once you unlock the database".to_string());
+    }
+    if !failed.is_empty() {
+        messages.push(format!("The password safe did not take the FTP password ({}); it is used for this session only", failed.join("; ")));
+    }
+    if messages.is_empty() {
+        JobResult::Done
+    } else {
+        JobResult::Message(messages.join(". "), false)
     }
 }
 
@@ -236,7 +311,7 @@ impl DeployUi {
         self.spawn("Reading deployment passwords", move || {
             let mut found = HashMap::new();
             for key in keys {
-                match rustpy_secrets::get(&key) {
+                match with_unlock(|| rustpy_secrets::get(&key)) {
                     Ok(Some(p)) => {
                         found.insert(key, p);
                     }
@@ -613,8 +688,7 @@ impl DeployUi {
                         let stored = st.stored.take();
                         self.config_dialog = None;
                         if !secrets.is_empty() {
-                            let root = root.to_path_buf();
-                            self.spawn("Storing deployment passwords", move || store_passwords(&root, secrets, stored));
+                            self.spawn("Storing deployment passwords", move || store_passwords(secrets, stored));
                         }
                         return;
                     }
@@ -799,6 +873,9 @@ impl DeployUi {
 mod tests {
     use super::*;
     use rustpy_secrets::{Backend as _, EncryptedFile, PasswordSettings, PasswordStorage, Safe, SafeConfig};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     const KEY: &str = "deployment/ftp://bob@ftp.example.com:21";
 
@@ -817,7 +894,7 @@ mod tests {
     }
 
     #[test]
-    fn plaintext_passwords_move_into_the_safe_and_back_when_it_refuses() {
+    fn plaintext_passwords_move_into_the_safe() {
         let _g = crate::netsec::safe_test_lock();
         rustpy_secrets::install(Safe::new(SafeConfig::memory()));
         let dir = tempfile::tempdir().unwrap();
@@ -834,36 +911,153 @@ mod tests {
         assert_eq!(migrate_plaintext_passwords(dir.path()), None, "nothing left to move");
         // Transfers find it in the safe.
         let server = DeploymentConfig::load(dir.path()).unwrap().servers[0].clone();
-        let ServerKind::Ftp { password, .. } = with_stored_password(server).kind else { panic!("ftp") };
-        assert_eq!(password.as_deref(), Some("s3cret"));
+        let (server, locked) = with_stored_password(server);
+        let ServerKind::Ftp { password, .. } = server.kind else { panic!("ftp") };
+        assert_eq!((password.as_deref(), locked), (Some("s3cret"), false));
         // "Save password" off: usable this session, gone from storage — also when
         // the dialog had not read the password yet (empty field).
         for typed in [Some("s3cret".to_string()), None] {
             rustpy_secrets::set(KEY, "s3cret").unwrap();
-            assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), typed.clone(), false)], None), JobResult::Done));
+            assert!(matches!(store_passwords(vec![(KEY.into(), typed.clone(), false)], None), JobResult::Done));
             assert_eq!(rustpy_secrets::safe().get(KEY).unwrap(), None, "{typed:?}");
             assert_eq!(rustpy_secrets::peek(KEY).as_deref(), Some("s3cret"), "{typed:?}");
         }
         // A cleared field forgets the password the dialog had read.
         rustpy_secrets::set(KEY, "s3cret").unwrap();
         let stored = HashMap::from([(KEY.to_string(), "s3cret".to_string())]);
-        assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), None, true)], Some(stored)), JobResult::Done));
+        assert!(matches!(store_passwords(vec![(KEY.into(), None, true)], Some(stored)), JobResult::Done));
         assert_eq!(rustpy_secrets::get(KEY).unwrap(), None);
         // An empty field the dialog never filled leaves the stored password alone.
         rustpy_secrets::set(KEY, "kept").unwrap();
-        assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), None, true)], None), JobResult::Done));
+        assert!(matches!(store_passwords(vec![(KEY.into(), None, true)], None), JobResult::Done));
         assert_eq!(rustpy_secrets::safe().get(KEY).unwrap().as_deref(), Some("kept"));
-        // A safe that refuses (locked master password): the password is kept in the file.
-        let db = dir.path().join("safe");
-        let locked = EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000);
-        locked.set("x", "y").unwrap();
-        locked.set_master_password(Some("master")).unwrap();
-        let config = SafeConfig::from_settings(&PasswordSettings { storage: PasswordStorage::EncryptedFile, database: String::new() }, &db);
-        rustpy_secrets::install(Safe::new(config).with_file(EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000)));
-        let result = store_passwords(dir.path(), vec![(KEY.into(), Some("new-pw".into()), true)], None);
-        assert!(matches!(&result, JobResult::Message(m, false) if m.contains("plain text")));
-        let text = std::fs::read_to_string(DeploymentConfig::path(dir.path())).unwrap();
-        assert!(text.contains("new-pw"), "{text}");
         rustpy_secrets::install(Safe::new(SafeConfig::memory()));
+    }
+
+    /// Installs a fresh password database `dir/name` holding `entries`,
+    /// protected by the master password "master" that was not entered yet.
+    fn install_locked_safe(dir: &Path, name: &str, entries: &[(&str, &str)]) -> std::path::PathBuf {
+        let db = dir.join(name);
+        let file = || EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000);
+        let setup = file();
+        setup.set("x", "y").unwrap();
+        for (k, v) in entries {
+            setup.set(k, v).unwrap();
+        }
+        setup.set_master_password(Some("master")).unwrap();
+        // A safe for another configuration first, so that this one is new (no unlocked key, no session values).
+        rustpy_secrets::install(Safe::new(SafeConfig::memory()));
+        let config = SafeConfig::from_settings(&PasswordSettings { storage: PasswordStorage::EncryptedFile, database: String::new() }, &db);
+        rustpy_secrets::install(Safe::new(config).with_file(file()));
+        db
+    }
+
+    /// Answers the master-password prompt once, like the UI: `password`
+    /// unlocks, `None` is "Not now". Join the thread, then read how often it was asked.
+    fn answer_unlock_prompt(password: Option<&'static str>) -> (Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let a = asked.clone();
+        netsec::set_unlock_handler(|| {});
+        let answering = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline && a.load(Ordering::SeqCst) == 0 {
+                if netsec::unlock_wanted() {
+                    a.fetch_add(1, Ordering::SeqCst);
+                    if let Some(pw) = password {
+                        rustpy_secrets::unlock(pw).unwrap();
+                    }
+                    netsec::unlock_answered();
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        (asked, answering)
+    }
+
+    #[test]
+    fn a_locked_database_asks_for_the_master_password_and_never_falls_back_to_plain_text() {
+        let _g = crate::netsec::safe_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = DeploymentConfig::default();
+        cfg.servers.push(Server::ftp("f", "ftp.example.com", "bob", None, "/"));
+        cfg.save(dir.path()).unwrap();
+        let file_text = || std::fs::read_to_string(DeploymentConfig::path(dir.path())).unwrap();
+        let message = |r: &JobResult| match r {
+            JobResult::Message(m, _) => m.clone(),
+            _ => String::new(),
+        };
+
+        // Save, "Not now": the typed password is used this session and stored after a
+        // later unlock, never written into deployment.json.
+        install_locked_safe(dir.path(), "a", &[]);
+        let (asked, answering) = answer_unlock_prompt(None);
+        let result = store_passwords(vec![(KEY.into(), Some("typed-pw".into()), true)], None);
+        answering.join().unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "the master password was asked for");
+        assert!(message(&result).contains("saved once you unlock the database"), "{}", message(&result));
+        assert!(!file_text().contains("typed-pw"), "{}", file_text());
+        assert_eq!(rustpy_secrets::get(KEY).unwrap().as_deref(), Some("typed-pw"), "kept for the session");
+        assert_eq!(netsec::take_stores_after_unlock(), vec![SecretOp::Store { key: KEY.into(), secret: "typed-pw".into() }]);
+
+        // Save, unlocked when asked: the password lands in the safe.
+        let db = install_locked_safe(dir.path(), "b", &[]);
+        let (asked, answering) = answer_unlock_prompt(Some("master"));
+        assert!(matches!(store_passwords(vec![(KEY.into(), Some("typed-pw".into()), true)], None), JobResult::Done));
+        answering.join().unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(!file_text().contains("typed-pw"));
+        let reopened = EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000);
+        reopened.unlock("master").unwrap();
+        assert_eq!(reopened.get(KEY).unwrap().as_deref(), Some("typed-pw"));
+
+        // A transfer, unlocked when asked: it gets the saved password.
+        let server = DeploymentConfig::load(dir.path()).unwrap().servers[0].clone();
+        install_locked_safe(dir.path(), "c", &[(KEY, "saved-pw")]);
+        let (asked, answering) = answer_unlock_prompt(Some("master"));
+        let (with, locked) = with_stored_password(server.clone());
+        answering.join().unwrap();
+        let ServerKind::Ftp { password, .. } = with.kind else { panic!("ftp") };
+        assert_eq!((password.as_deref(), locked, asked.load(Ordering::SeqCst)), (Some("saved-pw"), false, 1));
+
+        // A transfer, "Not now": it tries without, and a failure says why.
+        install_locked_safe(dir.path(), "d", &[(KEY, "saved-pw")]);
+        let (asked, answering) = answer_unlock_prompt(None);
+        let (without, locked) = with_stored_password(server);
+        answering.join().unwrap();
+        let ServerKind::Ftp { password, .. } = &without.kind else { panic!("ftp") };
+        assert_eq!((password, locked, asked.load(Ordering::SeqCst)), (&None, true, 1));
+        let failing = WithoutSavedPassword(Box::new(Failing));
+        let e = rustpy_deploy::Transport::test_connection(&failing).unwrap_err().to_string();
+        assert!(e.starts_with("530 Login incorrect") && e.contains("password database is locked"), "{e}");
+        assert_eq!(rustpy_deploy::Transport::describe(&failing), "ftp://bob@ftp.example.com:21");
+        netsec::clear_unlock_handler();
+        rustpy_secrets::install(Safe::new(SafeConfig::memory()));
+    }
+
+    /// A transport whose every operation fails like an FTP login without password.
+    struct Failing;
+
+    impl rustpy_deploy::Transport for Failing {
+        fn upload(&self, _: &Path, _: &str) -> anyhow::Result<()> {
+            anyhow::bail!("530 Login incorrect")
+        }
+        fn download(&self, _: &str, _: &Path) -> anyhow::Result<()> {
+            anyhow::bail!("530 Login incorrect")
+        }
+        fn list(&self, _: &str) -> anyhow::Result<Vec<RemoteEntry>> {
+            anyhow::bail!("530 Login incorrect")
+        }
+        fn delete(&self, _: &str) -> anyhow::Result<()> {
+            anyhow::bail!("530 Login incorrect")
+        }
+        fn mkdirs(&self, _: &str) -> anyhow::Result<()> {
+            anyhow::bail!("530 Login incorrect")
+        }
+        fn test_connection(&self) -> anyhow::Result<String> {
+            anyhow::bail!("530 Login incorrect")
+        }
+        fn describe(&self) -> String {
+            "ftp://bob@ftp.example.com:21".into()
+        }
     }
 }

@@ -17,5 +17,9 @@ ring = "0.17"
 base64 = "0.22"
 url = "2"
 
+[target.'cfg(windows)'.dependencies]
+# The Windows certificate store (Tools › Server Certificates › trust the OS CAs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
 [dev-dependencies]
 tempfile.workspace = true

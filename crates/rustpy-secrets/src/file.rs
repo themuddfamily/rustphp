@@ -13,11 +13,19 @@
 //! Every write uses a fresh random nonce; the header is authenticated as
 //! associated data. Writes go to a temporary owner-only file that replaces the
 //! database atomically.
+//!
+//! Every RustPy window is a process of its own, and they share the database:
+//! each change (read, modify, write; creating the key file) runs under an
+//! exclusive lock on `<database>.lock` ([`DatabaseLock`]), so concurrent
+//! changes from two windows both land, and a key file is created once.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -32,6 +40,8 @@ const VERSION: u32 = 1;
 /// PBKDF2 iterations for new master passwords (OWASP 2023 guidance).
 pub const DEFAULT_ITERATIONS: u32 = 600_000;
 const SALT_LEN: usize = 16;
+/// How long a change waits for another process to finish its change.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How the database key is obtained.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -83,9 +93,146 @@ pub struct EncryptedFile {
     key_file: PathBuf,
     iterations: u32,
     master: Mutex<Option<MasterKey>>,
-    /// Serializes read-modify-write cycles of this process (threads storing
-    /// different secrets at once would otherwise drop each other's change).
+    /// Serializes read-modify-write cycles of this instance's threads; other
+    /// instances and processes are kept out by [`DatabaseLock`].
     writing: Mutex<()>,
+}
+
+/// An exclusive advisory lock on `<database>.lock`, held while a change reads,
+/// modifies and writes the database (and creates the key file). The lock
+/// belongs to the open file (`flock` / `LockFileEx`), so it also keeps out
+/// other instances in this process; the OS releases it when a process ends.
+/// The lock file itself stays (removing it would race with the next locker).
+pub(crate) struct DatabaseLock {
+    file: Option<std::fs::File>,
+}
+
+/// Held during a change; fields drop in order, so the file lock is released
+/// before the next thread of this instance can try it.
+struct WriteGuard<'a> {
+    _processes: DatabaseLock,
+    _threads: std::sync::MutexGuard<'a, ()>,
+}
+
+/// `<database>.lock`.
+pub fn lock_path(database: &Path) -> PathBuf {
+    let mut name = database.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".lock");
+    database.with_file_name(name)
+}
+
+impl DatabaseLock {
+    pub(crate) fn acquire(database: &Path) -> Result<DatabaseLock, SafeError> {
+        let path = lock_path(database);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let file = options.open(&path).map_err(|e| io_err("open", &path, e))?;
+        let deadline = Instant::now() + LOCK_TIMEOUT;
+        loop {
+            match os_lock::try_lock(&file) {
+                Ok(true) => return Ok(DatabaseLock { file: Some(file) }),
+                Ok(false) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Ok(false) => return Err(SafeError::Failed(format!("the password database {} is busy: another RustPy window has been changing it for {} s", database.display(), LOCK_TIMEOUT.as_secs()))),
+                // A file system without locks (some network mounts): unlocked, as before.
+                Err(e) if os_lock::unsupported(&e) => {
+                    log::warn!("cannot lock {} ({e}); changing the password database without a lock", path.display());
+                    return Ok(DatabaseLock { file: None });
+                }
+                Err(e) => return Err(io_err("lock", &path, e)),
+            }
+        }
+    }
+}
+
+impl Drop for DatabaseLock {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            os_lock::unlock(file);
+        }
+    }
+}
+
+#[cfg(unix)]
+mod os_lock {
+    use std::os::unix::io::AsRawFd as _;
+
+    /// Takes the exclusive lock without waiting: false when another holds it.
+    pub fn try_lock(file: &std::fs::File) -> std::io::Result<bool> {
+        // SAFETY: flock on a file descriptor this `File` owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(true);
+        }
+        let e = std::io::Error::last_os_error();
+        match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(false),
+            _ => Err(e),
+        }
+    }
+
+    pub fn unlock(file: &std::fs::File) {
+        // SAFETY: as above; closing the file would release the lock as well.
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+    }
+
+    pub fn unsupported(e: &std::io::Error) -> bool {
+        matches!(e.raw_os_error(), Some(code) if code == libc::ENOLCK || code == libc::EOPNOTSUPP || code == libc::ENOTSUP || code == libc::ENOSYS)
+    }
+}
+
+#[cfg(windows)]
+mod os_lock {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{LockFileEx, UnlockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    /// `ERROR_LOCK_VIOLATION`: another handle holds the lock.
+    const LOCK_VIOLATION: i32 = 33;
+
+    pub fn try_lock(file: &std::fs::File) -> std::io::Result<bool> {
+        // SAFETY: a zeroed OVERLAPPED locks from offset 0; the handle is owned by `file`.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        let ok = unsafe { LockFileEx(file.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, u32::MAX, u32::MAX, &mut overlapped) };
+        if ok != 0 {
+            return Ok(true);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(LOCK_VIOLATION) {
+            Ok(false)
+        } else {
+            Err(e)
+        }
+    }
+
+    pub fn unlock(file: &std::fs::File) {
+        // SAFETY: as above.
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        unsafe { UnlockFileEx(file.as_raw_handle(), 0, u32::MAX, u32::MAX, &mut overlapped) };
+    }
+
+    pub fn unsupported(_e: &std::io::Error) -> bool {
+        false
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod os_lock {
+    pub fn try_lock(_file: &std::fs::File) -> std::io::Result<bool> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no file locks on this platform"))
+    }
+
+    pub fn unlock(_file: &std::fs::File) {}
+
+    pub fn unsupported(_e: &std::io::Error) -> bool {
+        true
+    }
 }
 
 impl std::fmt::Debug for EncryptedFile {
@@ -117,12 +264,13 @@ fn io_err(what: &str, path: &Path, e: std::io::Error) -> SafeError {
 
 /// Writes `data` to `path` atomically, readable by the owner only (Unix).
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), SafeError> {
-    use std::io::Write as _;
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    // Unique per write, also between threads and instances of one process.
+    let tmp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -150,8 +298,12 @@ impl EncryptedFile {
         EncryptedFile { path, key_file, iterations, master: Mutex::new(None), writing: Mutex::new(()) }
     }
 
-    fn write_lock(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.writing.lock().unwrap_or_else(|e| e.into_inner())
+    /// Exclusive access for a change: this instance's threads, then other
+    /// instances and processes.
+    fn write_lock(&self) -> Result<WriteGuard<'_>, SafeError> {
+        let threads = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let processes = DatabaseLock::acquire(&self.path)?;
+        Ok(WriteGuard { _processes: processes, _threads: threads })
     }
 
     pub fn path(&self) -> &Path {
@@ -197,13 +349,38 @@ impl EncryptedFile {
                 Ok(k)
             }
             Ok(_) => Err(SafeError::Failed(format!("the key file {} is damaged", self.key_file.display()))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
-                let k: [u8; 32] = random()?;
-                write_private(&self.key_file, &k)?;
-                Ok(k)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => self.create_key_file(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(SafeError::Failed(format!("the key file {} is missing, so the password database cannot be decrypted", self.key_file.display()))),
             Err(e) => Err(io_err("read", &self.key_file, e)),
+        }
+    }
+
+    /// Creates the key file, unless another process (one with another database
+    /// in the same folder) just did: then its key is used, so a database is
+    /// never encrypted with a key that a second creator then replaces.
+    fn create_key_file(&self) -> Result<[u8; 32], SafeError> {
+        let k: [u8; 32] = random()?;
+        if let Some(dir) = self.key_file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| io_err("create", dir, e))?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(&self.key_file) {
+            Ok(mut f) => match f.write_all(&k).and_then(|_| f.sync_all()) {
+                Ok(()) => Ok(k),
+                Err(e) => {
+                    drop(f);
+                    let _ = std::fs::remove_file(&self.key_file);
+                    Err(io_err("write", &self.key_file, e))
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.key_file_key(false),
+            Err(e) => Err(io_err("write", &self.key_file, e)),
         }
     }
 
@@ -288,7 +465,7 @@ impl EncryptedFile {
     /// Sets (`Some`) or removes (`None`: key file protection) the master
     /// password, re-encrypting the entries. A locked database must be unlocked first.
     pub fn set_master_password(&self, password: Option<&str>) -> Result<(), SafeError> {
-        let _w = self.write_lock();
+        let _w = self.write_lock()?;
         let contents = self.load()?;
         let bytes = match password {
             Some(pw) => {
@@ -309,7 +486,7 @@ impl EncryptedFile {
 
     /// Deletes the database file (all entries). The key file is kept.
     pub fn clear(&self) -> Result<(), SafeError> {
-        let _w = self.write_lock();
+        let _w = self.write_lock()?;
         self.lock();
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err("delete", &self.path, e)),
@@ -328,7 +505,7 @@ impl Backend for EncryptedFile {
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), SafeError> {
-        let _w = self.write_lock();
+        let _w = self.write_lock()?;
         let mut c = self.load()?;
         if c.entries.get(key).map(String::as_str) == Some(secret) {
             return Ok(());
@@ -338,10 +515,10 @@ impl Backend for EncryptedFile {
     }
 
     fn delete(&self, key: &str) -> Result<(), SafeError> {
-        let _w = self.write_lock();
         if !self.path.exists() {
             return Ok(());
         }
+        let _w = self.write_lock()?;
         let mut c = self.load()?;
         if c.entries.remove(key).is_some() {
             self.store(&c)?;
@@ -443,6 +620,102 @@ mod tests {
             t.join().unwrap();
         }
         assert_eq!(f.keys().unwrap().len(), 40);
+    }
+
+    /// Several instances of one database (each RustPy window has its own) store
+    /// different secrets at once, on a fresh folder: every secret lands, and the
+    /// database stays readable with the key file.
+    #[test]
+    fn concurrent_instances_keep_every_entry_and_one_key() {
+        for trial in 0..25 {
+            let dir = tempfile::tempdir().unwrap();
+            let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let threads: Vec<_> = (0..4)
+                .map(|i| {
+                    let (dir, start) = (dir.path().to_path_buf(), start.clone());
+                    std::thread::spawn(move || {
+                        let mine = db(&dir);
+                        start.wait();
+                        mine.set(&format!("k{i}"), "v").unwrap();
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap();
+            }
+            let keys = db(dir.path()).keys().unwrap_or_else(|e| panic!("trial {trial}: {e}"));
+            assert_eq!(keys, vec!["k0", "k1", "k2", "k3"], "trial {trial}");
+        }
+    }
+
+    /// The other half of [`concurrent_processes_keep_every_entry`]: in a child
+    /// process, waits for the start file and stores one secret.
+    #[test]
+    fn child_writer() {
+        let (Ok(dir), Ok(key)) = (std::env::var("RUSTPY_SECRETS_TEST_DIR"), std::env::var("RUSTPY_SECRETS_TEST_KEY")) else { return };
+        let dir = PathBuf::from(dir);
+        let f = db(&dir);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !dir.join("go").exists() {
+            assert!(Instant::now() < deadline, "no start signal");
+            std::thread::yield_now();
+        }
+        f.set(&key, "from another process").unwrap();
+    }
+
+    /// RustPy windows are separate processes: secrets they store at the same
+    /// moment all land, on a fresh folder (where the key file is created too).
+    #[test]
+    fn concurrent_processes_keep_every_entry() {
+        let exe = std::env::current_exe().unwrap();
+        for trial in 0..6 {
+            let dir = tempfile::tempdir().unwrap();
+            let children: Vec<_> = (0..3)
+                .map(|i| {
+                    std::process::Command::new(&exe)
+                        .args(["file::tests::child_writer", "--exact", "--nocapture", "--test-threads=1"])
+                        .env("RUSTPY_SECRETS_TEST_DIR", dir.path())
+                        .env("RUSTPY_SECRETS_TEST_KEY", format!("window{i}"))
+                        .stdout(std::process::Stdio::null())
+                        .spawn()
+                        .unwrap()
+                })
+                .collect();
+            // Give the children time to start, then let them all write at once.
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(dir.path().join("go"), "").unwrap();
+            for mut child in children {
+                assert!(child.wait().unwrap().success(), "trial {trial}: a child failed");
+            }
+            let keys = db(dir.path()).keys().unwrap_or_else(|e| panic!("trial {trial}: {e}"));
+            assert_eq!(keys, vec!["window0", "window1", "window2"], "trial {trial}");
+        }
+    }
+
+    #[test]
+    fn lock_files_sit_next_to_the_database() {
+        assert_eq!(lock_path(Path::new("/c/passwords.db")), PathBuf::from("/c/passwords.db.lock"));
+        let dir = tempfile::tempdir().unwrap();
+        let f = db(dir.path());
+        f.set("k", "v").unwrap();
+        assert!(dir.path().join("passwords.db.lock").exists());
+        // While another instance holds the lock, a change waits for it.
+        let held = DatabaseLock::acquire(f.path()).unwrap();
+        let other = std::thread::spawn({
+            let dir = dir.path().to_path_buf();
+            move || {
+                let started = Instant::now();
+                db(&dir).set("k2", "v2").unwrap();
+                started.elapsed()
+            }
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+        assert!(other.join().unwrap() >= Duration::from_millis(150), "the change waited for the lock");
+        assert_eq!(f.keys().unwrap(), vec!["k".to_string(), "k2".to_string()]);
+        // Temporary files of writes do not collide or stay behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]

@@ -200,6 +200,23 @@ fn global_safe_cache_and_switching_storage() {
 }
 
 #[test]
+fn a_secret_kept_for_the_session_survives_an_unlock() {
+    let _g = test_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let file = fast_file(dir.path());
+    file.set("k", "stored").unwrap();
+    file.set_master_password(Some("pw")).unwrap();
+    install(Safe::new(config(dir.path(), PasswordStorage::EncryptedFile)).with_file(fast_file(dir.path())));
+    assert_eq!(set("ftp", "typed"), Err(SafeError::Locked));
+    keep_for_session("ftp", "typed");
+    assert_eq!(get("ftp").unwrap().as_deref(), Some("typed"), "usable while locked");
+    unlock("pw").unwrap();
+    assert_eq!(peek("ftp").as_deref(), Some("typed"));
+    assert_eq!(safe().get("ftp").unwrap(), None, "storage was not touched");
+    install(Safe::new(SafeConfig::memory()));
+}
+
+#[test]
 fn switching_from_a_locked_file_fails_without_losing_anything() {
     let _g = test_lock();
     let dir = tempfile::tempdir().unwrap();

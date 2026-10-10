@@ -36,10 +36,12 @@ open (`[ ]`); its status log records what changed.
   fix errors) and commit-message generation on the Anthropic Messages API (default model Claude
   Opus 5.5; set `ANTHROPIC_API_KEY` or enter a key in Settings › Tools › AI Assistant).
 - **Network and secrets:** HTTP proxy settings (none, from the environment, or a manual
-  HTTP/SOCKS proxy with "no proxy for" list and authentication) used by every network feature,
-  server certificate management with an "untrusted certificate" prompt, and a password safe
-  (OS keyring or an AES-encrypted file, optional master password) for the AI key and proxy and
-  deployment passwords.
+  HTTP/SOCKS proxy with "no proxy for" list and authentication) for PyPI and vulnerability
+  lookups, the AI Assistant, the HTTP Client and issue trackers, also passed to pip and uv (Git
+  and FTP deployment only follow the environment's proxy variables), server certificate
+  management with an "untrusted certificate" prompt, and a password safe (OS keyring or an
+  AES-encrypted file, optional master password) for the AI key and proxy and deployment
+  passwords.
 
 | Debugger | AI Assistant |
 |---|---|
@@ -83,7 +85,7 @@ The workspace is split into crates under [crates/](crates):
 | `rustpy-packages`, `rustpy-http`, `rustpy-db`, `rustpy-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
 | `rustpy-search`, `rustpy-templates`, `rustpy-regex`, `rustpy-grammar` | Find in files, live templates, regex injection, grammar checks |
 | `rustpy-ai` | AI Assistant backend (Anthropic Messages API, streaming) |
-| `rustpy-net`, `rustpy-secrets` | HTTP proxy and certificate trust for all HTTP(S) connections, password safe |
+| `rustpy-net`, `rustpy-secrets` | HTTP proxy and certificate trust for the IDE's own HTTP(S) requests, password safe |
 | `rustpy-settings`, `rustpy-core` | Settings and project files, shared types |
 
 Checks run by CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):

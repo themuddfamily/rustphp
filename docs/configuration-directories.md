@@ -40,6 +40,7 @@ Files and subdirectories are created when they are first written:
 ├── colors/<name>.json     your color schemes
 ├── certs/                 accepted and imported server certificates (PEM)
 ├── passwords.db           encrypted password database (when the OS keyring is not used)
+├── passwords.db.lock      lock file for changes to it from several windows
 ├── passwords.key          its random key, when it has no master password
 ├── log/rustpy.log         the IDE log (PyCharm's idea.log)
 ├── local_history/         Local History snapshots
@@ -103,16 +104,24 @@ Top-level keys:
   `ALL_PROXY` / `NO_PROXY`, or `manual`), `kind` (`http` or `socks`), `host`, `port`
   (0 = 8080 or 1080), `no_proxy` (host names, `.domain` suffixes, `*` wildcards, IP
   addresses and CIDR ranges), `authenticate`, `login`, `remember_password` and the last
-  `check_url`. The proxy password is in the password safe;
+  `check_url`. The proxy password is in the password safe; until it is known in a session
+  (read from the safe, or typed in), requests reach the proxy without credentials rather
+  than with an empty password. These settings apply to PyPI and vulnerability lookups, the
+  AI Assistant, the HTTP Client and issue trackers; a manual proxy is also passed to pip and
+  uv. Git and FTP deployment (curl) only see the proxy variables of RustPy's environment;
 - `certificates` (*Tools › Server Certificates*): `accept_automatically` and
-  `use_system_store` (also trust the operating system's CA bundle);
+  `use_system_store`: also trust the operating system's certificate authorities, that is
+  the CA bundle file (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `/etc/ssl/certs/…`), on Windows the
+  Trusted Root Certification Authorities store (including roots deployed by group policy),
+  and on macOS the keychain certificates that the admin or user trust settings trust;
 - `passwords` (*Appearance & Behavior › System Settings › Passwords*): `storage` (`native`,
-  `encrypted_file` or `memory`) and `database` (empty = `<config>/passwords.db`).
+  `encrypted_file` or `memory`) and `database` (empty = `<config>/passwords.db`). Settings
+  imported with another storage move the saved passwords there, as *Apply* does.
 
 ### `certs/`
 
 Server certificates RustPy trusts beyond the bundled Mozilla roots and (unless switched
-off) the operating system's CA bundle, one PEM file per certificate named after the start
+off) the operating system's certificate authorities, one PEM file per certificate named after the start
 of its SHA-256 fingerprint. Comment lines at the top say how it is trusted:
 
 - `# Host: <name>`: the certificate was accepted when a connection asked about it
@@ -137,7 +146,14 @@ either derived from a master password (PBKDF2-HMAC-SHA256, 600 000 iterations; R
 for it once per session) or, without a master password, the 32 random bytes of
 `passwords.key`. Both files are owner-only (mode 0600 on Unix). Deleting `passwords.key`
 makes a database without master password unreadable. Neither file is included in File ›
-Manage IDE Settings exports, and an import never replaces them.
+Manage IDE Settings exports, and an import never replaces them. RustPy windows are separate
+processes: each change to the database runs under a lock on `passwords.db.lock` (next to the
+database; the file stays), so changes from several windows at once all land.
+
+While the database is locked by a master password that was not entered yet, work that
+needs a saved password (a deployment upload, the Deployment dialog) asks for it and waits;
+a password saved meanwhile is used for the session and stored once the database is
+unlocked. It is never written into `.rustpy/deployment.json`.
 
 ### `live_templates.json`
 

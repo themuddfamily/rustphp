@@ -13,10 +13,23 @@
 //! TLS handshake (an `https://` URL, also after a redirect) is tunnelled with
 //! `CONNECT`; otherwise the request line is rewritten to absolute form. Either
 //! way the credentials are added to what is sent to the proxy, never to the
-//! origin, and `Connection: close` keeps it to one request per connection.
+//! origin.
+//!
+//! A plain-HTTP connection carries exactly one request: only its head is
+//! rewritten. `Connection: close` asks the proxy to close afterwards, and the
+//! proxy's response reaches ureq with `Connection: close` as well, so ureq never
+//! puts the connection into its pool to send a later request over it (which
+//! would reach the proxy unrewritten, without credentials, or meet a connection
+//! the proxy already closed).
+//!
+//! The listener is on loopback, so another local program could connect to it
+//! before ureq does. Only origin-form requests (`GET /path`, what ureq sends)
+//! are forwarded, and always to the host ureq resolved, so such a connection
+//! cannot spend the credentials on a host of its choosing; on Linux,
+//! connections from other processes are refused ([`crate::socks::accept_one`]).
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -24,8 +37,8 @@ use base64::Engine as _;
 use crate::proxy::ProxyServer;
 use crate::socks::{accept_one, connect_proxy, relay, split_netloc, HANDSHAKE_TIMEOUT};
 
-/// Largest request or CONNECT response head handled.
-const MAX_HEAD: usize = 64 * 1024;
+/// Largest request or response head handled (ureq reads response heads of up to 100 KiB).
+const MAX_HEAD: usize = 128 * 1024;
 /// First byte of a TLS handshake record (ClientHello).
 const TLS_HANDSHAKE: u8 = 0x16;
 
@@ -65,25 +78,32 @@ fn read_head(stream: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
     }
 }
 
+/// Lower-case name of a header line (`Name: value`).
+fn header_name(line: &[u8]) -> String {
+    String::from_utf8_lossy(line.split(|b| *b == b':').next().unwrap_or_default()).trim().to_ascii_lowercase()
+}
+
 /// Rewrites a request head ureq wrote for `host:port` into the form a proxy
 /// expects: absolute-form target, the proxy's credentials, `Connection: close`
 /// (hop-by-hop headers of the original are dropped). None when it is not an
-/// HTTP request head.
+/// HTTP request head, or when its target is not in origin form (`/path`):
+/// ureq sends nothing else here, so such a request comes from another program
+/// that connected to the bridge first, and it must not get the credentials
+/// for a target of its choosing.
 pub(crate) fn rewrite_request_head(head: &[u8], host: &str, port: u16, proxy: &ProxyServer) -> Option<Vec<u8>> {
     let text = head.strip_suffix(b"\r\n\r\n")?;
     let mut lines = text.split(|b| *b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l));
     let request_line = std::str::from_utf8(lines.next()?).ok()?;
     let mut parts = request_line.splitn(3, ' ');
     let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
-    if method.is_empty() || !version.starts_with("HTTP/") {
+    let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    if !token(method) || !version.starts_with("HTTP/") || !target.starts_with('/') {
         return None;
     }
-    let target = if target.starts_with('/') { format!("http://{}{target}", authority(host, port, Some(80))) } else { target.to_string() };
+    let target = format!("http://{}{target}", authority(host, port, Some(80)));
     let mut out = format!("{method} {target} {version}\r\n").into_bytes();
     for line in lines {
-        let name = line.split(|b| *b == b':').next().unwrap_or_default();
-        let name = String::from_utf8_lossy(name).trim().to_ascii_lowercase();
-        if matches!(name.as_str(), "connection" | "proxy-connection" | "proxy-authorization" | "keep-alive") {
+        if matches!(header_name(line).as_str(), "connection" | "proxy-connection" | "proxy-authorization" | "keep-alive") {
             continue;
         }
         out.extend_from_slice(line);
@@ -94,6 +114,69 @@ pub(crate) fn rewrite_request_head(head: &[u8], host: &str, port: u16, proxy: &P
     }
     out.extend_from_slice(b"Connection: close\r\n\r\n");
     Some(out)
+}
+
+/// Status code of a response head (0 when it has none).
+fn status_code(head: &[u8]) -> u16 {
+    let line = head.split(|b| *b == b'\n').next().unwrap_or_default();
+    String::from_utf8_lossy(line).split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+}
+
+/// The proxy's response head with `Connection: close` (its own connection
+/// headers dropped, with their folded continuation lines), so that ureq does
+/// not reuse the bridged connection.
+pub(crate) fn close_response_head(head: &[u8]) -> Vec<u8> {
+    let text = head.strip_suffix(b"\r\n\r\n").unwrap_or(head);
+    let mut out = Vec::with_capacity(head.len() + 24);
+    let mut dropping = false;
+    for (i, line) in text.split(|b| *b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).enumerate() {
+        if i > 0 {
+            if !line.first().is_some_and(|b| *b == b' ' || *b == b'\t') {
+                dropping = matches!(header_name(line).as_str(), "connection" | "proxy-connection" | "keep-alive");
+            }
+            if dropping {
+                continue;
+            }
+        }
+        out.extend_from_slice(line);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out
+}
+
+/// Relays the rest of a rewritten plain-HTTP request to the proxy and the
+/// response back, with [`close_response_head`] applied to the final response
+/// head (interim `1xx` heads and a `101` upgrade pass unchanged).
+fn relay_one_request(client: TcpStream, upstream: TcpStream) -> io::Result<()> {
+    let (Ok(mut client_read), Ok(mut upstream_write)) = (client.try_clone(), upstream.try_clone()) else { return Ok(()) };
+    let up = std::thread::Builder::new().name("rustpy-http-proxy-up".into()).spawn(move || {
+        let _ = io::copy(&mut client_read, &mut upstream_write);
+        let _ = upstream_write.shutdown(Shutdown::Both);
+        let _ = client_read.shutdown(Shutdown::Both);
+    })?;
+    let (mut upstream_read, mut client_write) = (upstream, client);
+    let mut down = || -> io::Result<()> {
+        loop {
+            let (head, rest) = read_head(&mut upstream_read)?;
+            let code = status_code(&head);
+            let interim = (100..200).contains(&code);
+            client_write.write_all(&if interim { head } else { close_response_head(&head) })?;
+            client_write.write_all(&rest)?;
+            // After `101 Switching Protocols` the connection is no HTTP any more;
+            // bytes that arrived with an interim head are passed on as they are.
+            if !interim || code == 101 || !rest.is_empty() {
+                break;
+            }
+        }
+        io::copy(&mut upstream_read, &mut client_write)?;
+        Ok(())
+    };
+    let result = down();
+    let _ = client_write.shutdown(Shutdown::Both);
+    let _ = upstream_read.shutdown(Shutdown::Both);
+    let _ = up.join();
+    result
 }
 
 /// Opens a `CONNECT` tunnel to `host:port` through the proxy on `stream`.
@@ -126,11 +209,12 @@ fn forward(mut client: TcpStream, mut upstream: TcpStream, proxy: &ProxyServer, 
     if client.peek(&mut first)? == 0 {
         return Ok(());
     }
-    if first[0] == TLS_HANDSHAKE {
+    let tunnel = first[0] == TLS_HANDSHAKE;
+    if tunnel {
         connect_tunnel(&mut upstream, proxy, host, port)?;
     } else {
         let (head, rest) = read_head(&mut client)?;
-        let head = rewrite_request_head(&head, host, port, proxy).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not an HTTP request"))?;
+        let head = rewrite_request_head(&head, host, port, proxy).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "refused a request that is not an origin-form HTTP request"))?;
         upstream.write_all(&head)?;
         upstream.write_all(&rest)?;
     }
@@ -138,8 +222,12 @@ fn forward(mut client: TcpStream, mut upstream: TcpStream, proxy: &ProxyServer, 
     upstream.set_read_timeout(None)?;
     upstream.set_write_timeout(None)?;
     let _ = upstream.set_nodelay(true);
-    relay(client, upstream);
-    Ok(())
+    if tunnel {
+        relay(client, upstream);
+        Ok(())
+    } else {
+        relay_one_request(client, upstream)
+    }
 }
 
 /// ureq resolver that sends every connection through an HTTP proxy itself
@@ -191,12 +279,37 @@ mod tests {
         // Port 80 is implied, IPv6 hosts are bracketed, no user means no credentials.
         let out = rewrite_request_head(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", "fd00::1", 80, &proxy(None, None)).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "GET http://[fd00::1]/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
-        // An absolute-form target is kept.
-        let out = rewrite_request_head(b"GET http://a.test/ HTTP/1.1\r\n\r\n", "a.test", 80, &proxy(None, None)).unwrap();
-        assert!(String::from_utf8(out).unwrap().starts_with("GET http://a.test/ HTTP/1.1\r\n"));
+        // Other request forms are refused: ureq only sends origin form, so they come
+        // from another program, which must not get the credentials for its own target.
+        let refused: [&[u8]; 5] = [
+            b"GET http://attacker.example/steal HTTP/1.1\r\nHost: attacker.example\r\n\r\n",
+            b"GET http://a.test/ HTTP/1.1\r\n\r\n",
+            b"CONNECT attacker.example:443 HTTP/1.1\r\n\r\n",
+            b"OPTIONS * HTTP/1.1\r\n\r\n",
+            b"G(T / HTTP/1.1\r\n\r\n",
+        ];
+        for head in refused {
+            assert!(rewrite_request_head(head, "a.test", 80, &proxy(Some("me"), Some("pw"))).is_none(), "{}", String::from_utf8_lossy(head));
+        }
+        // An origin-form request always goes to the host ureq resolved, whatever its Host header says.
+        let out = rewrite_request_head(b"GET /x HTTP/1.1\r\nHost: attacker.example\r\n\r\n", "a.test", 80, &proxy(None, None)).unwrap();
+        assert!(String::from_utf8(out).unwrap().starts_with("GET http://a.test/x HTTP/1.1\r\n"));
         // Not HTTP.
         assert!(rewrite_request_head(b"\x16\x03\x01garbage\r\n\r\n", "a", 1, &proxy(None, None)).is_none());
         assert!(rewrite_request_head(b"GET / HTTP/1.1\r\n", "a", 1, &proxy(None, None)).is_none(), "incomplete head");
+    }
+
+    #[test]
+    fn response_heads_say_connection_close() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nProxy-Connection: keep-alive\r\nX-Folded: a\r\n b\r\n\r\n";
+        assert_eq!(String::from_utf8(close_response_head(head)).unwrap(), "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Folded: a\r\n b\r\nConnection: close\r\n\r\n");
+        // A folded continuation of a dropped header goes with it.
+        let folded = b"HTTP/1.1 200 OK\r\nConnection: keep-alive,\r\n Upgrade\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(String::from_utf8(close_response_head(folded)).unwrap(), "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        // HTTP/1.0 without any connection header.
+        assert_eq!(String::from_utf8(close_response_head(b"HTTP/1.0 407 Auth\r\n\r\n")).unwrap(), "HTTP/1.0 407 Auth\r\nConnection: close\r\n\r\n");
+        assert_eq!(status_code(b"HTTP/1.1 100 Continue\r\n\r\n"), 100);
+        assert_eq!(status_code(b"garbage"), 0);
     }
 
     #[test]

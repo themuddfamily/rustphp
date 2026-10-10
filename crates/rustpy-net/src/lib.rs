@@ -20,6 +20,7 @@ pub mod certs;
 pub mod http_bridge;
 pub mod proxy;
 pub mod socks;
+mod system_store;
 pub mod verifier;
 pub mod x509;
 
@@ -177,13 +178,31 @@ pub fn agent_builder_with(cfg: &NetConfig, url: &str) -> ureq::AgentBuilder {
 /// A user-facing description of a transport error (proxy and certificate
 /// problems get explicit wording).
 pub fn describe_transport_error(t: &ureq::Transport) -> String {
+    describe_transport_error_with(&config(), t)
+}
+
+fn describe_transport_error_with(cfg: &NetConfig, t: &ureq::Transport) -> String {
     let text = t.to_string();
     match t.kind() {
-        ureq::ErrorKind::ProxyUnauthorized => "The proxy rejected the credentials (HTTP 407 Proxy Authentication Required)".into(),
+        ureq::ErrorKind::ProxyUnauthorized => proxy_auth_problem(cfg, t.url().map(|u| u.as_str())),
         ureq::ErrorKind::ProxyConnect => "The proxy refused to open a tunnel (CONNECT failed)".into(),
         ureq::ErrorKind::InvalidProxyUrl => "Invalid proxy settings".into(),
         _ if text.contains("invalid peer certificate") => format!("The server's certificate is not trusted ({text}). Accept it when asked, or add it under Settings › Tools › Server Certificates."),
         _ => text,
+    }
+}
+
+/// Why the proxy answered 407 for a request to `url`.
+fn proxy_auth_problem(cfg: &NetConfig, url: Option<&str>) -> String {
+    if cfg.proxy.mode == ProxyMode::Manual && cfg.proxy.password_missing() {
+        // No credentials were sent (see `ProxySettings::credentials`).
+        return "The proxy requires authentication (HTTP 407), but no proxy password is known in this session: enter it under Settings › Appearance & Behavior › System Settings › HTTP Proxy, or unlock the password database".into();
+    }
+    let sent = url.is_some_and(|u| matches!(proxy::choose(&cfg.proxy, u, &proxy::process_env), ProxyChoice::Http(ProxyServer { user: Some(_), .. })));
+    if sent {
+        "The proxy rejected the credentials (HTTP 407 Proxy Authentication Required)".into()
+    } else {
+        "The proxy requires authentication (HTTP 407 Proxy Authentication Required)".into()
     }
 }
 
@@ -201,9 +220,9 @@ pub fn check_connection(cfg: &NetConfig, url: &str) -> Result<String, String> {
     let ms = || started.elapsed().as_millis();
     match agent.get(&url).call() {
         Ok(resp) => Ok(format!("Connection successful via {route}: HTTP {} {} in {} ms", resp.status(), resp.status_text(), ms())),
-        Err(ureq::Error::Status(407, _)) => Err(format!("The proxy requires authentication (HTTP 407) — via {route}")),
+        Err(ureq::Error::Status(407, _)) => Err(format!("{} — via {route}", proxy_auth_problem(cfg, Some(&url)))),
         Err(ureq::Error::Status(code, resp)) => Ok(format!("Connection successful via {route}: the server answered HTTP {code} {} in {} ms", resp.status_text(), ms())),
-        Err(ureq::Error::Transport(t)) => Err(format!("{} — via {route}", describe_transport_error(&t))),
+        Err(ureq::Error::Transport(t)) => Err(format!("{} — via {route}", describe_transport_error_with(cfg, &t))),
     }
 }
 

@@ -3540,6 +3540,7 @@ dependencies = [
  "ureq",
  "url",
  "webpki-roots 1.0.9",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3615,6 +3616,7 @@ name = "rustpy-secrets"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "libc",
  "log",
  "ring",
  "rustpy-settings",

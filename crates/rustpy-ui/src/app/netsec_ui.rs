@@ -5,7 +5,7 @@
 //! worker ([`crate::netsec::SafeWorker`]).
 
 use super::*;
-use crate::netsec::{self, SafeJob, SafeOutcome, SafeWorker, SecretOp};
+use crate::netsec::{self, SafeJob, SafeOutcome, SafeWorker};
 use egui::RichText;
 use rustpy_net::CertificateInfo;
 use rustpy_secrets::{PasswordStorage, SafeError, SafeStatus};
@@ -19,11 +19,10 @@ const DEFAULT_CHECK_URL: &str = "https://pypi.org";
 pub(super) struct NetsecUi {
     started: bool,
     worker: Option<SafeWorker>,
-    /// The master-password prompt. Once dismissed it only comes back on request.
+    /// The master-password prompt. Once dismissed it only comes back on request
+    /// (Unlock… on the Passwords page, or work that needs a saved password).
     unlock: Option<UnlockPrompt>,
     unlock_dismissed: bool,
-    /// Secrets that could not be stored while the database was locked.
-    retry_after_unlock: Vec<SecretOp>,
     /// The proxy password was requested from the safe for the settings page.
     proxy_password_requested: bool,
     /// Project whose deployment.json was checked for plain-text passwords.
@@ -191,6 +190,10 @@ impl IdeApp {
                 self.settings_ui.netsec.check_rx = None;
             }
         }
+        // A deployment transfer waits for the master password: ask, also after "Not now".
+        if netsec::unlock_wanted() {
+            self.ask_master_password();
+        }
         let certificate = self.certificate_prompt(ctx);
         let unlock = self.unlock_prompt(ctx);
         if certificate || unlock {
@@ -227,6 +230,8 @@ impl IdeApp {
 
     /// Settings were re-read from disk (Import / Restore Defaults): secrets are
     /// not in settings.json, so the session's values come back from the safe.
+    /// Settings that choose another password storage move the saved passwords
+    /// there, as Apply does (installing an empty safe would orphan them).
     pub(super) fn netsec_settings_reloaded(&mut self) {
         if let Some(key) = rustpy_secrets::peek(rustpy_secrets::AI_API_KEY) {
             self.settings.ai.api_key = key;
@@ -234,7 +239,13 @@ impl IdeApp {
         if let Some(password) = rustpy_secrets::peek(rustpy_secrets::PROXY_PASSWORD) {
             self.settings.http_proxy.password = password;
         }
-        netsec::configure(&mut self.settings, &Settings::config_dir());
+        let dir = Settings::config_dir();
+        // Before the Load below, so that it reads from the new storage. If the
+        // move fails, the storage in use is written back to the settings.
+        if let Some(switch) = netsec::reload_storage_switch(&self.settings, &dir) {
+            self.safe_job(switch);
+        }
+        netsec::configure_network(&mut self.settings, &dir);
         self.settings_ui.netsec.status = None;
         if self.settings_ui.netsec.started {
             self.safe_job(netsec::startup_load(&self.settings));
@@ -306,7 +317,7 @@ impl IdeApp {
                         Ok(()) => {}
                         Err(SafeError::Locked) => {
                             failed.push(format!("{}: the password database is locked", netsec::secret_label(op.key())));
-                            self.settings_ui.netsec.retry_after_unlock.push(op);
+                            netsec::store_after_unlock(op);
                             self.ask_master_password();
                         }
                         Err(e) => failed.push(format!("{}: {e}", netsec::secret_label(op.key()))),
@@ -319,7 +330,14 @@ impl IdeApp {
             SafeOutcome::Switched { result, previous } => {
                 self.settings_ui.netsec.status = None;
                 match result {
-                    Ok(n) => self.settings_ui.netsec.password_message = Some(Ok(format!("{n} saved password(s) moved to the new storage"))),
+                    Ok(n) => {
+                        let message = format!("{n} saved password(s) moved to the new storage");
+                        // Settings re-read from disk (an import) switch outside the dialog.
+                        if n > 0 && !matches!(self.dialog, Dialog::Settings) {
+                            self.set_status(message.clone());
+                        }
+                        self.settings_ui.netsec.password_message = Some(Ok(message));
+                    }
                     Err(e) => {
                         // The old storage stays in use: show it in the settings again.
                         if matches!(e, SafeError::Locked) {
@@ -330,7 +348,11 @@ impl IdeApp {
                             snapshot.settings.passwords = previous;
                         }
                         let _ = self.settings_to_persist().save();
-                        self.settings_ui.netsec.password_message = Some(Err(format!("The passwords were not moved, so the storage stays as it was: {e}")));
+                        let message = format!("The passwords were not moved, so the storage stays as it was: {e}");
+                        if !matches!(self.dialog, Dialog::Settings) {
+                            self.set_status(message.clone());
+                        }
+                        self.settings_ui.netsec.password_message = Some(Err(message));
                     }
                 }
             }
@@ -340,11 +362,15 @@ impl IdeApp {
                     Ok(()) => {
                         self.settings_ui.netsec.unlock = None;
                         self.settings_ui.netsec.password_message = Some(Ok("Password database unlocked".into()));
+                        // Work waiting for the master password continues.
+                        netsec::unlock_answered();
                         self.safe_job(netsec::startup_load(&self.settings));
-                        let retry = std::mem::take(&mut self.settings_ui.netsec.retry_after_unlock);
+                        let retry = netsec::take_stores_after_unlock();
                         if !retry.is_empty() {
                             self.safe_job(SafeJob::Apply(retry));
                         }
+                        // Plain-text deployment passwords the locked database refused move now.
+                        self.settings_ui.netsec.deployment_checked = None;
                     }
                     Err(e) => {
                         let text = if e == SafeError::WrongPassword { "Wrong master password".to_string() } else { e.to_string() };
@@ -464,6 +490,9 @@ impl IdeApp {
             ui.set_width(440.0);
             ui.heading("Master Password");
             ui.label("The password database is protected by a master password. Enter it to use the saved passwords (AI Assistant key, proxy and deployment passwords).");
+            if netsec::unlock_wanted() {
+                ui.label(RichText::new("A deployment task is waiting for a saved password.").color(theme.text_dim));
+            }
             let r = ui.add_enabled(!st.busy, egui::TextEdit::singleline(&mut st.password).password(true).hint_text("Master password").desired_width(f32::INFINITY));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
@@ -496,6 +525,8 @@ impl IdeApp {
         } else if dismiss {
             self.settings_ui.netsec.unlock = None;
             self.settings_ui.netsec.unlock_dismissed = true;
+            // Work waiting for the master password goes on without it.
+            netsec::unlock_answered();
         }
         true
     }
@@ -559,6 +590,12 @@ impl IdeApp {
         for problem in rustpy_net::proxy::validate(&self.settings.http_proxy) {
             ui.colored_label(theme.error, problem);
         }
+        let p = &self.settings.http_proxy;
+        if p.mode == ProxyMode::Manual && p.password_missing() {
+            let busy = self.settings_ui.netsec.worker.as_ref().is_some_and(SafeWorker::is_busy);
+            let text = if netsec::needs_proxy_password(&self.settings) && busy { "Reading the proxy password from the password safe…" } else { "No proxy password: requests go to the proxy without credentials until one is entered (or the password database is unlocked)." };
+            ui.colored_label(theme.warning, text);
+        }
         ui.add_space(4.0);
         let route = rustpy_net::proxy::choose(&self.settings.http_proxy, DEFAULT_CHECK_URL, &rustpy_net::proxy::process_env).describe();
         ui.label(RichText::new(format!("{DEFAULT_CHECK_URL} would be reached through: {route}")).color(theme.text_dim).small());
@@ -585,7 +622,7 @@ impl IdeApp {
         });
         message_label(ui, &theme, &self.settings_ui.netsec.check_result);
         ui.add_space(4.0);
-        ui.label(RichText::new("Used for PyPI and vulnerability lookups, the AI Assistant, the HTTP Client and issue trackers. A manual proxy is also passed to pip and uv as http(s)_proxy.").color(theme.text_dim).small());
+        ui.label(RichText::new("Used for PyPI and vulnerability lookups, the AI Assistant, the HTTP Client and issue trackers. A manual proxy is also passed to pip and uv as http(s)_proxy. Git and FTP deployment (curl) only follow the proxy variables of the environment RustPy was started in.").color(theme.text_dim).small());
         // Authentication switched on later: fetch the remembered password once.
         if netsec::needs_proxy_password(&self.settings) && !self.settings_ui.netsec.proxy_password_requested {
             self.settings_ui.netsec.proxy_password_requested = true;
@@ -612,7 +649,7 @@ impl IdeApp {
         if c.accept_automatically {
             ui.colored_label(theme.warning, "Every certificate is then accepted without asking, so connections are no longer protected against impersonation (man-in-the-middle attacks).");
         }
-        ui.checkbox(&mut c.use_system_store, "Trust the operating system's certificate authorities").on_hover_text("The system CA bundle (/etc/ssl/certs, SSL_CERT_FILE, SSL_CERT_DIR) on top of the bundled Mozilla root certificates");
+        ui.checkbox(&mut c.use_system_store, "Trust the operating system's certificate authorities").on_hover_text(format!("{} (SSL_CERT_FILE and SSL_CERT_DIR too), on top of the bundled Mozilla root certificates", rustpy_net::certs::SYSTEM_STORE_DESCRIPTION));
         ui.label(RichText::new("The bundled Mozilla root certificates are always trusted. When a server's certificate cannot be verified, RustPy asks whether to accept it.").color(theme.text_dim).small());
         ui.add_space(6.0);
         ui.label(RichText::new("Accepted certificates").strong());

@@ -4,12 +4,17 @@
 //! worker thread that runs password-safe operations.
 //!
 //! Keyring calls can block (D-Bus round trips, the keyring's own unlock
-//! prompt) and deriving a master-password key takes a moment, so the UI never
-//! calls the safe directly: it queues [`SafeJob`]s on a [`SafeWorker`] and
+//! prompt) and deriving a master-password key takes a moment, so the UI thread
+//! never calls the safe: it queues [`SafeJob`]s on a [`SafeWorker`] and
 //! applies the [`SafeOutcome`]s it polls each frame. Jobs run in order, so a
 //! storage switch queued before a store lands the secret in the new storage.
+//! Deployment transfers read and store their passwords on their own worker
+//! threads; when the database is locked they ask for the master password and
+//! wait for the answer ([`wait_for_unlock`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use rustpy_secrets::{SafeConfig, SafeError, SafeStatus, AI_API_KEY, PROXY_PASSWORD};
@@ -36,6 +41,12 @@ pub fn safe_config(settings: &Settings, config_dir: &Path) -> SafeConfig {
 /// moves it into the safe.
 pub fn configure(settings: &mut Settings, config_dir: &Path) {
     rustpy_secrets::configure(safe_config(settings, config_dir));
+    configure_network(settings, config_dir);
+}
+
+/// [`configure`] without installing a password safe (settings re-read while
+/// the IDE runs move the secrets with [`SafeJob::Switch`] instead).
+pub fn configure_network(settings: &mut Settings, config_dir: &Path) {
     let legacy = settings.ai.legacy_api_key.trim();
     if settings.ai.api_key.is_empty() && !legacy.is_empty() {
         settings.ai.api_key = legacy.to_string();
@@ -43,11 +54,120 @@ pub fn configure(settings: &mut Settings, config_dir: &Path) {
     rustpy_net::configure(net_config(settings, config_dir));
 }
 
+/// For settings re-read from disk (File › Manage IDE Settings › Import,
+/// Restore Defaults) that choose another password storage than the safe in
+/// use: the job that moves the saved secrets there, as Apply does. Installing
+/// the new safe directly would leave them behind, out of reach.
+pub fn reload_storage_switch(settings: &Settings, config_dir: &Path) -> Option<SafeJob> {
+    let installed = rustpy_secrets::safe().config().clone();
+    let wanted = safe_config(settings, config_dir);
+    (installed != wanted).then(|| SafeJob::Switch { to: wanted, previous: password_settings_for(&installed, config_dir) })
+}
+
+/// The Passwords settings that give `config` (the inverse of [`safe_config`]),
+/// e.g. to put back the storage in use when a switch fails.
+pub fn password_settings_for(config: &SafeConfig, config_dir: &Path) -> PasswordSettings {
+    let database = if config.database == config_dir.join("passwords.db") || config.database.as_os_str().is_empty() { String::new() } else { config.database.display().to_string() };
+    PasswordSettings { storage: config.storage, database }
+}
+
 /// Lets untrusted server certificates ask the user: queued prompts repaint the
 /// UI, and connections made on the calling (UI) thread never wait for an answer.
+/// Background work that needs a locked password database can ask for the
+/// master password the same way ([`wait_for_unlock`]).
 pub fn install_certificate_prompts(ctx: &egui::Context) {
-    let ctx = ctx.clone();
-    rustpy_net::set_prompt_handler(move || ctx.request_repaint(), Some(std::thread::current().id()));
+    let repaint = ctx.clone();
+    rustpy_net::set_prompt_handler(move || repaint.request_repaint(), Some(std::thread::current().id()));
+    let repaint = ctx.clone();
+    set_unlock_handler(move || repaint.request_repaint());
+}
+
+// ----- background work waiting for the master password ----------------------
+
+/// How long background work waits for the master-password prompt to be answered.
+pub const UNLOCK_WAIT: Duration = Duration::from_secs(300);
+
+type Notify = Arc<dyn Fn() + Send + Sync>;
+
+struct UnlockRequests {
+    /// Wakes the UI (None without a UI: nobody can answer, so nobody waits).
+    notify: Option<Notify>,
+    /// Threads waiting for the next answer (an answer serves them all).
+    waiting: usize,
+    /// Counts answers (unlocked, or "Not now").
+    answers: u64,
+    /// Secrets to store once the database is unlocked.
+    stores: Vec<SecretOp>,
+}
+
+static UNLOCK: Mutex<UnlockRequests> = Mutex::new(UnlockRequests { notify: None, waiting: 0, answers: 0, stores: Vec::new() });
+static UNLOCK_ANSWERED: Condvar = Condvar::new();
+
+fn unlock_requests() -> MutexGuard<'static, UnlockRequests> {
+    UNLOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Enables [`wait_for_unlock`]: `notify` wakes the UI, which then shows the
+/// master-password prompt ([`unlock_wanted`]) and reports the answer
+/// ([`unlock_answered`]).
+pub fn set_unlock_handler(notify: impl Fn() + Send + Sync + 'static) {
+    unlock_requests().notify = Some(Arc::new(notify));
+}
+
+/// Disables [`wait_for_unlock`]; threads waiting now stop waiting.
+pub fn clear_unlock_handler() {
+    unlock_requests().notify = None;
+    UNLOCK_ANSWERED.notify_all();
+}
+
+/// Called by a worker thread (never the UI thread, never the password-safe
+/// worker, which runs the unlock itself) that found the password database
+/// locked: asks the UI for the master password and waits until the prompt is
+/// answered or `timeout` passes. True when it was answered: the caller then
+/// tries again (the answer may have been "Not now"). False at once without a UI.
+pub fn wait_for_unlock(timeout: Duration) -> bool {
+    let mut requests = unlock_requests();
+    let Some(notify) = requests.notify.clone() else { return false };
+    let seen = requests.answers;
+    requests.waiting += 1;
+    drop(requests);
+    notify();
+    let requests = unlock_requests();
+    let (mut requests, _) = UNLOCK_ANSWERED.wait_timeout_while(requests, timeout, |r| r.answers == seen && r.notify.is_some()).unwrap_or_else(|e| e.into_inner());
+    if requests.answers == seen {
+        // Gave up without an answer.
+        requests.waiting = requests.waiting.saturating_sub(1);
+        return false;
+    }
+    true
+}
+
+/// UI: background work waits for the master password.
+pub fn unlock_wanted() -> bool {
+    unlock_requests().waiting > 0
+}
+
+/// UI: the master-password prompt was answered (unlocked, or "Not now"): every
+/// waiting thread continues, and [`unlock_wanted`] is false until another asks.
+pub fn unlock_answered() {
+    let mut requests = unlock_requests();
+    requests.answers += 1;
+    requests.waiting = 0;
+    drop(requests);
+    UNLOCK_ANSWERED.notify_all();
+}
+
+/// Remembers a secret the locked database did not take, to store it once the
+/// database is unlocked ([`take_stores_after_unlock`]). A newer one for the same key replaces it.
+pub fn store_after_unlock(op: SecretOp) {
+    let mut requests = unlock_requests();
+    requests.stores.retain(|o| o.key() != op.key());
+    requests.stores.push(op);
+}
+
+/// The secrets waiting for [`store_after_unlock`], oldest first.
+pub fn take_stores_after_unlock() -> Vec<SecretOp> {
+    std::mem::take(&mut unlock_requests().stores)
 }
 
 /// The secrets to read from the safe at startup: the legacy key to move into
@@ -327,6 +447,78 @@ mod tests {
         assert!(!needs_proxy_password(&s), "already known");
         assert_eq!(secret_label(AI_API_KEY), "AI Assistant API key");
         assert_eq!(secret_label("deployment/ftp://u@h:21"), "Deployment server ftp://u@h:21");
+    }
+
+    #[test]
+    fn password_settings_round_trip_through_the_safe_configuration() {
+        let dir = Path::new("/cfg");
+        for settings in [PasswordSettings::default(), PasswordSettings { storage: PasswordStorage::Memory, database: String::new() }, PasswordSettings { storage: PasswordStorage::EncryptedFile, database: "/elsewhere/my.db".into() }] {
+            let config = SafeConfig::from_settings(&settings, dir);
+            assert_eq!(password_settings_for(&config, dir), settings);
+        }
+        // The memory safe used before anything is configured.
+        assert_eq!(password_settings_for(&SafeConfig::memory(), dir).database, "");
+    }
+
+    #[test]
+    fn background_work_waits_for_the_master_password_prompt() {
+        let _g = safe_test_lock();
+        // No UI: nobody can answer, so nothing waits.
+        clear_unlock_handler();
+        assert!(!wait_for_unlock(Duration::from_secs(5)));
+        let asked = Arc::new(Mutex::new(0usize));
+        let a = asked.clone();
+        set_unlock_handler(move || *a.lock().unwrap() += 1);
+        let worker = std::thread::spawn(|| wait_for_unlock(Duration::from_secs(20)));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !unlock_wanted() {
+            assert!(Instant::now() < deadline, "the worker never asked");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(*asked.lock().unwrap(), 1, "the UI was woken");
+        unlock_answered();
+        assert!(!unlock_wanted(), "answered at once, before the worker wakes up (no second prompt)");
+        assert!(worker.join().unwrap(), "answered");
+        // Unanswered: gives up after the timeout.
+        let started = Instant::now();
+        assert!(!wait_for_unlock(Duration::from_millis(50)));
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        // Secrets the locked database refused wait for the unlock; the newest per key wins.
+        store_after_unlock(SecretOp::Store { key: "deployment/ftp://a@h:21".into(), secret: "old".into() });
+        store_after_unlock(SecretOp::Store { key: AI_API_KEY.into(), secret: "sk".into() });
+        store_after_unlock(SecretOp::Store { key: "deployment/ftp://a@h:21".into(), secret: "new".into() });
+        let stores = take_stores_after_unlock();
+        assert_eq!(stores, vec![SecretOp::Store { key: AI_API_KEY.into(), secret: "sk".into() }, SecretOp::Store { key: "deployment/ftp://a@h:21".into(), secret: "new".into() }]);
+        assert!(take_stores_after_unlock().is_empty());
+        clear_unlock_handler();
+    }
+
+    #[test]
+    fn reloaded_settings_with_another_storage_move_the_secrets() {
+        let _g = safe_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        // The secrets are in the keyring (Native storage).
+        let keyring = Arc::new(Keyring::default());
+        let k = keyring.clone();
+        let native = SafeConfig::from_settings(&PasswordSettings::default(), dir.path());
+        rustpy_secrets::install(Safe::with_native(native, NativeKeyring::new(move || Ok(k.clone() as Arc<dyn Backend>))));
+        rustpy_secrets::set(AI_API_KEY, "sk-ant").unwrap();
+        rustpy_secrets::set(PROXY_PASSWORD, "pw").unwrap();
+        let mut s = settings();
+        assert!(reload_storage_switch(&s, dir.path()).is_none(), "same storage: nothing to move");
+        // An imported settings bundle chooses the encrypted file: the secrets move
+        // there (before, the file safe was installed empty and they stayed behind).
+        s.passwords.storage = PasswordStorage::EncryptedFile;
+        let job = reload_storage_switch(&s, dir.path()).unwrap();
+        assert!(matches!(&job, SafeJob::Switch { previous, .. } if *previous == PasswordSettings::default()), "{job:?}");
+        assert_eq!(run_job(job), SafeOutcome::Switched { result: Ok(2), previous: PasswordSettings::default() });
+        assert!(keyring.entries.keys().unwrap().is_empty(), "nothing left behind in the keyring");
+        let file = rustpy_secrets::EncryptedFile::new(dir.path().join("passwords.db"), dir.path().join("passwords.key"));
+        assert_eq!(file.get(AI_API_KEY).unwrap().as_deref(), Some("sk-ant"));
+        assert_eq!(rustpy_secrets::get(PROXY_PASSWORD).unwrap().as_deref(), Some("pw"));
+        assert_eq!(rustpy_secrets::safe().config().storage, PasswordStorage::EncryptedFile);
+        assert!(reload_storage_switch(&s, dir.path()).is_none(), "moved");
+        rustpy_secrets::install(Safe::new(SafeConfig::memory()));
     }
 
     #[test]

@@ -308,9 +308,14 @@ const SYSTEM_BUNDLES: &[&str] = &[
     "/usr/local/share/certs/ca-root-nss.crt",
 ];
 
+/// What the operating system's certificate authorities are on this system
+/// (Tools › Server Certificates).
+pub const SYSTEM_STORE_DESCRIPTION: &str = crate::system_store::DESCRIPTION;
+
 /// The operating system's CA certificates (read once): `SSL_CERT_FILE`, else
-/// the first bundle file found, plus the files of `SSL_CERT_DIR`. Empty on
-/// Windows, where only the bundled Mozilla roots and accepted certificates apply.
+/// the first bundle file found, plus the files of `SSL_CERT_DIR`, plus the
+/// roots of the Windows certificate store or the ones the macOS keychain trust
+/// settings trust ([`crate::system_store`]).
 pub fn system_certificates() -> &'static [Vec<u8>] {
     static CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     CERTS.get_or_init(|| {
@@ -335,7 +340,9 @@ pub fn system_certificates() -> &'static [Vec<u8>] {
                 }
             }
         }
-        log::debug!("{} system CA certificates", out.len());
+        let platform = crate::system_store::platform_certificates();
+        log::debug!("{} system CA certificates ({} from the platform's store)", out.len() + platform.len(), platform.len());
+        out.extend(platform);
         out
     })
 }

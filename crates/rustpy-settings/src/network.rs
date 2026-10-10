@@ -82,6 +82,22 @@ impl ProxySettings {
             self.port
         }
     }
+
+    /// The login and password to send to the proxy: only with authentication on,
+    /// a login and a password. An empty password is one that is not known in
+    /// this session (not read from the password safe yet, the database is
+    /// locked, or it was not remembered): sending `login:` would count as a
+    /// failed login for every request, which can lock a directory account.
+    pub fn credentials(&self) -> Option<(&str, &str)> {
+        let login = self.login.trim();
+        (self.authenticate && !login.is_empty() && !self.password.is_empty()).then_some((login, self.password.as_str()))
+    }
+
+    /// Authentication is configured but no password is known: requests go to
+    /// the proxy without credentials (see [`ProxySettings::credentials`]).
+    pub fn password_missing(&self) -> bool {
+        self.authenticate && !self.login.trim().is_empty() && self.password.is_empty()
+    }
 }
 
 /// Tools › Server Certificates. Accepted certificates themselves are PEM files in
@@ -143,6 +159,22 @@ mod tests {
         let back: ProxySettings = serde_json::from_str(r#"{"password": "x", "mode": "no_proxy"}"#).unwrap();
         assert_eq!(back.password, "");
         assert_eq!(back.mode, ProxyMode::NoProxy);
+    }
+
+    #[test]
+    fn credentials_need_a_password() {
+        let mut p = ProxySettings { mode: ProxyMode::Manual, host: "proxy.corp".into(), authenticate: true, login: " CORP\\alice ".into(), ..Default::default() };
+        // The password is not loaded (or not known): no credentials at all.
+        assert_eq!(p.credentials(), None);
+        assert!(p.password_missing());
+        p.password = "pw".into();
+        assert_eq!(p.credentials(), Some(("CORP\\alice", "pw")));
+        assert!(!p.password_missing());
+        p.authenticate = false;
+        assert_eq!(p.credentials(), None);
+        assert!(!p.password_missing(), "authentication is off");
+        let no_login = ProxySettings { authenticate: true, login: "  ".into(), ..Default::default() };
+        assert!(no_login.credentials().is_none() && !no_login.password_missing());
     }
 
     #[test]

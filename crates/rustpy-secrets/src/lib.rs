@@ -472,6 +472,13 @@ pub fn set_for_session(key: &str, secret: &str) -> Result<(), SafeError> {
     result
 }
 
+/// Keeps a secret for this session without touching storage (e.g. one the
+/// locked database did not take): [`get`] and [`peek`] return it until it is
+/// stored, deleted or RustPy exits.
+pub fn keep_for_session(key: &str, secret: &str) {
+    cache_put(key, Some(secret.to_string()));
+}
+
 /// Deletes a secret from storage and the session.
 pub fn delete(key: &str) -> Result<(), SafeError> {
     cache_put(key, None);

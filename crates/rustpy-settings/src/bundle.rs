@@ -174,7 +174,8 @@ mod tests {
         let dst = tmp("pw-dst");
         assert_eq!(import_bundle(&dst, &out).unwrap(), vec!["a.json".to_string()]);
         assert!(!dst.join("passwords.db").exists() && !dst.join("passwords.key").exists());
-        assert!(is_password_store("passwords.db") && is_password_store(".passwords.key.7.tmp"));
+        assert!(is_password_store("passwords.db") && is_password_store(".passwords.key.7.tmp") && is_password_store(".passwords.db.42.3.tmp"));
+        assert!(is_password_store("passwords.db.lock"), "the lock file of changes from several windows");
         assert!(!is_password_store("certs/passwords.db") && !is_password_store("my-passwords.db"));
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);

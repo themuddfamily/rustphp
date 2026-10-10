@@ -141,7 +141,12 @@ pub fn choose(settings: &ProxySettings, url: &str, env: &dyn Fn(&str) -> Option<
             if host_setting.is_empty() || no_proxy_matches(&settings.no_proxy, &host, port) {
                 return ProxyChoice::Direct;
             }
-            let (user, password) = if settings.authenticate && !settings.login.trim().is_empty() { (Some(settings.login.trim().to_string()), Some(settings.password.clone())) } else { (None, None) };
+            // No credentials while the password is unknown (see `ProxySettings::credentials`):
+            // the proxy then answers 407 instead of counting a failed login.
+            let (user, password) = match settings.credentials() {
+                Some((login, password)) => (Some(login.to_string()), Some(password.to_string())),
+                None => (None, None),
+            };
             let server = ProxyServer { host: host_setting.trim_start_matches('[').trim_end_matches(']').to_string(), port: settings.effective_port(), user, password };
             match settings.kind {
                 ProxyKind::Http => ProxyChoice::Http(server),
@@ -330,6 +335,14 @@ pub fn no_proxy_matches(list: &str, host: &str, port: u16) -> bool {
     })
 }
 
+/// `fd00::1`, `[fd00::1]` or `fe80::1%eth0`: an IPv6 address, optionally in
+/// brackets and with a zone.
+fn is_ipv6_literal(host: &str) -> bool {
+    let inner = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    let address = inner.split_once('%').map_or(inner, |(a, _)| a);
+    address.parse::<std::net::Ipv6Addr>().is_ok()
+}
+
 /// Problems with manual proxy settings, for the settings page (empty when usable).
 pub fn validate(settings: &ProxySettings) -> Vec<String> {
     let mut problems = Vec::new();
@@ -343,6 +356,12 @@ pub fn validate(settings: &ProxySettings) -> Vec<String> {
         problems.push("Enter the host name without a scheme (e.g. proxy.corp)".to_string());
     } else if host.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '@' | '?' | '#')) {
         problems.push(format!("Invalid proxy host name: {host}"));
+    } else if host.contains(':') && !is_ipv6_literal(host) {
+        // `proxy.corp:3128` would be taken for an IPv6 address and never resolve.
+        problems.push(match split_host_port(host) {
+            (name, Some(port)) if !name.is_empty() => format!("Enter the port under Port number, not in the host name: host name {}, port {port}", name.trim_start_matches('[').trim_end_matches(']')),
+            _ => format!("Invalid proxy host name: {host} (only IPv6 addresses contain ':')"),
+        });
     }
     if settings.authenticate {
         if settings.login.trim().is_empty() {
@@ -378,7 +397,11 @@ pub fn proxy_env_vars(settings: &ProxySettings) -> Vec<(String, String)> {
         ProxyKind::Http => "http",
         ProxyKind::Socks => "socks5h",
     };
-    let userinfo = if settings.authenticate && !settings.login.trim().is_empty() { format!("{}:{}@", enc(settings.login.trim()), enc(&settings.password)) } else { String::new() };
+    // Like `choose`: no `login:@` while the password is not known.
+    let userinfo = match settings.credentials() {
+        Some((login, password)) => format!("{}:{}@", enc(login), enc(password)),
+        None => String::new(),
+    };
     let host = settings.host.trim();
     let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
     let url = format!("{scheme}://{userinfo}{host}:{}", settings.effective_port());
@@ -519,6 +542,37 @@ mod tests {
         s.host = "proxy corp".into();
         assert!(validate(&s)[0].contains("Invalid proxy host name"));
         assert!(validate(&ProxySettings::default()).is_empty(), "auto-detect has nothing to validate");
+        // A port typed into the host name field is no IPv6 address.
+        s.host = "proxy.corp:3128".into();
+        assert_eq!(validate(&s), vec!["Enter the port under Port number, not in the host name: host name proxy.corp, port 3128".to_string()]);
+        s.host = "[fd00::1]:3128".into();
+        assert!(validate(&s)[0].contains("host name fd00::1, port 3128"), "{:?}", validate(&s));
+        s.host = "a:b:c".into();
+        assert!(validate(&s)[0].contains("only IPv6 addresses"), "{:?}", validate(&s));
+        for v6 in ["fd00::1", "[fd00::1]", "::1", "fe80::1%eth0", "[fe80::1%25eth0]"] {
+            s.host = v6.into();
+            assert!(validate(&s).is_empty(), "{v6}: {:?}", validate(&s));
+        }
+    }
+
+    #[test]
+    fn no_credentials_without_a_password() {
+        // Authentication on, but the remembered password is not loaded yet (or the
+        // database is locked, or it was not remembered): an empty password would be
+        // a failed login for every request.
+        let s = ProxySettings { mode: ProxyMode::Manual, host: "proxy.corp".into(), port: 3128, authenticate: true, login: "CORP\\alice".into(), ..Default::default() };
+        let e = env(&[]);
+        assert_eq!(choose(&s, "https://pypi.org/", &e), ProxyChoice::Http(server("proxy.corp", 3128)));
+        let socks = ProxySettings { kind: ProxyKind::Socks, ..s.clone() };
+        assert_eq!(choose(&socks, "https://pypi.org/", &e), ProxyChoice::Socks(server("proxy.corp", 3128), SocksVersion::V5));
+        // pip and uv get the proxy without `login:@`.
+        let vars = proxy_env_vars(&s);
+        assert!(vars.iter().all(|(_, v)| !v.contains('@') && !v.contains("alice")), "{vars:?}");
+        assert_eq!(vars[0].1, "http://proxy.corp:3128");
+        // Once the password is known it is sent.
+        let known = ProxySettings { password: "pw".into(), ..s };
+        assert_eq!(choose(&known, "https://pypi.org/", &e), ProxyChoice::Http(ProxyServer { host: "proxy.corp".into(), port: 3128, user: Some("CORP\\alice".into()), password: Some("pw".into()) }));
+        assert_eq!(proxy_env_vars(&known)[0].1, "http://CORP%5Calice:pw@proxy.corp:3128");
     }
 
     #[test]

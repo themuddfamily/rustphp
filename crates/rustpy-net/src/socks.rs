@@ -8,6 +8,11 @@
 //! name comes from the URL, not from the resolved address), so certificate
 //! checks are unchanged. Handshake failures surface as resolve errors with a
 //! descriptive message.
+//!
+//! A bridge listener is on loopback, where any local program can connect to
+//! it. On Linux a bridge only serves connections made by this process (see
+//! [`accept_one`]), so another user's program that connects first cannot use
+//! the tunnel (or, for HTTP proxies, the credentials).
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -205,15 +210,67 @@ pub(crate) fn relay(client: TcpStream, upstream: TcpStream) {
     }
 }
 
+/// The address of a socket as `/proc/net/tcp` (`v6 == false`) or
+/// `/proc/net/tcp6` prints it: the address bytes in native-endian 32-bit
+/// words, then the port, in upper-case hex. IPv4 addresses are v4-mapped in
+/// the IPv6 table (an IPv6 socket connected to an IPv4 listener).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn proc_net_address(addr: SocketAddr, v6: bool) -> Option<String> {
+    let octets: Vec<u8> = match (addr.ip(), v6) {
+        (IpAddr::V4(ip), false) => ip.octets().to_vec(),
+        (IpAddr::V4(ip), true) => ip.to_ipv6_mapped().octets().to_vec(),
+        (IpAddr::V6(ip), true) => ip.octets().to_vec(),
+        (IpAddr::V6(_), false) => return None,
+    };
+    let words: String = octets.chunks(4).map(|c| format!("{:08X}", u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))).collect();
+    Some(format!("{words}:{:04X}", addr.port()))
+}
+
+/// The inode of the socket from `local` to `remote` in a `/proc/net/tcp`
+/// table.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn socket_inode(table: &str, local: &str, remote: &str) -> Option<u64> {
+    table.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        (fields.len() > 9 && fields[1] == local && fields[2] == remote).then(|| fields[9].parse().ok()).flatten()
+    })
+}
+
+/// Whether the connection accepted on `local` from `peer` was made by another
+/// process: its client socket is listed in `/proc/net/tcp` (or `tcp6`) but
+/// is none of this process's file descriptors. False when that cannot be told
+/// (no `/proc`), and on other systems.
+#[cfg(target_os = "linux")]
+fn from_other_process(local: SocketAddr, peer: SocketAddr) -> bool {
+    let inode = [false, true].into_iter().find_map(|v6| {
+        let table = std::fs::read_to_string(if v6 { "/proc/net/tcp6" } else { "/proc/net/tcp" }).ok()?;
+        socket_inode(&table, &proc_net_address(peer, v6)?, &proc_net_address(local, v6)?)
+    });
+    let Some(inode) = inode else { return false };
+    let Ok(fds) = std::fs::read_dir("/proc/self/fd") else { return false };
+    let wanted = format!("socket:[{inode}]");
+    !fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target.as_os_str() == wanted.as_str()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn from_other_process(_local: SocketAddr, _peer: SocketAddr) -> bool {
+    false
+}
+
 /// Waits for the one connection ureq makes to a bridge's `listener` (then
-/// closes the listener). None when nobody connected in time.
+/// closes the listener). Connections from other processes are dropped (on
+/// Linux, see [`from_other_process`]). None when nobody connected in time.
 pub(crate) fn accept_one(listener: TcpListener) -> Option<TcpStream> {
     listener.set_nonblocking(true).ok()?;
+    let local = listener.local_addr().ok()?;
     let deadline = Instant::now() + ACCEPT_TIMEOUT;
     let client = loop {
         match listener.accept() {
-            Ok((s, peer)) if peer.ip().is_loopback() => break s,
-            Ok(_) => continue,
+            Ok((s, peer)) if peer.ip().is_loopback() && !from_other_process(local, peer) => break s,
+            Ok((_, peer)) => {
+                log::warn!("proxy bridge: refused a connection from {peer}, which another program made");
+                continue;
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline {
                     log::debug!("proxy bridge: nobody connected");
@@ -445,6 +502,82 @@ pub(crate) mod tests {
         socks5_handshake(&mut f, &anon, "::1", 80).unwrap();
         assert_eq!(f.written[..3], [5, 1, 0]);
         assert_eq!(f.written[3..7], [5, 1, 0, 4]);
+    }
+
+    #[test]
+    fn proc_net_tables() {
+        let v4: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let local_hex = format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]));
+        assert_eq!(proc_net_address(v4, false).unwrap(), format!("{local_hex}:1F90"));
+        let ffff = format!("{:08X}", u32::from_ne_bytes([0, 0, 0xff, 0xff]));
+        let mapped = format!("0000000000000000{ffff}{local_hex}:1F90");
+        assert_eq!(proc_net_address(v4, true).unwrap(), mapped);
+        assert_eq!(proc_net_address("[::1]:80".parse().unwrap(), false), None);
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:9C40 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 424242 1 0000000000000000 20 4 30 10 -1\n";
+        assert_eq!(socket_inode(table, "0100007F:9C40", "0100007F:1F90"), Some(424242));
+        assert_eq!(socket_inode(table, "0100007F:1F90", "0100007F:9C40"), None);
+    }
+
+    /// The other half of [`connections_from_other_processes_are_refused`]: runs
+    /// in a child process, connects to the bridge and sends a request.
+    #[test]
+    fn child_connects_to_bridge() {
+        let Ok(port) = std::env::var("RUSTPY_NET_TEST_BRIDGE_PORT") else { return };
+        let mut c = TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+        println!("CONNECTED");
+        let _ = c.write_all(b"GET /from-another-process HTTP/1.1\r\nHost: far.test\r\n\r\n");
+        let mut rest = Vec::new();
+        let _ = c.set_read_timeout(Some(Duration::from_secs(20)));
+        let _ = c.read_to_end(&mut rest);
+        println!("CLOSED {}", rest.len());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn connections_from_other_processes_are_refused() {
+        use std::io::BufRead as _;
+        // A proxy that records the request lines it gets and answers 200.
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for mut c in proxy_listener.incoming().flatten() {
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && c.read(&mut b).unwrap_or(0) == 1 {
+                    head.push(b[0]);
+                }
+                seen2.lock().unwrap().push(String::from_utf8_lossy(&head).lines().next().unwrap_or("").to_string());
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        let proxy = ProxyServer { host: "127.0.0.1".into(), port: proxy_addr.port(), user: Some("me".into()), password: Some("pw".into()) };
+        let bridge = ureq::Resolver::resolve(&crate::http_bridge::HttpProxyResolver::new(proxy), "far.test:80").unwrap()[0];
+        // Another process connects first...
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["socks::tests::child_connects_to_bridge", "--exact", "--nocapture", "--test-threads=1"])
+            .env("RUSTPY_NET_TEST_BRIDGE_PORT", bridge.port().to_string())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("CONNECTED") {
+            line.clear();
+            assert!(out.read_line(&mut line).unwrap() > 0, "the child did not connect");
+        }
+        // ...and is turned away; this process's connection is served.
+        let mut c = TcpStream::connect(bridge).unwrap();
+        c.write_all(b"GET /mine HTTP/1.1\r\nHost: far.test\r\n\r\n").unwrap();
+        let mut response = String::new();
+        c.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK") && response.ends_with("ok"), "{response}");
+        let mut rest = String::new();
+        out.read_to_string(&mut rest).unwrap();
+        assert!(rest.contains("CLOSED 0"), "the other process got an answer: {rest}");
+        assert!(child.wait().unwrap().success());
+        assert_eq!(seen.lock().unwrap().as_slice(), &["GET http://far.test/mine HTTP/1.1".to_string()]);
     }
 
     #[test]
