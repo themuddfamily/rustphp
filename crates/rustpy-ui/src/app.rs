@@ -1840,7 +1840,9 @@ impl IdeApp {
         // Second press of Ctrl+Space: add importable names from the project and the stdlib.
         let mut imports: Vec<Option<(String, String)>> = vec![None; items.len()];
         let mut items = items;
-        if explicit && self.completion.visible && self.completion.explicit && !prefix.is_empty() {
+        // (Also when the first press found nothing and the lookup stayed closed.)
+        let second_press = self.completion.explicit && (self.completion.visible || (self.completion.doc_version == tab.state.doc.version() && self.completion.caret == caret));
+        if explicit && second_press && !prefix.is_empty() {
             let files = self.project_files();
             for ic in rustpy_semantic::completion2::second_press_complete(&analysis, &file, caret, &files) {
                 items.push(ic.item);
@@ -1882,14 +1884,22 @@ impl IdeApp {
         }
     }
 
-    fn accept_completion(&mut self) {
+    /// Inserts the selected lookup item. `replace` (Tab) also replaces the rest
+    /// of the identifier after the caret, as in PyCharm.
+    fn accept_completion(&mut self, replace: bool) {
         let Some(item) = self.completion.items.get(self.completion.selected).cloned() else { return };
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
         let caret = tab.state.primary().head();
         let start = self.completion.prefix_start.min(caret);
-        let range = TextRange::new(start, caret);
+        let mut end = caret;
+        if replace {
+            while let Some(c) = tab.state.doc.char_at(end).filter(|c| rustpy_core::is_ident_continue(*c)) {
+                end += TextSize::of(c);
+            }
+        }
+        let range = TextRange::new(start, end);
         // "Insert parentheses when completing callables"; no second `(` before an existing one.
-        let (insert, caret_offset) = features::insert_text_for(&item, self.settings.completion.insert_parentheses, tab.state.doc.char_at(caret));
+        let (insert, caret_offset) = features::insert_text_for(&item, self.settings.completion.insert_parentheses, tab.state.doc.char_at(end));
         if let Some(Some((module, name))) = self.completion.imports.get(self.completion.selected).cloned() {
             // Auto-import: insert the symbol and the import statement together.
             self.completion.visible = false;
@@ -3343,30 +3353,29 @@ impl IdeApp {
                 }
             }
         }
-        let mut annotated: Vec<(String, String)> = Vec::new();
-        for line in class_text.lines().skip(1) {
-            let raw_indent = line.len() - line.trim_start().len();
-            if raw_indent != ind.len() {
-                continue;
-            }
-            let t = line.trim();
-            if t.starts_with('#') || t.starts_with("def ") || t.starts_with('@') {
-                continue;
-            }
-            if let Some((name, ty)) = t.split_once(':') {
-                let name = name.trim();
-                if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !ty.trim().is_empty() {
-                    annotated.push((name.to_string(), ty.split('=').next().unwrap_or("").trim().to_string()));
-                }
+        // Annotated class attributes `x: T [= default]`, from the parsed class body
+        // (docstring lines such as `Note: ...` are not fields).
+        use rustpy_syntax::ast::AstNode;
+        let block = class.children().find(|n| n.kind() == SyntaxKind::BLOCK);
+        let mut annotated: Vec<(String, String, Option<String>)> = Vec::new();
+        for stmt in block.iter().flat_map(|b| b.children()) {
+            let Some(a) = rustpy_syntax::ast::AnnAssignStmt::cast(stmt) else { continue };
+            let (Some(target), Some(ann)) = (a.target(), a.annotation()) else { continue };
+            let name = target.syntax().text().to_string();
+            if name.chars().all(rustpy_core::is_ident_continue) {
+                annotated.push((name, ann.syntax().text().to_string(), a.value().map(|v| v.syntax().text().to_string())));
             }
         }
         if fields.is_empty() {
-            fields = annotated.iter().map(|(n, _)| n.clone()).collect();
+            fields = annotated.iter().map(|(n, _, _)| n.clone()).collect();
         }
         let body = match key.as_str() {
             "__init__" => {
-                let params: Vec<String> = annotated.iter().map(|(n, t)| format!("{n}: {t}")).collect();
-                let assigns: Vec<String> = annotated.iter().map(|(n, _)| format!("{ind}    self.{n} = {n}")).collect();
+                let params: Vec<String> = annotated.iter().map(|(n, t, d)| match d {
+                    Some(d) => format!("{n}: {t} = {d}"),
+                    None => format!("{n}: {t}"),
+                }).collect();
+                let assigns: Vec<String> = annotated.iter().map(|(n, _, _)| format!("{ind}    self.{n} = {n}")).collect();
                 if annotated.is_empty() {
                     format!("{ind}def __init__(self) -> None:\n{ind}    pass\n")
                 } else {
@@ -3399,13 +3408,11 @@ impl IdeApp {
             }
             _ => format!("{ind}def test_something(self) -> None:\n{ind}    self.assertTrue(True)\n"),
         };
-        // Insert at the end of the class body.
-        let end_line = tab.state.doc.line_of(class.text_range().end().max(class.text_range().start()));
-        let mut insert_at_line = end_line + 1;
-        // Trim trailing blank lines of the class.
-        while insert_at_line > class_line + 1 && tab.state.doc.line_text(insert_at_line - 1).trim().is_empty() {
-            insert_at_line -= 1;
-        }
+        // Insert after the last statement of the class body (the CLASS_DEF node
+        // itself runs up to the next statement's indentation).
+        let body_end = block.as_ref().and_then(|b| b.children().filter(|n| n.kind().is_statement()).last()).map(|n| n.text_range().end()).unwrap_or(class.text_range().end());
+        let end_line = tab.state.doc.line_of(body_end.max(class.text_range().start() + TextSize::new(1)) - TextSize::new(1));
+        let insert_at_line = (end_line + 1).max(class_line + 1);
         let at = if insert_at_line < tab.state.doc.line_count() { tab.state.doc.line_range(insert_at_line).start() } else { tab.state.doc.len() };
         let needs_nl = at == tab.state.doc.len() && !tab.state.doc.text().ends_with('\n');
         let text = format!("{}\n{body}", if needs_nl { "\n" } else { "" });
@@ -4944,8 +4951,10 @@ impl IdeApp {
             if consume(ui, egui::Key::PageUp) {
                 self.completion.selected = self.completion.selected.saturating_sub(8);
             }
-            if consume(ui, egui::Key::Enter) || consume(ui, egui::Key::Tab) {
-                self.accept_completion();
+            if consume(ui, egui::Key::Enter) {
+                self.accept_completion(false);
+            } else if consume(ui, egui::Key::Tab) {
+                self.accept_completion(true);
             }
             if consume(ui, egui::Key::Escape) {
                 self.completion.visible = false;
@@ -5063,6 +5072,8 @@ impl IdeApp {
             }
             if matches!(action, Action::Escape) && !self.find.visible && !matches!(self.dialog, Dialog::None) {
                 self.dialog = Dialog::None;
+                // Like Cancel: the editor gets the keyboard back.
+                self.focus_editor = true;
                 ui.input_mut(|i| i.consume_key(mods, key));
                 continue;
             }
@@ -6180,7 +6191,7 @@ impl IdeApp {
         });
         if let Some(idx) = clicked {
             self.completion.selected = idx;
-            self.accept_completion();
+            self.accept_completion(false);
             self.focus_editor = true;
         }
     }

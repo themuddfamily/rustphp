@@ -3481,6 +3481,7 @@ dependencies = [
  "pretty_assertions",
  "rustpy-core",
  "rustpy-syntax",
+ "similar 3.2.0",
  "thiserror 2.0.21",
 ]
 
