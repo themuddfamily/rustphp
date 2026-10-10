@@ -402,7 +402,7 @@ impl IdeApp {
         let dim = self.theme.text_dim;
         let s = &mut self.settings.debugger;
         ui.heading("Stepping");
-        ui.checkbox(&mut s.just_my_code, "Do not step into library scripts").on_hover_text("debugpy \"justMyCode\": Step Into skips the standard library and site-packages. Breakpoints and exceptions in library files are ignored as well.");
+        ui.checkbox(&mut s.just_my_code, "Do not step into library scripts").on_hover_text("debugpy \"justMyCode\": Step Into skips the standard library and site-packages, and exceptions raised there do not suspend. Breakpoints set in library files before debugging starts still suspend.");
         ui.add_space(8.0);
         ui.heading("Data views");
         ui.checkbox(&mut s.show_return_values, "Show return values").on_hover_text("After stepping out of a function, its return value is listed with the variables");

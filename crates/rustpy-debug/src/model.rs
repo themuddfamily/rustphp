@@ -148,7 +148,8 @@ impl ExceptionBreakpoints {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebugOptions {
     /// Do not step into library scripts (debugpy `justMyCode`). debugpy then also
-    /// ignores breakpoints and exceptions in library files.
+    /// ignores exceptions raised in library files; files with breakpoints are
+    /// counted as the user's code (see [`DebugOptions::attach_args`]).
     pub just_my_code: bool,
     /// Show the return values of functions after stepping out of them.
     pub show_return_value: bool,

@@ -33,10 +33,8 @@ pub enum DebugEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Selected {
     key: String,
-    /// Container reference for Set Value (None for evaluation results).
-    container: Option<i64>,
-    name: String,
-    value: String,
+    /// A variable that Set Value can change (not an evaluation result).
+    settable: bool,
     /// Index of the watch when the row is a watch.
     watch: Option<usize>,
 }
@@ -49,6 +47,14 @@ struct ValueEdit {
     name: String,
     text: String,
     focus: bool,
+    /// The suspension `container` belongs to.
+    epoch: u64,
+}
+
+impl ValueEdit {
+    fn new(key: &str, container: i64, v: &Variable, epoch: u64) -> ValueEdit {
+        ValueEdit { key: key.to_string(), container, name: v.name.clone(), text: v.value.clone(), focus: true, epoch }
+    }
 }
 
 /// Where a tree row lives (for its context menu).
@@ -69,6 +75,8 @@ pub struct DebugPanel {
     pub frames_width: f32,
     selected: Option<Selected>,
     editing: Option<ValueEdit>,
+    /// F2 on this row: Set Value starts when the row is drawn next.
+    edit_request: Option<String>,
     /// Watch being edited: (index, text, request focus).
     editing_watch: Option<(usize, String, bool)>,
     /// The panel got the last click: it claims F2 from the global keymap.
@@ -102,6 +110,7 @@ impl Default for DebugPanel {
             frames_width: 340.0,
             selected: None,
             editing: None,
+            edit_request: None,
             editing_watch: None,
             focused: false,
             console_focused: false,
@@ -190,6 +199,10 @@ impl DebugPanel {
         let panel_rect = ui.max_rect();
         if ui.input(|i| i.pointer.any_pressed()) {
             self.focused = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| panel_rect.contains(p));
+        }
+        // A Set Value edit belongs to the suspension it started in.
+        if self.editing.as_ref().is_some_and(|e| !session.is_stopped() || e.epoch != session.stop_epoch) {
+            self.editing = None;
         }
         self.inline.update(session);
         self.toolbar(ui, theme, session, &mut events);
@@ -429,7 +442,7 @@ impl DebugPanel {
                     let resp = ui.add(egui::Label::new(egui::RichText::new(format!("      {text}")).color(color)).sense(Sense::click()));
                     self.watch_menu(&resp, session, i, &shown, events);
                     if resp.clicked() {
-                        self.selected = Some(Selected { key: key.clone(), container: None, name: w.expression.clone(), value: String::new(), watch: Some(i) });
+                        self.selected = Some(Selected { key: key.clone(), settable: false, watch: Some(i) });
                     }
                     if resp.double_clicked() {
                         self.editing_watch = Some((i, w.expression.clone(), true));
@@ -453,9 +466,11 @@ impl DebugPanel {
         }
         let Some(sel) = self.selected.clone() else { return };
         if ui.input(|i| i.key_pressed(egui::Key::F2)) {
-            match (sel.watch, sel.container) {
+            match (sel.watch, sel.settable) {
                 (Some(i), _) => self.editing_watch = session.watches.get(i).map(|w| (i, w.expression.clone(), true)),
-                (None, Some(container)) if session.is_stopped() => self.editing = Some(ValueEdit { key: sel.key.clone(), container, name: sel.name.clone(), text: sel.value.clone(), focus: true }),
+                // The row starts the edit with its current container and value
+                // (variable references change at every suspension).
+                (None, true) if session.is_stopped() => self.edit_request = Some(sel.key.clone()),
                 _ => {}
             }
         }
@@ -496,6 +511,12 @@ impl DebugPanel {
         let expandable = v.variables_reference != 0 && depth < 12 && live;
         let expanded = expandable && self.expanded.contains(key);
         let indent = 6.0 + depth as f32 * 14.0;
+        if self.edit_request.as_deref() == Some(key) {
+            self.edit_request = None;
+            if let (Some(c), true) = (container, live) {
+                self.editing = Some(ValueEdit::new(key, c, v, session.stop_epoch));
+            }
+        }
         if let Some(edit) = self.editing.as_mut().filter(|e| e.key == key) {
             let mut done: Option<bool> = None;
             ui.horizontal(|ui| {
@@ -553,7 +574,7 @@ impl DebugPanel {
         }
         let on_arrow = resp.interact_pointer_pos().is_some_and(|p| p.x < x + 12.0);
         if resp.clicked() {
-            self.selected = Some(Selected { key: key.to_string(), container, name: v.name.clone(), value: v.value.clone(), watch: if let RowKind::Watch(i) = kind { Some(i) } else { None } });
+            self.selected = Some(Selected { key: key.to_string(), settable: container.is_some(), watch: if let RowKind::Watch(i) = kind { Some(i) } else { None } });
         }
         let toggle = expandable && ((resp.clicked() && on_arrow) || resp.double_clicked());
         if toggle {
@@ -568,7 +589,7 @@ impl DebugPanel {
                 RowKind::Watch(i) => self.editing_watch = Some((i, session.watches.get(i).map(|w| w.expression.clone()).unwrap_or_default(), true)),
                 RowKind::Variable if session.is_stopped() => {
                     if let Some(c) = container {
-                        self.editing = Some(ValueEdit { key: key.to_string(), container: c, name: v.name.clone(), text: v.value.clone(), focus: true });
+                        self.editing = Some(ValueEdit::new(key, c, v, session.stop_epoch));
                     }
                 }
                 _ => {}
@@ -594,7 +615,7 @@ impl DebugPanel {
         resp.context_menu(|ui| {
             if ui.add_enabled(container.is_some() && session.is_stopped(), egui::Button::new("Set Value…").shortcut_text("F2")).clicked() {
                 if let Some(c) = container {
-                    self.editing = Some(ValueEdit { key: key.to_string(), container: c, name: v.name.clone(), text: v.value.clone(), focus: true });
+                    self.editing = Some(ValueEdit::new(key, c, v, session.stop_epoch));
                 }
                 ui.close();
             }
