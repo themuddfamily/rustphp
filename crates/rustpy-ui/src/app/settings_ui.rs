@@ -846,6 +846,7 @@ impl IdeApp {
         if (before - self.settings.appearance.ui_font_size).abs() > 0.01 {
             self.apply_ui_font_size(ctx);
         }
+        self.ui_font_row(ui);
         let a = &mut self.settings.appearance;
         ui.checkbox(&mut a.show_tool_window_bars, "Show tool window bars");
         ui.checkbox(&mut a.show_status_bar, "Show status bar");
@@ -1140,23 +1141,7 @@ impl IdeApp {
     }
 
     fn page_editor_font(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
-        let e = &mut self.settings.editor;
-        egui::Grid::new("font_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-            ui.label("Font");
-            ui.add(egui::TextEdit::singleline(&mut e.font_family).desired_width(240.0));
-            ui.end_row();
-            ui.label("Size");
-            ui.add(egui::Slider::new(&mut e.font_size, 8.0..=32.0));
-            ui.end_row();
-            ui.label("Line height");
-            ui.add(egui::Slider::new(&mut e.line_spacing, 1.0..=2.0));
-            ui.end_row();
-            ui.label("Enable ligatures");
-            ui.add_enabled(false, egui::Checkbox::new(&mut e.enable_ligatures, "")).on_disabled_hover_text("Not supported yet: the editor draws characters one by one");
-            ui.end_row();
-        });
-        ui.label(egui::RichText::new("Bundled font: rustphp Mono (Regular, Bold, Italic, Bold Italic). Other families fall back to the bundled font.").color(self.theme.text_dim).small());
-        ui.add_space(8.0);
+        self.editor_font_page(ui);
         self.scheme_preview(ui);
     }
 

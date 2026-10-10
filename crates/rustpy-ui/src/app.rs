@@ -16,6 +16,7 @@ use rustpy_semantic::Analysis;
 mod a11y_ui;
 mod editor_actions;
 mod file_templates_ui;
+mod font_ui;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
@@ -8500,6 +8501,7 @@ impl eframe::App for IdeApp {
         if !THEME_APPLIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.theme.apply(&ctx);
         }
+        crate::fonts::update(&ctx, &crate::fonts::FontChoice::from_settings(&self.settings));
         // Dropped files open as tabs.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         for p in dropped {

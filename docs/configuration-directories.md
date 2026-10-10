@@ -37,10 +37,11 @@ Files and subdirectories are created when they are first written:
 <config>/
 ├── settings.json          IDE settings
 ├── live_templates.json    your live templates
+├── fileTemplates.json     your file and code templates
+├── font_cache.json        the installed fonts, as found at the last start
 ├── colors/<name>.json     your color schemes
 ├── log/rustpy.log         the IDE log (PyCharm's idea.log)
 ├── local_history/         Local History snapshots
-├── tools/                 scripts generated for External Tools and File Watchers
 └── interpreters/          wrapper scripts for remote interpreters (SSH, Docker, WSL)
 ```
 
@@ -70,14 +71,19 @@ before it is overwritten.
 
 Top-level keys:
 
-- `appearance`: theme, UI font size, tool window bars, status bar, toolbar, the editor
+- `appearance`: theme (`Dark`, `Light` or `High Contrast`), UI font size and family
+  (`ui_font_family`, an installed font; empty for the default), tool window bars, status bar, toolbar, the editor
   schemes last used with the dark and the light theme (`dark_scheme`, `light_scheme`, used
   by Quick Switch Scheme), and the not yet supported navigation bar, compact mode and memory
   indicator switches;
-- `editor`: font, color scheme name, tab and indent sizes, line numbers, whitespace, indent
+- `editor`: font (`font_family`: `rustphp Mono` is the bundled font, any other installed
+  family can be named; `enable_ligatures`), color scheme name, tab and indent sizes, line numbers, whitespace, indent
   guides, right margin and visual guides, soft wrap, inlay hints, caret, folding and
   save-time cleanup;
-- `keymap` (the keymap name) and `custom_shortcuts` (per-action overrides);
+- `keymap` (the preset: `Default`, `macOS`, `VS Code`, `Eclipse` or `Sublime Text`),
+  `custom_shortcuts` (your changes to that preset: action id and shortcuts, an empty list
+  unbinds) and `keymap_overrides` (the changes of the other presets, which come back when
+  that preset is selected again);
 - `inspections` (per-group switches) and `disabled_intentions`;
 - `terminal` (shell, virtualenv activation) and `vcs` (Git executable, confirm before push);
 - `macros` (recorded editor macros) and `quick_list` (actions in the Quick List popup);
@@ -99,6 +105,32 @@ Your live templates, written by *Settings › Editor › Live Templates*. The fi
 array; the builtin templates are compiled into `rustpy-templates` and are not in it. A
 template in this file replaces the builtin template with the same abbreviation, and
 *Remove / Restore builtin* deletes your version again.
+
+### `fileTemplates.json`
+
+Your file and code templates, written by *Settings › Editor › File and Code Templates* (the
+*Default* scheme) and by *Tools › Save File as Template*. The file is a JSON object with
+`templates` and `includes` arrays; each entry has `name`, `extension`, `file_name` (the name
+the *New* dialog proposes), `body`, `enabled` (listed in the Project view's *New* menu),
+`reformat` and `description`. The builtin templates and the *File Header* include are
+compiled into `rustpy-templates`; an entry with a builtin's name replaces it, and *Reset*
+removes the entry again. A project can have its own `.rustpy/fileTemplates.json` (the
+*Project* scheme), whose entries win over these.
+
+Template bodies use a subset of Velocity: `${NAME}`, `${FILE_NAME}`, `${CLASS_NAME}`,
+`${PACKAGE_NAME}`, `${DIR_PATH}`, `${PROJECT_NAME}`, `${USER}`, `${DATE}`, `${TIME}`,
+`${YEAR}`, `${MONTH}`, `${DAY}` and more (listed on the settings page), `#parse("File
+Header.py")`, `#if (${VAR})` … `#else` … `#end`, `#set ($VAR = "…")` and `## comments`.
+`${DS}`, `$$` or `\$` write a `$`. The *File Header* include writes the copyright notice
+(*Code Style › Copyright*) as a comment when *Add to new files* is on.
+
+### `font_cache.json`
+
+The installed font families (files, faces, weights) and the fallback fonts chosen for
+Chinese, Japanese, Korean, Arabic, Hebrew, Thai, Devanagari and other scripts the bundled
+fonts lack. RustPy scans the installed fonts on a background thread at every start and
+rewrites the file; at the next start it installs the chosen editor and UI fonts from the
+file at once instead of after the scan. The file is safe to delete.
 
 ### `colors/<name>.json`
 
@@ -143,13 +175,11 @@ lists every file below it with snapshots, including deleted ones, and restores t
 snapshot identical to the newest one is skipped, and only the newest 100 snapshots per file
 are kept. Browse and revert them with *Show Local History*. The directory is safe to delete.
 
-### `tools/`
+### `tools/` (older versions)
 
-A `<name>.sh` script (`exec <program> <arguments>`, every character other than a letter or
-digit in the name replaced by `_`) is regenerated each time an External Tool or File Watcher
-runs. It runs as a temporary Shell Script configuration in the Run tool window. Nothing is
-written in safe mode, because untrusted projects cannot run tools. The directory is safe to
-delete.
+Older versions wrote a `<name>.sh` script here each time an External Tool or File Watcher
+ran. Tools now run their program directly, with one argument per entry of the argument
+template, so nothing is written any more and the directory is safe to delete.
 
 ### `interpreters/`
 
@@ -181,6 +211,7 @@ directory.
 | `runConfigurations.json` | Run/Debug Configurations (`rustpy_run::RunConfigStore`) | `configs` and the `selected` configuration name; temporary configurations are not saved |
 | `dataSources.json` | Database tool window (`rustpy_db`) | an array of data sources: `{"name": …, "kind": {"type": "sqlite", "path": …}}` |
 | `http-history.log` | HTTP Client (`rustpy_http::history`) | one JSON object per executed request: `time` (Unix seconds), `name`, `method`, `url`, `status`, `elapsed_ms`, `size` and `error`. Requests marked `# @no-log` are not recorded; the tool window shows the newest 50 |
+| `fileTemplates.json` | *Settings › Editor › File and Code Templates*, *Project* scheme | the project's file templates and includes, in the format of `<config>/fileTemplates.json`; they win over the IDE-level ones |
 | `console_history.txt` | Python Console (`rustpy_console::History`) | the input history, oldest first, at most 1000 entries; a multi-line input is stored on one line, joined with `␞` (U+241E) |
 
 Notes:
@@ -191,8 +222,8 @@ Notes:
 - `.rustpy/` is hidden in the Project tool window, skipped by Find in Files and test
   discovery, and ignored by the file watcher.
 - For version control, `workspace.json`, `http-history.log` and `console_history.txt` are
-  personal state, while `runConfigurations.json` and `dataSources.json` can be shared with a
-  team. This repository ignores `/.rustpy/workspace.json`. When the New Project wizard runs
+  personal state, while `runConfigurations.json`, `dataSources.json` and `fileTemplates.json`
+  can be shared with a team. This repository ignores `/.rustpy/workspace.json`. When the New Project wizard runs
   `git init`, the `.gitignore` it writes ignores all of `.rustpy/`.
 - A missing or unreadable file means defaults. An unreadable file is overwritten the next
   time RustPy saves that file (`workspace.json` every 30 seconds, the others when they change).
@@ -247,7 +278,7 @@ Values of `--tool`:
   `problems`, `debug`, `tests`, `packages`, `hierarchy`, `services`, `coverage`, `http`,
   `database`, `diagram`, `profiler`, `todo` and `console` (the Python Console);
 - `settings:<page>`: the Settings dialog on `keymap`, `font`, `scheme`, `templates`,
-  `interpreter` or `inspections` (any other value opens Appearance);
+  `filetemplates`, `interpreter` or `inspections` (any other value opens Appearance);
 - `ssr:<pattern>`: Structural Search with the pattern filled in and searched;
 - `pyconsole:<code>`: start the Python Console with the project interpreter (or `python3`)
   and run the statements in `<code>`, separated by `;;`. A statement `table:<expr>` opens

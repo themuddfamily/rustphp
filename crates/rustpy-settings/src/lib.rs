@@ -24,6 +24,8 @@ pub struct AppearanceSettings {
     /// UI theme name: "Dark", "Light", "High Contrast".
     pub theme: String,
     pub ui_font_size: f32,
+    /// UI font family (an installed font); empty: the bundled default.
+    pub ui_font_family: String,
     pub show_tool_window_bars: bool,
     pub show_status_bar: bool,
     pub show_navigation_bar: bool,
@@ -38,7 +40,7 @@ pub struct AppearanceSettings {
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
-        Self { theme: "Dark".into(), ui_font_size: 13.0, show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false, dark_scheme: String::new(), light_scheme: String::new() }
+        Self { theme: "Dark".into(), ui_font_size: 13.0, ui_font_family: String::new(), show_tool_window_bars: true, show_status_bar: true, show_navigation_bar: true, show_main_toolbar: true, compact_mode: false, show_memory_indicator: false, dark_scheme: String::new(), light_scheme: String::new() }
     }
 }
 

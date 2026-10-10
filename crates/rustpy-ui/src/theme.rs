@@ -10,23 +10,31 @@ pub const MONO_BOLD: &str = "rustphpMono-Bold";
 pub const MONO_ITALIC: &str = "rustphpMono-Italic";
 pub const MONO_BOLD_ITALIC: &str = "rustphpMono-BoldItalic";
 
-/// Registers the bundled rustphp Mono faces and makes the monospace family use them.
-pub fn install_fonts(ctx: &egui::Context) {
+/// The bundled rustphp Mono faces: `(font and family name, bold, italic, bytes)`.
+pub const BUNDLED_MONO_FACES: [(&str, bool, bool, &[u8]); 4] = [
+    (MONO_REGULAR, false, false, include_bytes!("../assets/fonts/rustphpMono-Regular.ttf")),
+    (MONO_BOLD, true, false, include_bytes!("../assets/fonts/rustphpMono-Bold.ttf")),
+    (MONO_ITALIC, false, true, include_bytes!("../assets/fonts/rustphpMono-Italic.ttf")),
+    (MONO_BOLD_ITALIC, true, true, include_bytes!("../assets/fonts/rustphpMono-BoldItalic.ttf")),
+];
+
+/// egui's default fonts plus the bundled rustphp Mono faces, which the
+/// monospace family and the editor families (see [`mono_family`]) use.
+pub fn bundled_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let faces: [(&str, &'static [u8]); 4] = [
-        (MONO_REGULAR, include_bytes!("../assets/fonts/rustphpMono-Regular.ttf")),
-        (MONO_BOLD, include_bytes!("../assets/fonts/rustphpMono-Bold.ttf")),
-        (MONO_ITALIC, include_bytes!("../assets/fonts/rustphpMono-Italic.ttf")),
-        (MONO_BOLD_ITALIC, include_bytes!("../assets/fonts/rustphpMono-BoldItalic.ttf")),
-    ];
-    for (name, bytes) in faces {
+    for (name, _, _, bytes) in BUNDLED_MONO_FACES {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
         fonts.families.insert(FontFamily::Name(name.into()), vec![name.to_owned(), "NotoEmoji-Regular".to_owned(), "emoji-icon-font".to_owned()]);
     }
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
         mono.insert(0, MONO_REGULAR.to_owned());
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// Registers the bundled fonts only (`crate::fonts` adds the installed ones).
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(bundled_font_definitions());
 }
 
 pub fn mono_family(bold: bool, italic: bool) -> FontFamily {
