@@ -726,11 +726,22 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         let module = words.get(1).copied().unwrap_or("");
         let level = module.chars().take_while(|c| *c == '.').count();
         if let Some(m) = db.module_relative(file, level, module.trim_start_matches('.')) {
+            let mut labels: std::collections::HashSet<SmolStr> = std::collections::HashSet::new();
             for (name, ty) in inf.all_members(&Type::Module(m.id)) {
                 if name.starts_with('_') && !prefix.starts_with('_') {
                     continue;
                 }
+                labels.insert(name.clone());
                 items.push(member_item(&inf, &Type::Module(m.id), &name, &ty));
+            }
+            // `from . import <caret>`: the package's modules, also for namespace
+            // packages and packages without a dotted name.
+            if m.is_package_init() && !m.path.starts_with("<typeshed>") {
+                for sub in m.path.parent().map(crate::module::list_dir_modules).unwrap_or_default() {
+                    if (!sub.starts_with('_') || prefix.starts_with('_')) && labels.insert(SmolStr::new(&sub)) {
+                        items.push(CompletionItem { label: SmolStr::new(&sub), kind: CompletionKind::Module, detail: String::new(), insert: sub.clone(), caret_offset: None, priority: 50 });
+                    }
+                }
             }
         }
         return finish(items, prefix);
@@ -739,7 +750,17 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         // `from <prefix>` or `from pkg.<prefix>`: modules and submodules.
         let typed = words.get(1).copied().unwrap_or("");
         let dotted = if pre.ends_with('.') { typed } else { "" };
-        let mods = if dotted.is_empty() { db.resolver.top_level_modules() } else { db.resolver.submodules(dotted.trim_end_matches('.')) };
+        let level = dotted.chars().take_while(|c| *c == '.').count();
+        let mods = if level > 0 {
+            // `from .<caret>` / `from ..pkg.<caret>`: modules of the package the dots
+            // (and the dotted path after them) refer to.
+            let rest = dotted[level..].trim_end_matches('.');
+            relative_package_dir(db, file, level, rest).map(|dir| crate::module::list_dir_modules(&dir)).unwrap_or_default()
+        } else if dotted.is_empty() {
+            db.resolver.top_level_modules()
+        } else {
+            db.resolver.submodules(dotted.trim_end_matches('.'))
+        };
         for m in mods {
             items.push(CompletionItem { label: SmolStr::new(&m), kind: CompletionKind::Module, detail: String::new(), insert: m.clone(), caret_offset: None, priority: 50 });
         }
@@ -855,6 +876,22 @@ pub fn complete(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Co
         }
     }
     finish(items, prefix)
+}
+
+/// Directory of the package `from <level dots><rest>` refers to in `file`
+/// (`None` when it is a plain module or does not exist).
+fn relative_package_dir(db: &Analysis, file: &FileInfo, level: usize, rest: &str) -> Option<PathBuf> {
+    if file.path.starts_with("<typeshed>") {
+        return None;
+    }
+    if rest.is_empty() {
+        return crate::module::ModuleResolver::relative_package_dir(&file.path, level).filter(|d| d.is_dir());
+    }
+    match db.resolver.resolve_relative(&file.path, level, rest)? {
+        crate::module::ModuleSource::File { path, is_package: true } => path.parent().map(PathBuf::from),
+        crate::module::ModuleSource::Namespace(dir) => Some(dir),
+        _ => None,
+    }
 }
 
 fn member_item(inf: &Inferer<'_>, base: &Type, name: &SmolStr, ty: &Type) -> CompletionItem {

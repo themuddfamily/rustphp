@@ -84,7 +84,8 @@ impl IdeApp {
         let Some(analysis) = self.analysis_handle() else { return };
         let mut any = false;
         for p in paths {
-            let other_file = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e != "py" && e != "pyi") && !p.is_dir();
+            // Compiled extension modules (`.so` / `.pyd`) are modules too.
+            let other_file = p.extension().is_some() && !code_insight::is_module_file(p) && !p.is_dir();
             let in_editor = self.tabs.iter().any(|t| t.state.language == Language::Python && t.state.path.as_deref() == Some(p.as_path()));
             if !other_file && !in_editor {
                 analysis.invalidate_path(p);

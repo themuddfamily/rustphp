@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod code_insight;
 mod editor_actions;
 mod local_history;
 #[cfg(test)]
@@ -762,12 +763,11 @@ impl IdeApp {
     /// Updates module resolution search paths from the selected interpreter.
     fn apply_interpreter_paths(&mut self) {
         let Some(p) = &self.project else { return };
-        let Some(i) = &p.interpreter else { return };
-        let paths = i.search_paths();
         let mut roots = vec![p.root.clone()];
         roots.extend(p.tree.source_roots.iter().cloned());
-        // Stub `sys.version_info` / `sys.platform` branches follow the interpreter.
-        let analysis = Analysis::new(rustpy_semantic::module::ModuleResolver::new(roots, paths, i.major_minor()).with_platform(&i.platform));
+        // Stub `sys.version_info` / `sys.platform` branches follow the interpreter;
+        // source roots apply even without one.
+        let analysis = Analysis::new(code_insight::resolver_for(roots, p.interpreter.as_ref()));
         // Re-sync open files into the new database.
         let analysis = Arc::new(analysis);
         for tab in &mut self.tabs {
@@ -1205,6 +1205,7 @@ impl IdeApp {
     /// Drains file-system events (debounced) and reconciles open editors with the disk.
     fn poll_fs_events(&mut self, now: f64) {
         let mut touched: Vec<PathBuf> = Vec::new();
+        let mut packages_changed = false;
         if let Some(rx) = &self.fs_events {
             while let Ok(ev) = rx.try_recv() {
                 if let Ok(ev) = ev {
@@ -1213,12 +1214,16 @@ impl IdeApp {
                     }
                     for p in ev.paths {
                         if p.components().any(|c| matches!(c.as_os_str().to_str(), Some(".git" | "__pycache__" | ".rustpy" | "target" | ".venv" | "venv"))) {
+                            packages_changed |= code_insight::is_installed_package_entry(&p);
                             continue;
                         }
                         touched.push(p);
                     }
                 }
             }
+        }
+        if packages_changed {
+            self.installed_packages_changed();
         }
         if !touched.is_empty() {
             self.fs_dirty_since.get_or_insert(now);

@@ -216,6 +216,15 @@ impl Analysis {
         self.resolver.invalidate();
     }
 
+    /// Forgets every module lookup (successful or failed) without dropping
+    /// file contents: after packages were installed or removed outside the
+    /// project (a virtual environment's `site-packages`), imports are
+    /// resolved again on next access.
+    pub fn invalidate_modules(&self) {
+        self.files.write().by_module.clear();
+        self.resolver.invalidate();
+    }
+
     pub fn file(&self, id: FileId) -> Option<Arc<FileInfo>> {
         self.files.read().by_id.get(&id).cloned()
     }
@@ -318,6 +327,7 @@ impl Analysis {
                 let path = PathBuf::from(format!("<typeshed>/{}.pyi", stub.replace('.', "/")));
                 self.insert_virtual(path, Some(name.to_string()), text, true)
             }
+            Some(ModuleSource::Binary(path)) => self.binary_module(&path, Some(name.to_string())),
             None => None,
         };
         self.files.write().by_module.insert(name.to_string(), result.as_ref().map(|f| f.id));
@@ -367,7 +377,21 @@ impl Analysis {
             },
             ModuleSource::Namespace(dir) => self.insert_virtual(dir.join("__init__.py"), None, String::new(), false),
             ModuleSource::Stub(s) => self.module(&s),
+            ModuleSource::Binary(path) => {
+                let name = self.resolver.module_name_of(&path);
+                self.binary_module(&path, name)
+            }
         }
+    }
+
+    /// The placeholder stub of a compiled extension module (see
+    /// [`crate::module::BINARY_MODULE_STUB`]): a virtual read-only file.
+    fn binary_module(&self, path: &Path, module_name: Option<String>) -> Option<Arc<FileInfo>> {
+        let file_name = path.file_name()?.to_string_lossy().into_owned();
+        let shown = module_name.clone().unwrap_or_else(|| crate::module::extension_module_name(&file_name).unwrap_or("module").to_string());
+        let virtual_path = PathBuf::from(format!("<typeshed>/@compiled/{shown}.pyi"));
+        let text = format!("# {}\n{}", path.display(), crate::module::BINARY_MODULE_STUB);
+        self.insert_virtual(virtual_path, module_name, text, true)
     }
 
     /// The `builtins` stub.

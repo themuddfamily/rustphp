@@ -447,9 +447,18 @@ pub fn find_usages(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, projec
 pub type RenameEdits = Vec<(PathBuf, Vec<(TextRange, String)>)>;
 
 /// Whether `f` belongs to a library (bundled stubs or the interpreter's
-/// search paths) rather than to the project.
+/// search paths) rather than to the project. Packages installed into a
+/// virtual environment inside the project (`.venv/lib/…/site-packages`) are
+/// libraries too; an editable install of the project's own sources is not.
 fn is_library_file(db: &Analysis, f: &FileInfo) -> bool {
-    f.path.starts_with("<typeshed>") || (db.resolver.search_paths.iter().any(|p| f.path.starts_with(p)) && !db.resolver.roots.iter().any(|r| f.path.starts_with(r)))
+    if f.path.starts_with("<typeshed>") {
+        return true;
+    }
+    if !db.resolver.search_paths.iter().any(|p| f.path.starts_with(p)) {
+        return false;
+    }
+    let installed = f.path.components().any(|c| matches!(c.as_os_str().to_str(), Some("site-packages" | "dist-packages")));
+    installed || !db.resolver.roots.iter().any(|r| f.path.starts_with(r))
 }
 
 /// Refuses symbols that renaming at their usages would break: definitions

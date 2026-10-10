@@ -27,6 +27,8 @@ pub mod types;
 pub mod usages;
 
 #[cfg(test)]
+mod import_tests;
+#[cfg(test)]
 mod insight_tests;
 
 pub use db::{Analysis, FileInfo};
