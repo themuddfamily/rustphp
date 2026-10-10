@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Builds RustPy-<version>-<arch>.AppImage from target/release/rustpy.
 #
-# Usage: packaging/linux/build-appimage.sh [--no-build] [--no-strip] [--out DIR]
-#   --no-build  package the existing release binary instead of running
-#               `cargo build --locked --release -p rustpy` first
-#   --no-strip  keep the debug info (the release profile has debug = 1)
-#   --out DIR   output directory (default: <target dir>/appimage)
+# Usage: packaging/linux/build-appimage.sh [--no-build] [--no-strip] [--target TRIPLE] [--out DIR]
+#   --no-build        package the existing release binary instead of running
+#                     `cargo build --locked --release -p rustpy` first
+#   --no-strip        keep the debug info (the release profile has debug = 1)
+#   --target TRIPLE   package target/TRIPLE/release/rustpy (e.g. aarch64-unknown-linux-gnu)
+#                     for that architecture; appimagetool still runs on the host
+#   --out DIR         output directory (default: <target dir>/appimage)
 #
 # Steps: build -> assemble DIR/RustPy.AppDir (AppRun, rustpy.desktop, rustpy.svg,
-# .DirIcon, usr/bin/rustpy, usr/share/applications, usr/share/icons) -> find
-# appimagetool ($APPIMAGETOOL, then PATH, then a copy downloaded once into DIR)
-# -> DIR/RustPy-<version>-<arch>.AppImage for the host architecture.
+# .DirIcon, usr/bin/rustpy, usr/share/applications, usr/share/icons, the AppStream
+# metadata in usr/share/metainfo) -> find appimagetool ($APPIMAGETOOL, then PATH, then a
+# copy downloaded once into DIR) -> DIR/RustPy-<version>-<arch>.AppImage for the host
+# architecture or the --target one.
 #
 # Environment:
 #   CARGO_TARGET_DIR  where cargo puts the binary (default: target)
@@ -26,11 +29,14 @@ die() { echo "build-appimage: $*" >&2; exit 1; }
 
 BUILD=1
 STRIP=1
+TARGET=""
 OUT=""
 while (($#)); do
   case "$1" in
     --no-build) BUILD=0 ;;
     --no-strip) STRIP=0 ;;
+    --target) (($# >= 2)) || die "--target needs a target triple"; TARGET="$2"; shift ;;
+    --target=*) TARGET="${1#--target=}" ;;
     --out) (($# >= 2)) || die "--out needs a directory"; OUT="$2"; shift ;;
     --out=*) OUT="${1#--out=}" ;;
     -h|--help) usage; exit 0 ;;
@@ -50,30 +56,45 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 OUT="${OUT:-$TARGET_DIR/appimage}"
 VERSION="$(awk -F'"' '/^\[/ { section = $0 } section == "[workspace.package]" && $1 ~ /^version *= *$/ { print $2; exit }' Cargo.toml)"
 [[ -n $VERSION ]] || die "cannot read the [workspace.package] version from Cargo.toml"
-case "$(uname -m)" in
-  x86_64|amd64) ARCH=x86_64 ;;
-  aarch64|arm64) ARCH=aarch64 ;;
-  armv7l|armhf) ARCH=armhf ;;
-  i386|i686) ARCH=i686 ;;
-  *) die "unsupported architecture: $(uname -m)" ;;
-esac
+appimage_arch() { # $1: uname -m or the first part of a target triple
+  case "$1" in
+    x86_64|amd64) echo x86_64 ;;
+    aarch64|arm64) echo aarch64 ;;
+    armv7l|armv7|armhf) echo armhf ;;
+    i386|i586|i686) echo i686 ;;
+    *) die "unsupported architecture: $1" ;;
+  esac
+}
+HOST_ARCH="$(appimage_arch "$(uname -m)")"
+ARCH="$HOST_ARCH"
+if [[ -n $TARGET ]]; then
+  ARCH="$(appimage_arch "${TARGET%%-*}")"
+fi
 
 if ((BUILD)); then
-  cargo build --locked --release -p rustpy
+  cargo build --locked --release -p rustpy ${TARGET:+--target "$TARGET"}
 fi
-BIN="$TARGET_DIR/release/rustpy"
+BIN="$TARGET_DIR/${TARGET:+$TARGET/}release/rustpy"
 [[ -x $BIN ]] || die "release binary not found: $BIN (run without --no-build)"
 
 # --- AppDir -----------------------------------------------------------------
 APPDIR="$OUT/RustPy.AppDir"
 rm -rf -- "$APPDIR"
-install -d "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+install -d "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/metainfo"
 install -m 755 "$BIN" "$APPDIR/usr/bin/rustpy"
-if ((STRIP)) && command -v strip >/dev/null 2>&1; then
-  strip --strip-debug "$APPDIR/usr/bin/rustpy"
+STRIP_TOOL="strip"
+if [[ $ARCH != "$HOST_ARCH" ]]; then
+  STRIP_TOOL="${TARGET%%-*}-linux-gnu-strip"
+fi
+if ((STRIP)) && command -v "$STRIP_TOOL" >/dev/null 2>&1; then
+  "$STRIP_TOOL" --strip-debug "$APPDIR/usr/bin/rustpy"
+elif ((STRIP)); then
+  echo "build-appimage: note: $STRIP_TOOL not found; the binary keeps its debug info" >&2
 fi
 install -m 644 packaging/linux/rustpy.desktop "$APPDIR/usr/share/applications/rustpy.desktop"
 install -m 644 packaging/linux/rustpy.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/rustpy.svg"
+# AppStream metadata for AppImage catalogs (its launchable is rustpy.desktop).
+install -m 644 packaging/linux/dev.rustpy.RustPy.metainfo.xml "$APPDIR/usr/share/metainfo/dev.rustpy.RustPy.metainfo.xml"
 # appimagetool wants the desktop file, and the icon named by its Icon= key, in the AppDir root.
 install -m 644 packaging/linux/rustpy.desktop "$APPDIR/rustpy.desktop"
 install -m 644 packaging/linux/rustpy.svg "$APPDIR/rustpy.svg"
@@ -92,9 +113,9 @@ if [[ -z $TOOL ]] && command -v appimagetool >/dev/null 2>&1; then
   TOOL="$(command -v appimagetool)"
 fi
 if [[ -z $TOOL ]]; then
-  TOOL="$OUT/appimagetool-$ARCH.AppImage"
+  TOOL="$OUT/appimagetool-$HOST_ARCH.AppImage"
   if [[ ! -x $TOOL ]]; then
-    URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage}"
+    URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$HOST_ARCH.AppImage}"
     echo "Downloading appimagetool from $URL" >&2
     if command -v curl >/dev/null 2>&1; then
       curl -fL --retry 3 -o "$TOOL.part" "$URL"

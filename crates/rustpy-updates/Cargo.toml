@@ -1,0 +1,14 @@
+[package]
+name = "rustpy-updates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: update checks against GitHub Releases (versions, release channels, platform downloads, CHANGELOG sections, daily scheduling)"
+
+[dependencies]
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Declared like rustpy-packages / rustpy-ai do (ureq is not in [workspace.dependencies]).
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }

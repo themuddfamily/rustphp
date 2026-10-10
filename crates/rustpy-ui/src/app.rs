@@ -44,6 +44,7 @@ mod tasks_ui;
 mod textmate_bundles;
 mod vcs_gutter;
 mod run_launch;
+mod updates_ui;
 
 use find_bar::FindBar;
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
@@ -452,6 +453,8 @@ pub struct IdeApp {
     pub input_player: Option<crate::input_script::InputPlayer>,
     /// Help › Learn IDE Features.
     learn: crate::learn_panel::LearnPanel,
+    /// Help › Check for Updates…, the daily update check and What's New.
+    updates: updates_ui::UpdatesUi,
     endpoints_panel: crate::endpoints_panel::EndpointsPanel,
     deploy: crate::deploy_ui::DeployUi,
     ai_panel: crate::ai_panel::AiPanel,
@@ -529,7 +532,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -3805,6 +3808,8 @@ impl IdeApp {
             }
             HelpTopics => self.dialog = Dialog::HelpTopics,
             TipOfTheDay => self.dialog = Dialog::TipOfTheDay(0),
+            CheckForUpdates => self.check_for_updates(),
+            WhatsNew => self.show_whats_new(),
             Find => self.open_find_bar(false),
             Replace => self.open_find_bar(true),
             FindNext => self.find_step(false),
@@ -5055,7 +5060,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Help", |ui| {
-                for a in [Action::HelpTopics, Action::LearnIdeFeatures, Action::KeymapReference, Action::TipOfTheDay, Action::ShowLogInFiles, Action::About] {
+                for a in [Action::HelpTopics, Action::LearnIdeFeatures, Action::KeymapReference, Action::TipOfTheDay, Action::WhatsNew, Action::ShowLogInFiles, Action::CheckForUpdates, Action::About] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -7898,6 +7903,14 @@ impl eframe::App for IdeApp {
                 self.open_file(&p);
             }
         }
+        // Files macOS asked to open (Finder's Open With, the Dock icon); empty elsewhere.
+        for p in crate::macos_open::take_opened_paths(&ctx) {
+            if p.is_dir() {
+                self.request_open_project(&p);
+            } else {
+                self.open_file(&p);
+            }
+        }
         if let Some((_, t)) = &mut self.status {
             *t += ctx.input(|i| i.stable_dt) as f64;
             if *t > 8.0 {
@@ -7959,6 +7972,7 @@ impl eframe::App for IdeApp {
         self.tasks_tick(&ctx);
         self.sync_textmate_bundles(&ctx);
         self.index_tick(&ctx);
+        self.updates_tick(&ctx);
         {
             let theme = self.theme.clone();
             let root = self.project.as_ref().map(|p| p.root.clone());
@@ -8394,6 +8408,7 @@ impl eframe::App for IdeApp {
                     "passwords" => settings_ui::SettingsPage::Passwords,
                     "certificates" => settings_ui::SettingsPage::ServerCertificates,
                     "reader" => settings_ui::SettingsPage::ReaderMode,
+                    "updates" => settings_ui::SettingsPage::Updates,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;

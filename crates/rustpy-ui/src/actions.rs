@@ -377,6 +377,8 @@ actions! {
     About => ("About", "About", []),
     HelpTopics => ("HelpTopics", "Help", ["F1"]),
     TipOfTheDay => ("ShowTips", "Tip of the Day", []),
+    WhatsNew => ("WhatsNewAction", "What's New in RustPy", []),
+    CheckForUpdates => ("CheckForUpdate", "Check for Updates…", []),
     KeymapReference => ("Help.KeymapReference", "Keyboard Shortcuts PDF", []),
 }
 

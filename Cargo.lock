@@ -3876,6 +3876,8 @@ dependencies = [
  "image",
  "log",
  "notify",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "parking_lot",
  "pulldown-cmark",
  "regex",
@@ -3912,12 +3914,23 @@ dependencies = [
  "rustpy-test",
  "rustpy-text",
  "rustpy-textmate",
+ "rustpy-updates",
  "rustpy-vcs",
  "serde",
  "serde_json",
  "similar 3.2.0",
  "skrifa",
  "tempfile",
+ "ureq",
+]
+
+[[package]]
+name = "rustpy-updates"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
  "ureq",
 ]
 

@@ -41,4 +41,32 @@ assets = [
     ["target/release/rustpy", "usr/bin/", "755"],
     ["../../packaging/linux/rustpy.desktop", "usr/share/applications/", "644"],
     ["../../packaging/linux/rustpy.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../packaging/linux/dev.rustpy.RustPy.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../packaging/linux/rustpy-mime.xml", "usr/share/mime/packages/rustpy.xml", "644"],
 ]
+
+# RPM package built by cargo-generate-rpm (packaging/linux/build-rpm.sh runs
+# `cargo generate-rpm -p crates/rustpy`, with `target/release/` mapped to a stripped staging copy).
+# Other asset sources are relative to this crate directory. Pre-release versions are
+# rewritten (0.3.0-eap.1 -> 0.3.0~eap.1) by the script, since RPM versions cannot hold "-".
+[package.metadata.generate-rpm]
+summary = "PyCharm-like Python IDE written in Rust"
+url = "https://github.com/themuddfamily/rustpy"
+release = "1"
+assets = [
+    { source = "target/release/rustpy", dest = "/usr/bin/rustpy", mode = "755" },
+    { source = "../../packaging/linux/rustpy.desktop", dest = "/usr/share/applications/rustpy.desktop", mode = "644" },
+    { source = "../../packaging/linux/rustpy.svg", dest = "/usr/share/icons/hicolor/scalable/apps/rustpy.svg", mode = "644" },
+    { source = "../../packaging/linux/dev.rustpy.RustPy.metainfo.xml", dest = "/usr/share/metainfo/dev.rustpy.RustPy.metainfo.xml", mode = "644" },
+    { source = "../../packaging/linux/rustpy-mime.xml", dest = "/usr/share/mime/packages/rustpy.xml", mode = "644" },
+]
+
+# The linked libraries (libc, libz, ...) are found automatically. The windowing libraries are
+# loaded at run time, so they are listed by shared-library name (Fedora, openSUSE, RHEL).
+[package.metadata.generate-rpm.requires]
+"libxkbcommon.so.0()(64bit)" = "*"
+
+[package.metadata.generate-rpm.recommends]
+python3 = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"(libEGL.so.1()(64bit) or libGL.so.1()(64bit))" = ""
