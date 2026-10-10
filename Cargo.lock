@@ -3526,6 +3526,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-net"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "log",
+ "ring",
+ "rustpy-settings",
+ "tempfile",
+ "ureq",
+ "url",
+ "webpki-roots 1.0.9",
+]
+
+[[package]]
 name = "rustpy-notebook"
 version = "0.1.0"
 dependencies = [
@@ -3590,6 +3604,21 @@ dependencies = [
  "regex",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "rustpy-secrets"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "log",
+ "ring",
+ "rustpy-settings",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]

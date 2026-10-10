@@ -7,12 +7,14 @@ pub mod editorconfig;
 pub mod tasks;
 pub mod bundle;
 pub mod persist;
+pub mod network;
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 pub use persist::LoadError;
+pub use network::{CertificateSettings, PasswordSettings, PasswordStorage, ProxyKind, ProxyMode, ProxySettings};
 
 pub const APP_DIR_NAME: &str = "rustpy";
 pub const PROJECT_DIR_NAME: &str = ".rustpy";
@@ -42,12 +44,20 @@ impl Default for AppearanceSettings {
     }
 }
 
-/// AI Assistant (Anthropic Messages API). The key is better kept in the
-/// `ANTHROPIC_API_KEY` environment variable: a key stored here is plain text.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// AI Assistant (Anthropic Messages API).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
+    /// API key for this session (empty = `ANTHROPIC_API_KEY`). Never written to
+    /// settings.json: it is kept in the password safe when `remember_api_key` is set.
+    #[serde(skip)]
     pub api_key: String,
+    /// A plain-text key found in settings.json (written by older builds). It is
+    /// moved into the password safe at startup and then cleared.
+    #[serde(rename = "api_key", skip_serializing_if = "String::is_empty")]
+    pub legacy_api_key: String,
+    /// Keep the key in the password safe; otherwise it is forgotten on exit.
+    pub remember_api_key: bool,
     /// Model id; empty = the default (Claude Opus 5.5).
     pub model: String,
     /// 0 = default.
@@ -55,6 +65,12 @@ pub struct AiSettings {
     /// Empty = https://api.anthropic.com.
     pub base_url: String,
     pub refusal_fallback: bool,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self { api_key: String::new(), legacy_api_key: String::new(), remember_api_key: true, model: String::new(), max_tokens: 0, base_url: String::new(), refusal_fallback: false }
+    }
 }
 
 /// Editor → General / Appearance / Font / Code Style basics.
@@ -377,6 +393,12 @@ pub struct Settings {
     pub collect_runtime_types: bool,
     /// Settings › Tools › AI Assistant.
     pub ai: AiSettings,
+    /// Appearance & Behavior › System Settings › HTTP Proxy.
+    pub http_proxy: ProxySettings,
+    /// Tools › Server Certificates.
+    pub certificates: CertificateSettings,
+    /// Appearance & Behavior › System Settings › Passwords.
+    pub passwords: PasswordSettings,
     /// Docstring format: "auto" | "plain" | "rest" | "epytext" | "google" | "numpy".
     pub docstring_format: String,
     pub recent_projects: Vec<PathBuf>,
@@ -623,6 +645,27 @@ mod tests {
         assert_eq!(s.open_project_in(), OpenProjectIn::NewWindow);
         s.set_open_project_in(OpenProjectIn::CurrentWindow);
         assert_eq!(s.open_project_in(), OpenProjectIn::CurrentWindow);
+    }
+
+    #[test]
+    fn ai_key_is_never_written_back_to_settings_json() {
+        // Older builds stored the key in plain text under `ai.api_key`.
+        let s: Settings = serde_json::from_str(r#"{"ai": {"api_key": "sk-old", "model": "m"}}"#).unwrap();
+        assert_eq!(s.ai.legacy_api_key, "sk-old");
+        assert_eq!(s.ai.api_key, "", "the session key comes from the password safe");
+        assert!(s.ai.remember_api_key);
+        // Until it is moved into the password safe the legacy key is kept (no data loss) ...
+        assert!(serde_json::to_string(&s).unwrap().contains("sk-old"));
+        // ... afterwards neither it nor the session key reach the file.
+        let mut moved = s.clone();
+        moved.ai.legacy_api_key.clear();
+        moved.ai.api_key = "sk-session".into();
+        let json = serde_json::to_string(&moved).unwrap();
+        assert!(!json.contains("sk-"), "{json}");
+        assert!(!json.contains(r#""api_key""#), "{json}");
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert!(defaults.ai.remember_api_key);
+        assert_eq!(defaults.http_proxy.mode, ProxyMode::AutoDetect);
     }
 
     #[test]
