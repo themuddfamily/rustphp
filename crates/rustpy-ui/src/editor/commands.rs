@@ -1197,6 +1197,51 @@ impl EditorState {
         let opts = super::find::FindOptions { case_sensitive, ..Default::default() };
         self.replace_all_with(needle, replacement, &opts, &[]).unwrap_or(0)
     }
+
+    // ===== completion =========================================================
+
+    /// The edits and carets for accepting a lookup item at every caret, as
+    /// PyCharm does with several carets (and in an in-place rename). The
+    /// primary caret's typed prefix starts at `prefix_start`; every other
+    /// caret preceded by the same text is completed the same way, the
+    /// others stay as they are. `replace_rest` (Tab) also replaces the rest
+    /// of the identifier after each caret. `insert_for` gives the text to
+    /// insert and the caret offset in it, from the character after the
+    /// replaced range (no second `(` before an existing one).
+    pub fn completion_edits(&self, prefix_start: TextSize, replace_rest: bool, insert_for: impl Fn(Option<char>) -> (String, Option<usize>)) -> (Vec<Edit>, Vec<Caret>) {
+        let head = self.primary().head();
+        let prefix = self.doc.slice(TextRange::new(prefix_start.min(head), head));
+        let len = TextSize::of(prefix.as_str());
+        let ident_end = |from: TextSize| {
+            let mut end = from;
+            while let Some(c) = self.doc.char_at(end).filter(|c| rustpy_core::is_ident_continue(*c)) {
+                end += TextSize::of(c);
+            }
+            end
+        };
+        // Per caret: the replaced range, the text and the caret offset in it.
+        let mut planned: Vec<Option<(TextRange, String, Option<usize>)>> = Vec::with_capacity(self.carets.len());
+        for (i, k) in self.carets.iter().enumerate() {
+            let h = k.head();
+            let start = h.checked_sub(len).filter(|s| i == 0 || self.doc.slice(TextRange::new(*s, h)) == prefix);
+            let plan = start.map(|s| TextRange::new(s, if replace_rest { ident_end(h) } else { h })).filter(|r| !planned.iter().flatten().any(|(p, ..)| p.start() < r.end() && r.start() < p.end() || p.start() == r.start())).map(|r| {
+                let (text, offset) = insert_for(self.doc.char_at(r.end()));
+                (r, text, offset)
+            });
+            planned.push(plan);
+        }
+        let edits = sorted(planned.iter().flatten().map(|(r, t, _)| Edit::replace(*r, t.clone())).collect());
+        let carets = self
+            .carets
+            .iter()
+            .zip(&planned)
+            .map(|(k, plan)| match plan {
+                Some((r, text, offset)) => Caret::at(map_offset(&edits, r.start(), false) + ts(offset.unwrap_or(text.len()))),
+                None => Caret::at(map_offset(&edits, k.head(), false)),
+            })
+            .collect();
+        (edits, carets)
+    }
 }
 
 impl Caret {

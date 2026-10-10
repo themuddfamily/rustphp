@@ -714,3 +714,30 @@ fn converting_two_space_indents_to_tabs_gives_one_tab_per_level() {
     e.convert_indents(true, &o);
     assert_eq!(e.doc.text(), "def f(a):\n\tif a:\n\t\treturn 1\n\treturn 2\n");
 }
+
+#[test]
+fn accepting_a_completion_completes_at_every_caret() {
+    // QA: with several carets (an in-place rename), Enter in the lookup
+    // completed at the primary caret only and dropped the others.
+    let heads = |e: &EditorState| e.carets.iter().map(|c| u32::from(c.head())).collect::<Vec<_>>();
+    let mut e = ed("x = va\nprint(va)\nva.x\n");
+    e.set_carets(vec![Caret::at(ts(6)), Caret::at(ts(15)), Caret::at(ts(19))]);
+    let (edits, carets) = e.completion_edits(ts(4), false, |_| ("value".to_string(), None));
+    assert!(e.apply(edits, carets, rustpy_text::EditGroup::Separate, Some("Complete")));
+    assert_eq!(e.doc.text(), "x = value\nprint(value)\nvalue.x\n");
+    assert_eq!(heads(&e), vec![9, 21, 28]);
+    // Parentheses and the caret offset per caret; no second `(` before an existing one.
+    let mut e = ed("pr\npr(1)\n");
+    e.set_carets(vec![Caret::at(ts(2)), Caret::at(ts(5))]);
+    let (edits, carets) = e.completion_edits(ts(0), false, |next| if next == Some('(') { ("print".into(), None) } else { ("print()".into(), Some(6)) });
+    assert!(e.apply(edits, carets, rustpy_text::EditGroup::Separate, None));
+    assert_eq!(e.doc.text(), "print()\nprint(1)\n");
+    assert_eq!(heads(&e), vec![6, 13]);
+    // Tab replaces the rest of each identifier; a caret after other text keeps its place.
+    let mut e = ed("vaxx\nvayy\nzz\n");
+    e.set_carets(vec![Caret::at(ts(2)), Caret::at(ts(7)), Caret::at(ts(12))]);
+    let (edits, carets) = e.completion_edits(ts(0), true, |_| ("value".to_string(), None));
+    assert!(e.apply(edits, carets, rustpy_text::EditGroup::Separate, None));
+    assert_eq!(e.doc.text(), "value\nvalue\nzz\n");
+    assert_eq!(heads(&e), vec![5, 11, 14]);
+}
