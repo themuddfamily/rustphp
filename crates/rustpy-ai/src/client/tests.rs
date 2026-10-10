@@ -235,69 +235,34 @@ fn retry_delays_and_retryable_statuses() {
     }
 }
 
+/// Requests follow the IDE's proxy settings (`rustpy_net`); proxy selection
+/// itself is tested in `rustpy-net`.
 #[test]
-fn proxy_selection_from_the_environment() {
-    let env = |vars: &'static [(&'static str, &'static str)]| {
-        move |name: &str| {
-            vars.iter()
-                .find(|(k, _)| *k == name)
-                .map(|(_, v)| v.to_string())
-        }
+fn requests_go_through_the_configured_proxy() {
+    let reply = json!({"type": "message", "content": [{"type": "text", "text": "via proxy"}], "stop_reason": "end_turn"});
+    // The mock server plays the HTTP proxy: only it can answer for `*.test`.
+    let proxy = MockServer::start(vec![json_reply(200, vec![], &reply.to_string())]);
+    let port: u16 = proxy.base_url.rsplit(':').next().unwrap().parse().unwrap();
+    rustpy_net::configure(rustpy_net::NetConfig {
+        proxy: rustpy_net::ProxySettings {
+            mode: rustpy_net::ProxyMode::Manual,
+            host: "127.0.0.1".into(),
+            port,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let cfg = AiConfig {
+        base_url: "http://llm-gateway.proxied.test".into(),
+        ..config(&proxy)
     };
-    let proxied = env(&[
-        ("HTTPS_PROXY", "http://proxy.corp:3128"),
-        ("http_proxy", "http://plain.corp:80"),
-    ]);
-    assert_eq!(
-        proxy_url_for("https://api.anthropic.com/v1/messages", proxied).as_deref(),
-        Some("http://proxy.corp:3128")
-    );
-    assert_eq!(
-        proxy_url_for("http://gateway.corp/v1/messages", proxied).as_deref(),
-        Some("http://plain.corp:80")
-    );
-    // Loopback is never proxied, whatever the environment says.
-    for url in [
-        "http://127.0.0.1:8080/v1/messages",
-        "http://localhost:1/v1/messages",
-        "http://[::1]:9/v1/messages",
-    ] {
-        assert_eq!(proxy_url_for(url, proxied), None, "{url}");
-    }
-    let all = env(&[
-        ("ALL_PROXY", "http://all.corp:1080"),
-        ("NO_PROXY", "internal.corp, .example.com:443"),
-    ]);
-    assert_eq!(
-        proxy_url_for("https://api.anthropic.com/v1/messages", all).as_deref(),
-        Some("http://all.corp:1080")
-    );
-    assert_eq!(
-        proxy_url_for("https://llm.internal.corp/v1/messages", all),
-        None
-    );
-    assert_eq!(
-        proxy_url_for("https://internal.corp/v1/messages", all),
-        None
-    );
-    assert_eq!(
-        proxy_url_for("https://api.example.com/v1/messages", all),
-        None
-    );
-    assert_eq!(
-        proxy_url_for("https://notexample.com/v1/messages", all).as_deref(),
-        Some("http://all.corp:1080")
-    );
-    let star = env(&[("https_proxy", "http://p:1"), ("no_proxy", "*")]);
-    assert_eq!(
-        proxy_url_for("https://api.anthropic.com/v1/messages", star),
-        None
-    );
-    assert_eq!(
-        proxy_url_for("https://api.anthropic.com/v1/messages", env(&[])),
-        None
-    );
-    assert_eq!(url_host("user:pw@Example.COM:8443/path?q"), "example.com");
+    let result = complete(&cfg, request());
+    // Other tests only talk to loopback servers, which never use a proxy.
+    rustpy_net::configure(rustpy_net::NetConfig::default());
+    assert_eq!(result.unwrap(), "via proxy");
+    let sent = proxy.next_request();
+    assert_eq!(sent.path, "http://llm-gateway.proxied.test/v1/messages", "absolute-form request to the proxy");
+    assert_eq!(sent.header("x-api-key"), Some("test-key"));
 }
 
 #[test]

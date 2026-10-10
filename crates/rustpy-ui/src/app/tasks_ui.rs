@@ -44,7 +44,7 @@ pub(super) fn parse_github_issues(json: &str) -> Result<IssueList, String> {
 
 fn fetch_github_issues(owner: &str, repo: &str) -> Result<IssueList, String> {
     let url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state=open&per_page=50");
-    let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(15)).user_agent("rustpy-ide/0.1").build();
+    let agent = rustpy_net::agent_builder(&url).timeout_connect(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(15)).user_agent("rustpy-ide/0.1").build();
     let mut req = agent.get(&url).set("Accept", "application/vnd.github+json");
     if let Ok(token) = std::env::var("GITHUB_TOKEN") {
         req = req.set("Authorization", &format!("Bearer {token}"));
@@ -56,7 +56,7 @@ fn fetch_github_issues(owner: &str, repo: &str) -> Result<IssueList, String> {
             let msg = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["message"].as_str().map(str::to_owned)).unwrap_or_default();
             Err(format!("GitHub returned HTTP {code} {msg}"))
         }
-        Err(e) => Err(format!("cannot reach GitHub: {e}")),
+        Err(ureq::Error::Transport(t)) => Err(format!("cannot reach GitHub: {}", rustpy_net::describe_transport_error(&t))),
     }
 }
 

@@ -1,6 +1,7 @@
 //! File › Manage IDE Settings: export/import the configuration directory as a
 //! single JSON bundle (text files only; logs, local history, caches,
-//! machine-specific interpreter wrappers and installed plugins are skipped).
+//! machine-specific interpreter wrappers and installed plugins are skipped,
+//! and so is the password database with its key).
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,14 @@ fn skipped(rel: &Path) -> bool {
     first.is_some_and(|first| SKIP_DIRS.iter().any(|d| first.eq_ignore_ascii_case(d)))
 }
 
+/// The password database (`rustpy-secrets`): secrets never travel in a bundle,
+/// and importing another machine's database would replace this one's with a
+/// file its key cannot decrypt. Temporary files of atomic writes are `.<name>…`.
+fn is_password_store(rel: &str) -> bool {
+    let name = rel.trim_start_matches('.');
+    !rel.contains('/') && (name.starts_with("passwords.db") || name.starts_with("passwords.key"))
+}
+
 fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> anyhow::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
@@ -34,7 +43,7 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> anyhow::
                 continue;
             }
             collect(root, &path, out)?;
-        } else if ft.is_file() && e.metadata().map(|m| m.len() <= MAX_FILE).unwrap_or(false) {
+        } else if ft.is_file() && !is_password_store(&rel) && e.metadata().map(|m| m.len() <= MAX_FILE).unwrap_or(false) {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 out.push((rel, text));
             }
@@ -87,7 +96,7 @@ pub fn import_bundle(config_dir: &Path, bundle: &Path) -> anyhow::Result<Vec<Str
         let Some(relp) = safe_relative(rel) else { bail!("unsafe path in bundle: {rel}") };
         // Also when a bundle lists them (made by hand, or exported by a build
         // that did not skip plugins yet).
-        if skipped(&relp) {
+        if skipped(&relp) || is_password_store(rel) {
             continue;
         }
         if let Some(content) = content.as_str() {
@@ -158,6 +167,30 @@ mod tests {
         let backups: Vec<_> = std::fs::read_dir(dst.join("backups")).unwrap().flatten().collect();
         assert_eq!(backups.len(), 1);
         assert_eq!(std::fs::read_to_string(backups[0].path().join("settings.json")).unwrap(), "{\"old\":true}");
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn password_database_never_travels() {
+        let src = tmp("pw-src");
+        std::fs::write(src.join("settings.json"), "{}").unwrap();
+        std::fs::write(src.join("passwords.db"), "{\"format\":\"rustpy-passwords\"}").unwrap();
+        std::fs::write(src.join("passwords.key"), "0123456789abcdef0123456789abcdef").unwrap();
+        std::fs::write(src.join(".passwords.db.42.tmp"), "{}").unwrap();
+        std::fs::create_dir_all(src.join("certs")).unwrap();
+        std::fs::write(src.join("certs/ab.pem"), "-----BEGIN CERTIFICATE-----").unwrap();
+        let out = src.join("export.json");
+        let files = export_bundle(&src, &out).unwrap();
+        assert_eq!(files, vec!["certs/ab.pem".to_string(), "settings.json".to_string()], "accepted certificates are settings; passwords are not");
+        // A hand-made bundle with a database is imported without it.
+        std::fs::write(&out, "{\"format\":\"rustpy-settings\",\"files\":{\"passwords.db\":\"x\",\"passwords.key\":\"y\",\"a.json\":\"1\"}}").unwrap();
+        let dst = tmp("pw-dst");
+        assert_eq!(import_bundle(&dst, &out).unwrap(), vec!["a.json".to_string()]);
+        assert!(!dst.join("passwords.db").exists() && !dst.join("passwords.key").exists());
+        assert!(is_password_store("passwords.db") && is_password_store(".passwords.key.7.tmp") && is_password_store(".passwords.db.42.3.tmp"));
+        assert!(is_password_store("passwords.db.lock"), "the lock file of changes from several windows");
+        assert!(!is_password_store("certs/passwords.db") && !is_password_store("my-passwords.db"));
         let _ = std::fs::remove_dir_all(&src);
         let _ = std::fs::remove_dir_all(&dst);
     }

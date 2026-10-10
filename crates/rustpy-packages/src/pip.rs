@@ -66,6 +66,8 @@ impl PipTask {
         cmd.env("PYTHONUNBUFFERED", "1");
         cmd.env("NO_COLOR", "1");
         cmd.env("TERM", "dumb");
+        // A manual proxy (Settings › HTTP Proxy) reaches pip / uv as http(s)_proxy.
+        cmd.envs(rustpy_net::proxy_env_vars());
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         {

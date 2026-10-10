@@ -28,8 +28,10 @@
 //! * Rate-limit (429), overload (529) and server (5xx) errors are retried up to
 //!   twice, honoring `retry-after` / `retry-after-ms` and `x-should-retry`; other
 //!   HTTP errors are reported with the API's own error message.
-//! * `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` and `NO_PROXY` are honored
-//!   (loopback hosts are never proxied).
+//! * Connections use the IDE's network settings through `rustpy_net`: the
+//!   proxy of Settings › HTTP Proxy (by default `HTTPS_PROXY` / `HTTP_PROXY` /
+//!   `ALL_PROXY` and `NO_PROXY`; loopback hosts are never proxied) and the
+//!   certificates trusted under Settings › Tools › Server Certificates.
 //! * Optional (`AiConfig::refusal_fallback`, off by default): on the first-party
 //!   API, requests to models whose safety classifiers can decline a request
 //!   (Opus 5.5, Sonnet 5.5, Opus 5, Fable 5 / 5.1) opt into server-side refusal

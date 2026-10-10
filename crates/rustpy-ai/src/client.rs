@@ -401,7 +401,11 @@ fn send(
                 let message = if err.kind() == ureq::ErrorKind::BadHeader {
                     BAD_KEY.to_string()
                 } else {
-                    format!("Could not reach the API: {err}")
+                    // Proxy and certificate failures get explicit wording.
+                    format!(
+                        "Could not reach the API: {}",
+                        rustpy_net::describe_transport_error(&err)
+                    )
                 };
                 return Err(Failure::Message(message));
             }
@@ -484,21 +488,17 @@ fn request_headers(key: &str, stream: bool, refusal_fallback: bool) -> Vec<(&'st
     headers
 }
 
+/// The agent for `url`. Proxy and certificate trust come from the IDE's network
+/// settings (`rustpy_net`: Settings › HTTP Proxy and Server Certificates; the
+/// environment's `HTTPS_PROXY` / `NO_PROXY` in the default auto-detect mode).
 fn agent_for(url: &str) -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new()
+    rustpy_net::agent_builder(url)
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout_read(READ_TIMEOUT)
         .timeout_write(WRITE_TIMEOUT)
         .redirects(0)
-        .user_agent(&format!("rustpy-ai/{}", env!("CARGO_PKG_VERSION")));
-    if let Some(proxy) = proxy_url_for(url, |name| std::env::var(name).ok()) {
-        match ureq::Proxy::new(&proxy) {
-            Ok(proxy) => builder = builder.proxy(proxy),
-            // The proxy URL may contain credentials, so it is not logged.
-            Err(err) => log::warn!("rustpy-ai: ignoring the proxy set in the environment: {err}"),
-        }
-    }
-    builder.build()
+        .user_agent(&format!("rustpy-ai/{}", env!("CARGO_PKG_VERSION")))
+        .build()
 }
 
 fn is_retryable(status: u16) -> bool {
@@ -575,78 +575,4 @@ fn parse_reply(body: &str) -> Result<ParsedReply, String> {
         input_tokens: v.pointer("/usage/input_tokens").and_then(Value::as_u64),
         output_tokens: v.pointer("/usage/output_tokens").and_then(Value::as_u64),
     })
-}
-
-/// The proxy URL to use for `url`, from `https_proxy` / `http_proxy` /
-/// `all_proxy` (either case), unless the host is loopback or listed in `no_proxy`.
-fn proxy_url_for(url: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let host = url_host(rest);
-    if host.is_empty() || is_loopback(&host) {
-        return None;
-    }
-    let no_proxy = env("no_proxy")
-        .or_else(|| env("NO_PROXY"))
-        .unwrap_or_default();
-    if no_proxy_matches(&no_proxy, &host) {
-        return None;
-    }
-    let names = if scheme.eq_ignore_ascii_case("https") {
-        ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
-    } else {
-        ["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]
-    };
-    names
-        .into_iter()
-        .filter_map(&env)
-        .map(|v| v.trim().to_string())
-        .find(|v| !v.is_empty())
-}
-
-/// Lowercased host of the part of a URL after `scheme://`.
-fn url_host(rest: &str) -> String {
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = match host_port.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => host_port.split(':').next().unwrap_or(""),
-    };
-    host.to_ascii_lowercase()
-}
-
-fn is_loopback(host: &str) -> bool {
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-}
-
-/// `no_proxy` matching: `*`, exact hosts and domain suffixes (`example.com`,
-/// `.example.com` and `*.example.com` all cover `api.example.com`); ports are ignored.
-fn no_proxy_matches(no_proxy: &str, host: &str) -> bool {
-    no_proxy
-        .split(',')
-        .map(|entry| entry.trim().to_ascii_lowercase())
-        .filter(|entry| !entry.is_empty())
-        .any(|entry| {
-            if entry == "*" {
-                return true;
-            }
-            let entry = entry.trim_start_matches("*.").trim_start_matches('.');
-            let entry = match entry.rsplit_once(':') {
-                Some((name, port))
-                    if !name.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) =>
-                {
-                    name
-                }
-                _ => entry,
-            };
-            host == entry
-                || host
-                    .strip_suffix(entry)
-                    .is_some_and(|prefix| prefix.ends_with('.'))
-        })
 }

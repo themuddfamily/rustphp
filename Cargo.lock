@@ -3390,6 +3390,7 @@ dependencies = [
  "crossbeam-channel",
  "log",
  "pulldown-cmark",
+ "rustpy-net",
  "serde",
  "serde_json",
  "ureq",
@@ -3520,6 +3521,7 @@ dependencies = [
  "crossbeam-channel",
  "log",
  "rustpy-core",
+ "rustpy-net",
  "serde",
  "serde_json",
  "tempfile",
@@ -3555,6 +3557,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustpy-net"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "log",
+ "ring",
+ "rustpy-settings",
+ "tempfile",
+ "ureq",
+ "url",
+ "webpki-roots 1.0.9",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rustpy-notebook"
 version = "0.1.0"
 dependencies = [
@@ -3574,6 +3591,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "log",
+ "rustpy-net",
  "serde",
  "serde_json",
  "tempfile",
@@ -3633,6 +3651,22 @@ dependencies = [
  "regex",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "rustpy-secrets"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "libc",
+ "log",
+ "ring",
+ "rustpy-settings",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]
@@ -3793,12 +3827,14 @@ dependencies = [
  "rustpy-http",
  "rustpy-i18n",
  "rustpy-index",
+ "rustpy-net",
  "rustpy-notebook",
  "rustpy-packages",
  "rustpy-plugins",
  "rustpy-regex",
  "rustpy-run",
  "rustpy-search",
+ "rustpy-secrets",
  "rustpy-semantic",
  "rustpy-settings",
  "rustpy-spell",

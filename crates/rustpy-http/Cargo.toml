@@ -14,6 +14,8 @@ serde.workspace = true
 serde_json.workspace = true
 crossbeam-channel.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+# Proxy (Settings › HTTP Proxy) and certificate trust (Server Certificates).
+rustpy-net.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

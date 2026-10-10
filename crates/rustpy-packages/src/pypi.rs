@@ -34,8 +34,9 @@ pub struct PypiProject {
     pub versions: Vec<String>,
 }
 
+/// Agent for PyPI with the IDE's proxy and certificate settings (`rustpy_net`).
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(15)).user_agent("rustpy-ide/0.1 (+https://github.com/rustpy/rustpy)").build()
+    rustpy_net::agent_builder(PYPI_URL).timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(15)).user_agent("rustpy-ide/0.1 (+https://github.com/rustpy/rustpy)").build()
 }
 
 /// Fetches the project JSON; `Ok(None)` when the project does not exist.
@@ -54,7 +55,7 @@ fn fetch_project_json(name: &str) -> Result<Option<serde_json::Value>> {
         }
         Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(ureq::Error::Status(code, resp)) => bail!("PyPI returned HTTP {code} for {name}: {}", resp.status_text()),
-        Err(ureq::Error::Transport(t)) => bail!("cannot reach PyPI: {t}"),
+        Err(ureq::Error::Transport(t)) => bail!("cannot reach PyPI: {}", rustpy_net::describe_transport_error(&t)),
     }
 }
 

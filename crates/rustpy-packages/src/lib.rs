@@ -139,6 +139,7 @@ fn pip_command(interpreter: &Path, args: &[&str]) -> Command {
         let mut cmd = Command::new(exe);
         cmd.args(uv_pip_args(interpreter, &owned));
         cmd.env("NO_COLOR", "1");
+        cmd.envs(rustpy_net::proxy_env_vars());
         cmd.stdin(Stdio::null());
         return cmd;
     }
@@ -154,6 +155,8 @@ fn pip_command_raw(interpreter: &Path, args: &[&str]) -> Command {
     cmd.env("PYTHONIOENCODING", "utf-8");
     cmd.env("PYTHONUNBUFFERED", "1");
     cmd.env("NO_COLOR", "1");
+    // A manual proxy (Settings › HTTP Proxy) reaches pip as http(s)_proxy.
+    cmd.envs(rustpy_net::proxy_env_vars());
     cmd.stdin(Stdio::null());
     cmd
 }
