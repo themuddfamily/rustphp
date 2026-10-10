@@ -57,8 +57,10 @@ pub struct CheckoutBlockers {
     /// Tracked files whose local changes the checkout would overwrite (Smart
     /// Checkout stashes and re-applies them).
     pub changed: Vec<PathBuf>,
-    /// Untracked files the branch has its own version of. Smart Checkout does
-    /// not stash untracked files, so these must be moved or deleted first.
+    /// Untracked files where the branch has a file of its own (even an
+    /// identical one: the checkout still refuses to replace them), or a file
+    /// where they sit in a folder. Smart Checkout does not stash untracked
+    /// files, so these must be moved or deleted first.
     pub untracked: Vec<PathBuf>,
 }
 
@@ -212,8 +214,7 @@ impl GitRepo {
 
     /// What stops checking out `name` (read-only): tracked files with local
     /// changes that the checkout rewrites, and untracked files where the branch
-    /// has a different file (or a file where they sit in a folder, or a folder
-    /// where they are a file).
+    /// has a file or folder of its own (or a file where they sit in a folder).
     pub fn checkout_blockers(&self, name: &str) -> anyhow::Result<CheckoutBlockers> {
         let target = self.repo.revparse_single(&self.branch_spec(name))?.peel_to_tree()?;
         let head = self.repo.head().ok().and_then(|h| h.peel_to_tree().ok());
@@ -235,15 +236,10 @@ impl GitRepo {
             let Ok(rel) = e.path().map(PathBuf::from) else { continue };
             let s = e.status();
             if s.is_wt_new() {
-                let differs = match target.get_path(&rel) {
-                    Ok(entry) if entry.kind() == Some(git2::ObjectType::Blob) => {
-                        let ours = std::fs::read(self.root.join(&rel)).unwrap_or_default();
-                        self.repo.find_blob(entry.id()).map(|b| b.content() != ours.as_slice()).unwrap_or(true)
-                    }
-                    Ok(_) => true,
-                    Err(_) => rel.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && is_blob(a)),
-                };
-                if differs {
+                // libgit2 refuses to replace an untracked file even when the
+                // branch's copy is identical.
+                let in_the_way = target.get_path(&rel).is_ok() || rel.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && is_blob(a));
+                if in_the_way {
                     out.untracked.push(self.root.join(&rel));
                 }
             } else if !s.is_ignored() && rewritten.contains(&rel) {
@@ -260,14 +256,18 @@ impl GitRepo {
     /// Conflicts while re-applying are left for the conflict resolver and the
     /// stash is kept; it is dropped only after it went back cleanly.
     pub fn smart_checkout(&self, name: &str) -> anyhow::Result<CheckoutOutcome> {
-        match self.checkout_branch(name) {
+        let refused = match self.checkout_branch(name) {
             Ok(()) => return Ok(CheckoutOutcome::default()),
-            Err(e) if Self::is_checkout_conflict(&e) => {}
+            Err(e) if Self::is_checkout_conflict(&e) => e,
             Err(e) => return Err(e),
-        }
+        };
         let blockers = self.checkout_blockers(name)?;
         if !blockers.untracked.is_empty() {
             bail!("{}", blockers.untracked_message(&self.root, name));
+        }
+        if blockers.changed.is_empty() {
+            // Nothing a stash could carry over: report why the checkout failed.
+            return Err(refused.context(format!("cannot check out '{name}'")));
         }
         let from = self.current_branch().unwrap_or_else(|| "HEAD".into());
         self.stash_push(Some(&format!("RustPy smart checkout: {from} → {name}")), false)?;

@@ -88,6 +88,23 @@ fn file_names(paths: &[PathBuf]) -> String {
     out
 }
 
+/// Editors that [`IdeApp::save_for_vcs`] left unsaved.
+#[derive(Debug, Default)]
+pub(super) struct Unsaved {
+    /// Their files changed on disk since the editor loaded or saved them (or
+    /// a question about them is open): saving would overwrite that change.
+    pub changed_on_disk: Vec<PathBuf>,
+    /// Writing them failed.
+    pub failed: Vec<PathBuf>,
+}
+
+/// The files among `paths` that a commit of the panel's checked changes would
+/// include: checked ones, and the old path of a checked rename.
+fn in_commit(panel: &crate::git_panel::GitPanel, paths: &[PathBuf]) -> Vec<PathBuf> {
+    let renamed_from_checked = |p: &PathBuf| panel.entries.iter().any(|e| e.old_path.as_ref() == Some(p) && panel.checked.contains(&e.path));
+    paths.iter().filter(|p| panel.checked.contains(*p) || renamed_from_checked(p)).cloned().collect()
+}
+
 /// Status line for a checkout refused because of local files. Smart Checkout is
 /// offered (`blocked`) for local changes to tracked files; untracked files the
 /// branch would overwrite are named instead, as they are never stashed.
@@ -192,13 +209,19 @@ impl IdeApp {
         }
     }
 
-    /// Whether the file of modified tab `i` changed on disk since the editor
-    /// loaded or saved it (see [`changed_on_disk`]). The file watcher's queue
-    /// is not consulted: it also lists the editor's own saves, while the
-    /// recorded modification time tells them apart.
+    /// Whether modified tab `i` must not be saved behind the user's back: its
+    /// file changed on disk since the editor loaded or saved it (see
+    /// [`changed_on_disk`]), or a "File Changed on Disk" or "Unsaved Changes"
+    /// question about it is open. The file watcher's queue is not consulted: it
+    /// also lists the editor's own saves, while the recorded modification time
+    /// tells them apart.
     fn tab_changed_on_disk(&self, i: usize) -> bool {
         let Some(path) = self.tabs[i].state.path.as_deref() else { return false };
-        let pending = matches!(&self.dialog, Dialog::ExternalChange(p) if p == path);
+        let pending = match &self.dialog {
+            Dialog::ExternalChange(p) => p == path,
+            Dialog::ConfirmClose { tab, .. } => *tab == i,
+            _ => false,
+        };
         let now = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         changed_on_disk(pending, self.disk_mtimes.get(path).copied(), now, || std::fs::read(path).map(|b| Document::from_bytes(&b).text() != self.tabs[i].state.doc.text()).unwrap_or(true))
     }
@@ -207,23 +230,25 @@ impl IdeApp {
     /// files (Commit, checkout, merge, rebase, Update Project), as PyCharm does,
     /// so the operation sees what the editors show. A file changed on disk that
     /// the user has not decided about yet ("File Changed on Disk") is never
-    /// overwritten: such tabs are skipped, named in the status bar and returned.
-    pub(super) fn save_for_vcs(&mut self) -> Vec<PathBuf> {
-        let mut skipped = Vec::new();
+    /// overwritten: such tabs are skipped and named in the status bar.
+    pub(super) fn save_for_vcs(&mut self) -> Unsaved {
+        let mut out = Unsaved::default();
         for i in 0..self.tabs.len() {
             if !self.tabs[i].state.doc.is_modified() {
                 continue;
             }
             if self.tab_changed_on_disk(i) {
-                skipped.extend(self.tabs[i].state.path.clone());
-                continue;
+                out.changed_on_disk.extend(self.tabs[i].state.path.clone());
+            } else if !self.save_tab(i) {
+                out.failed.extend(self.tabs[i].state.path.clone());
             }
-            self.save_tab(i);
         }
-        if !skipped.is_empty() {
-            self.set_status(format!("Not saved: {} changed on disk; choose a version in 'File Changed on Disk' first", file_names(&skipped)));
+        if !out.changed_on_disk.is_empty() {
+            self.set_status(format!("Not saved: {} changed on disk; reload it, or save it to keep your version", file_names(&out.changed_on_disk)));
+        } else if !out.failed.is_empty() {
+            self.set_status(format!("Cannot save {}", file_names(&out.failed)));
         }
-        skipped
+        out
     }
 
     /// Commit / Commit and Push… in the Git tool window: saves the editors first
@@ -232,14 +257,18 @@ impl IdeApp {
     /// saved the commit is cancelled rather than committing a version the user
     /// did not choose.
     pub(super) fn commit_from_git_panel(&mut self, push: bool, now: f64) {
-        let skipped = self.save_for_vcs();
-        let gp = &self.git_panel;
-        let in_commit = |p: &PathBuf| gp.checked.contains(p) || gp.entries.iter().any(|e| e.old_path.as_ref() == Some(p) && gp.checked.contains(&e.path));
-        let blocked: Vec<PathBuf> = skipped.iter().filter(|p| in_commit(p)).cloned().collect();
-        if !blocked.is_empty() {
-            self.set_status(format!("Commit cancelled: {} changed on disk and in the editor; choose a version in 'File Changed on Disk', then commit again", file_names(&blocked)));
+        let unsaved = self.save_for_vcs();
+        let changed = in_commit(&self.git_panel, &unsaved.changed_on_disk);
+        if !changed.is_empty() {
+            self.set_status(format!("Commit cancelled: {} changed on disk; reload it, or save it to keep your version", file_names(&changed)));
             return;
         }
+        let failed = in_commit(&self.git_panel, &unsaved.failed);
+        if !failed.is_empty() {
+            self.set_status(format!("Commit cancelled: {} could not be saved", file_names(&failed)));
+            return;
+        }
+        let skipped = unsaved.changed_on_disk;
         let result = {
             let Some(git) = self.project.as_ref().and_then(|p| p.git.as_ref()) else { return };
             let result = self.git_panel.commit_checked(git, now);
@@ -741,5 +770,22 @@ mod tests {
         assert!(!changed_on_disk(false, None, None, never));
         assert_eq!(file_names(&[PathBuf::from("/p/a.py"), PathBuf::from("/p/pkg/b.py")]), "a.py, b.py");
         assert_eq!(file_names(&(0..5).map(|i| PathBuf::from(format!("/p/f{i}.py"))).collect::<Vec<_>>()), "f0.py, f1.py, f2.py and 2 more");
+    }
+
+    #[test]
+    fn unsaved_editors_of_checked_changes_cancel_the_commit() {
+        use rustpy_vcs::{FileStatus, StatusEntry};
+        let p = |n: &str| PathBuf::from("/p").join(n);
+        let mut panel = crate::git_panel::GitPanel::default();
+        panel.entries = vec![
+            StatusEntry { path: p("a.py"), status: FileStatus::Modified, staged: false, old_path: None },
+            StatusEntry { path: p("b.py"), status: FileStatus::Modified, staged: false, old_path: None },
+            StatusEntry { path: p("new.py"), status: FileStatus::Renamed, staged: true, old_path: Some(p("old.py")) },
+        ];
+        panel.checked = [p("a.py"), p("new.py")].into_iter().collect();
+        // a.py is checked; old.py goes with the checked rename; b.py and c.py are not in the commit.
+        assert_eq!(in_commit(&panel, &[p("a.py"), p("b.py"), p("old.py"), p("c.py")]), vec![p("a.py"), p("old.py")]);
+        panel.checked.clear();
+        assert!(in_commit(&panel, &[p("a.py"), p("old.py")]).is_empty());
     }
 }

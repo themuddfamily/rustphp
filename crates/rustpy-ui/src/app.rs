@@ -634,12 +634,13 @@ impl IdeApp {
 
     pub fn open_file(&mut self, path: &Path) {
         self.record_recent(path);
-        self.record_mtime(path);
         if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path)) {
             self.active = Some(i);
             self.focus_editor = true;
             return;
         }
+        // Only when the file is loaded: re-activating a tab must not hide a change made on disk since.
+        self.record_mtime(path);
         let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
         if ext == "ipynb" {
             match crate::notebook_view::NotebookTab::open(path) {

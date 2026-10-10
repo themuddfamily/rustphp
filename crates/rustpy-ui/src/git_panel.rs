@@ -320,19 +320,33 @@ impl GitPanel {
         }
     }
 
-    /// Whether Commit and Commit and Push… are enabled: a message is required
-    /// (also when amending, so the last commit's message cannot be wiped) and at
-    /// least one checked change, unless amending (rewording the last commit).
+    /// Whether Commit and Commit and Push… are enabled: no unresolved merge
+    /// conflicts, a message (also when amending, so the last commit's message
+    /// cannot be wiped) and at least one checked change, unless amending
+    /// (rewording the last commit).
     pub fn can_commit(&self) -> bool {
-        !self.message.trim().is_empty() && (!self.checked.is_empty() || self.amend)
+        self.commit_blocker().is_none()
+    }
+
+    /// Why Commit is disabled (see [`GitPanel::can_commit`]).
+    fn commit_blocker(&self) -> Option<&'static str> {
+        if !self.conflicts.is_empty() {
+            Some("Resolve the merge conflicts first")
+        } else if self.message.trim().is_empty() {
+            Some("Enter a commit message")
+        } else if self.checked.is_empty() && !self.amend {
+            Some("Check the changes to commit")
+        } else {
+            None
+        }
     }
 
     /// Commits the checked changes with the message, amending the last commit
     /// when Amend is on (the app saves the editors first). Clears the message and
     /// Amend afterwards; on failure nothing changes and the reason is returned.
     pub fn commit_checked(&mut self, repo: &GitRepo, now: f64) -> Result<Committed, String> {
-        if !self.can_commit() {
-            return Err(if self.message.trim().is_empty() { "Commit failed: enter a commit message".to_string() } else { "Commit failed: no changes are checked".to_string() });
+        if let Some(why) = self.commit_blocker() {
+            return Err(format!("Commit failed: {}", why.to_lowercase()));
         }
         let mut paths: Vec<PathBuf> = self.checked.iter().cloned().collect();
         paths.sort();
@@ -547,7 +561,7 @@ impl GitPanel {
                 }
                 let n = self.checked.len();
                 let can = self.can_commit();
-                let why = if self.message.trim().is_empty() { "Enter a commit message" } else { "Check the changes to commit" };
+                let why = self.commit_blocker().unwrap_or_default();
                 // The app saves the editors first, then commits (see `commit_checked`).
                 if ui.add_enabled(can, egui::Button::new(format!("Commit ({n})"))).on_disabled_hover_text(why).clicked() {
                     events.push(GitEvent::Commit { push: false });
@@ -1253,6 +1267,9 @@ mod tests {
         assert_eq!(panel.operation.as_deref(), Some("cherry-pick"));
         assert_eq!(panel.conflicts.len(), 1);
         assert_eq!(panel.message, "Fix the second line");
+        // Unresolved conflicts: no Commit, whatever is checked.
+        assert!(!panel.can_commit());
+        assert_eq!(panel.commit_checked(&repo, 1.0).unwrap_err(), "Commit failed: resolve the merge conflicts first");
         // The user's edits are not overwritten by later refreshes.
         panel.message = "Fix the second line (picked)".into();
         panel.refresh(&repo, 3.0);

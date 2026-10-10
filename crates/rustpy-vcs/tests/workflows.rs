@@ -211,6 +211,61 @@ fn smart_checkout_keeps_the_stash_on_conflicts() {
     assert_eq!(stash_count(&r.work), 1, "the local change is safe in the stash");
     assert_eq!(repo.current_branch().as_deref(), Some("feature"));
     assert!(read(&r.work, "a.py").contains("mine3"));
+
+    // A staged new file that the branch adds too (add/add): a conflict, stash kept.
+    let r = remote_setup();
+    let repo = GitRepo::discover(&r.work).unwrap();
+    repo.create_branch_from("feature", "origin/feature", false).unwrap();
+    write(&r.work, "f.py", "my staged f\n");
+    git(&r.work, &["add", "f.py"]);
+    assert_eq!(repo.checkout_blockers("feature").unwrap().changed, vec![r.work.join("f.py")]);
+    let out = repo.smart_checkout("feature").unwrap();
+    assert_eq!((out.conflicts.clone(), out.stash_kept), (vec![r.work.join("f.py")], true), "{out:?}");
+    assert!(read(&r.work, "f.py").contains("my staged f"));
+    assert_eq!(stash_count(&r.work), 1);
+
+    // A local edit of a file the branch deletes (modify/delete): the edit stays
+    // in the file and in the stash.
+    let r = remote_setup();
+    let repo = GitRepo::discover(&r.work).unwrap();
+    git(&r.work, &["checkout", "-q", "-b", "gone"]);
+    git(&r.work, &["rm", "-q", "a.py"]);
+    git(&r.work, &["commit", "-q", "-m", "drop a.py"]);
+    git(&r.work, &["checkout", "-q", "main"]);
+    write(&r.work, "a.py", "line1\nmy edit\nline3\n");
+    let out = repo.smart_checkout("gone").unwrap();
+    assert_eq!((out.conflicts.clone(), out.stash_kept), (vec![r.work.join("a.py")], true), "{out:?}");
+    assert_eq!(read(&r.work, "a.py"), "line1\nmy edit\nline3\n");
+    assert_eq!(stash_count(&r.work), 1);
+    assert_eq!(repo.current_branch().as_deref(), Some("gone"));
+}
+
+#[test]
+fn an_identical_untracked_file_still_blocks_and_nothing_is_stashed() {
+    if !git_available() {
+        return;
+    }
+    let r = remote_setup();
+    let repo = GitRepo::discover(&r.work).unwrap();
+    repo.create_branch_from("feature", "origin/feature", false).unwrap();
+    // The same content as the branch's f.py: libgit2 still refuses to replace it.
+    write(&r.work, "f.py", "feature\n");
+    let err = repo.checkout_branch("feature").unwrap_err();
+    assert!(GitRepo::is_checkout_conflict(&err), "{err:#}");
+    let blockers = repo.checkout_blockers("feature").unwrap();
+    assert_eq!(blockers.untracked, vec![r.work.join("f.py")], "reported, so no Smart Checkout is offered");
+    let text = format!("{:#}", repo.smart_checkout("feature").unwrap_err());
+    assert!(text.contains("Untracked") && text.contains("f.py"), "{text}");
+    assert_eq!(repo.current_branch().as_deref(), Some("main"));
+    assert_eq!(stash_count(&r.work), 0);
+    assert_eq!(read(&r.work, "f.py"), "feature\n");
+    // An untracked folder where the branch has a file blocks as well.
+    std::fs::remove_file(r.work.join("f.py")).unwrap();
+    write(&r.work, "f.py/inner.txt", "x\n");
+    assert_eq!(repo.checkout_blockers("feature").unwrap().untracked, vec![r.work.join("f.py/inner.txt")]);
+    assert!(repo.smart_checkout("feature").is_err());
+    assert_eq!(read(&r.work, "f.py/inner.txt"), "x\n");
+    assert_eq!(stash_count(&r.work), 0);
 }
 
 #[test]
