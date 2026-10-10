@@ -134,6 +134,11 @@ pub fn save_edits(doc: &Document, policy: &SavePolicy, disk_text: Option<&str>, 
 pub fn safe_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let meta = std::fs::metadata(&target).ok();
+    // Renaming over the file needs only a writable directory: a file the user
+    // may not write (read-only, or another user's) must fail as a plain write would.
+    if meta.is_some() {
+        std::fs::OpenOptions::new().write(true).open(&target)?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

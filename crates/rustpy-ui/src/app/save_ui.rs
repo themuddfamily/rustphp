@@ -28,7 +28,11 @@ impl IdeApp {
         // "Modified lines" are the lines that differ from the file on disk.
         let disk = if policy.strip == StripTrailing::ModifiedLines { std::fs::read(&path).ok().map(|b| Document::from_bytes(&b).text()) } else { None };
         // Trailing spaces on caret lines stay (the user may be typing there).
-        let keep: HashSet<usize> = tab.state.carets.iter().map(|c| doc.line_of(c.head())).collect();
+        let mut keep: HashSet<usize> = tab.state.carets.iter().map(|c| doc.line_of(c.head())).collect();
+        // In Markdown two trailing spaces are a hard line break: keep them.
+        if tab.state.language == Language::Markdown {
+            keep.extend((0..doc.line_count()).filter(|&l| doc.line_text(l).ends_with("  ")));
+        }
         let strings = if policy.strip != StripTrailing::None && tab.state.language.is_pythonic() { save_actions::python_string_ranges(&doc.text()) } else { Vec::new() };
         let edits = save_actions::save_edits(doc, &policy, disk.as_deref(), &keep, &strings);
         if !edits.is_empty() {
@@ -76,6 +80,10 @@ impl IdeApp {
         resp.response.on_hover_text(hover);
         if let Some(v) = chosen {
             let tab = &mut self.tabs[i];
+            if tab.state.doc.is_read_only() || tab.image.is_some() {
+                self.set_status("The file is read-only: its line separators cannot be changed");
+                return;
+            }
             tab.state.doc.set_line_ending(v);
             let msg = if tab.state.doc.is_modified() { format!("Line separators: {} (save the file to convert it)", v.label()) } else { format!("Line separators: {}", v.label()) };
             self.set_status(msg);

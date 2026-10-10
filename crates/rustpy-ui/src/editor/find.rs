@@ -33,7 +33,15 @@ pub fn compile(query: &str, opts: &FindOptions) -> Result<regex::Regex, String> 
     } else {
         regex::escape(query)
     };
-    let pattern = if opts.whole_words { format!(r"\b(?:{pattern})\b") } else { pattern };
+    // Whole words: a boundary only on the sides where the plain-text query
+    // starts or ends with a word character (`foo(` must still find `foo()`).
+    let pattern = if opts.whole_words {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let (left, right) = if opts.regex { (true, true) } else { (word(query.chars().next()), word(query.chars().next_back())) };
+        format!("{}(?:{pattern}){}", if left { r"\b" } else { "" }, if right { r"\b" } else { "" })
+    } else {
+        pattern
+    };
     // `^` and `$` match at line boundaries, like in PyCharm's find bar.
     regex::RegexBuilder::new(&pattern).case_insensitive(!opts.case_sensitive).multi_line(true).build().map_err(short)
 }
@@ -74,6 +82,11 @@ impl Iterator for Matches<'_, '_> {
             if m.is_empty() && self.last_end == Some(m.start()) {
                 self.pos = next_char_boundary(self.hay, m.start());
                 continue;
+            }
+            // No empty match after the final line break: like PyCharm, `^` does
+            // not match a line that does not exist.
+            if m.is_empty() && m.start() == self.hay.len() && self.hay.ends_with('\n') {
+                return None;
             }
             self.pos = if m.is_empty() { next_char_boundary(self.hay, m.end()) } else { m.end() };
             self.last_end = Some(m.end());
@@ -501,5 +514,18 @@ mod tests {
         assert_eq!(e.find_with("foo", &opts(), false, true).unwrap().map(|r| r.start()), Some(ts(0)));
         assert_eq!(e.find_with("fool", &opts(), false, true).unwrap().map(|r| r.start()), Some(ts(4)));
         assert_eq!(e.find_with("foo", &opts(), false, false).unwrap().map(|r| r.start()), Some(ts(9)));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn caret_does_not_match_after_the_final_newline_and_whole_words_allow_punctuation() {
+        let opts = FindOptions { regex: true, ..Default::default() };
+        assert_eq!(find_matches("ab\ncd\n", "^", &opts).unwrap().len(), 2);
+        let opts = FindOptions { whole_words: true, ..Default::default() };
+        assert_eq!(find_matches("foo(x) foo() xfoo(", "foo(", &opts).unwrap().len(), 2);
     }
 }

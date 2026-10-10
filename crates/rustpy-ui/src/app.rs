@@ -3726,6 +3726,13 @@ impl IdeApp {
         }
         let Some(tab) = self.tabs.get_mut(i) else { return false };
         let Some(path) = tab.state.path.clone() else { return false };
+        // Read-only views (image tabs, the hex view of binary files, library
+        // sources) are never written: saving them would replace the file with
+        // their display text (or nothing).
+        if tab.image.is_some() || tab.state.doc.is_read_only() {
+            tab.state.doc.mark_saved();
+            return true;
+        }
         if self.settings.code_style.format_on_save && self.tabs[i].state.language == Language::Python && self.active == Some(i) {
             self.reformat_code();
         }
@@ -4826,6 +4833,7 @@ impl IdeApp {
             Escape => {
                 if self.find.visible {
                     self.find.visible = false;
+                    self.find.scope = None;
                     self.focus_editor = true;
                 }
             }

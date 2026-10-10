@@ -246,7 +246,8 @@ impl IdeApp {
 
     /// Keys the focused find bar handles itself (Alt+Enter selects all occurrences).
     pub(super) fn find_bar_owns_key(&self, action: Action) -> bool {
-        self.find.visible && action == Action::ShowIntentionActions && self.find.query_focused
+        // Alt+Enter in either field (query or replacement) belongs to the bar.
+        self.find.visible && action == Action::ShowIntentionActions && (self.find.query_focused || self.find.replacement_focused)
     }
 
     fn update_find_counter(&mut self) {
@@ -458,6 +459,8 @@ impl IdeApp {
             self.find.computed = None;
             self.find.query_focused = false;
             self.find.replacement_focused = false;
+            // F3 / Shift+F3 after closing search the whole file again.
+            self.find.scope = None;
             self.focus_editor = true;
         }
     }
