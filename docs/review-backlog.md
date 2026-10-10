@@ -131,11 +131,10 @@ State: reworked onto main; its review did not complete.
 
 ## File and Code Templates, fonts, External Tools (merged 2026-10-10)
 
-State: merged after a failed second review; these findings are still open.
-
-- Data loss: a Project-scheme draft is kept after Settings closes and after the project is closed or switched; it is then shown in, and saved to, the wrong store (`app/file_templates_ui.rs`, scope handling and `page.draft`).
-- Crash: nesting of `#if` blocks has no limit (`rustpy-templates/src/file.rs`, `build()` / `Ctx::eval` recursion); a project's `.rustpy/fileTemplates.json` can overflow the stack.
-- UI freeze: the template budget counts output bytes, not scanning work (`paren_arg` scans up to 1 KB per unclosed `#if(`/`#set(` for every `#`, again for each `#parse`).
-- Data loss: Save silently replaces another template with the same name (`save_template` in `app/file_templates_ui.rs`).
-- `.gitignore` template: `.rustpy/*` with `!.rustpy/...` is anchored to the root; use `**/.rustpy/*` and `!**/.rustpy/<file>`.
-- `FileTemplate::accepts` refuses `.yml` for YAML and `.htm` for HTML.
+State: the open findings of its last review were fixed after the merge:
+- a Project-scheme draft is dropped when the scheme or project changes, so it is never saved to another store;
+- `#if` nesting is capped at 64 levels, so a project template can no longer overflow the stack;
+- tokenizing charges the bytes it scans, and openers with no `)` ahead are not scanned at all, so templates full of unclosed `#if(` cannot freeze the UI;
+- Save refuses a name that another template already has;
+- the `.gitignore` template matches `.rustpy/` at any depth;
+- YAML/HTML templates accept `.yml`/`.htm`.

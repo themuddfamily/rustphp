@@ -42,6 +42,9 @@ pub(super) struct FileTemplatesPage {
     pub selected: Option<String>,
     /// The template being edited and the name it had when loaded (`None`: a new one).
     pub draft: Option<(FileTemplate, Option<String>)>,
+    /// The scheme and project the draft was made in: elsewhere it is dropped,
+    /// so it is never saved into another store.
+    draft_for: Option<(Scope, Option<PathBuf>)>,
     pub message: Option<String>,
     /// The IDE-level and the project's stores, with the store generation and
     /// project they were loaded for.
@@ -115,10 +118,17 @@ fn removal(scope: Scope, name: &str, origin: Origin, default: &TemplateSet, incl
 /// builtin). Returns the saved name.
 fn save_template(path: &Path, includes: bool, original: Option<&str>, t: FileTemplate) -> std::io::Result<String> {
     let mut store = ft::load_store(path);
-    if let Some(old) = original.filter(|o| *o != t.name) {
+    let name = t.name.trim().to_string();
+    // A new name that another template already has would replace it silently.
+    if original != Some(name.as_str()) {
+        let list = if includes { &store.includes } else { &store.templates };
+        if list.iter().any(|x| x.name == name) {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("a template named \"{name}\" already exists; choose another name")));
+        }
+    }
+    if let Some(old) = original.filter(|o| *o != name) {
         store.remove(includes, old);
     }
-    let name = t.name.trim().to_string();
     store.upsert(includes, FileTemplate { name: name.clone(), ..t });
     ft::save_store(path, &store)?;
     Ok(name)
@@ -369,6 +379,15 @@ impl IdeApp {
         if root.is_none() {
             page.scope = Scope::Ide;
         }
+        // A draft from another scheme or project (closed, switched) is not saved here.
+        let here = (page.scope, root.clone());
+        if page.draft.is_none() {
+            page.draft_for = None;
+        } else if page.draft_for.as_ref().is_some_and(|f| *f != here) {
+            page.draft = None;
+            page.draft_for = None;
+            page.message = None;
+        }
         ui.horizontal(|ui| {
             ui.label("Scheme:");
             let scope = page.scope;
@@ -595,6 +614,9 @@ impl IdeApp {
                 Err(e) => page.message = Some(format!("Cannot save {}: {e}", store_path.display())),
             }
         }
+        if page.draft.is_some() && page.draft_for.is_none() {
+            page.draft_for = Some((page.scope, root));
+        }
     }
 }
 
@@ -768,4 +790,24 @@ mod tests {
         assert!(!dir.path().join("boom.py").exists());
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "took {:?}", start.elapsed());
     }
+
+    #[test]
+    fn saving_under_another_templates_name_is_refused() {
+        // Review: Save silently replaced a custom template with the same name.
+        let dir = std::env::temp_dir().join(format!("rustpy-ft-dup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fileTemplates.json");
+        let t = |name: &str, body: &str| FileTemplate::new(name, "py", "x", body, "");
+        assert_eq!(save_template(&path, false, None, t("Mine", "# mine\n")).unwrap(), "Mine");
+        assert!(save_template(&path, false, None, t("Mine", "# other\n")).is_err(), "a new template does not replace it");
+        save_template(&path, false, None, t("Other", "# o\n")).unwrap();
+        assert!(save_template(&path, false, Some("Other"), t("Mine", "# o\n")).is_err(), "nor does renaming another one onto it");
+        save_template(&path, false, Some("Mine"), t("Mine", "# updated\n")).unwrap();
+        let store = ft::load_store(&path);
+        assert_eq!(store.templates.iter().find(|x| x.name == "Mine").map(|x| x.body.as_str()), Some("# updated\n"));
+        assert_eq!(store.templates.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

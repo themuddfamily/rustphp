@@ -98,7 +98,17 @@ impl FileTemplate {
         }
         let name = file_name.trim();
         let last = name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
-        last.ends_with(&format!(".{ext}")) || (ext == "py" && last.ends_with(".pyw"))
+        // Spellings of the same type: `ci.yml` is a YAML file, `index.htm` an HTML file.
+        let alias: &[&str] = match ext.as_str() {
+            "py" => &["pyw"],
+            "yaml" => &["yml"],
+            "yml" => &["yaml"],
+            "html" => &["htm"],
+            "htm" => &["html"],
+            "jpeg" => &["jpg"],
+            _ => &[],
+        };
+        last.ends_with(&format!(".{ext}")) || alias.iter().any(|a| last.ends_with(&format!(".{a}")))
     }
 }
 
@@ -258,7 +268,7 @@ const HEADER_LINE: &str = "#parse(\"File Header.py\")\n";
 /// personal state (`workspace.json`, histories, coverage data) stays out of
 /// Git, while the files a team can share (run configurations, data sources,
 /// file templates) can be committed.
-pub const GITIGNORE_RUSTPY: &str = "# RustPy: personal state only; run configurations, data sources and file templates can be shared\n.rustpy/*\n!.rustpy/runConfigurations.json\n!.rustpy/dataSources.json\n!.rustpy/fileTemplates.json\n";
+pub const GITIGNORE_RUSTPY: &str = "# RustPy: personal state only; run configurations, data sources and file templates can be shared\n**/.rustpy/*\n!**/.rustpy/runConfigurations.json\n!**/.rustpy/dataSources.json\n!**/.rustpy/fileTemplates.json\n";
 
 /// The builtin templates, in *New* menu order.
 pub fn builtin_templates() -> Vec<FileTemplate> {
@@ -412,7 +422,7 @@ pub fn escape_literal(text: &str) -> String {
     for (i, c) in text.char_indices() {
         match c {
             '$' => out.push_str("\\$"),
-            '#' if text[..i].ends_with('\\') || directive_at(&text[i..]).is_some() || text[i + 1..].starts_with('#') || text[i + 1..].starts_with('*') => out.push_str("\\#"),
+            '#' if text[..i].ends_with('\\') || directive_at(&text[i..], &mut 0).is_some() || text[i + 1..].starts_with('#') || text[i + 1..].starts_with('*') => out.push_str("\\#"),
             _ => out.push(c),
         }
     }
@@ -455,6 +465,12 @@ const MAX_ARGUMENT_BYTES: usize = 1024;
 /// The parenthesized argument at the start of `s` (after optional spaces):
 /// `(inner, bytes consumed)`.
 fn paren_arg(s: &str) -> Option<(String, usize)> {
+    paren_arg_counted(s, &mut 0)
+}
+
+/// [`paren_arg`], adding the bytes it scanned to `work`: text full of
+/// unclosed `#if(` costs far more to tokenize than its length.
+fn paren_arg_counted(s: &str, work: &mut usize) -> Option<(String, usize)> {
     let skip = s.len() - s.trim_start_matches([' ', '\t']).len();
     let rest = &s[skip..];
     if !rest.starts_with('(') {
@@ -462,9 +478,12 @@ fn paren_arg(s: &str) -> Option<(String, usize)> {
     }
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
+    let mut found = None;
+    let mut scanned = 0;
     for (i, c) in rest.char_indices() {
+        scanned = i + c.len_utf8();
         if i > MAX_ARGUMENT_BYTES {
-            return None;
+            break;
         }
         match quote {
             Some(q) if c == q => quote = None,
@@ -475,18 +494,28 @@ fn paren_arg(s: &str) -> Option<(String, usize)> {
                 ')' => {
                     depth -= 1;
                     if depth == 0 {
-                        return Some((rest[1..i].to_string(), skip + i + 1));
+                        found = Some((rest[1..i].to_string(), skip + i + 1));
+                        break;
                     }
                 }
                 _ => {}
             },
         }
     }
-    None
+    *work += skip + scanned;
+    found
 }
 
-/// A directive at the start of `s` (which starts with `#`): `(directive, bytes consumed)`.
-fn directive_at(s: &str) -> Option<(Directive, usize)> {
+/// A directive at the start of `s` (which starts with `#`): `(directive, bytes
+/// consumed)`; the bytes scanned for its argument are added to `work`.
+fn directive_at(s: &str, work: &mut usize) -> Option<(Directive, usize)> {
+    directive_in_line(s, work, true)
+}
+
+/// [`directive_at`]; `close_paren_ahead` false means the line has no `)` after
+/// this `#`, so a directive with an argument cannot be complete (it is text,
+/// found without scanning: text full of `#if(` stays linear to tokenize).
+fn directive_in_line(s: &str, work: &mut usize, close_paren_ahead: bool) -> Option<(Directive, usize)> {
     let body = s.strip_prefix('#')?;
     let (word, used) = if let Some(rest) = body.strip_prefix('{') {
         // `#{else}`: only letters up to the brace (no scan for a far-away `}`).
@@ -512,7 +541,10 @@ fn directive_at(s: &str) -> Option<(Directive, usize)> {
         "else" => bare(Directive::Else),
         "end" => bare(Directive::End),
         "if" | "elseif" | "set" | "parse" => {
-            let (arg, n) = paren_arg(after)?;
+            if !close_paren_ahead {
+                return None;
+            }
+            let (arg, n) = paren_arg_counted(after, work)?;
             let d = match word {
                 "if" => Directive::If(arg),
                 "elseif" => Directive::ElseIf(arg),
@@ -552,9 +584,11 @@ fn reference_at(s: &str) -> Option<(String, bool, usize)> {
     }
 }
 
-/// Splits a template into tokens; a line holding only a directive (or a `##`
-/// comment) disappears with its line break.
-fn tokenize(src: &str) -> Vec<Token> {
+/// Splits a template into tokens (a line holding only a directive or a `##`
+/// comment disappears with its line break), with the work it took: the bytes
+/// read plus the bytes scanned for directive arguments (what rendering charges).
+fn tokenize_counted(src: &str) -> (Vec<Token>, usize) {
+    let mut work = src.len();
     let mut out: Vec<Token> = Vec::new();
     let mut text = String::new();
     let flush = |text: &mut String, out: &mut Vec<Token>| {
@@ -566,6 +600,8 @@ fn tokenize(src: &str) -> Vec<Token> {
     while pos < src.len() {
         let line_end = src[pos..].find('\n').map(|i| pos + i + 1).unwrap_or(src.len());
         let line = &src[pos..line_end];
+        // Where this line's last `)` is: openers after it cannot close.
+        let last_close = line.rfind(')').map(|k| pos + k);
         let trimmed = line.trim_start_matches([' ', '\t']);
         // A line that is only a directive (and maybe a `##` comment) or only a comment.
         if trimmed.starts_with("##") {
@@ -573,7 +609,8 @@ fn tokenize(src: &str) -> Vec<Token> {
             continue;
         }
         if trimmed.starts_with('#') {
-            if let Some((d, n)) = directive_at(trimmed) {
+            let at = line_end - trimmed.len();
+            if let Some((d, n)) = directive_in_line(trimmed, &mut work, last_close.is_some_and(|c| c > at)) {
                 let rest = trimmed[n..].trim_end_matches(['\n', '\r']);
                 let rest = rest.trim_start_matches([' ', '\t']);
                 if rest.is_empty() || rest.starts_with("##") {
@@ -615,7 +652,7 @@ fn tokenize(src: &str) -> Vec<Token> {
                 let end = rest[2..].find("*#").map(|e| i + 2 + e + 2).unwrap_or(src.len());
                 i = end;
             } else if c == '#' {
-                match directive_at(rest) {
+                match directive_in_line(rest, &mut work, last_close.is_some_and(|c| c > i)) {
                     Some((d, n)) => {
                         flush(&mut text, &mut out);
                         out.push(Token::Directive(d));
@@ -635,7 +672,7 @@ fn tokenize(src: &str) -> Vec<Token> {
         pos = i.max(line_end);
     }
     flush(&mut text, &mut out);
-    out
+    (out, work)
 }
 
 #[derive(Debug)]
@@ -653,8 +690,19 @@ type Branches = Vec<(Option<String>, Vec<Node>)>;
 /// An `#if` being built: (finished branches, current condition, current body).
 type OpenIf = (Branches, Option<String>, Vec<Node>);
 
+/// Deepest `#if` nesting a template may have: evaluating (and dropping) the
+/// tree recurses once per level.
+const MAX_IF_DEPTH: usize = 64;
+
 /// Builds the tree; a stray `#else`/`#end` is kept as text, an unclosed `#if` is closed at the end.
 fn build(tokens: Vec<Token>) -> Vec<Node> {
+    build_checked(tokens).0
+}
+
+/// [`build`], and whether the `#if` nesting went past [`MAX_IF_DEPTH`] (the
+/// rest of the template is then left out).
+fn build_checked(tokens: Vec<Token>) -> (Vec<Node>, bool) {
+    let mut too_deep = false;
     let mut root: Vec<Node> = Vec::new();
     let mut stack: Vec<OpenIf> = Vec::new();
     fn current<'a>(root: &'a mut Vec<Node>, stack: &'a mut [OpenIf]) -> &'a mut Vec<Node> {
@@ -667,7 +715,13 @@ fn build(tokens: Vec<Token>) -> Vec<Node> {
         match t {
             Token::Text(s) => current(&mut root, &mut stack).push(Node::Text(s)),
             Token::Ref(n, q, raw) => current(&mut root, &mut stack).push(Node::Ref(n, q, raw)),
-            Token::Directive(Directive::If(c)) => stack.push((Vec::new(), Some(c), Vec::new())),
+            Token::Directive(Directive::If(c)) => {
+                if stack.len() >= MAX_IF_DEPTH {
+                    too_deep = true;
+                    break;
+                }
+                stack.push((Vec::new(), Some(c), Vec::new()));
+            }
             Token::Directive(Directive::ElseIf(c)) => match stack.last_mut() {
                 Some((branches, cond, body)) => {
                     branches.push((cond.take(), std::mem::take(body)));
@@ -696,7 +750,7 @@ fn build(tokens: Vec<Token>) -> Vec<Node> {
         branches.push((cond, body));
         current(&mut root, &mut stack).push(Node::If(branches));
     }
-    root
+    (root, too_deep)
 }
 
 /// Splits `expr` at top-level occurrences of `op` (outside quotes and parentheses).
@@ -746,7 +800,7 @@ pub struct TooLarge;
 
 impl std::fmt::Display for TooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the template does too much work (over {} MB, {MAX_INCLUDES} #parse includes or {MAX_CONDITION_DEPTH} nested conditions); does an include parse itself?", MAX_RENDER_BYTES >> 20)
+        write!(f, "the template does too much work (over {} MB, {MAX_INCLUDES} #parse includes, {MAX_IF_DEPTH} nested #if blocks or {MAX_CONDITION_DEPTH} nested conditions); does an include parse itself?", MAX_RENDER_BYTES >> 20)
     }
 }
 
@@ -868,7 +922,11 @@ impl Ctx<'_> {
 
     /// `"text with ${VAR}"` inside a `#set` or a condition.
     fn interpolate(&mut self, s: &str) -> String {
-        let nodes = build(tokenize(s));
+        let (tokens, work) = tokenize_counted(s);
+        if !self.charge(work) {
+            return String::new();
+        }
+        let nodes = build(tokens);
         let mut out = String::new();
         for n in &nodes {
             match n {
@@ -912,13 +970,22 @@ impl Ctx<'_> {
                     }
                     let Some(name) = self.operand(expr) else { continue };
                     if let Some(body) = (self.includes)(&name) {
-                        // Reading an include is work too, and their number is bounded.
-                        if self.includes_left == 0 || !self.charge(body.len()) {
+                        // Reading an include is work too (scanning included), and their
+                        // number and nesting are bounded.
+                        if self.includes_left == 0 {
                             self.stopped = true;
                             return;
                         }
+                        let (tokens, work) = tokenize_counted(&body);
+                        if !self.charge(work) {
+                            return;
+                        }
                         self.includes_left -= 1;
-                        let nodes = build(tokenize(&body));
+                        let (nodes, too_deep) = build_checked(tokens);
+                        if too_deep {
+                            self.stopped = true;
+                            return;
+                        }
                         self.depth += 1;
                         self.eval(&nodes, out);
                         self.depth -= 1;
@@ -931,10 +998,13 @@ impl Ctx<'_> {
 
 /// Renders `body` with `vars`: `(text, whether a limit stopped it early)`.
 fn render_bounded(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn(&str) -> Option<String>) -> (String, bool) {
-    let nodes = build(tokenize(body));
-    let mut ctx = Ctx { vars: vars.clone(), includes, depth: 0, budget: MAX_RENDER_BYTES, includes_left: MAX_INCLUDES, stopped: false };
+    let (tokens, work) = tokenize_counted(body);
+    let (nodes, too_deep) = build_checked(tokens);
+    let mut ctx = Ctx { vars: vars.clone(), includes, depth: 0, budget: MAX_RENDER_BYTES, includes_left: MAX_INCLUDES, stopped: too_deep };
     let mut out = String::new();
-    ctx.eval(&nodes, &mut out);
+    if ctx.charge(work) {
+        ctx.eval(&nodes, &mut out);
+    }
     (out, ctx.stopped)
 }
 
@@ -1199,9 +1269,10 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         // Personal state is ignored, but not the whole directory: a negated pattern
         // only works when the directory itself is not excluded.
-        assert!(lines.contains(&".rustpy/*") && !lines.contains(&".rustpy/") && !lines.contains(&".rustpy"), "{text}");
+        // `**/` matches at any depth: a nested project's personal state stays out too.
+        assert!(lines.contains(&"**/.rustpy/*") && !lines.contains(&".rustpy/") && !lines.contains(&".rustpy"), "{text}");
         for shared in ["runConfigurations.json", "dataSources.json", "fileTemplates.json"] {
-            assert!(lines.contains(&format!("!.rustpy/{shared}").as_str()), "{shared}: {text}");
+            assert!(lines.contains(&format!("!**/.rustpy/{shared}").as_str()), "{shared}: {text}");
         }
         assert!(lines.contains(&"__pycache__/") && lines.contains(&".venv/"), "{text}");
     }
@@ -1216,4 +1287,49 @@ mod tests {
         assert!(docker.accepts("Dockerfile") && docker.accepts("Dockerfile.dev"));
         assert!(FileTemplate::new("Stub", "pyi", "m", "", "").accepts("m.pyi") && !FileTemplate::new("Stub", "pyi", "m", "", "").accepts("m.py"));
     }
+
+    #[test]
+    fn deeply_nested_ifs_stop_instead_of_overflowing_the_stack() {
+        // Review: a project template with thousands of nested `#if` crashed the IDE.
+        let deep = "#if(true)\n".repeat(100_000) + "x\n" + &"#end\n".repeat(100_000);
+        let none = BTreeMap::new();
+        assert!(try_render(&deep, &none, &|_| None).is_err());
+        // The same through an include.
+        let includes = |name: &str| (name == "Deep").then(|| deep.clone());
+        assert!(try_render("#parse(\"Deep\")", &none, &includes).is_err());
+        // Ordinary nesting renders.
+        let ok = "#if(true)\n".repeat(10) + "x\n" + &"#end\n".repeat(10);
+        assert_eq!(try_render(&ok, &none, &|_| None).unwrap(), "x\n");
+    }
+
+    #[test]
+    fn scanning_unclosed_directives_is_charged_as_work() {
+        // Review: `#if(` openers that never close made tokenizing cost ~256 times
+        // what the byte budget charged; 64 includes of such text froze the UI.
+        let openers = "#if(".repeat(250) + "\n";
+        let (_, work) = tokenize_counted(&openers);
+        assert!(work < openers.len() * 2, "no `)` ahead: nothing to scan ({work} for {} bytes)", openers.len());
+        // With a `)` at the end of the line, every opener scans (up to its limit): charged.
+        let closing = "#if(".repeat(250) + ")\n";
+        let (_, work) = tokenize_counted(&closing);
+        assert!(work > closing.len() * 100, "work {work} for {} bytes", closing.len());
+        let body = closing.repeat(64);
+        let includes = |name: &str| (name == "A").then(|| body.clone());
+        let start = std::time::Instant::now();
+        let r = try_render(&"#parse(\"A\")\n".repeat(64), &BTreeMap::new(), &includes);
+        assert!(r.is_err(), "the work budget stops it");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+
+    #[test]
+    fn file_types_accept_their_other_spellings() {
+        let yaml = FileTemplate::new("YAML File", "yaml", "config", "", "");
+        assert!(yaml.accepts("ci.yml") && yaml.accepts("docker-compose.yaml") && !yaml.accepts("notes.txt"));
+        let html = FileTemplate::new("HTML File", "html", "index", "", "");
+        assert!(html.accepts("index.htm") && html.accepts("page.HTML"));
+        let py = FileTemplate::new("Python File", "py", "main", "", "");
+        assert!(py.accepts("tool.pyw") && !py.accepts("README.md"));
+    }
+
 }
