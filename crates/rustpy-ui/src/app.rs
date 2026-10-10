@@ -9008,8 +9008,9 @@ impl eframe::App for IdeApp {
         }
         if let Some(path) = self.screenshot_path.clone() {
             ctx.request_repaint();
-            // Capture once the UI has settled (semantic analysis is debounced).
-            if elapsed > std::env::var("RUSTPY_SMOKE_DELAY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.5) && self.actions_on_start.is_empty() && self.frame_count % 7 == 0 && !self.screenshot_requested {
+            // Capture once the UI has settled (semantic analysis is debounced,
+            // and it and Find in Files run in the background).
+            if elapsed > std::env::var("RUSTPY_SMOKE_DELAY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.5) && self.actions_on_start.is_empty() && self.frame_count % 7 == 0 && !self.screenshot_requested && !self.bg.analysis.has_job() && !self.find_in_files.is_searching() {
                 self.screenshot_requested = true;
                 if self.find_in_files.visible {
                     log::info!("smoke: find query = {:?} ({} matches)", self.find_in_files.query, self.find_in_files.results.matches.len());
