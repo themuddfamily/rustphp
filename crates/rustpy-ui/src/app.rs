@@ -13,6 +13,7 @@ use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
 
+mod console_exec;
 mod editor_actions;
 mod local_history;
 #[cfg(test)]
@@ -845,6 +846,9 @@ impl IdeApp {
             self.set_status("Safe mode: this project is not trusted yet (File → Trust Project to allow running code)");
             return;
         }
+        if self.run_config_in_console(&cfg) {
+            return;
+        }
         if !cfg.env.contains_key("PYTHONPATH") {
             if let Some(pp) = self.pythonpath_for(&cfg) {
                 cfg.env.insert("PYTHONPATH".into(), pp);
@@ -1047,6 +1051,7 @@ impl IdeApp {
                 lines.push(idx);
             }
         }
+        lines.extend(crate::editor::console_code::cell_marker_lines(&doc_text));
         if lines.is_empty() && !doc_text.trim().is_empty() {
             // Script without a main guard: the first statement line.
             if let Some(first) = doc_text.lines().position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
@@ -4665,6 +4670,10 @@ impl IdeApp {
             Generate => self.open_generate(),
             Run => self.run_action(false),
             RunContext => self.run_action(true),
+            ExecuteInConsole => self.execute_selection_in_console(),
+            RunFileInConsole => self.run_file_in_console(),
+            RunCell => self.run_cell_at_caret(false),
+            RunCellAndAdvance => self.run_cell_at_caret(true),
             Debug => self.debug_action(false),
             DebugContext => self.debug_action(true),
             Stop => {
@@ -5220,6 +5229,10 @@ impl IdeApp {
             });
             ui.menu_button("Run", |ui| {
                 for a in [Action::Run, Action::Debug, Action::RunContext, Action::DebugContext, Action::Stop, Action::EditRunConfigurations, Action::ToggleLineBreakpoint, Action::ViewBreakpoints, Action::StepOver, Action::StepInto, Action::StepOut, Action::Resume, Action::EvaluateExpression, Action::RunAllTests, Action::RunTestsInFile, Action::RerunFailedTests, Action::RunDoctests, Action::RunWithCoverage, Action::ProfileRun] {
+                    item(ui, &mut pending, a);
+                }
+                ui.separator();
+                for a in [Action::ExecuteInConsole, Action::RunFileInConsole, Action::RunCell, Action::RunCellAndAdvance] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5849,6 +5862,7 @@ impl IdeApp {
                 ViewEvent::GutterRun(line) if self.tabs[i].state.language == Language::Http => {
                     self.run_http_at(i, line);
                 }
+                ViewEvent::GutterRun(line) if crate::editor::console_code::is_cell_marker(&self.tabs[i].state.doc.line_text(line)) => self.run_cell(i, line, false),
                 ViewEvent::GutterRun(line) => {
                     let path = self.tabs[i].state.path.clone();
                     let line_text = self.tabs[i].state.doc.line_text(line);
@@ -6692,12 +6706,7 @@ impl IdeApp {
             BottomTool::Todo => self.todo_view(ui),
             BottomTool::PythonConsole => {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
-                if !self.py_console.is_running() && !self.safe_mode {
-                    let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                    let python = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
-                    let mut env = crate::terminal_panel::venv_env(self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
-                    env.push(("PYTHONPATH".into(), cwd.to_string_lossy().into_owned()));
-                    self.py_console.start(&python, &cwd, &env, &cwd);
+                if !self.py_console.is_running() && !self.safe_mode && self.ensure_py_console() {
                     self.py_console.request_focus();
                 }
                 if self.safe_mode && !self.py_console.is_running() {
@@ -7194,6 +7203,9 @@ impl IdeApp {
                                 ui.label("");
                                 ui.horizontal(|ui| {
                                     changed |= ui.checkbox(&mut cfg.add_content_roots, "Add content roots to PYTHONPATH").changed();
+                                    if matches!(cfg.kind, RunConfigKind::Python { .. }) {
+                                        changed |= ui.checkbox(&mut cfg.run_with_console, "Run with Python Console").on_hover_text("Run the script in the Python Console (runfile) so its variables stay available").changed();
+                                    }
                                     let mut keep = !cfg.temporary;
                                     if ui.checkbox(&mut keep, "Store permanently").changed() {
                                         cfg.temporary = !keep;

@@ -7,6 +7,10 @@ Speaks a JSON-lines protocol with the IDE:
   ``{"id": 2, "op": "complete", "code": "os.pa", "cursor": 5}``,
   ``{"id": 3, "op": "vars", "include_modules": false}``,
   ``{"id": 4, "op": "inspect", "name": "x", "max_items": 100}``,
+  ``{"id": 5, "op": "exec", "code": "...", "mode": "exec"}`` (a fragment sent
+  from the editor: run as a whole, never waits for more input),
+  ``{"id": 6, "op": "runfile", "path": "/p/a.py", "args": [], "wdir": "/p",
+  "env": {}}`` (run a script in the console namespace),
   ``{"op": "startup", "code": "..."}`` (run silently), ``{"op": "exit"}``.
 * protocol messages go to stdout as ``##rustpy-console## {json}`` lines;
   anything the user's code writes straight to the file descriptors is
@@ -22,6 +26,7 @@ import io
 import json
 import keyword
 import os
+import shlex
 import signal
 import sys
 import threading
@@ -90,7 +95,12 @@ class NoInput(io.TextIOBase):
 
 STDOUT = StreamWriter("stdout")
 STDERR = StreamWriter("stderr")
-NAMESPACE = {"__name__": "__main__", "__doc__": None, "__builtins__": builtins}
+# The user namespace is the dict of a real module that main() registers as
+# ``sys.modules["__main__"]``, so pickle, dataclasses and typing.get_type_hints
+# find classes and functions defined in the console or by runfile().
+MAIN_MODULE = types.ModuleType("__main__")
+NAMESPACE = MAIN_MODULE.__dict__
+NAMESPACE.update({"__doc__": None, "__builtins__": builtins})
 
 
 def safe_repr(value, limit=120):
@@ -104,12 +114,31 @@ def safe_repr(value, limit=120):
     return text
 
 
+def _strip_helper_frames(te, seen):
+    """Removes this helper's frames from a TracebackException and its chain."""
+    while te is not None and id(te) not in seen:
+        seen.add(id(te))
+        frames = [f for f in te.stack if f.filename != _HELPER_FILE]
+        te.stack = traceback.StackSummary.from_list(frames)
+        if not frames and hasattr(te, "exc_traceback"):
+            te.exc_traceback = None  # Python < 3.11 prints the header without frames
+        for sub in getattr(te, "exceptions", None) or ():
+            _strip_helper_frames(sub, seen)
+        _strip_helper_frames(te.__context__, seen)
+        te = te.__cause__
+
+
 def format_traceback(skip_helper=True):
     etype, value, tb = sys.exc_info()
-    if tb is not None and skip_helper:
-        # Drop frames that belong to this helper (the exec/eval call sites).
-        while tb is not None and tb.tb_frame.f_code.co_filename == _HELPER_FILE:
-            tb = tb.tb_next
+    if skip_helper:
+        # Drop frames that belong to this helper (the exec/eval/runfile call sites).
+        try:
+            te = traceback.TracebackException(etype, value, tb)
+            _strip_helper_frames(te, set())
+            return "".join(te.format())
+        except Exception:  # noqa: BLE001 - fall back to the plain leading-frame filter
+            while tb is not None and tb.tb_frame.f_code.co_filename == _HELPER_FILE:
+                tb = tb.tb_next
     if tb is None:
         return "".join(traceback.format_exception_only(etype, value))
     return "".join(traceback.format_exception(etype, value, tb))
@@ -120,12 +149,15 @@ def compile_console(code):
 
     Single-statement input follows the REPL rules (a block stays open until a
     blank line); multi-statement input (pasted blocks) uses exec-mode rules.
+    Depending on the Python version a pasted block such as ``for …: …`` followed
+    by ``x = 1`` fails in single mode with "invalid syntax" rather than
+    "multiple statements", so every multi-line input gets the exec-mode retry.
     """
     try:
         compiled = codeop.compile_command(code, "<console>", "single")
         return compiled, compiled is None
     except SyntaxError as exc:
-        if "multiple statements" not in str(exc):
+        if "multiple statements" not in str(exc) and "\n" not in code.strip():
             raise
     compiled = codeop.compile_command(code, "<console>", "exec")
     return compiled, compiled is None
@@ -133,7 +165,11 @@ def compile_console(code):
 
 def run_code(code):
     """Executes ``code`` in the namespace; returns the repr of a trailing expression."""
-    tree = ast.parse(code, "<console>", "exec")
+    try:
+        tree = ast.parse(code, "<console>", "exec")
+    except SyntaxError as exc:
+        # Reported like the REPL does: no traceback through the compiler.
+        raise exc.with_traceback(None) from None
     value = None
     if tree.body and isinstance(tree.body[-1], ast.Expr):
         last = tree.body.pop()
@@ -151,7 +187,27 @@ def run_code(code):
     return value
 
 
+def run_reporting(func):
+    """Runs ``func()``; returns ``(value, error)``, writing tracebacks to stderr."""
+    try:
+        return func(), None
+    except SystemExit as exc:
+        error = "SystemExit: %s" % (exc.code,)
+        STDERR.write(error + "\n")
+    except KeyboardInterrupt:
+        error = "KeyboardInterrupt"
+        STDERR.write("KeyboardInterrupt\n")
+    except BaseException:  # noqa: BLE001 - report everything, keep running
+        error = format_traceback()
+        STDERR.write(error)
+    return None, error
+
+
 def do_exec(req, silent=False):
+    """``mode`` "single" (default): typed input, REPL completeness rules.
+    ``mode`` "exec": a fragment from the editor (selection, line, cell) that runs
+    as a whole even when it ends with a compound statement; incomplete code is
+    a SyntaxError instead of a ``...`` prompt."""
     rid = req.get("id")
     code = req.get("code") or ""
     STDOUT.request_id = STDERR.request_id = rid
@@ -159,29 +215,73 @@ def do_exec(req, silent=False):
     error = None
     more = False
     try:
-        try:
-            _, more = compile_console(code)
-        except SyntaxError:
-            error = format_traceback()
-            STDERR.write(error)
+        if req.get("mode") == "exec":
+            value, error = run_reporting(lambda: run_code(code))
         else:
-            if not more:
-                try:
-                    value = run_code(code)
-                except SystemExit as exc:
-                    error = "SystemExit: %s" % (exc.code,)
-                    STDERR.write(error + "\n")
-                except KeyboardInterrupt:
-                    error = "KeyboardInterrupt"
-                    STDERR.write("KeyboardInterrupt\n")
-                except BaseException:  # noqa: BLE001 - report everything, keep running
-                    error = format_traceback()
-                    STDERR.write(error)
+            try:
+                _, more = compile_console(code)
+            except SyntaxError:
+                error = "".join(traceback.format_exception_only(*sys.exc_info()[:2]))
+                STDERR.write(error)
+            else:
+                if not more:
+                    value, error = run_reporting(lambda: run_code(code))
     finally:
         STDOUT.flush()
         STDERR.flush()
     if not silent:
         send({"id": rid, "event": "result", "value": value, "error": error, "more": more})
+
+
+_MISSING = object()
+
+
+def runfile(filename, args=None, wdir=None, env=None):
+    """Runs a script in the console namespace, like PyCharm's ``runfile``.
+
+    ``__file__`` and ``sys.argv`` (``[filename] + args``; ``args`` may be a
+    string) are set for the run, ``wdir`` becomes the working directory and
+    ``env`` is applied to ``os.environ``. Variables the script defines stay in
+    the console. The script's directory is put on ``sys.path`` as
+    ``python script.py`` would.
+    """
+    if wdir:
+        os.chdir(wdir)
+    filename = os.path.abspath(filename)
+    if isinstance(args, str):
+        args = shlex.split(args)
+    for key, val in (env or {}).items():
+        os.environ[str(key)] = str(val)
+    with open(filename, "rb") as f:
+        source = f.read()
+    code = compile(source, filename, "exec", dont_inherit=True)
+    script_dir = os.path.dirname(filename)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    old_file = NAMESPACE.get("__file__", _MISSING)
+    old_argv = sys.argv
+    NAMESPACE["__file__"] = filename
+    sys.argv = [filename] + [str(a) for a in (args or ())]
+    try:
+        exec(code, NAMESPACE)
+    finally:
+        sys.argv = old_argv
+        if old_file is _MISSING:
+            NAMESPACE.pop("__file__", None)
+        else:
+            NAMESPACE["__file__"] = old_file
+
+
+def do_runfile(req):
+    rid = req.get("id")
+    STDOUT.request_id = STDERR.request_id = rid
+    error = None
+    try:
+        _, error = run_reporting(lambda: runfile(req.get("path") or "", req.get("args") or [], req.get("wdir"), req.get("env") or {}))
+    finally:
+        STDOUT.flush()
+        STDERR.flush()
+    send({"id": rid, "event": "result", "value": None, "error": error, "more": False})
 
 
 def kind_of(obj):
@@ -335,6 +435,8 @@ def do_inspect(req):
 
 
 def main():
+    sys.modules["__main__"] = MAIN_MODULE
+    builtins.runfile = runfile
     sys.argv = ["<console>"]
     cwd = os.getcwd()
     if sys.path and sys.path[0] != cwd:
@@ -365,6 +467,8 @@ def main():
                 do_exec(req)
             elif op == "startup":
                 do_exec(req, silent=True)
+            elif op == "runfile":
+                do_runfile(req)
             elif op == "complete":
                 do_complete(req)
             elif op == "vars":

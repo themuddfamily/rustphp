@@ -3,7 +3,8 @@
 //! A helper script (embedded, written to a temp directory on start) runs an
 //! interactive Python session and talks to the IDE over JSON lines:
 //!
-//! * requests on the helper's stdin: `exec`, `complete`, `vars`, `inspect`,
+//! * requests on the helper's stdin: `exec` (typed input, or a whole fragment
+//!   sent from the editor), `runfile`, `complete`, `vars`, `inspect`,
 //!   `startup`, `exit`;
 //! * responses on its stdout as lines prefixed with `##rustpy-console## `
 //!   (`stdout`/`stderr` chunks streamed during execution, `result`,
@@ -172,8 +173,28 @@ impl ConsoleSession {
     }
 
     /// Executes `code` (statements and/or a trailing expression); returns the request id.
+    ///
+    /// Typed-input rules: an unfinished statement (a `def` header, or a block
+    /// not yet closed by a blank line) answers `more` and nothing runs.
     pub fn exec(&mut self, code: &str) -> u64 {
         self.request(serde_json::json!({ "op": "exec", "code": code }))
+    }
+
+    /// Executes `code` sent from the editor (selection, line, `#%%` cell) as one
+    /// fragment: it runs even when it ends with a compound statement, never
+    /// answers `more` (incomplete code is a `SyntaxError`), and the value of a
+    /// trailing expression is reported.
+    pub fn exec_fragment(&mut self, code: &str) -> u64 {
+        self.request(serde_json::json!({ "op": "exec", "code": code, "mode": "exec" }))
+    }
+
+    /// Runs a script in the console namespace (*Run File in Python Console*):
+    /// `__file__` and `sys.argv` (`[path, args…]`) are set for the run, `wdir`
+    /// becomes the working directory and `env` is applied to `os.environ`.
+    /// The variables the script defines stay in the console.
+    pub fn run_file(&mut self, path: &Path, args: &[String], wdir: Option<&Path>, env: &[(String, String)]) -> u64 {
+        let env: serde_json::Map<String, serde_json::Value> = env.iter().map(|(k, v)| (k.clone(), serde_json::Value::from(v.as_str()))).collect();
+        self.request(serde_json::json!({ "op": "runfile", "path": path.to_string_lossy(), "args": args, "wdir": wdir.map(|w| w.to_string_lossy()), "env": env }))
     }
 
     /// Requests completions for the dotted name ending at byte `cursor` of `code`.

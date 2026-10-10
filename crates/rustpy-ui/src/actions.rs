@@ -336,6 +336,10 @@ actions! {
     ChooseRunConfiguration => ("ChooseRunConfiguration", "Run…", ["Alt+Shift+F10"]),
     ChooseDebugConfiguration => ("ChooseDebugConfiguration", "Debug…", ["Alt+Shift+F9"]),
     EditRunConfigurations => ("editRunConfigurations", "Edit Configurations…", []),
+    ExecuteInConsole => ("ExecuteInPyConsoleAction", "Execute Selection in Python Console", ["Alt+Shift+E"]),
+    RunFileInConsole => ("RunFileInPythonConsole", "Run File in Python Console", []),
+    RunCell => ("PyRunCellAction", "Run Cell", []),
+    RunCellAndAdvance => ("PyRunCellAndSelectBelowAction", "Run Cell and Select Below", []),
     ToggleLineBreakpoint => ("ToggleLineBreakpoint", "Toggle Line Breakpoint", ["Ctrl+F8"]),
     ViewBreakpoints => ("ViewBreakpoints", "View Breakpoints…", ["Ctrl+Shift+F8"]),
     StepOver => ("StepOver", "Step Over", ["F8"]),
@@ -597,6 +601,7 @@ mod tests {
         assert_eq!(km.lookup(KeyChord::parse("Shift+F10").unwrap()), Some(Action::Run));
         assert!(km.shortcuts(Action::Copy).len() >= 2);
         assert_eq!(km.lookup(KeyChord::parse("Alt+Num1").unwrap()), Some(Action::ToggleProjectView));
+        assert_eq!(km.lookup(KeyChord::parse("Alt+Shift+E").unwrap()), Some(Action::ExecuteInConsole));
         // Every action id must be unique.
         let mut ids: Vec<_> = Action::ALL.iter().map(|a| a.id()).collect();
         ids.sort();

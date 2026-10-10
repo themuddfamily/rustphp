@@ -230,6 +230,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             }
         }
 
+        // `#%%` code cells: a separator above each marker line, as PyCharm draws them.
+        if state.language == super::Language::Python {
+            for (row, &line) in rows.iter().enumerate().take(last_row).skip(first_row) {
+                if row_sub[row] == 0 && state.doc.line_slice(line).chars().next() == Some('#') && super::console_code::is_cell_marker(&state.doc.line_text(line)) {
+                    let y = row_y(row);
+                    painter.line_segment([Pos2::new(clip.left(), y), Pos2::new(clip.right(), y)], Stroke::new(1.0, rgb(cfg.scheme.editor.indent_guide_active)));
+                }
+            }
+        }
+
         // ---- layout visible lines ---------------------------------------
         let spans = state.highlight_spans().to_vec();
         let first_line = rows.get(first_row).copied().unwrap_or(0);
@@ -658,7 +668,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 if r.hovered() {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
-                r.clone().on_hover_text("Run (Ctrl+Shift+F10)");
+                let tip = if super::console_code::is_cell_marker(&state.doc.line_text(line)) { "Run Cell in Python Console" } else { "Run (Ctrl+Shift+F10)" };
+                r.clone().on_hover_text(tip);
                 if r.clicked() {
                     events.push(ViewEvent::GutterRun(line));
                 }
@@ -838,7 +849,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
                 }
             }
         }
+        let is_python = state.language == super::Language::Python;
         resp.context_menu(|ui| {
+            let has_cells = is_python && state.doc.text().lines().any(super::console_code::is_cell_marker);
             let mut run = |ui: &mut egui::Ui, a: Action| {
                 if ui.add(egui::Button::new(a.text()).shortcut_text(cfg.keymap.shortcut_text(a))).clicked() {
                     if is_editor_action(a) && handle_editor_action(a, state, cfg.opts) {
@@ -882,6 +895,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             ui.separator();
             run(ui, Action::RunContext);
             run(ui, Action::DebugContext);
+            if is_python {
+                run(ui, Action::ExecuteInConsole);
+                run(ui, Action::RunFileInConsole);
+            }
+            if has_cells {
+                run(ui, Action::RunCell);
+            }
             ui.separator();
             run(ui, Action::LocalHistory);
             run(ui, Action::Annotate);

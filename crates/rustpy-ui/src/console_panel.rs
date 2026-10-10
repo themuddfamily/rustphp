@@ -92,6 +92,40 @@ impl PythonConsole {
         self.session = None;
     }
 
+    /// Why the last start failed, if it did.
+    pub fn start_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Runs `code` sent from the editor (*Execute Selection*, *Run Cell*): it is
+    /// echoed like typed input, recorded in the history and executed as one
+    /// fragment, so a block ending with `def`/`for` runs without waiting for a
+    /// blank line. An unfinished statement typed at the prompt is abandoned.
+    /// Returns false when the console is not running.
+    pub fn execute_fragment(&mut self, code: &str) -> bool {
+        let Some(s) = &mut self.session else { return false };
+        self.continuation = false;
+        self.buffer.clear();
+        self.lines.push(Line::Input(code.trim_end().to_string()));
+        self.history.push(code);
+        self.pending_exec = Some(s.exec_fragment(code));
+        true
+    }
+
+    /// *Run File in Python Console*: runs the script in the console namespace
+    /// and echoes the equivalent `runfile(…)` call (kept in the history).
+    pub fn run_file(&mut self, path: &Path, args: &[String], wdir: Option<&Path>, env: &[(String, String)]) -> bool {
+        let Some(s) = &mut self.session else { return false };
+        self.continuation = false;
+        self.buffer.clear();
+        let wdir_text = wdir.map(|w| w.to_string_lossy().into_owned());
+        let command = crate::editor::console_code::runfile_command(&path.to_string_lossy(), args, wdir_text.as_deref());
+        self.lines.push(Line::Input(command.clone()));
+        self.history.push(&command);
+        self.pending_exec = Some(s.run_file(path, args, wdir, env));
+        true
+    }
+
     /// Executes `code` as if typed (used by smoke tests and "Execute selection in console").
     pub fn execute(&mut self, code: &str) {
         let Some(s) = &mut self.session else { return };
@@ -440,5 +474,69 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Polls until no request is outstanding.
+    fn settle(c: &mut PythonConsole) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while c.pending_exec.is_some() && std::time::Instant::now() < deadline {
+            c.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(c.pending_exec.is_none(), "console did not answer; lines: {:?}", c.lines.iter().map(line_text).collect::<Vec<_>>());
+    }
+
+    fn line_text(l: &Line) -> String {
+        match l {
+            Line::Input(t) => format!(">>> {t}"),
+            Line::Stdout(t) | Line::Stderr(t) | Line::Result(t) | Line::System(t) => t.clone(),
+        }
+    }
+
+    #[test]
+    fn editor_code_is_echoed_and_runs_as_a_fragment() {
+        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("job.py"), "import sys\nanswer = 6 * 7\nprint('job', sys.argv[1:])\n").unwrap();
+        let mut c = PythonConsole::default();
+        c.start(Path::new("python3"), &dir, &[], &dir);
+        if !c.is_running() {
+            eprintln!("python3 not available; skipping");
+            return;
+        }
+        // Nothing is sent while the console is stopped.
+        let mut stopped = PythonConsole::default();
+        assert!(!stopped.execute_fragment("1"));
+
+        // A typed open block leaves the prompt in continuation mode...
+        c.execute("def f():");
+        settle(&mut c);
+        assert!(c.continuation);
+        // ...code from the editor abandons it and runs in one go, trailing expression shown.
+        assert!(c.execute_fragment("def f():\n    return 41\n\nf() + 1"));
+        settle(&mut c);
+        assert!(!c.continuation && c.buffer.is_empty());
+        let texts: Vec<String> = c.lines.iter().map(line_text).collect();
+        assert!(texts.contains(&">>> def f():\n    return 41\n\nf() + 1".to_string()), "{texts:?}");
+        assert_eq!(texts.last().map(String::as_str), Some("42"), "{texts:?}");
+        assert_eq!(c.history.entries().last().map(String::as_str), Some("def f():\n    return 41\n\nf() + 1"));
+
+        // Run File: echoed as a runfile() call, variables stay in the console.
+        assert!(c.run_file(&dir.join("job.py"), &["a".into()], Some(&dir), &[]));
+        settle(&mut c);
+        let texts: Vec<String> = c.lines.iter().map(line_text).collect();
+        let echo = format!(">>> runfile('{}', args=['a'], wdir='{}')", dir.join("job.py").display(), dir.display());
+        assert!(texts.contains(&echo), "{texts:?}");
+        assert!(texts.contains(&"job ['a']\n".to_string()), "{texts:?}");
+        c.execute("answer");
+        settle(&mut c);
+        assert_eq!(c.lines.last().map(line_text).as_deref(), Some("42"));
+        c.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
