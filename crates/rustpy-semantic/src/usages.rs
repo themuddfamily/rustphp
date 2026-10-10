@@ -57,7 +57,9 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
         SyntaxKind::NAME_EXPR => {
             let scope = file.scopes.scope_at(offset);
             let def = inf.resolve_name(file, scope, &name)?;
-            Some(Symbol::Name { def, name })
+            // On a declaration (`size: float = 1.5`): that binding.
+            let at = file.scopes.binding_at(offset).map(|(_, b)| b.range).filter(|r| *r == tok.text_range());
+            Some(class_attribute(db, &inf, &def, &name, at).unwrap_or(Symbol::Name { def, name }))
         }
         SyntaxKind::ATTRIBUTE_EXPR => {
             let attr = ast::AttributeExpr::cast(parent)?;
@@ -70,7 +72,11 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
         }
         SyntaxKind::KEYWORD_ARG => match keyword_target(db, &inf, file, &tok) {
             KeywordTarget::Param(def) => Some(Symbol::Name { def, name }),
-            _ => None,
+            // `Point(x=1)` of a dataclass: the field `x`.
+            _ => {
+                let (cls, decl) = generated_init_field(db, &inf, file, &parent, &name)?;
+                Some(Symbol::Member { owner: Type::Instance(cls, vec![]), name, decl: Some(decl) })
+            }
         },
         SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::PARAM | SyntaxKind::STAR_PARAM | SyntaxKind::STAR_STAR_PARAM | SyntaxKind::IMPORT_ALIAS | SyntaxKind::GLOBAL_STMT | SyntaxKind::NONLOCAL_STMT | SyntaxKind::MATCH_CAPTURE_PATTERN | SyntaxKind::MATCH_AS_PATTERN | SyntaxKind::MATCH_STAR_PATTERN => {
             // A definition site: the binding at this position.
@@ -78,16 +84,52 @@ pub fn symbol_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
             if b.range != tok.text_range() {
                 return None;
             }
-            // Methods/attributes declared in a class body are members.
-            if let Some(cls) = enclosing_class_of_binding(file, b.scope) {
-                if parent.kind() == SyntaxKind::FUNC_DEF {
-                    return Some(Symbol::Member { owner: Type::Instance(cls, vec![]), name, decl: Some((file.clone(), tok.text_range())) });
+            let def = Definition { file: file.clone(), binding: id };
+            // Methods and nested classes declared in a class body are members.
+            if matches!(parent.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF) {
+                if let Some(sym) = class_attribute(db, &inf, &def, &name, Some(tok.text_range())) {
+                    return Some(sym);
                 }
             }
-            Some(Symbol::Name { def: Definition { file: file.clone(), binding: id }, name })
+            Some(Symbol::Name { def, name })
         }
         _ => None,
     }
+}
+
+/// A name bound in a class body is a class attribute (`size = 1`, the
+/// dataclass field `x: float`, a method, a nested class): a member, so its
+/// usages include `self.size` and `Unit.size` besides the bare name inside
+/// the class body. `at` is the declaration under the caret, if any.
+fn class_attribute(db: &Analysis, inf: &Inferer<'_>, def: &Definition, name: &str, at: Option<TextRange>) -> Option<Symbol> {
+    let b = def.binding();
+    if matches!(b.kind, BindingKind::Import(_) | BindingKind::Global | BindingKind::Nonlocal | BindingKind::Del | BindingKind::TypeParam) {
+        return None;
+    }
+    let cls = enclosing_class_of_binding(&def.file, b.scope)?;
+    let owner = Type::Instance(cls, vec![]);
+    let decl = match at {
+        Some(r) => (def.file.clone(), r),
+        None => member_decl(db, inf, &owner, name).unwrap_or_else(|| (def.file.clone(), b.range)),
+    };
+    Some(Symbol::Member { owner, name: name.to_string(), decl: Some(decl) })
+}
+
+/// The keyword argument `kw` (named `name`) of a call constructing a
+/// dataclass-like class through its generated `__init__` (`Point(x=1)`): the
+/// class and the declaration of the field it sets.
+fn generated_init_field(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNode, name: &str) -> Option<(crate::types::ClassRef, (Arc<FileInfo>, TextRange))> {
+    let call = kw.parent().filter(|p| p.kind() == SyntaxKind::ARG_LIST).and_then(|l| l.parent()).and_then(ast::CallExpr::cast)?;
+    let Type::Class(cls, _) = inf.type_of_expr(file, &call.callee()?) else { return None };
+    let (sig, _) = inf.generated_constructor(&cls)?;
+    sig.params.iter().find(|p| p.name == name).filter(|p| !matches!(p.kind, crate::types::ParamKind::PositionalOnly | crate::types::ParamKind::VarArgs | crate::types::ParamKind::KwArgs))?;
+    let decl = member_decl(db, inf, &Type::Instance(cls.clone(), vec![]), name)?;
+    Some((cls, decl))
+}
+
+/// Whether `a` and `b` are the same class or one derives from the other.
+fn related_classes(inf: &Inferer<'_>, a: &crate::types::ClassRef, b: &crate::types::ClassRef) -> bool {
+    a == b || inf.mro(a).contains(b) || inf.mro(b).contains(a)
 }
 
 fn enclosing_class_of_binding(file: &FileInfo, scope: crate::scope::ScopeId) -> Option<crate::types::ClassRef> {
@@ -495,6 +537,41 @@ fn usages_of_in_file(db: &Analysis, sym: &Symbol, file: &Arc<FileInfo>) -> Vec<U
                     out.push(usage_at(file, tok.text_range(), is_write, false));
                 }
             }
+            if let Some(cls) = &owner_class {
+                // The name bound in the body of a related class (`size = 1`,
+                // the dataclass field `x: float`, a nested class, a property
+                // and its setter) and its bare-name uses in that body
+                // (`@size.setter`, `double = size * 2`).
+                for (si, s) in file.scopes.scopes.iter().enumerate() {
+                    let ids = file.scopes.bindings_in(crate::scope::ScopeId(si as u32), name);
+                    if s.kind != ScopeKind::Class || ids.is_empty() {
+                        continue;
+                    }
+                    let this = crate::types::ClassRef { file: file.id, range: s.range, name: s.name.clone().unwrap_or_default() };
+                    if !related_classes(&inf, &this, cls) {
+                        continue;
+                    }
+                    for id in ids {
+                        let b = file.scopes.binding(*id);
+                        if b.is_definition() && !matches!(b.kind, BindingKind::Import(_)) {
+                            out.push(usage_at(file, b.range, true, true));
+                        }
+                    }
+                    for r in file.scopes.references.iter().filter(|r| r.resolved.is_some_and(|id| ids.contains(&id))) {
+                        out.push(usage_at(file, r.range, r.is_write, false));
+                    }
+                }
+                // A dataclass field: the keyword arguments setting it through the
+                // generated `__init__` (`Point(x=1)`, also of subclasses).
+                for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::KEYWORD_ARG) {
+                    let Some(tok) = ast::token(&node, SyntaxKind::IDENT).filter(|t| t.text() == name) else { continue };
+                    if let Some((called, _)) = generated_init_field(db, &inf, file, &node, name) {
+                        if related_classes(&inf, &called, cls) {
+                            out.push(usage_at(file, tok.text_range(), false, false));
+                        }
+                    }
+                }
+            }
             // Methods declared in subclasses/same class body with this name (overrides) are definitions.
             if let Some(cls) = owner_class {
                 for node in file.parse.syntax_node().descendants().filter(|n| n.kind() == SyntaxKind::FUNC_DEF) {
@@ -645,30 +722,107 @@ pub fn check_rename_target(db: &Analysis, sym: &Symbol) -> Result<(), String> {
 /// [`check_rename_target`] for the symbol at `offset` (UIs call it before
 /// starting an in-place rename).
 pub fn check_rename_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<(), String> {
-    match symbol_at(db, file, offset) {
-        Some(sym) => check_rename_target(db, &sym),
-        None => Err("Cannot find a symbol to rename".into()),
+    rename_check(db, file, offset).map(|_| ())
+}
+
+/// `name` is a Python identifier and not a keyword.
+pub fn check_identifier(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    if !chars.next().is_some_and(rustpy_core::is_ident_start) || !chars.all(rustpy_core::is_ident_continue) {
+        return Err(format!("'{name}' is not a valid Python identifier"));
     }
+    if crate::features::PYTHON_KEYWORDS.contains(&name) {
+        return Err(format!("'{name}' is a keyword"));
+    }
+    Ok(())
+}
+
+/// What a new name for a symbol must satisfy, worked out from the code
+/// before the rename: an in-place rename checks the typed name against it
+/// when every occurrence already shows that name.
+#[derive(Clone, Debug, Default)]
+pub struct RenameCheck {
+    /// The symbol's name before the rename.
+    pub old_name: String,
+    /// Names the symbol cannot take, with the reason.
+    taken: Vec<(String, String)>,
+}
+
+impl RenameCheck {
+    /// Only the identifier and keyword rules: a name a refactoring has just
+    /// introduced (Extract Variable & co.) may reuse an existing name.
+    pub fn identifier_only(old_name: &str) -> Self {
+        Self { old_name: old_name.to_string(), taken: Vec::new() }
+    }
+
+    /// Whether the symbol can be renamed to `new_name`.
+    pub fn check(&self, new_name: &str) -> Result<(), String> {
+        check_identifier(new_name)?;
+        if new_name != self.old_name {
+            if let Some((_, why)) = self.taken.iter().find(|(n, _)| n == new_name) {
+                return Err(why.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The checks a new name for the symbol at `offset` must pass (after
+/// [`check_rename_target`] for the symbol itself): renaming a name onto
+/// another name of its scope, or a member onto another member of its class
+/// or a base class, would merge two symbols.
+pub fn rename_check(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Result<RenameCheck, String> {
+    let offset = crate::clamp_offset(file, offset);
+    let sym = symbol_at(db, file, offset).ok_or("Cannot find a symbol to rename")?;
+    check_rename_target(db, &sym)?;
+    let inf = Inferer::new(db);
+    let old_name = sym.name().to_string();
+    let mut taken: Vec<(String, String)> = Vec::new();
+    let mut take = |n: &str, why: String| {
+        if n != old_name && !taken.iter().any(|(t, _)| t == n) {
+            taken.push((n.to_string(), why));
+        }
+    };
+    match &sym {
+        Symbol::Name { def, name } => {
+            let origin = name_origin(&inf, def);
+            for d in [def, &origin] {
+                for n in d.file.scopes.scope(d.binding().scope).bindings.keys() {
+                    take(n.as_str(), format!("'{n}' is already defined in the scope of '{name}'"));
+                }
+            }
+        }
+        Symbol::Member { owner: Type::Module(m), name, .. } => {
+            // `module.name`: the other names of that module.
+            if let Some(f) = db.file(*m) {
+                for n in f.scopes.scope(f.scopes.module_scope()).bindings.keys() {
+                    take(n.as_str(), format!("'{n}' is already defined in the scope of '{name}'"));
+                }
+            }
+        }
+        Symbol::Member { owner, .. } => {
+            // Members of the class and of its bases in the project (overriding a
+            // library method such as `__eq__` stays possible).
+            let mro = owner.class_ref().map(|c| inf.mro(c)).unwrap_or_default();
+            for cls in mro.iter() {
+                let Some(info) = inf.class_info(cls) else { continue };
+                if db.file(cls.file).is_some_and(|f| is_library_file(db, &f)) {
+                    continue;
+                }
+                for n in info.members.keys() {
+                    take(n.as_str(), format!("'{n}' is already defined in class '{}'", cls.name));
+                }
+            }
+        }
+        Symbol::Keyword { .. } => {}
+    }
+    Ok(RenameCheck { old_name, taken })
 }
 
 pub fn rename(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, new_name: &str, project_files: &[PathBuf]) -> Result<RenameEdits, String> {
     let offset = crate::clamp_offset(file, offset);
-    if !rustpy_core::is_ident_start(new_name.chars().next().unwrap_or(' ')) || !new_name.chars().all(rustpy_core::is_ident_continue) {
-        return Err(format!("'{new_name}' is not a valid Python identifier"));
-    }
-    if crate::features::PYTHON_KEYWORDS.contains(&new_name) {
-        return Err(format!("'{new_name}' is a keyword"));
-    }
-    if let Some(sym) = symbol_at(db, file, offset) {
-        check_rename_target(db, &sym)?;
-        // Renaming onto another name of the same scope would merge two symbols.
-        if let Symbol::Name { def, name } = &sym {
-            let origin = name_origin(&Inferer::new(db), def);
-            if name != new_name && [def, &origin].iter().any(|d| !d.file.scopes.bindings_in(d.binding().scope, new_name).is_empty()) {
-                return Err(format!("'{new_name}' is already defined in the scope of '{name}'"));
-            }
-        }
-    }
+    check_identifier(new_name)?;
+    rename_check(db, file, offset)?.check(new_name)?;
     let usages = find_usages(db, file, offset, project_files);
     if usages.is_empty() {
         return Err("Cannot find a symbol to rename".into());
@@ -879,5 +1033,106 @@ mod tests {
         let func = f.parse.syntax_node().descendants().find(|n| n.kind() == SyntaxKind::FUNC_DEF).unwrap();
         let found: Vec<&str> = docstring_param_ranges(&f, func.text_range(), "name").iter().map(|r| &src[usize::from(r.start())..usize::from(r.end())]).collect();
         assert_eq!(found, vec!["name"; 5]);
+    }
+
+    /// Renames the symbol at the first `needle` in `name` and returns the new text of `name`.
+    fn rename_at(files: &[(&str, &str)], name: &str, needle: &str, new_name: &str) -> Result<String, String> {
+        let (db, paths) = setup(files);
+        let src = files.iter().find(|(n, _)| *n == name).unwrap().1;
+        let f = db.file_for_path(&PathBuf::from(format!("/proj/{name}"))).unwrap();
+        let r = rename(&db, &f, TextSize::new(src.find(needle).unwrap() as u32), new_name, &paths)?;
+        Ok(apply(src, edits_for(&r, name)))
+    }
+
+    #[test]
+    fn class_attributes_are_renamed_from_their_declaration() {
+        // QA: Shift+F6 on `size` in the class body renamed only the declaration.
+        let src = "class Unit:\n    size: float = 1.5\n\n    def over(self):\n        return self.size\n\n\nprint(Unit().over(), Unit.size)\n";
+        let expect = "class Unit:\n    zsize: float = 1.5\n\n    def over(self):\n        return self.zsize\n\n\nprint(Unit().over(), Unit.zsize)\n";
+        assert_eq!(rename_at(&[("ca.py", src)], "ca.py", "size:", "zsize").unwrap(), expect);
+        // The same from either usage.
+        assert_eq!(rename_at(&[("ca.py", src)], "ca.py", "size\n", "zsize").unwrap(), expect);
+        assert_eq!(rename_at(&[("ca.py", src)], "ca.py", "size)", "zsize").unwrap(), expect);
+        // The declaration is found as the usages' declaration (Highlight Usages, in-place rename).
+        let (db, paths) = setup(&[("ca.py", src)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let u = usages_in_file(&db, &f, TextSize::new(src.find("size:").unwrap() as u32));
+        assert_eq!(u.len(), 3, "{u:?}");
+        assert!(u[0].is_definition && !u[1].is_definition && !u[2].is_definition, "{u:?}");
+    }
+
+    #[test]
+    fn dataclass_fields_are_renamed_with_attribute_and_constructor_keyword_uses() {
+        let src = "from dataclasses import dataclass\n\n\n@dataclass\nclass Point:\n    x: float = 0.0\n    y: float = 0.0\n\n    def distance_to(self, other: \"Point\") -> float:\n        dx, dy = self.x - other.x, self.y - other.y\n        return (dx ** 2 + dy ** 2) ** 0.5\n\n\n@dataclass\nclass Point3(Point):\n    z: float = 0.0\n\n\np = Point(x=1.0, y=2.0)\nq = Point3(x=3.0, z=1.0)\nprint(p.x, q.x)\n\n\ndef make(x):\n    return Point(x=x)\n";
+        let expect = "from dataclasses import dataclass\n\n\n@dataclass\nclass Point:\n    xpos: float = 0.0\n    y: float = 0.0\n\n    def distance_to(self, other: \"Point\") -> float:\n        dx, dy = self.xpos - other.xpos, self.y - other.y\n        return (dx ** 2 + dy ** 2) ** 0.5\n\n\n@dataclass\nclass Point3(Point):\n    z: float = 0.0\n\n\np = Point(xpos=1.0, y=2.0)\nq = Point3(xpos=3.0, z=1.0)\nprint(p.xpos, q.xpos)\n\n\ndef make(x):\n    return Point(xpos=x)\n";
+        assert_eq!(rename_at(&[("pt.py", src)], "pt.py", "x: float", "xpos").unwrap(), expect);
+        assert_eq!(rename_at(&[("pt.py", src)], "pt.py", "x - other", "xpos").unwrap(), expect);
+        // From a constructor keyword (also through the subclass's generated `__init__`).
+        assert_eq!(rename_at(&[("pt.py", src)], "pt.py", "x=1.0", "xpos").unwrap(), expect);
+        assert_eq!(rename_at(&[("pt.py", src)], "pt.py", "x=3.0", "xpos").unwrap(), expect);
+        // A class with its own `__init__` keeps its parameter names.
+        let own = "class P:\n    x: float = 0.0\n\n    def __init__(self, x=0.0):\n        self.x = x\n\n\nP(x=1.0).x\n";
+        assert_eq!(rename_at(&[("own.py", own)], "own.py", "x: float", "xpos").unwrap(), "class P:\n    xpos: float = 0.0\n\n    def __init__(self, x=0.0):\n        self.xpos = x\n\n\nP(x=1.0).xpos\n");
+    }
+
+    #[test]
+    fn class_variables_rename_in_the_class_body_and_related_classes() {
+        let src = "class Greeter:\n    count = 0\n    double = count * 2\n\n    def __init__(self):\n        Greeter.count += 1\n        print(self.count)\n\n\nclass Loud(Greeter):\n    count = 10\n\n\nclass Other:\n    count = 5\n\n\nprint(Loud.count, Other.count, Other().count)\n";
+        let expect = "class Greeter:\n    total = 0\n    double = total * 2\n\n    def __init__(self):\n        Greeter.total += 1\n        print(self.total)\n\n\nclass Loud(Greeter):\n    total = 10\n\n\nclass Other:\n    count = 5\n\n\nprint(Loud.total, Other.count, Other().count)\n";
+        assert_eq!(rename_at(&[("g.py", src)], "g.py", "count = 0", "total").unwrap(), expect);
+        assert_eq!(rename_at(&[("g.py", src)], "g.py", "count * 2", "total").unwrap(), expect);
+        // A nested class is a member too.
+        let nested = "class Outer:\n    class Meta:\n        ordering = 1\n\n    meta = Meta\n\n\nprint(Outer.Meta.ordering, Outer().Meta)\n";
+        assert_eq!(rename_at(&[("n.py", nested)], "n.py", "Meta:", "Options").unwrap(), "class Outer:\n    class Options:\n        ordering = 1\n\n    meta = Options\n\n\nprint(Outer.Options.ordering, Outer().Options)\n");
+    }
+
+    #[test]
+    fn a_property_rename_includes_its_setter_decorator() {
+        let src = "class Box:\n    def __init__(self):\n        self._size = 0\n\n    @property\n    def size(self):\n        return self._size\n\n    @size.setter\n    def size(self, value):\n        self._size = value\n\n\nb = Box()\nb.size = 3\n";
+        let expect = "class Box:\n    def __init__(self):\n        self._size = 0\n\n    @property\n    def volume(self):\n        return self._size\n\n    @volume.setter\n    def volume(self, value):\n        self._size = value\n\n\nb = Box()\nb.volume = 3\n";
+        assert_eq!(rename_at(&[("b.py", src)], "b.py", "size(self):", "volume").unwrap(), expect);
+        assert_eq!(rename_at(&[("b.py", src)], "b.py", "size = 3", "volume").unwrap(), expect);
+    }
+
+    #[test]
+    fn rename_checks_refuse_existing_names() {
+        // QA: in-place renaming `excited` to `name` produced `def greet(name, name=False)`.
+        let src = "def greet(name, excited=False):\n    if excited:\n        return name.upper()\n    return name\n\n\nprint(greet(\"bob\", excited=True))\n";
+        let (db, paths) = setup(&[("rn4.py", src)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let check = rename_check(&db, &f, TextSize::new(src.find("excited=F").unwrap() as u32)).unwrap();
+        assert_eq!(check.old_name, "excited");
+        assert_eq!(check.check("name").unwrap_err(), "'name' is already defined in the scope of 'excited'");
+        assert!(check.check("loud").is_ok());
+        assert!(check.check("excited").is_ok(), "keeping the name is no conflict");
+        assert!(check.check("1x").unwrap_err().contains("not a valid Python identifier"));
+        assert!(check.check("").unwrap_err().contains("not a valid Python identifier"));
+        assert!(check.check("lambda").unwrap_err().contains("keyword"));
+        // The Rename dialog runs the same check.
+        assert_eq!(rename_at(&[("rn4.py", src)], "rn4.py", "excited=F", "name").unwrap_err(), "'name' is already defined in the scope of 'excited'");
+        // A member cannot take the name of another member of its class or a base.
+        let cls = "class Base:\n    def area(self):\n        return 0\n\n\nclass Unit(Base):\n    size = 1\n\n    def __init__(self):\n        self.label = ''\n\n    def over(self):\n        return self.size\n";
+        let (db, paths) = setup(&[("u.py", cls)]);
+        let f = db.file_for_path(&paths[0]).unwrap();
+        let check = rename_check(&db, &f, TextSize::new(cls.find("size = 1").unwrap() as u32)).unwrap();
+        for taken in ["over", "label", "area"] {
+            assert!(check.check(taken).unwrap_err().contains("is already defined in class"), "{taken}");
+        }
+        assert!(check.check("width").is_ok());
+        // Library methods may be overridden.
+        assert!(check.check("__eq__").is_ok());
+        // Through `module.name`: the module's other names.
+        let main = "def helper():\n    return 1\n\n\nclass Box:\n    pass\n";
+        let other = "import main\n\nmain.helper()\n";
+        let (db, paths) = setup(&[("main.py", main), ("other.py", other)]);
+        let o = db.file_for_path(&paths[1]).unwrap();
+        let check = rename_check(&db, &o, TextSize::new(other.find("helper").unwrap() as u32)).unwrap();
+        assert_eq!(check.check("Box").unwrap_err(), "'Box' is already defined in the scope of 'helper'");
+        assert!(check.check("assist").is_ok());
+        assert!(rename(&db, &o, TextSize::new(other.find("helper").unwrap() as u32), "Box", &paths).is_err());
+        // Identifier rules alone for an introduced name.
+        let introduced = RenameCheck::identifier_only("value");
+        assert!(introduced.check("name").is_ok());
+        assert!(introduced.check("for").is_err());
     }
 }

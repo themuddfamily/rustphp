@@ -19,6 +19,7 @@ mod editor_actions;
 mod find_bar;
 mod git_workflows;
 mod indent_status;
+mod inplace_rename;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
@@ -451,8 +452,8 @@ pub struct IdeApp {
     notebook_synced: f64,
     /// Cached step definitions: (time, definitions).
     step_defs_cache: Option<(f64, Vec<rustpy_gherkin::StepDef>)>,
-    /// Active in-place rename: (editor id, original name).
-    inplace_rename: Option<(egui::Id, String)>,
+    /// Active in-place rename (Shift+F6 in place, or a refactoring's new name).
+    inplace_rename: Option<inplace_rename::InplaceRename>,
     /// How often each completion was accepted (ranks the popup).
     completion_stats: std::collections::HashMap<String, u32>,
     /// Messages from background jobs (shown in the status bar when they finish).
@@ -1853,10 +1854,11 @@ impl IdeApp {
 
     /// Whether the lookup may open by itself while typing: Settings › Code
     /// Completion › "Show suggestions as you type" is on and the caret is in
-    /// code (not in a comment, string, number or a name being defined).
+    /// code (not in a comment, string, number or a name being defined, nor
+    /// in a name being renamed in place).
     fn completion_auto_popup_allowed(&self, i: usize) -> bool {
         let Some(tab) = self.tabs.get(i) else { return false };
-        self.settings.completion.show_as_you_type && features::completion_context(&tab.state.doc.text(), tab.state.primary().head()).allows_auto_popup()
+        self.settings.completion.show_as_you_type && !self.inplace_rename_in(i) && features::completion_context(&tab.state.doc.text(), tab.state.primary().head()).allows_auto_popup()
     }
 
     /// Ctrl+Shift+Space: completion ranked by the expected type at the caret.
@@ -1881,6 +1883,8 @@ impl IdeApp {
     /// of the identifier after the caret, as in PyCharm.
     fn accept_completion(&mut self, replace: bool) {
         let Some(item) = self.completion.items.get(self.completion.selected).cloned() else { return };
+        // In a name being renamed in place only the item's name goes in (no import, template or parentheses).
+        let naming = self.active.is_some_and(|i| self.inplace_rename_in(i));
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
         let caret = tab.state.primary().head();
         let start = self.completion.prefix_start.min(caret);
@@ -1892,8 +1896,8 @@ impl IdeApp {
         }
         let range = TextRange::new(start, end);
         // "Insert parentheses when completing callables"; no second `(` before an existing one.
-        let (insert, caret_offset) = features::insert_text_for(&item, self.settings.completion.insert_parentheses, tab.state.doc.char_at(end));
-        if let Some(Some((module, name))) = self.completion.imports.get(self.completion.selected).cloned() {
+        let (insert, _) = features::insert_text_for(&item, self.settings.completion.insert_parentheses, tab.state.doc.char_at(end));
+        if let Some(Some((module, name))) = self.completion.imports.get(self.completion.selected).cloned().filter(|_| !naming) {
             // Auto-import: insert the symbol and the import statement together.
             self.completion.visible = false;
             if let Some(i) = self.active {
@@ -1910,14 +1914,14 @@ impl IdeApp {
             }
             return;
         }
-        if item.kind == CompletionKind::Template {
+        if item.kind == CompletionKind::Template && !naming {
             self.completion.visible = false;
             if let Some(t) = self.templates.iter().find(|t| t.abbreviation == item.label.as_str()).cloned() {
                 self.expand_template(&t, range, None);
             }
             return;
         }
-        if item.kind == CompletionKind::Postfix {
+        if item.kind == CompletionKind::Postfix && !naming {
             self.completion.visible = false;
             self.apply_postfix(&item.insert, usize::from(start).saturating_sub(1));
             return;
@@ -1928,8 +1932,10 @@ impl IdeApp {
         *self.completion_stats.entry(item.label.to_string()).or_insert(0) += 1;
         save_completion_stats(&self.completion_stats);
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
-        let new_caret = start + TextSize::new(caret_offset.unwrap_or(insert.len()) as u32);
-        tab.state.apply(vec![rustpy_text::Edit::replace(range, insert)], vec![crate::editor::Caret::at(new_caret)], rustpy_text::EditGroup::Separate, Some("Complete"));
+        // Every caret typing the same prefix gets the item (several carets, an in-place rename).
+        let parens = self.settings.completion.insert_parentheses;
+        let (edits, carets) = tab.state.completion_edits(start, replace, |next| if naming { (item.label.to_string(), None) } else { features::insert_text_for(&item, parens, next) });
+        tab.state.apply(edits, carets, rustpy_text::EditGroup::Separate, Some("Complete"));
         tab.state.last_op = crate::editor::state::LastOp::Other;
         self.completion.visible = false;
     }
@@ -2121,15 +2127,15 @@ impl IdeApp {
                 if let Some(i) = self.active {
                     self.snapshot(i, &format!("Before {title}"));
                 }
-                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                    tab.state.apply_text_edits(r.edits.clone(), &title);
-                    if !r.rename_ranges.is_empty() {
-                        let carets: Vec<crate::editor::Caret> = r.rename_ranges.iter().map(|rr| crate::editor::Caret::new(rr.start(), rr.end())).collect();
-                        tab.state.set_carets(carets);
-                        tab.state.last_op = crate::editor::state::LastOp::Other;
-                        self.set_status(format!("{title}: type to rename `{}` (Esc to finish)", r.name));
-                    } else {
-                        self.set_status(title);
+                if let Some(i) = self.active.filter(|i| *i < self.tabs.len()) {
+                    self.tabs[i].state.apply_text_edits(r.edits.clone(), &title);
+                    // The new name is renamed in place; Enter finishes.
+                    match r.rename_ranges.first() {
+                        Some(first) => {
+                            let name = self.tabs[i].state.doc.slice(*first);
+                            self.start_inplace_rename(i, r.rename_ranges.clone(), first.start(), inplace_rename::InplaceKind::Introduced(title), usages::RenameCheck::identifier_only(&name));
+                        }
+                        None => self.set_status(title),
                     }
                 }
                 self.focus_editor = true;
@@ -3985,46 +3991,7 @@ impl IdeApp {
             ParameterInfo => self.update_param_info(true),
             FindUsages => self.find_usages(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
-            Rename => {
-                self.sync_open_tabs_now();
-                let current = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.doc.word_range_at(t.state.primary().head()).map(|r| t.state.doc.slice(r)));
-                match current {
-                    Some(name) => {
-                        // In-place rename when every usage is in this file: multi-caret editing of all occurrences.
-                        // Symbols that cannot be renamed go to the dialog, which explains why.
-                        let in_place: Option<Vec<TextRange>> = if self.settings.refactoring.rename_in_place {
-                            self.active.and_then(|i| self.analysis_file(i).map(|(a, f)| (a, f, self.tabs[i].state.primary().head()))).filter(|(a, f, caret)| usages::check_rename_at(a, f, *caret).is_ok()).and_then(|(a, f, caret)| {
-                                let files = self.project_files();
-                                let all = usages::find_usages(&a, &f, caret, &files);
-                                let local: Vec<TextRange> = all.iter().filter(|u| u.path == f.path).map(|u| u.range).collect();
-                                if !all.is_empty() && local.len() == all.len() { Some(local) } else { None }
-                            })
-                        } else {
-                            None
-                        };
-                        match in_place {
-                            Some(ranges) if !ranges.is_empty() => {
-                                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                    // Primary caret on the occurrence under the caret.
-                                    let head = tab.state.primary().head();
-                                    let mut ranges = ranges.clone();
-                                    if let Some(k) = ranges.iter().position(|r| r.contains_inclusive(head)) {
-                                        let r = ranges.remove(k);
-                                        ranges.insert(0, r);
-                                    }
-                                    let carets: Vec<crate::editor::Caret> = ranges.iter().map(|r| crate::editor::Caret::new(r.start(), r.end())).collect();
-                                    tab.state.set_carets(carets);
-                                    tab.state.last_op = crate::editor::state::LastOp::Other;
-                                    self.inplace_rename = Some((tab.view.id, name.clone()));
-                                }
-                                self.set_status(format!("Rename in place: type the new name for `{name}` ({} occurrence(s)), Enter or Esc to finish", ranges.len()));
-                            }
-                            _ => self.dialog = Dialog::Rename { name, error: None },
-                        }
-                    }
-                    None => self.set_status("Place the caret on a symbol to rename"),
-                }
-            }
+            Rename => self.rename_at_caret(),
             OptimizeImports => {
                 if let Some(i) = self.active {
                     if let Some((_, file)) = self.analysis_file(i) {
@@ -4933,6 +4900,8 @@ impl IdeApp {
                     }
                 }
             }
+        } else if self.inplace_rename_keys(ui) {
+            // Enter, Tab or Escape finished the in-place rename.
         } else if !self.completion.visible && ui.input(|i| i.key_pressed(egui::Key::Tab) && i.modifiers.is_none()) {
             let handled = if self.template_session.is_some() {
                 self.next_template_stop();
@@ -5589,25 +5558,8 @@ impl IdeApp {
                 self.focus_editor = true;
             }
         }
-        // In-place rename: Enter/Escape finish it (instead of typing a newline at
-        // every occurrence); clicking away (one caret left) ends it as well.
-        if let Some((tab_id, old_name)) = self.inplace_rename.clone() {
-            let tab = &self.tabs[i];
-            if tab.view.id != tab_id || tab.state.carets.len() < 2 {
-                self.inplace_rename = None;
-            } else if ui.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || inp.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                let tab = &mut self.tabs[i];
-                let head = tab.state.primary().head();
-                let new_name = tab.state.doc.word_range_at(head).map(|r| tab.state.doc.slice(r)).unwrap_or_default();
-                tab.state.set_carets(vec![crate::editor::Caret::at(head)]);
-                self.inplace_rename = None;
-                if new_name.is_empty() || new_name == old_name {
-                    self.set_status("Rename finished");
-                } else {
-                    self.set_status(format!("Renamed `{old_name}` to `{new_name}`"));
-                }
-            }
-        }
+        // An in-place rename in another editor ends (its keys are handled in global_shortcuts).
+        self.inplace_rename_check_editor(i);
         let opts = self.edit_options();
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
@@ -5689,6 +5641,7 @@ impl IdeApp {
             }
         }
         self.change_popup_ui(ui, i);
+        self.inplace_rename_follow(i);
         self.after_editor(ui, i);
     }
 

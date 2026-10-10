@@ -488,3 +488,19 @@ fn submodule_imports_in_a_package_are_not_reexports() {
         panic!("no symbol at `core`");
     }
 }
+
+#[test]
+fn class_attributes_used_through_attributes_are_not_deleted_or_inlined() {
+    // A class attribute is a member: `self.size` and `Unit.size` use it, so
+    // Safe Delete must list them and Inline Variable must not drop the
+    // declaration (both only saw bare-name uses in the class body).
+    let src = "class Unit:\n    size: float = 1.5\n    unused = 0\n\n    def over(self):\n        return self.size\n\n\nprint(Unit.size)\n";
+    let p = Project::new(&[("u.py", src)]);
+    match refactor::safe_delete(&p.db, &p.file("u.py"), at(src, "size:"), &p.paths()) {
+        Err(SafeDeleteError::Used { usages, .. }) => assert_eq!(usages.len(), 2, "{usages:?}"),
+        other => panic!("{:?}", other.map(|r| r.edits)),
+    }
+    let r = refactor::safe_delete(&p.db, &p.file("u.py"), at(src, "unused"), &p.paths()).unwrap();
+    assert_eq!(apply_edits(src, &r.edits), "class Unit:\n    size: float = 1.5\n\n    def over(self):\n        return self.size\n\n\nprint(Unit.size)\n");
+    assert!(refactor::inline_variable(&p.db, &p.file("u.py"), at(src, "size:")).is_err());
+}
