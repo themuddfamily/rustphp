@@ -395,8 +395,9 @@ mod tests {
         assert_eq!(texts(text, &find_matches(text, r"^\s*(\w+) = (\d+)$", &re).unwrap()), ["x = 1", "  y = 22"]);
         let err = find_matches(text, "(", &re).unwrap_err();
         assert!(!err.contains('\n') && err.contains("unclosed"), "{err}");
-        // `^` matches every line start (empty matches are allowed for replace).
-        assert_eq!(find_matches("a\nb\n", "^", &re).unwrap().len(), 3);
+        // `^` matches every line start (empty matches are allowed for replace),
+        // but not after the final line break (there is no line there).
+        assert_eq!(find_matches("a\nb\n", "^", &re).unwrap().len(), 2);
     }
 
     #[test]
