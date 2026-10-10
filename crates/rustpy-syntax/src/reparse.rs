@@ -275,7 +275,9 @@ fn relex_token(old: &Parse, edit: &Edit<'_>, token: &SyntaxToken) -> Option<Pars
     // …and, when it grows at the front, cannot be absorbed by the previous token.
     if edit.start == start && start > 0 && !matches!(kind, COMMENT | WHITESPACE) {
         let prev = edit.old_text[..start].chars().next_back()?;
-        if prev.is_alphanumeric() || matches!(prev, '_' | '.' | '\\') {
+        // A quote right before a string can pair up with its opening quote
+        // (`''` followed by `'x'` lexes as the triple-quoted `'''x'...`).
+        if prev.is_alphanumeric() || matches!(prev, '_' | '.' | '\\' | '\'' | '"') {
             return None;
         }
     }
