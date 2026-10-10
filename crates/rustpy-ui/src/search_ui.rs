@@ -658,7 +658,7 @@ impl SearchEverywhere {
         }
         let mut close = false;
         let width = 720.0;
-        egui::Area::new(egui::Id::new("search_everywhere")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 80.0)).show(ctx, |ui| {
+        let area = egui::Area::new(egui::Id::new("search_everywhere")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 80.0)).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
@@ -677,12 +677,15 @@ impl SearchEverywhere {
                     EverywhereTab::Symbols => "Type a class or function name",
                     EverywhereTab::Actions => "Type an action name",
                 };
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(f32::INFINITY).hint_text(hint).font(egui::FontId::proportional(15.0)));
-                if self.focus {
+                // Tab switches the result tab: take it before egui's focus
+                // traversal moves the keyboard off the query field.
+                let tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+                let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(f32::INFINITY).hint_text(hint).font(egui::FontId::proportional(15.0)).lock_focus(true));
+                if self.focus || tab {
                     resp.request_focus();
                     self.focus = false;
                 }
-                let (up, down, enter, esc, tab) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Tab)));
+                let (up, down, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
                 if down && self.selected + 1 < self.items.len() {
                     self.selected += 1;
                 }
@@ -699,14 +702,16 @@ impl SearchEverywhere {
                         EverywhereTab::Symbols => EverywhereTab::Actions,
                         EverywhereTab::Actions => EverywhereTab::All,
                     };
-                    resp.request_focus();
                 }
                 ui.separator();
                 let mut activate: Option<usize> = None;
                 if enter {
                     activate = Some(self.selected);
                 }
-                egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                // As tall as the results (up to 420 px): a size remembered from an
+                // earlier, shorter list must not clip it to two rows.
+                let rows_h = (self.items.len() as f32 * 24.0).min(420.0);
+                egui::ScrollArea::vertical().max_height(420.0).min_scrolled_height(rows_h).auto_shrink([false, true]).show(ui, |ui| {
                     for (idx, item) in self.items.iter().enumerate() {
                         let selected = idx == self.selected;
                         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
@@ -762,6 +767,10 @@ impl SearchEverywhere {
                 }
             });
         });
+        // A click outside closes the popup, as in PyCharm.
+        if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p))) {
+            close = true;
+        }
         if close {
             self.visible = false;
         }
@@ -786,27 +795,34 @@ pub fn scan_symbols(root: &Path) -> Vec<(String, String, PathBuf, usize)> {
         if text.len() > 2 * 1024 * 1024 {
             continue;
         }
-        for (i, line) in text.lines().enumerate() {
-            let t = line.trim_start();
-            let (kw, rest) = if let Some(r) = t.strip_prefix("def ") {
-                ("def", r)
-            } else if let Some(r) = t.strip_prefix("async def ") {
-                ("def", r)
-            } else if let Some(r) = t.strip_prefix("class ") {
-                ("class", r)
-            } else {
-                continue;
-            };
-            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            if name.is_empty() {
-                continue;
-            }
-            let detail = if kw == "def" { rest[name.len()..].split(':').next().unwrap_or("").trim().to_string() } else { String::new() };
-            out.push((name, detail, path.clone(), i));
-        }
+        out.extend(symbols_in_text(&path, &text));
         if out.len() > 200_000 {
             break;
         }
+    }
+    out
+}
+
+/// `def` / `class` names of one file's text: `(name, signature detail, path, line)`.
+pub fn symbols_in_text(path: &Path, text: &str) -> Vec<(String, String, PathBuf, usize)> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let t = line.trim_start();
+        let (kw, rest) = if let Some(r) = t.strip_prefix("def ") {
+            ("def", r)
+        } else if let Some(r) = t.strip_prefix("async def ") {
+            ("def", r)
+        } else if let Some(r) = t.strip_prefix("class ") {
+            ("class", r)
+        } else {
+            continue;
+        };
+        let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        if name.is_empty() {
+            continue;
+        }
+        let detail = if kw == "def" { rest[name.len()..].split(':').next().unwrap_or("").trim().to_string() } else { String::new() };
+        out.push((name, detail, path.to_path_buf(), i));
     }
     out
 }

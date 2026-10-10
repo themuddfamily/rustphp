@@ -15,7 +15,9 @@ use rustpy_semantic::Analysis;
 
 mod console_exec;
 mod editor_actions;
+mod find_bar;
 mod git_workflows;
+mod indent_status;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
@@ -24,13 +26,17 @@ mod project_dialogs;
 mod project_open;
 mod project_setup;
 mod refactor_ui;
+mod save_ui;
+mod scratches_ui;
 mod settings_ui;
 mod signature_ui;
 mod structural_ui;
+mod tab_strip;
 mod tasks_ui;
 mod textmate_bundles;
 mod vcs_gutter;
 
+use find_bar::FindBar;
 use local_history::{DiffDialog, LocalHistoryState, MarkdownMode};
 use project_dialogs::{CloneState, FileBrowser, NewProjectState};
 
@@ -209,18 +215,6 @@ struct HoverState {
     version: u64,
 }
 
-#[derive(Default)]
-struct FindBar {
-    visible: bool,
-    replace_mode: bool,
-    query: String,
-    replacement: String,
-    case_sensitive: bool,
-    matches: Vec<TextRange>,
-    focus_query: bool,
-    message: String,
-}
-
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum BottomTool {
     Terminal,
@@ -340,6 +334,8 @@ enum Dialog {
     ResolveConflict { path: PathBuf, ours: String, theirs: String, base: String, diff: crate::diff_view::SideBySide },
     CompareBranch { branch: String, diffs: Vec<rustpy_vcs::FileDiff>, selected: usize },
     CompareFilePick(Box<FileBrowser>),
+    /// New Scratch File language picker: (filter, selected row).
+    NewScratch(String, usize),
 }
 
 pub struct IdeApp {
@@ -372,7 +368,11 @@ pub struct IdeApp {
     intentions_at: Option<(egui::Id, u64, TextSize)>,
     /// Ctrl+P parameter info popup.
     param_info: Option<SignatureHelp>,
-    param_info_auto: bool,
+    /// Editor, document version and caret the parameter info was computed for.
+    param_info_at: Option<(egui::Id, u64, TextSize)>,
+    /// Editor, document version and caret Quick Documentation was opened at:
+    /// typing, moving the caret or switching editors closes the popup.
+    quick_doc_at: Option<(egui::Id, u64, TextSize)>,
     /// Find Usages results shown in the Find tool window.
     usages: Vec<Usage>,
     usages_title: String,
@@ -513,7 +513,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -752,9 +752,7 @@ impl IdeApp {
                 let on_disk = Document::from_bytes(&bytes).text();
                 if on_disk != tab.state.doc.text() && !tab.state.doc.is_modified() {
                     reloaded.push(path.clone());
-                    let carets = tab.state.carets.clone();
-                    tab.state.doc.reset(&on_disk);
-                    tab.state.set_carets(carets);
+                    tab.state.reload_from_bytes(&bytes);
                 }
             }
         }
@@ -1287,8 +1285,11 @@ impl IdeApp {
             if mtime.is_some() && mtime == self.disk_mtimes.get(&path).copied() {
                 continue; // our own save
             }
-            let on_disk = match std::fs::read(&path) {
-                Ok(b) => Document::from_bytes(&b).text(),
+            let (bytes, on_disk) = match std::fs::read(&path) {
+                Ok(b) => {
+                    let text = Document::from_bytes(&b).text();
+                    (b, text)
+                }
                 Err(_) => {
                     self.set_status(format!("{} was deleted on disk", path.display()));
                     continue;
@@ -1305,9 +1306,7 @@ impl IdeApp {
                     self.external_changes.push(path.clone());
                 }
             } else {
-                let carets = self.tabs[i].state.carets.clone();
-                self.tabs[i].state.doc.reset(&on_disk);
-                self.tabs[i].state.set_carets(carets);
+                self.tabs[i].state.reload_from_bytes(&bytes);
                 self.record_mtime(&path);
                 self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
             }
@@ -1317,10 +1316,7 @@ impl IdeApp {
     fn reload_tab_from_disk(&mut self, i: usize) {
         let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return };
         if let Ok(b) = std::fs::read(&path) {
-            let on_disk = Document::from_bytes(&b).text();
-            let carets = self.tabs[i].state.carets.clone();
-            self.tabs[i].state.doc.reset(&on_disk);
-            self.tabs[i].state.set_carets(carets);
+            self.tabs[i].state.reload_from_bytes(&b);
             self.record_mtime(&path);
             self.set_status(format!("Reloaded {}", path.display()));
         }
@@ -2369,7 +2365,7 @@ impl IdeApp {
         }
         let title = format!("{} – RustPy", self.tabs[i].state.title());
         let theme = self.theme.clone();
-        let opts = self.edit_options();
+        let opts = self.edit_options_for(i);
         let font_size = self.font_size();
         let keymap = self.keymap.clone();
         let tab_path = self.tabs[i].state.path.clone();
@@ -2657,9 +2653,11 @@ impl IdeApp {
             }
             return;
         }
+        // The file's indentation (detected / EditorConfig) and EditorConfig max_line_length.
+        let file_opts = crate::editor::indent_options::file_edit_options(&self.settings.editor, &tab.state).0;
         let mut opts = rustpy_format::FormatOptions::pep8();
-        opts.max_line_length = self.settings.editor.right_margin.max(40);
-        opts.indent = self.settings.editor.indent_size.max(1);
+        opts.max_line_length = file_opts.right_margin.max(40);
+        opts.indent = file_opts.indent_size.max(1);
         opts.quote = match cs.quote_style.as_str() {
             "double" => rustpy_format::QuoteStyle::Double,
             "single" => rustpy_format::QuoteStyle::Single,
@@ -2705,7 +2703,8 @@ impl IdeApp {
         }
         let caret = usize::from(st.primary().head());
         let text = st.doc.text();
-        let indent = if self.settings.editor.use_tab_character { "\t".to_string() } else { " ".repeat(self.settings.editor.indent_size.max(1)) };
+        let file_opts = self.edit_options_for(i);
+        let indent = if file_opts.use_tabs { "\t".to_string() } else { " ".repeat(file_opts.indent_size.max(1)) };
         let Some((range, exp)) = rustpy_emmet::expand_at(&text, caret, lang, &indent) else { return false };
         let r = TextRange::new(TextSize::new(range.start as u32), TextSize::new(range.end as u32));
         let new_caret = TextSize::new((range.start + exp.caret) as u32);
@@ -3530,6 +3529,7 @@ impl IdeApp {
         let Some(i) = self.active else { return };
         let Some((analysis, file)) = self.analysis_file(i) else { return };
         let caret = self.tabs[i].state.primary().head();
+        self.param_info_at = Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), caret));
         match features::signature_help(&analysis, &file, caret) {
             Some(h) => self.param_info = Some(h),
             None => {
@@ -3576,11 +3576,23 @@ impl IdeApp {
     }
 
     fn open_everywhere(&mut self, tab: EverywhereTab) {
-        let now = self.frame_count as f64 / 60.0;
+        // Wall-clock seconds (an idle UI renders few frames).
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         if let Some(p) = &self.project {
-            if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) && now - self.everywhere.symbols_scanned_at > 30.0 {
-                self.everywhere.symbols = crate::search_ui::scan_symbols(&p.root);
-                self.everywhere.symbols_scanned_at = now;
+            if matches!(tab, EverywhereTab::All | EverywhereTab::Symbols) {
+                if now - self.everywhere.symbols_scanned_at > 5.0 {
+                    self.everywhere.symbols = crate::search_ui::scan_symbols(&p.root);
+                    self.everywhere.symbols_scanned_at = now;
+                }
+                // Open editors' current text wins: unsaved functions are found too.
+                let root = p.root.clone();
+                for t in &self.tabs {
+                    let Some(path) = t.state.path.as_ref().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py") && p.starts_with(&root)) else { continue };
+                    if t.state.doc.is_modified() {
+                        self.everywhere.symbols.retain(|(_, _, sp, _)| sp != path);
+                        self.everywhere.symbols.extend(crate::search_ui::symbols_in_text(path, &t.state.doc.text()));
+                    }
+                }
             }
         }
         self.everywhere.open(tab);
@@ -3636,7 +3648,10 @@ impl IdeApp {
         let Some((analysis, file)) = self.analysis_file(i) else { return };
         let off = self.tabs[i].state.primary().head();
         match features::hover_at(&analysis, &file, off) {
-            Some(info) => self.quick_doc = Some(info),
+            Some(info) => {
+                self.quick_doc = Some(info);
+                self.quick_doc_at = Some((self.tabs[i].view.id, self.tabs[i].state.doc.version(), off));
+            }
             None => self.set_status("No documentation found"),
         }
     }
@@ -3731,10 +3746,12 @@ impl IdeApp {
         }
         let Some(tab) = self.tabs.get_mut(i) else { return false };
         let Some(path) = tab.state.path.clone() else { return false };
-        if self.settings.editor.ensure_newline_at_eof && !tab.state.doc.is_empty() && !tab.state.doc.text().ends_with('\n') {
-            let end = tab.state.doc.len();
-            let carets = tab.state.carets.clone();
-            tab.state.apply(vec![rustpy_text::Edit::insert(end, "\n")], carets, rustpy_text::EditGroup::Separate, Some("Add newline"));
+        // Read-only views (image tabs, the hex view of binary files, library
+        // sources) are never written: saving them would replace the file with
+        // their display text (or nothing).
+        if tab.image.is_some() || tab.state.doc.is_read_only() {
+            tab.state.doc.mark_saved();
+            return true;
         }
         if self.settings.code_style.format_on_save && self.tabs[i].state.language == Language::Python && self.active == Some(i) {
             self.reformat_code();
@@ -3748,11 +3765,12 @@ impl IdeApp {
                 }
             }
         }
+        self.apply_save_actions(i);
         let tab = &mut self.tabs[i];
         let bytes = tab.state.doc.to_bytes();
         self.snapshot(i, "Save");
         let tab = &mut self.tabs[i];
-        match std::fs::write(&path, bytes) {
+        match crate::editor::save_actions::safe_write(&path, &bytes) {
             Ok(()) => {
                 tab.state.doc.mark_saved();
                 if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
@@ -3870,21 +3888,12 @@ impl IdeApp {
         self.status = Some((msg.into(), 0.0));
     }
 
+    /// Edit options of the active editor (see `edit_options_for`).
     fn edit_options(&self) -> EditOptions {
-        let mut opts = self.base_edit_options();
-        if let Some(path) = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()) {
-            let ec = rustpy_settings::editorconfig::resolve(&path);
-            if let Some(style) = &ec.indent_style {
-                opts.use_tabs = style.eq_ignore_ascii_case("tab");
-            }
-            if let Some(n) = ec.indent_size {
-                opts.indent_size = n.clamp(1, 16);
-            }
-            if let Some(n) = ec.tab_width {
-                opts.tab_size = n.clamp(1, 16);
-            }
+        match self.active {
+            Some(i) => self.edit_options_for(i),
+            None => self.base_edit_options(),
         }
-        opts
     }
 
     fn base_edit_options(&self) -> EditOptions {
@@ -3923,10 +3932,22 @@ impl IdeApp {
             }
             CloseOtherEditors => {
                 if let Some(a) = self.active {
-                    let keep = self.tabs.remove(a);
-                    self.tabs.retain(|t| t.state.doc.is_modified());
-                    self.tabs.insert(0, keep);
-                    self.active = Some(0);
+                    self.close_other_tabs(a);
+                }
+            }
+            CloseTabsToTheLeft | CloseTabsToTheRight => {
+                if let Some(a) = self.active {
+                    self.close_tabs_beside(a, action == CloseTabsToTheRight);
+                }
+            }
+            CloseAllButPinned => {
+                if let Some(g) = self.active.and_then(|a| self.tabs.get(a)).map(|t| t.group) {
+                    self.close_group_tabs(g, false);
+                }
+            }
+            PinActiveTab => {
+                if let Some(a) = self.active {
+                    self.toggle_pin(a);
                 }
             }
             ReopenClosedTab => {
@@ -3935,11 +3956,7 @@ impl IdeApp {
                 }
             }
             NewFile => self.dialog = Dialog::NewFile(String::new()),
-            NewScratchFile => {
-                let mut s = EditorState::from_text("", Language::Python);
-                s.language = Language::Python;
-                self.push_tab(s);
-            }
+            NewScratchFile => self.dialog = Dialog::NewScratch(String::new(), 0),
             Exit => self.request_exit(),
             Settings => self.dialog = Dialog::Settings,
             About => self.dialog = Dialog::About,
@@ -3951,25 +3968,11 @@ impl IdeApp {
             }
             HelpTopics => self.dialog = Dialog::HelpTopics,
             TipOfTheDay => self.dialog = Dialog::TipOfTheDay(0),
-            Find => {
-                self.find.visible = true;
-                self.find.replace_mode = false;
-                self.find.focus_query = true;
-                self.seed_find_query();
-            }
-            Replace => {
-                self.find.visible = true;
-                self.find.replace_mode = true;
-                self.find.focus_query = true;
-                self.seed_find_query();
-            }
+            Find => self.open_find_bar(false),
+            Replace => self.open_find_bar(true),
             FindNext => self.find_step(false),
             FindPrevious => self.find_step(true),
-            FindWordAtCaret => {
-                self.seed_find_query();
-                self.find.visible = true;
-                self.find_step(false);
-            }
+            FindWordAtCaret => self.find_word_at_caret(),
             GoToLine => self.dialog = Dialog::GoToLine(String::new()),
             NextTab => self.cycle_tab(1),
             PreviousTab => self.cycle_tab(-1),
@@ -4013,10 +4016,7 @@ impl IdeApp {
             GenerateDocstring => self.generate_docstring(),
             QuickDocumentation => self.quick_documentation(),
             ShowIntentionActions => self.open_intentions(),
-            ParameterInfo => {
-                self.param_info_auto = false;
-                self.update_param_info(true);
-            }
+            ParameterInfo => self.update_param_info(true),
             FindUsages => self.find_usages(),
             HighlightUsagesInFile => self.highlight_usages_sticky(),
             Rename => {
@@ -4841,6 +4841,7 @@ impl IdeApp {
             Escape => {
                 if self.find.visible {
                     self.find.visible = false;
+                    self.find.scope = None;
                     self.focus_editor = true;
                 }
             }
@@ -4888,36 +4889,6 @@ impl IdeApp {
         self.focus_editor = true;
     }
 
-    fn seed_find_query(&mut self) {
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-            let k = tab.state.primary();
-            let text = if k.has_selection() { tab.state.doc.slice(k.range()) } else { tab.state.doc.word_range_at(k.head()).map(|r| tab.state.doc.slice(r)).unwrap_or_default() };
-            if !text.is_empty() && !text.contains('\n') {
-                self.find.query = text;
-            }
-        }
-    }
-
-    fn find_step(&mut self, backwards: bool) {
-        self.find_step_impl(backwards, false);
-    }
-
-    fn find_step_impl(&mut self, backwards: bool, incremental: bool) {
-        let q = self.find.query.clone();
-        let cs = self.find.case_sensitive;
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-            let found = if incremental { tab.state.find_incremental(&q, cs) } else { tab.state.find_next(&q, cs, backwards) };
-            if !found {
-                self.find.message = "No matches".into();
-            }
-            self.find.matches = tab.state.find_all(&q, cs);
-            if !self.find.matches.is_empty() {
-                let idx = self.find.matches.iter().position(|m| *m == tab.state.primary().range()).map(|i| i + 1).unwrap_or(0);
-                self.find.message = format!("{idx}/{}", self.find.matches.len());
-            }
-        }
-    }
-
     // ----- UI --------------------------------------------------------------
 
     fn global_shortcuts(&mut self, ui: &mut egui::Ui) {
@@ -4931,6 +4902,7 @@ impl IdeApp {
             let now = ui.input(|i| i.time);
             if now - self.last_shift_press < 0.35 && !self.everywhere.visible {
                 self.open_everywhere(EverywhereTab::All);
+                self.learn_observe(Action::SearchEverywhere);
                 self.last_shift_press = -10.0;
             } else {
                 self.last_shift_press = now;
@@ -5081,8 +5053,8 @@ impl IdeApp {
             if terminal_focused && !matches!(action, Action::ToggleTerminal | Action::HideAllToolWindows | Action::ToggleProjectView | Action::Switcher | Action::SearchEverywhere | Action::FindAction | Action::Exit | Action::Settings | Action::Run | Action::Stop | Action::NextTab | Action::PreviousTab) {
                 continue; // let the shell see the key (Terminal → "Override IDE shortcuts")
             }
-            if view::is_editor_action(action) && editor_focused {
-                continue; // the editor handles it
+            if view::is_editor_action(action) && editor_focused || self.find_bar_owns_key(action) {
+                continue; // the editor (or the focused find bar) handles it
             }
             if matches!(action, Action::Cut | Action::Copy | Action::Paste) && !editor_focused && ui.memory(|m| m.focused().is_some()) {
                 // Shift+Insert & co. in a text field: hand it egui's clipboard event.
@@ -5320,7 +5292,7 @@ impl IdeApp {
                 }
             });
             ui.menu_button("Window", |ui| {
-                for a in [Action::NextTab, Action::PreviousTab, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab] {
+                for a in [Action::NextTab, Action::PreviousTab, Action::PinActiveTab, Action::CloseAllButPinned, Action::CloseTabsToTheLeft, Action::CloseTabsToTheRight, Action::SplitVertically, Action::SplitHorizontally, Action::ChangeSplitOrientation, Action::MoveTabToOppositeGroup, Action::NextSplitter, Action::Unsplit, Action::UnsplitAll, Action::DetachTab, Action::ReattachTab] {
                     item(ui, &mut pending, a);
                 }
             });
@@ -5450,21 +5422,11 @@ impl IdeApp {
                     }
                     (pos_text, tab.state.doc.line_ending(), tab.state.doc.encoding().label(), tab.state.doc.is_read_only(), tab.state.language_label(), tab.state.overwrite_mode)
                 });
-                if let Some((pos_text, le, enc_label, read_only, lang_name, overwrite)) = tab_info {
+                if let Some((pos_text, _le, enc_label, read_only, lang_name, overwrite)) = tab_info {
                     if ui.add(egui::Label::new(egui::RichText::new(pos_text).color(theme.text)).sense(Sense::click())).on_hover_text("Go to Line:Column (Ctrl+G)").clicked() {
                         self.dialog = Dialog::GoToLine(String::new());
                     }
-                    ui.menu_button(egui::RichText::new(le.label()).color(theme.text), |ui| {
-                        ui.label(egui::RichText::new("Line Separator").color(theme.text_dim).small());
-                        for (label, v) in [("LF - Unix and macOS (\\n)", rustpy_text::LineEnding::Lf), ("CRLF - Windows (\\r\\n)", rustpy_text::LineEnding::CrLf), ("CR - Classic Mac OS (\\r)", rustpy_text::LineEnding::Cr)] {
-                            if ui.selectable_label(le == v, label).clicked() {
-                                if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                    t.state.doc.set_line_ending(v);
-                                }
-                                ui.close();
-                            }
-                        }
-                    }).response.on_hover_text("Line separator — click to convert");
+                    self.line_separator_widget(ui);
                     ui.menu_button(egui::RichText::new(enc_label).color(theme.text), |ui| {
                         ui.label(egui::RichText::new("File Encoding").color(theme.text_dim).small());
                         ui.label("UTF-8 (files are written as UTF-8)");
@@ -5479,37 +5441,7 @@ impl IdeApp {
                             ui.close();
                         }
                     }).response.on_hover_text("File encoding");
-                    let indent = if self.settings.editor.use_tab_character { "Tab".to_string() } else { format!("{} spaces", self.settings.editor.indent_size) };
-                    ui.menu_button(egui::RichText::new(indent).color(theme.text), |ui| {
-                        ui.label(egui::RichText::new("Indent").color(theme.text_dim).small());
-                        for n in [2usize, 4, 8] {
-                            if ui.selectable_label(!self.settings.editor.use_tab_character && self.settings.editor.indent_size == n, format!("{n} spaces")).clicked() {
-                                self.settings.editor.use_tab_character = false;
-                                self.settings.editor.indent_size = n;
-                                let _ = self.settings.save();
-                                ui.close();
-                            }
-                        }
-                        if ui.selectable_label(self.settings.editor.use_tab_character, "Tab").clicked() {
-                            self.settings.editor.use_tab_character = true;
-                            let _ = self.settings.save();
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Convert indents to spaces").clicked() {
-                            if let Some(t) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                                let n = self.settings.editor.indent_size.max(1);
-                                let text = t.state.doc.text();
-                                let converted: String = text.lines().map(|l| { let lead = l.len() - l.trim_start_matches(['\t', ' ']).len(); let mut col = 0; let mut out = String::new(); for c in l[..lead].chars() { if c == '\t' { let w = n - col % n; out.push_str(&" ".repeat(w)); col += w; } else { out.push(' '); col += 1; } } out + &l[lead..] }).collect::<Vec<_>>().join("\n") + if text.ends_with('\n') { "\n" } else { "" };
-                                if converted != text {
-                                    let whole = TextRange::new(TextSize::new(0), t.state.doc.len());
-                                    let carets = t.state.carets.clone();
-                                    t.state.apply(vec![rustpy_text::Edit::replace(whole, converted)], carets, rustpy_text::EditGroup::Separate, Some("Convert indents"));
-                                }
-                            }
-                            ui.close();
-                        }
-                    }).response.on_hover_text("Indentation — click to change");
+                    self.indent_status_widget(ui);
                     if read_only {
                         ui.label(egui::RichText::new("read-only").color(theme.warning)).on_hover_text("This file is read-only (library/stub). Copy it into the project to edit.");
                     }
@@ -5592,153 +5524,6 @@ impl IdeApp {
         }
     }
 
-    fn tab_bar(&mut self, ui: &mut egui::Ui, group: u8) {
-        let group_active = self.group_active_tab(group);
-        let theme = self.theme.clone();
-        let bar_h = 30.0;
-        let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), bar_h), Sense::hover());
-        ui.painter().rect_filled(bar_rect, 0.0, theme.tab_bar_bg);
-        ui.painter().line_segment([bar_rect.left_bottom(), bar_rect.right_bottom()], Stroke::new(1.0, theme.border));
-        let mut x = bar_rect.left();
-        let mut to_close = None;
-        let mut to_activate = None;
-        let font = egui::FontId::proportional(13.0);
-        for (i, tab) in self.tabs.iter().enumerate() {
-            if tab.group != group {
-                continue;
-            }
-            let title = tab.state.title();
-            let modified = tab.state.doc.is_modified();
-            let label = if modified && self.settings.editor.mark_modified_tabs_with_asterisk { format!("*{title}") } else { title };
-            let is_preview = tab.preview && !modified;
-            let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), theme.text)).size().x;
-            let w = text_w + 40.0 + if tab.pinned { 12.0 } else { 0.0 };
-            let rect = Rect::from_min_size(Pos2::new(x, bar_rect.top()), Vec2::new(w, bar_h));
-            let resp = ui.interact(rect, ui.id().with(("tab", i)), Sense::click());
-            let active = group_active == Some(i);
-            let bg = if active { theme.tab_active_bg } else if resp.hovered() { theme.tab_hover_bg } else { theme.tab_bar_bg };
-            ui.painter().rect_filled(rect, 0.0, bg);
-            if active {
-                ui.painter().rect_filled(Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 2.0), rect.right_bottom()), 0.0, theme.tab_underline);
-            }
-            let color = if modified { theme.modified } else { theme.text };
-            if is_preview {
-                let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), color));
-                let mut job = egui::text::LayoutJob::default();
-                job.append(&label, 0.0, egui::text::TextFormat { font_id: font.clone(), color, italics: true, ..Default::default() });
-                let g = ui.fonts_mut(|f| f.layout_job(job));
-                ui.painter().galley(Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), g, color);
-            } else {
-                ui.painter().text(Pos2::new(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, &label, font.clone(), color);
-            }
-            // Close button.
-            let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(14.0));
-            let close_resp = ui.interact(close_rect, ui.id().with(("tab_close", i)), Sense::click());
-            if close_resp.hovered() {
-                ui.painter().rect_filled(close_rect, 3.0, theme.hover_bg);
-            }
-            if active || resp.hovered() || close_resp.hovered() {
-                ui.painter().text(close_rect.center(), Align2::CENTER_CENTER, "×", egui::FontId::proportional(15.0), theme.text_dim);
-            }
-            if close_resp.clicked() || resp.middle_clicked() {
-                to_close = Some(i);
-            } else if resp.clicked() {
-                to_activate = Some(i);
-            }
-            if let Some(p) = &tab.state.path {
-                resp.on_hover_text(p.display().to_string());
-            }
-            ui.painter().line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, theme.border));
-            x += w;
-        }
-        if let Some(i) = to_activate {
-            self.active = Some(i);
-            self.focus_editor = true;
-        }
-        if let Some(i) = to_close {
-            self.request_close_tab(i);
-        }
-    }
-
-    fn find_bar(&mut self, ui: &mut egui::Ui) {
-        let mut do_find: Option<bool> = None;
-        let mut incremental = false;
-        let mut close = false;
-        let theme = self.theme.clone();
-        egui::Frame::new().fill(theme.panel_bg).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.find.query).desired_width(280.0).hint_text("Search"));
-                if self.find.focus_query {
-                    resp.request_focus();
-                    crate::theme::select_all_text(ui, &resp, &self.find.query);
-                    self.find.focus_query = false;
-                }
-                if resp.changed() {
-                    incremental = true;
-                    do_find = Some(false);
-                    self.find.message.clear();
-                }
-                let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if enter {
-                    do_find = Some(ui.input(|i| i.modifiers.shift));
-                }
-                if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    close = true;
-                }
-                if ui.checkbox(&mut self.find.case_sensitive, "Match Case").changed() {
-                    do_find = Some(false);
-                }
-                if ui.button("↑").on_hover_text("Previous Occurrence (Shift+F3)").clicked() {
-                    do_find = Some(true);
-                }
-                if ui.button("↓").on_hover_text("Next Occurrence (F3)").clicked() {
-                    do_find = Some(false);
-                }
-                ui.label(egui::RichText::new(&self.find.message).color(if self.find.message == "No matches" { theme.error } else { theme.text_dim }));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("×").clicked() {
-                        close = true;
-                    }
-                    if ui.selectable_label(self.find.replace_mode, "Replace").clicked() {
-                        self.find.replace_mode = !self.find.replace_mode;
-                    }
-                });
-            });
-            if self.find.replace_mode {
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.find.replacement).desired_width(280.0).hint_text("Replace"));
-                    let q = self.find.query.clone();
-                    let r = self.find.replacement.clone();
-                    let cs = self.find.case_sensitive;
-                    if ui.button("Replace").clicked() {
-                        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                            tab.state.replace_current(&q, &r, cs);
-                            do_find = Some(false);
-                        }
-                    }
-                    if ui.button("Replace All").clicked() {
-                        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                            let n = tab.state.replace_all(&q, &r, cs);
-                            self.find.message = format!("{n} replaced");
-                            self.find.matches.clear();
-                        }
-                    }
-                    if ui.button("Exclude").clicked() {
-                        do_find = Some(false);
-                    }
-                });
-            }
-        });
-        if let Some(backwards) = do_find {
-            self.find_step_impl(backwards, incremental);
-        }
-        if close {
-            self.find.visible = false;
-            self.find.matches.clear();
-            self.focus_editor = true;
-        }
-    }
-
     fn editor_area(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         if self.project.is_none() && self.tabs.is_empty() {
@@ -5785,7 +5570,7 @@ impl IdeApp {
         };
         if self.active != Some(i) {
             // Inactive group: draw its editor without keyboard focus; clicking it activates the group.
-            let opts = self.edit_options();
+            let opts = self.edit_options_for(i);
             let font_size = self.font_size();
             let keymap = self.keymap.clone();
             let tab_path = self.tabs[i].state.path.clone();
@@ -6002,14 +5787,18 @@ impl IdeApp {
                 self.draw_completion(ui, rect);
             }
         }
-        // Parameter info: auto-show after typing '(' or ','; hide when leaving the call.
-        if typed.ends_with('(') || typed.ends_with(',') {
-            self.param_info_auto = true;
-            self.update_param_info(false);
-        } else if self.param_info.is_some() && (!typed.is_empty() || version != self.completion.doc_version) && self.param_info_auto {
+        // Parameter info: auto-show after typing '(' or ','. While it is open,
+        // typing or moving the caret follows the current argument and leaving
+        // the call's parentheses closes it (Ctrl+P popups included).
+        let here = Some((self.tabs[i].view.id, version, caret));
+        let active = self.active == Some(i);
+        if active && (typed.ends_with('(') || typed.ends_with(',') || (self.param_info.is_some() && self.param_info_at != here)) {
             self.update_param_info(false);
         }
-        if let Some(h) = self.param_info.clone() {
+        if self.quick_doc.is_some() && active && self.quick_doc_at != here {
+            self.quick_doc = None;
+        }
+        if let Some(h) = self.param_info.clone().filter(|_| active) {
             if let Some(rect) = caret_rect {
                 self.draw_param_info(ui, rect, &h);
             }
@@ -6070,7 +5859,7 @@ impl IdeApp {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
         // Quick documentation popup (Ctrl+Q).
-        if let Some(info) = self.quick_doc.clone() {
+        if let Some(info) = self.quick_doc.clone().filter(|_| active) {
             let theme = self.theme.clone();
             let anchor = caret_rect.map(|r| r.left_bottom() + Vec2::new(0.0, 4.0)).unwrap_or(Pos2::new(200.0, 200.0));
             let mut close = false;
@@ -7553,6 +7342,10 @@ impl IdeApp {
                                 if let Some(rest) = t.state.path.as_ref().and_then(|p| p.strip_prefix(&path).ok()).map(Path::to_path_buf) {
                                     t.state.path = Some(if rest.as_os_str().is_empty() { new_path.clone() } else { new_path.join(rest) });
                                     t.state.synced_version = None;
+                                    // A new extension (`scratch.py` → `notes.md`) changes the language.
+                                    if t.state.path.as_deref() == Some(new_path.as_path()) && path.extension() != new_path.extension() && t.image.is_none() && t.notebook.is_none() {
+                                        t.state.set_language(Language::from_path(&new_path));
+                                    }
                                 }
                             }
                             self.invalidate_analysis_paths(&[path.clone(), new_path.clone()]);
@@ -8344,6 +8137,7 @@ impl IdeApp {
                 self.settings_window(ctx);
             }
             Dialog::OpenPath(b) => self.open_path_dialog(ctx, b),
+            Dialog::NewScratch(query, selected) => self.new_scratch_dialog(ctx, query, selected),
             Dialog::LocalHistory(st) => self.local_history_dialog(ctx, st),
             Dialog::FolderHistory(st) => self.folder_history_dialog(ctx, st),
             Dialog::Structural(st) => self.structural_dialog(ctx, st),
@@ -8864,6 +8658,8 @@ impl eframe::App for IdeApp {
                         self.set_status(format!("Copied {}", path.display()));
                     }
                     Some(TreeAction::Run(path)) => self.run_config(self.script_run_config(&path)),
+                    Some(TreeAction::NewScratch) => self.dialog = Dialog::NewScratch(String::new(), 0),
+                    Some(TreeAction::ChangeScratchLanguage(path, ext)) => self.change_scratch_language(&path, ext),
                     Some(TreeAction::OpenInTerminal(dir)) => {
                         self.bottom = Some(BottomTool::Terminal);
                         let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
