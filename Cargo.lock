@@ -3763,6 +3763,7 @@ dependencies = [
  "rustpy-http",
  "rustpy-notebook",
  "rustpy-packages",
+ "rustpy-plugins",
  "rustpy-regex",
  "rustpy-run",
  "rustpy-search",

@@ -184,6 +184,17 @@ impl ProjectTree {
                         ui.close();
                     }
                 }
+                // File templates contributed by plugins.
+                let plugin_templates = crate::plugin_host::file_template_menu_entries();
+                if !plugin_templates.is_empty() {
+                    ui.separator();
+                }
+                for (label, kind) in plugin_templates {
+                    if ui.button(label).clicked() {
+                        *action = Some(TreeAction::NewFile(dir_for_new.clone(), kind));
+                        ui.close();
+                    }
+                }
                 ui.separator();
                 if ui.button("Python Package").clicked() {
                     *action = Some(TreeAction::NewPackage(dir_for_new.clone()));

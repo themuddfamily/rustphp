@@ -17,6 +17,7 @@ mod editor_actions;
 mod local_history;
 #[cfg(test)]
 mod menu_tests;
+mod plugins_ui;
 mod project_dialogs;
 mod project_open;
 mod project_setup;
@@ -500,7 +501,7 @@ impl IdeApp {
     pub fn new(settings: Settings, open: Option<PathBuf>) -> Self {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
-        let keymap = Keymap::preset(&settings.keymap);
+        let keymap = crate::plugin_host::keymap(&settings.keymap);
         let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, param_info: None, param_info_auto: false, usages: Vec::new(), usages_title: String::new(), breakpoints: std::collections::HashMap::new(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, back_stack: Vec::new(), forward_stack: Vec::new(), last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0 };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
@@ -2435,19 +2436,12 @@ impl IdeApp {
         }
     }
 
-    /// Expands `$FilePath$`-style macros of External Tools / File Watchers.
-    fn expand_macros(&self, text: &str, file: Option<&Path>) -> String {
+    /// Values of the `$FilePath$`-style macros of External Tools / File Watchers.
+    fn macro_values(&self, file: Option<&Path>) -> Vec<(&'static str, String)> {
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
         let line = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.doc.line_of(t.state.primary().head()) + 1).unwrap_or(1);
-        let interp_dir = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).and_then(|i| i.path.parent().map(|d| d.display().to_string())).unwrap_or_default();
-        let f = file.map(|p| p.to_path_buf()).unwrap_or_default();
-        text.replace("$FilePath$", &f.display().to_string())
-            .replace("$FileDir$", &f.parent().map(|d| d.display().to_string()).unwrap_or_default())
-            .replace("$FileNameWithoutExtension$", &f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-            .replace("$FileName$", &f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-            .replace("$ProjectFileDir$", &root.display().to_string())
-            .replace("$LineNumber$", &line.to_string())
-            .replace("$PyInterpreterDirectory$", &interp_dir)
+        let interp_dir = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).and_then(|i| i.path.parent().map(Path::to_path_buf));
+        crate::plugin_host::tool_macro_values(file, &root, line, interp_dir.as_deref())
     }
 
     /// Runs an external tool (or file watcher command) in the Run tool window via a shell script.
@@ -2457,9 +2451,11 @@ impl IdeApp {
             return;
         }
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-        let program = self.expand_macros(program, file);
-        let args = self.expand_macros(arguments, file);
-        let cwd = self.expand_macros(working_dir, file);
+        // Program and arguments are shell text: macro values are quoted for sh.
+        let values = self.macro_values(file);
+        let program = crate::plugin_host::expand_macros_for_shell(program, &values);
+        let args = crate::plugin_host::expand_macros_for_shell(arguments, &values);
+        let cwd = crate::plugin_host::expand_macros_verbatim(working_dir, &values);
         let cwd = if cwd.trim().is_empty() { root.clone() } else { PathBuf::from(cwd.trim()) };
         let dir = Settings::config_dir().join("tools");
         let _ = std::fs::create_dir_all(&dir);
@@ -3908,6 +3904,10 @@ impl IdeApp {
             }
             Exit => self.exit_requested = true,
             Settings => self.dialog = Dialog::Settings,
+            Plugins => {
+                self.settings_ui.page = settings_ui::SettingsPage::Plugins;
+                self.dialog = Dialog::Settings;
+            }
             About => self.dialog = Dialog::About,
             KeymapReference => self.dialog = Dialog::KeymapReference,
             SearchStructurally => self.dialog = Dialog::Structural(Box::default()),
@@ -4828,11 +4828,12 @@ impl IdeApp {
 
     /// Re-reads settings from disk and re-applies theme, scheme, keymap and templates.
     fn reload_settings(&mut self, ctx: &egui::Context) {
+        crate::plugin_host::reload();
         self.settings = Settings::load();
         self.theme = UiTheme::for_name(&self.settings.appearance.theme);
         self.scheme = settings_ui::scheme_by_name(&self.settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         self.theme.apply(ctx);
-        self.keymap = Keymap::preset(&self.settings.keymap);
+        self.keymap = crate::plugin_host::keymap(&self.settings.keymap);
         self.shortcuts_applied = false;
         self.templates = load_templates();
     }
@@ -5068,6 +5069,7 @@ impl IdeApp {
             ui.menu_button("File", |ui| {
                 item(ui, &mut pending, Action::NewProject);
                 item(ui, &mut pending, Action::NewFile);
+                self.plugin_file_templates_menu(ui);
                 item(ui, &mut pending, Action::NewScratchFile);
                 item(ui, &mut pending, Action::OpenProject);
                 item(ui, &mut pending, Action::GetFromVcs);
@@ -5245,16 +5247,8 @@ impl IdeApp {
                         item(ui, &mut pending, a);
                     }
                 });
-                let tools = self.settings.external_tools.clone();
-                if !tools.is_empty() {
-                    ui.menu_button("External Tools", |ui| {
-                        for t in tools {
-                            if ui.button(&t.name).clicked() {
-                                self.pending_tool = Some(t.clone());
-                                ui.close();
-                            }
-                        }
-                    });
+                if let Some(t) = crate::plugin_host::external_tools_menu(ui, &self.settings.external_tools) {
+                    self.pending_tool = Some(t);
                 }
             });
             ui.menu_button("Git", |ui| {
@@ -7501,12 +7495,14 @@ impl IdeApp {
                             std::fs::create_dir_all(&p).and_then(|_| std::fs::write(p.join("__init__.py"), "")).map(|_| Some(p.join("__init__.py")))
                         }
                         _ => {
-                            let file_name = ensure_extension(&name, kind);
+                            let file_name = crate::plugin_host::file_name_for(&name, kind).unwrap_or_else(|| ensure_extension(&name, kind));
                             let path = dir.join(&file_name);
                             if path.exists() {
                                 Ok(Some(path))
                             } else {
-                                std::fs::write(&path, file_template(kind, &file_name)).map(|_| Some(path))
+                                let project = self.project.as_ref().and_then(|p| p.root.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                let text = crate::plugin_host::render_file_template(kind, &file_name, &project).unwrap_or_else(|| file_template(kind, &file_name));
+                                std::fs::write(&path, text).map(|_| Some(path))
                             }
                         }
                     };
@@ -8593,6 +8589,7 @@ impl eframe::App for IdeApp {
         }
         self.detached_window(&ctx);
         self.poll_pending_venv(&ctx);
+        self.poll_plugin_jobs(&ctx);
         self.tasks_tick(&ctx);
         {
             let theme = self.theme.clone();
@@ -8854,7 +8851,7 @@ impl eframe::App for IdeApp {
                             t.preview = false;
                         }
                     }
-                    Some(TreeAction::NewFile(dir, kind)) => self.dialog = Dialog::NewFileKind { dir, kind, name: default_name_for(kind).into() },
+                    Some(TreeAction::NewFile(dir, kind)) => self.dialog = Dialog::NewFileKind { dir, kind, name: crate::plugin_host::default_file_name(kind).unwrap_or_else(|| default_name_for(kind).into()) },
                     Some(TreeAction::NewDirectory(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "directory", name: "new_dir".into() },
                     Some(TreeAction::NewPackage(dir)) => self.dialog = Dialog::NewFileKind { dir, kind: "package", name: "new_package".into() },
                     Some(TreeAction::Rename(path)) => self.open_tree_rename(path),
@@ -8996,6 +8993,8 @@ impl eframe::App for IdeApp {
                     "templates" => settings_ui::SettingsPage::LiveTemplates,
                     "interpreter" => settings_ui::SettingsPage::Interpreter,
                     "inspections" => settings_ui::SettingsPage::Inspections,
+                    "plugins" => settings_ui::SettingsPage::Plugins,
+                    "external-tools" => settings_ui::SettingsPage::ExternalTools,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;
@@ -9371,14 +9370,11 @@ fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Di
     (diags, fixes)
 }
 
+/// Builtin live templates, then those of enabled plugins, then the user's own
+/// (a later one replaces an earlier one with the same abbreviation).
 fn load_templates() -> Vec<LiveTemplate> {
-    let mut all = templates::builtin_templates();
     let user = templates::load_user_templates(&Settings::config_dir().join("live_templates.json"));
-    for t in user {
-        all.retain(|b| b.abbreviation != t.abbreviation);
-        all.push(t);
-    }
-    all
+    crate::plugin_host::merge_live_templates(templates::builtin_templates(), &crate::plugin_host::contributions(), user)
 }
 
 /// Shifts `range` through `edits` (applied together, sorted by position). `active` extends on insertion at its end.

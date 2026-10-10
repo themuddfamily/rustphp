@@ -697,7 +697,9 @@ mod tests {
         ] {
             let found = problems(bad);
             assert!(
-                found.iter().any(|p| p.contains("points outside the plugin directory")),
+                found
+                    .iter()
+                    .any(|p| p.contains("points outside the plugin directory")),
                 "{bad:?}: {found:?}"
             );
         }

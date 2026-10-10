@@ -482,7 +482,10 @@ fn quoted_plugin_dir_runs_from_a_directory_with_spaces() {
         format!("#!/bin/sh\nexec {} {}\n", tool.program, tool.arguments),
     )
     .unwrap();
-    let out = std::process::Command::new("sh").arg(&script).output().unwrap();
+    let out = std::process::Command::new("sh")
+        .arg(&script)
+        .output()
+        .unwrap();
     assert!(
         out.status.success(),
         "{}: {}",

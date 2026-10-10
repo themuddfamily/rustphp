@@ -315,6 +315,24 @@ pub fn shipped_bundle(entry: &CatalogEntry) -> Option<&'static [u8]> {
         .find(|bundle| sha256_hex(bundle) == sha)
 }
 
+/// A transport error as text without the URL ureq puts first (the
+/// [`PluginError::Download`] names it already), unless a redirect led to
+/// another URL: "Connection Failed: Connect error: Connection refused".
+fn transport_text(t: &ureq::Transport, requested: &str) -> String {
+    let mut text = match t.url() {
+        Some(failed) if failed.as_str() != requested => format!("{failed}: {}", t.kind()),
+        _ => t.kind().to_string(),
+    };
+    if let Some(message) = t.message() {
+        text.push_str(": ");
+        text.push_str(message);
+    }
+    if let Some(source) = std::error::Error::source(t) {
+        text.push_str(&format!(": {source}"));
+    }
+    text
+}
+
 /// GETs `url` into memory, refusing bodies over `limit` bytes.
 fn http_get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, PluginError> {
     let fail = |message: String| PluginError::Download {
@@ -327,7 +345,7 @@ fn http_get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, Plugi
             "the server answered HTTP {code} {}",
             response.status_text()
         )),
-        ureq::Error::Transport(t) => fail(t.to_string()),
+        ureq::Error::Transport(t) => fail(transport_text(&t, url)),
     })?;
     let too_large = || fail(format!("the response is larger than {} KiB", limit / 1024));
     if let Some(length) = response

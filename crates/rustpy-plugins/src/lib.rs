@@ -64,7 +64,9 @@
 //! - **External tools**: one command plus arguments with the IDE's macros
 //!   ([`TOOL_MACROS`]) and `$PluginDir$` (which may be quoted:
 //!   `"$PluginDir$/conf.toml"`); other `$` uses and shell operators are
-//!   rejected, so the command the IDE shows is the one that runs. Tools run
+//!   rejected, so the command the IDE shows is the one that runs. The IDE
+//!   fills in its macros with [`expand_tool_macros`], which quotes each value
+//!   for the shell (a file name is always one literal argument). Tools run
 //!   only when the user invokes them; installing makes `$PluginDir$/…`
 //!   programs executable.
 //! - **File templates**: a text file; `${NAME}`-style placeholders can be filled
@@ -110,6 +112,7 @@ pub use manifest::{
 };
 pub use registry::{InstallOutcome, InstalledPlugin, PluginRegistry, PLUGINS_DIR, STATE_FILE};
 pub use sha256::{sha256_hex, to_hex, Sha256};
+pub use shell::expand_tool_macros;
 pub use version::{compare_versions, Version};
 
 /// The IDE version plugins are checked against (`min_ide_version`); all

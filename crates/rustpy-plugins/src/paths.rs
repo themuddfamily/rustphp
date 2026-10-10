@@ -15,6 +15,7 @@ pub(crate) const MAX_DEPTH: usize = 16;
 
 /// Names Windows reserves for devices, with or without an extension
 /// (`nul.json` opens the NUL device there); compared case-insensitively.
+#[rustfmt::skip]
 const WINDOWS_DEVICE_NAMES: &[&str] = &[
     "con", "prn", "aux", "nul", "conin$", "conout$", "com0", "com1", "com2", "com3", "com4",
     "com5", "com6", "com7", "com8", "com9", "com\u{b9}", "com\u{b2}", "com\u{b3}", "lpt0", "lpt1",

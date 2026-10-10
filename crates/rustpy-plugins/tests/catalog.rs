@@ -5,8 +5,8 @@ mod common;
 
 use common::{example_dir, plugins_dir_entries, write_plugin, MockServer, Route};
 use rustpy_plugins::{
-    download, download_and_install, pack_bundle, sha256_hex, shipped_bundle, Catalog,
-    CatalogEntry, PluginError, PluginRegistry,
+    download, download_and_install, pack_bundle, sha256_hex, shipped_bundle, Catalog, CatalogEntry,
+    PluginError, PluginRegistry,
 };
 use serde_json::json;
 
@@ -211,6 +211,22 @@ fn fetch_reads_a_catalog_over_http() {
         .to_string()
         .contains("not an http(s) URL"));
     assert_eq!(server.hits(), 4);
+}
+
+#[test]
+fn an_unreachable_catalog_is_reported_once_with_its_url() {
+    // A port nothing listens on: the connection is refused.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}/catalog.json");
+    let err = Catalog::fetch(&url).unwrap_err();
+    assert!(matches!(&err, PluginError::Download { .. }), "{err}");
+    let text = err.to_string();
+    assert_eq!(text.matches(&url).count(), 1, "{text}");
+    assert!(text.contains("Connection Failed"), "{text}");
 }
 
 #[test]
@@ -474,24 +490,42 @@ fn the_bundled_catalog_installs_without_a_network() {
         assert!(shipped_bundle(entry).is_some(), "{} is shipped", entry.id);
         // The download URLs do not resolve; only the shipped bundles can install.
         let outcome = download_and_install(entry, config.path()).unwrap();
-        assert_eq!((outcome.id.as_str(), outcome.version.as_str()), (entry.id.as_str(), entry.version.as_str()));
+        assert_eq!(
+            (outcome.id.as_str(), outcome.version.as_str()),
+            (entry.id.as_str(), entry.version.as_str())
+        );
     }
     let registry = PluginRegistry::load(config.path());
     assert_eq!(registry.plugins().len(), SHIPPED.len());
     for plugin in registry.plugins() {
         assert!(plugin.is_active(), "{}: {:?}", plugin.id, plugin.errors);
-        assert!(plugin.warnings.is_empty(), "{}: {:?}", plugin.id, plugin.warnings);
+        assert!(
+            plugin.warnings.is_empty(),
+            "{}: {:?}",
+            plugin.id,
+            plugin.warnings
+        );
     }
     let c = registry.contributions();
     assert!(c.color_scheme("Solarized Dark").is_some());
-    assert_eq!(c.keymap("Emacs").unwrap().bindings["GotoAction"], ["Ctrl+Shift+A", "Alt+X"]);
+    assert_eq!(
+        c.keymap("Emacs").unwrap().bindings["GotoAction"],
+        ["Ctrl+Shift+A", "Alt+X"]
+    );
     let names: Vec<&str> = c.file_templates.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Pytest Module", "Pytest conftest.py"]);
     assert_eq!(c.external_tools[0].tool.name, "pytest current file");
     assert_eq!(c.external_tools[0].tool.group, "Pytest");
-    let abbreviations: Vec<String> = c.all_live_templates().into_iter().map(|t| t.abbreviation).collect();
+    let abbreviations: Vec<String> = c
+        .all_live_templates()
+        .into_iter()
+        .map(|t| t.abbreviation)
+        .collect();
     for abbr in ["bp", "logger", "todo", "fixture", "param", "raises"] {
-        assert!(abbreviations.iter().any(|a| a == abbr), "{abbr} in {abbreviations:?}");
+        assert!(
+            abbreviations.iter().any(|a| a == abbr),
+            "{abbr} in {abbreviations:?}"
+        );
     }
 
     // The same bundle listed by another catalog (another URL) is downloaded.

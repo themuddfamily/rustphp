@@ -36,6 +36,7 @@ rustpy-spell.workspace = true
 base64 = "0.22"
 arboard = { version = "3", default-features = false }
 rustpy-console.workspace = true
+rustpy-plugins.workspace = true
 dirs.workspace = true
 chrono.workspace = true
 pulldown-cmark.workspace = true

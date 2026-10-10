@@ -363,6 +363,9 @@ pub struct Settings {
     pub refactoring: RefactoringSettings,
     pub external_tools: Vec<ExternalTool>,
     pub file_watchers: Vec<FileWatcher>,
+    /// Settings › Plugins › Marketplace: URL of the plugin catalog (JSON);
+    /// empty = the catalog bundled with the IDE.
+    pub plugin_catalog_url: String,
     /// Browser command for "Open in Browser" (empty = system default).
     pub browser: String,
     /// Semantic highlighting of local variables and parameters ("rainbow").
@@ -630,6 +633,15 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor": {"font_size": 15, "bogus": 1}, "future": true}"#).unwrap();
         assert_eq!(s.editor.font_size, 15.0);
         assert_eq!(s.editor.tab_size, 4);
+    }
+
+    #[test]
+    fn plugin_catalog_url_defaults_to_the_bundled_catalog_and_roundtrips() {
+        // Settings files from before plugins: empty = the catalog bundled with the IDE.
+        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap().plugin_catalog_url, "");
+        let s = Settings { plugin_catalog_url: "https://example.com/catalog.json".into(), ..Settings::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.plugin_catalog_url, s.plugin_catalog_url);
     }
 
     #[test]

@@ -77,6 +77,7 @@ The workspace is split into crates under [crates/](crates):
 | `rustpy-packages`, `rustpy-http`, `rustpy-db`, `rustpy-docker` | pip/PyPI/OSV, HTTP client, SQLite tools, Docker CLI |
 | `rustpy-search`, `rustpy-templates`, `rustpy-regex`, `rustpy-grammar` | Find in files, live templates, regex injection, grammar checks |
 | `rustpy-ai` | AI Assistant backend (Anthropic Messages API, streaming) |
+| `rustpy-plugins` | Declarative plugins (Settings › Plugins): manifests, install/enable/uninstall, Marketplace catalog, contributed templates, schemes, keymaps, tools |
 | `rustpy-settings`, `rustpy-core` | Settings and project files, shared types |
 
 Checks run by CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)):

@@ -536,7 +536,9 @@ impl PluginRegistry {
         let manifest = validated.manifest;
         for decl in &manifest.contributes.external_tools {
             if let Some(rel) = plugin_program(decl) {
-                let path = staging.path.join(safe_relative_path(rel).map_err(PluginError::invalid)?);
+                let path = staging
+                    .path
+                    .join(safe_relative_path(rel).map_err(PluginError::invalid)?);
                 make_executable(&path)?;
             }
         }

@@ -150,7 +150,9 @@ pub(crate) fn unpack_bundle(bytes: &[u8], dest: &Path) -> Result<(), PluginError
                 let executable = match obj.get("executable") {
                     None | Some(Value::Null) => false,
                     Some(Value::Bool(b)) => *b,
-                    Some(_) => return Err(bad(format!("`{rel}`: `executable` must be true or false"))),
+                    Some(_) => {
+                        return Err(bad(format!("`{rel}`: `executable` must be true or false")))
+                    }
                 };
                 let data = match (obj.get("text"), obj.get("base64")) {
                     (Some(Value::String(text)), None) => text.as_bytes().to_vec(),

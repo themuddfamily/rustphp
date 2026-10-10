@@ -687,7 +687,14 @@ fn only_regular_files_are_read_as_bundles() {
 fn bundles_with_windows_device_names_are_refused() {
     let config = tempfile::tempdir().unwrap();
     let mut registry = PluginRegistry::load(config.path());
-    for name in ["con", "nul.json", "aux/x.json", "com1.txt", "lpt1", "x/PRN.md"] {
+    for name in [
+        "con",
+        "nul.json",
+        "aux/x.json",
+        "com1.txt",
+        "lpt1",
+        "x/PRN.md",
+    ] {
         let bytes = bundle_with(json!({"plugin.json": HOSTILE_MANIFEST, name: "x"}));
         let err = registry.install_bundle_bytes(&bytes).unwrap_err();
         assert!(
@@ -734,7 +741,10 @@ fn leftovers_of_crashed_installs_are_cleaned_up() {
     let plugins = config.path().join("plugins");
     let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
     let age = |path: &std::path::Path| {
-        fs::File::open(path).unwrap().set_modified(old_time).unwrap();
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
     };
     // A crash between moving the old version away and moving the new one in.
     let lost = plugins.join(".old-1-2-3");
