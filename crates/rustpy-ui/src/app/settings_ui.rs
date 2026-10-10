@@ -263,8 +263,11 @@ def main(name: str = "world") -> None:
 "#;
 
 impl IdeApp {
-    /// Applies `settings.custom_shortcuts` on top of the default keymap.
+    /// Rebuilds the keymap: the configured keymap (`settings.keymap`, a
+    /// bundled preset or a plugin's keymap) with `settings.custom_shortcuts`
+    /// on top. Runs on the first frame and whenever the keymap or the plugins change.
     pub(super) fn apply_custom_shortcuts(&mut self) {
+        self.keymap = crate::plugin_host::keymap(&self.settings.keymap);
         for (id, chords) in &self.settings.custom_shortcuts {
             if let Some(action) = Keymap::action_by_id(id) {
                 self.keymap.clear_action(action);
@@ -863,7 +866,6 @@ impl IdeApp {
                 }
             });
             if let Some(n) = pick {
-                self.keymap = crate::plugin_host::keymap(&n);
                 self.settings.keymap = n;
                 self.apply_custom_shortcuts();
                 let _ = self.settings.save();

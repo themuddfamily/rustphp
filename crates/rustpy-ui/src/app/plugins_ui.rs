@@ -172,7 +172,6 @@ impl IdeApp {
             self.settings.keymap = name.clone();
         }
         if fallback.is_some() || plugin_host::is_plugin_keymap(&self.settings.keymap, &plugins) {
-            self.keymap = plugin_host::keymap(&self.settings.keymap);
             self.apply_custom_shortcuts();
         }
         if let Some(snap) = self.settings_ui.snapshot.as_mut() {
