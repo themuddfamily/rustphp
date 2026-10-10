@@ -1,6 +1,8 @@
 //! RustPy IDE — debugger: DAP client speaking to `debugpy` (roadmap §3.3).
 
 pub mod dap;
+pub mod model;
 pub mod session;
 
-pub use session::{Breakpoint, DebugSession, DebugState, Scope, StackFrame, Variable};
+pub use model::{Breakpoint, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget};
+pub use session::{DebugSession, DebugState, EvalResult, LaunchSetup, ReplEntry, ReplItem, Scope, StackFrame, Variable, Watch};
