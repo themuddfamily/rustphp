@@ -38,6 +38,9 @@ Files and subdirectories are created when they are first written:
 ├── settings.json          IDE settings
 ├── live_templates.json    your live templates
 ├── colors/<name>.json     your color schemes
+├── certs/                 accepted and imported server certificates (PEM)
+├── passwords.db           encrypted password database (when the OS keyring is not used)
+├── passwords.key          its random key, when it has no master password
 ├── log/rustpy.log         the IDE log (PyCharm's idea.log)
 ├── local_history/         Local History snapshots
 ├── tools/                 scripts generated for External Tools and File Watchers
@@ -91,7 +94,50 @@ Top-level keys:
 - `trusted_projects` (project roots trusted with Trust Project) and `trusted_locations`
   (*Settings › Build, Execution, Deployment › Trusted Locations*: every project below one
   of these absolute directories is trusted). Trust is stored only here: nothing inside a
-  project, such as `.rustpy/workspace.json`, can mark it trusted.
+  project, such as `.rustpy/workspace.json`, can mark it trusted;
+- `ai` (*Tools › AI Assistant*: model, output tokens, base URL, `remember_api_key`). The API
+  key itself is in the password safe; a plain-text `api_key` written by older versions is
+  moved there at startup and removed from the file;
+- `http_proxy` (*Appearance & Behavior › System Settings › HTTP Proxy*): `mode`
+  (`no_proxy`, `auto_detect`, the default, which follows `HTTPS_PROXY` / `HTTP_PROXY` /
+  `ALL_PROXY` / `NO_PROXY`, or `manual`), `kind` (`http` or `socks`), `host`, `port`
+  (0 = 8080 or 1080), `no_proxy` (host names, `.domain` suffixes, `*` wildcards, IP
+  addresses and CIDR ranges), `authenticate`, `login`, `remember_password` and the last
+  `check_url`. The proxy password is in the password safe;
+- `certificates` (*Tools › Server Certificates*): `accept_automatically` and
+  `use_system_store` (also trust the operating system's CA bundle);
+- `passwords` (*Appearance & Behavior › System Settings › Passwords*): `storage` (`native`,
+  `encrypted_file` or `memory`) and `database` (empty = `<config>/passwords.db`).
+
+### `certs/`
+
+Server certificates RustPy trusts beyond the bundled Mozilla roots and (unless switched
+off) the operating system's CA bundle, one PEM file per certificate named after the start
+of its SHA-256 fingerprint. Comment lines at the top say how it is trusted:
+
+- `# Host: <name>`: the certificate was accepted when a connection asked about it
+  ("Untrusted Server's Certificate"). Exactly this certificate is then accepted for exactly
+  these hosts, like a browser's certificate exception; it does not make the server a
+  certificate authority for other names.
+- `# Trust: certificate authority`, and any PEM or DER file you put into the folder
+  yourself: a trust anchor. Certificates it issued are trusted for the names they are
+  issued for (a company's root CA, imported with *Import* on the Server Certificates page).
+
+Removing a file (or *Remove* on the page) withdraws the trust.
+
+### `passwords.db` and `passwords.key`
+
+The password safe keeps the AI Assistant API key, the HTTP proxy password and FTP
+deployment passwords (`rustpy-secrets`). With *In native keyring* (the default) they are in
+the Secret Service keyring (GNOME Keyring, KWallet, KeePassXC) on Linux or the login
+Keychain on macOS, as items labelled `RustPy: <key>`, or in the Windows Credential Manager
+as generic credentials named `RustPy/<key>`; when the keyring cannot be used they go to the
+encrypted file instead and move into the keyring once it works again. `passwords.db` is JSON with an AES-256-GCM encrypted body. Its key is
+either derived from a master password (PBKDF2-HMAC-SHA256, 600 000 iterations; RustPy asks
+for it once per session) or, without a master password, the 32 random bytes of
+`passwords.key`. Both files are owner-only (mode 0600 on Unix). Deleting `passwords.key`
+makes a database without master password unreadable. Neither file is included in File ›
+Manage IDE Settings exports, and an import never replaces them.
 
 ### `live_templates.json`
 
@@ -248,7 +294,8 @@ Values of `--tool`:
   `problems`, `debug`, `tests`, `packages`, `hierarchy`, `services`, `coverage`, `http`,
   `database`, `diagram`, `profiler`, `todo` and `console` (the Python Console);
 - `settings:<page>`: the Settings dialog on `keymap`, `font`, `scheme`, `templates`,
-  `interpreter` or `inspections` (any other value opens Appearance);
+  `interpreter`, `inspections`, `proxy`, `passwords` or `certificates` (any other value
+  opens Appearance);
 - `ssr:<pattern>`: Structural Search with the pattern filled in and searched;
 - `pyconsole:<code>`: start the Python Console with the project interpreter (or `python3`)
   and run the statements in `<code>`, separated by `;;`. A statement `table:<expr>` opens

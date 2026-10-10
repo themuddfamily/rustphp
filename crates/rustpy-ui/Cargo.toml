@@ -34,6 +34,8 @@ rustpy-deploy.workspace = true
 rustpy-gherkin.workspace = true
 rustpy-spell.workspace = true
 rustpy-textmate.workspace = true
+rustpy-net.workspace = true
+rustpy-secrets.workspace = true
 base64 = "0.22"
 arboard = { version = "3", default-features = false }
 rustpy-console.workspace = true
@@ -55,3 +57,6 @@ rustc-hash.workspace = true
 ignore.workspace = true
 notify.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
+
+[dev-dependencies]
+tempfile.workspace = true

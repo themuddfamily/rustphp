@@ -19,6 +19,7 @@ pub mod profiler_panel;
 pub mod diff_view;
 pub mod hierarchy_panel;
 pub mod markdown_view;
+pub mod netsec;
 pub mod packages_panel;
 pub mod services_panel;
 pub mod test_panel;
@@ -76,7 +77,9 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             _ => {}
         }
     }
-    let settings = rustpy_settings::Settings::load();
+    let mut settings = rustpy_settings::Settings::load();
+    // Proxy, trusted certificates and the password safe, before anything connects.
+    netsec::configure(&mut settings, &rustpy_settings::Settings::config_dir());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("RustPy").with_inner_size([1400.0, 900.0]).with_min_inner_size([640.0, 400.0]).with_app_id("rustpy"),
         // Window/panel layout lives next to the settings (per RUSTPY_CONFIG_DIR),
@@ -92,6 +95,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
             // Ctrl+Minus / Ctrl+Equals are folding shortcuts; the IDE zooms
             // through its own Increase/Decrease Font Size actions instead.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+            netsec::install_certificate_prompts(&cc.egui_ctx);
             let project_dir = open_path.clone();
             let mut app = app::IdeApp::new(settings, open_path);
             if welcome {

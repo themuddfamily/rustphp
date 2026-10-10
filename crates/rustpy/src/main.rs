@@ -30,6 +30,7 @@ fn main() -> anyhow::Result<()> {
             std::io::stderr().flush()
         }
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose { "debug" } else { "info" })).target(env_logger::Target::Pipe(Box::new(Tee(file)))).init();
+    // D-Bus (zbus: accessibility, the Secret Service keyring) logs every handshake at info.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose { "debug" } else { "info,zbus=warn,tracing=warn" })).target(env_logger::Target::Pipe(Box::new(Tee(file)))).init();
     rustpy_ui::run(std::env::args().skip(1).collect())
 }

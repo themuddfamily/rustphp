@@ -79,7 +79,8 @@ pub fn execute(req: &HttpRequest, base_dir: &Path, timeout: Duration) -> HttpRes
         (None, Some(text)) => Some(text.clone().into_bytes()),
         (None, None) => None,
     };
-    let agent = ureq::AgentBuilder::new().timeout(timeout).redirects(if req.no_redirect { 0 } else { 10 }).build();
+    // Proxy and certificate trust follow the IDE settings (HTTP Proxy, Server Certificates).
+    let agent = rustpy_net::agent_builder(&url).timeout(timeout).redirects(if req.no_redirect { 0 } else { 10 }).build();
     let mut request = agent.request(&req.method, &url);
     for (k, v) in &req.headers {
         request = request.set(k, v);
@@ -91,7 +92,7 @@ pub fn execute(req: &HttpRequest, base_dir: &Path, timeout: Duration) -> HttpRes
     let response = match result {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
-        Err(ureq::Error::Transport(t)) => return error_response(t.to_string(), started.elapsed()),
+        Err(ureq::Error::Transport(t)) => return error_response(rustpy_net::describe_transport_error(&t), started.elapsed()),
     };
     let status = response.status();
     let status_text = response.status_text().to_string();
@@ -146,8 +147,39 @@ mod tests {
         assert!(resp.status_line().starts_with("Error:"));
     }
 
+    /// Serializes the tests that change or depend on the process-wide network settings.
+    static NET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn requests_use_the_configured_proxy() {
+        use std::io::Write as _;
+        let _g = NET.lock().unwrap_or_else(|e| e.into_inner());
+        // A fake HTTP proxy: answers the (absolute-form) request itself and records it.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut b).unwrap_or(0) == 1 {
+                head.push(b[0]);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&head).lines().next().unwrap_or_default().to_string());
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy");
+        });
+        rustpy_net::configure(rustpy_net::NetConfig { proxy: rustpy_net::ProxySettings { mode: rustpy_net::ProxyMode::Manual, host: "127.0.0.1".into(), port, ..Default::default() }, ..Default::default() });
+        // Only the proxy can answer for `*.test`.
+        let req = HttpRequest { method: "GET".into(), url: "http://api.proxied.test/items".into(), ..Default::default() };
+        let resp = execute(&req, Path::new("/tmp"), Duration::from_secs(10));
+        rustpy_net::configure(rustpy_net::NetConfig::default());
+        assert_eq!(resp.body, "proxy", "{:?}", resp.error);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "GET http://api.proxied.test/items HTTP/1.1");
+    }
+
     #[test]
     fn network_example_com() {
+        let _g = NET.lock().unwrap_or_else(|e| e.into_inner());
         let req = HttpRequest { method: "GET".into(), url: "https://example.com".into(), ..Default::default() };
         let rx = execute_async(req, PathBuf::from("/tmp"), Duration::from_secs(10));
         let resp = rx.recv_timeout(Duration::from_secs(15)).expect("response within timeout");

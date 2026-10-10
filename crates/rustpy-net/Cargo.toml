@@ -1,0 +1,21 @@
+[package]
+name = "rustpy-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RustPy IDE: shared HTTP(S) agent setup — proxy settings (none / environment / manual HTTP or SOCKS, no-proxy lists), server certificate trust (accepted certificates, system CA bundle, untrusted-certificate prompts) and connection checks"
+
+[dependencies]
+rustpy-settings.workspace = true
+log.workspace = true
+# Same declaration as the other crates; rustls is used through `ureq::rustls`
+# so its version always matches the one ureq is built with.
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+webpki-roots = "1"
+ring = "0.17"
+base64 = "0.22"
+url = "2"
+
+[dev-dependencies]
+tempfile.workspace = true

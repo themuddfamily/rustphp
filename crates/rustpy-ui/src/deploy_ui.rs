@@ -1,7 +1,15 @@
 //! Tools › Deployment: server configuration, upload/download, Sync with
 //! Deployed, automatic upload on save and a remote host browser, on top of
 //! `rustpy-deploy`. Every transfer runs on a worker thread.
+//!
+//! FTP passwords live in the password safe (`rustpy-secrets`, key
+//! `deployment/ftp://user@host:port`), never in `.rustpy/deployment.json`:
+//! the configuration dialog reads them from the safe and stores them on Save
+//! ("Save password" off keeps one for the session only), transfers look them
+//! up on their worker thread, and passwords that older versions wrote into
+//! deployment.json are moved into the safe ([`migrate_plaintext_passwords`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -20,6 +28,10 @@ enum JobResult {
     Message(String, bool),
     Plan(Result<Vec<SyncItem>, String>),
     Listing(String, Result<Vec<RemoteEntry>, String>),
+    /// Passwords found in the password safe, by key.
+    Passwords(HashMap<String, String>),
+    /// Finished without anything to report.
+    Done,
 }
 
 struct Job {
@@ -31,6 +43,132 @@ struct ConfigState {
     config: DeploymentConfig,
     selected: usize,
     errors: Vec<String>,
+    /// Passwords read from the password safe (None until the read finished).
+    stored: Option<HashMap<String, String>>,
+}
+
+/// Password-safe key of an FTP server's password: `deployment/ftp://user@host:port`.
+pub fn password_key(server: &Server) -> Option<String> {
+    match &server.kind {
+        ServerKind::Ftp { host, port, user, .. } => Some(rustpy_secrets::deployment_key("ftp", user.trim(), &host.trim().to_ascii_lowercase(), *port)),
+        _ => None,
+    }
+}
+
+/// Takes the FTP passwords out of `cfg` (they belong in the password safe):
+/// `(key, password, save password)` for every FTP server, `None` for an empty field.
+pub fn take_passwords(cfg: &mut DeploymentConfig) -> Vec<(String, Option<String>, bool)> {
+    let mut out = Vec::new();
+    for server in &mut cfg.servers {
+        let Some(key) = password_key(server) else { continue };
+        if let ServerKind::Ftp { password, save_password, .. } = &mut server.kind {
+            out.push((key, password.take().filter(|p| !p.is_empty()), *save_password));
+        }
+    }
+    out
+}
+
+/// `server` with its FTP password from the password safe when the
+/// configuration has none. Blocking (keyring): worker threads only.
+fn with_stored_password(mut server: Server) -> Server {
+    let key = password_key(&server);
+    if let (Some(key), ServerKind::Ftp { password, .. }) = (key, &mut server.kind) {
+        if password.as_deref().is_none_or(str::is_empty) {
+            match rustpy_secrets::get(&key) {
+                Ok(found) => *password = found,
+                Err(e) => log::warn!("deployment: cannot read the password of {} from the password safe: {e}", server.name),
+            }
+        }
+    }
+    server
+}
+
+/// The transport for `server`, with its password from the password safe.
+fn transport(server: &Server) -> anyhow::Result<Box<dyn rustpy_deploy::Transport>> {
+    rustpy_deploy::transport_for(&with_stored_password(server.clone()))
+}
+
+/// Moves FTP passwords that older versions stored in plain text in the
+/// project's deployment.json into the password safe and removes them from the
+/// file. A password the safe does not take stays in the file. Blocking
+/// (keyring): worker threads only. Returns a message when something moved or failed.
+pub fn migrate_plaintext_passwords(root: &Path) -> Option<String> {
+    let mut cfg = DeploymentConfig::load(root).ok()?;
+    if cfg.plaintext_password_servers().is_empty() {
+        return None;
+    }
+    let (mut moved, mut failed) = (Vec::new(), Vec::new());
+    for server in &mut cfg.servers {
+        let Some(key) = password_key(server) else { continue };
+        let name = server.name.clone();
+        if let ServerKind::Ftp { password, save_password, .. } = &mut server.kind {
+            let Some(secret) = password.clone().filter(|p| !p.is_empty()) else { continue };
+            let result = if *save_password { rustpy_secrets::set(&key, &secret) } else { rustpy_secrets::set_for_session(&key, &secret) };
+            match result {
+                Ok(()) => {
+                    *password = None;
+                    moved.push(name);
+                }
+                Err(e) => failed.push(format!("{name} ({e})")),
+            }
+        }
+    }
+    let mut messages = Vec::new();
+    if !moved.is_empty() {
+        match cfg.save(root) {
+            Ok(()) => {
+                log::info!("deployment: moved the FTP password(s) of {} into the password safe", moved.join(", "));
+                messages.push(format!("Moved the FTP password of {} from .rustpy/deployment.json into the password safe", moved.join(", ")));
+            }
+            Err(e) => messages.push(format!("Cannot update .rustpy/deployment.json: {e:#}")),
+        }
+    }
+    if !failed.is_empty() {
+        messages.push(format!("FTP passwords stay in plain text in .rustpy/deployment.json: {}", failed.join(", ")));
+    }
+    Some(messages.join(". "))
+}
+
+/// Stores the passwords taken out of the configuration on Save; a password the
+/// safe does not take is written back into deployment.json (not lost).
+fn store_passwords(root: &Path, secrets: Vec<(String, Option<String>, bool)>, stored: Option<HashMap<String, String>>) -> JobResult {
+    let mut kept: Vec<(String, String, String)> = Vec::new();
+    for (key, password, save) in secrets {
+        let result = match &password {
+            Some(p) if save => rustpy_secrets::set(&key, p),
+            Some(p) => rustpy_secrets::set_for_session(&key, p),
+            // Cleared field: forget the stored password (only one this dialog had read).
+            None if save && stored.as_ref().is_some_and(|s| s.contains_key(&key)) => rustpy_secrets::delete(&key),
+            None if save => Ok(()),
+            // "Save password" off before the dialog had read the password: keep a
+            // stored one for this session only.
+            None => match rustpy_secrets::get(&key) {
+                Ok(Some(p)) => rustpy_secrets::set_for_session(&key, &p),
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            },
+        };
+        if let (Err(e), Some(p)) = (result, password) {
+            kept.push((key, p, e.to_string()));
+        }
+    }
+    if kept.is_empty() {
+        return JobResult::Done;
+    }
+    let mut cfg = DeploymentConfig::load_or_default(root);
+    for server in &mut cfg.servers {
+        let key = password_key(server);
+        if let (Some(key), ServerKind::Ftp { password, .. }) = (key, &mut server.kind) {
+            if let Some((_, p, _)) = kept.iter().find(|(k, _, _)| *k == key) {
+                *password = Some(p.clone());
+            }
+        }
+    }
+    let reasons: Vec<&str> = kept.iter().map(|(_, _, e)| e.as_str()).collect();
+    match cfg.save(root) {
+        Ok(()) => JobResult::Message(format!("The password safe did not take the FTP password ({}); it is kept in plain text in .rustpy/deployment.json", reasons.join("; ")), false),
+        Err(e) => JobResult::Message(format!("The FTP password could not be stored ({}; {e:#})", reasons.join("; ")), false),
+    }
 }
 
 struct SyncState {
@@ -92,7 +230,22 @@ impl DeployUi {
 
     pub fn open_config(&mut self, root: &Path) {
         let config = DeploymentConfig::load_or_default(root);
-        self.config_dialog = Some(ConfigState { config, selected: 0, errors: Vec::new() });
+        // The password fields show what the password safe holds (read off the UI thread).
+        let keys: Vec<String> = config.servers.iter().filter_map(password_key).collect();
+        self.config_dialog = Some(ConfigState { config, selected: 0, errors: Vec::new(), stored: None });
+        self.spawn("Reading deployment passwords", move || {
+            let mut found = HashMap::new();
+            for key in keys {
+                match rustpy_secrets::get(&key) {
+                    Ok(Some(p)) => {
+                        found.insert(key, p);
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("deployment: cannot read a password from the password safe: {e}"),
+                }
+            }
+            JobResult::Passwords(found)
+        });
     }
 
     /// Uploads `paths` (files or folders) to the default server.
@@ -104,7 +257,7 @@ impl DeployUi {
         let root = root.to_path_buf();
         let label = format!("Uploading {} item(s) to {}", paths.len(), server.name);
         self.spawn(label.clone(), move || {
-            let transport = match rustpy_deploy::transport_for(&server) {
+            let transport = match transport(&server) {
                 Ok(t) => t,
                 Err(e) => return JobResult::Message(format!("Upload failed: {e}"), false),
             };
@@ -127,7 +280,7 @@ impl DeployUi {
         };
         let root = root.to_path_buf();
         self.spawn(format!("Downloading from {}", server.name), move || {
-            let transport = match rustpy_deploy::transport_for(&server) {
+            let transport = match transport(&server) {
                 Ok(t) => t,
                 Err(e) => return JobResult::Message(format!("Download failed: {e}"), false),
             };
@@ -148,7 +301,7 @@ impl DeployUi {
             let root = root.to_path_buf();
             let file = file.to_path_buf();
             self.spawn(format!("Auto-upload {}", file.display()), move || {
-                let transport = match rustpy_deploy::transport_for(&server) {
+                let transport = match transport(&server) {
                     Ok(t) => t,
                     Err(e) => return JobResult::Message(format!("Automatic upload failed: {e}"), false),
                 };
@@ -174,7 +327,7 @@ impl DeployUi {
     fn plan(&mut self, root: &Path, server: Server, excluded: Vec<String>, direction: SyncDirection) {
         let root = root.to_path_buf();
         self.spawn(format!("Comparing with {}", server.name), move || {
-            let res = rustpy_deploy::transport_for(&server).map_err(|e| e.to_string()).and_then(|t| rustpy_deploy::plan_server_sync(t.as_ref(), &server, &root, &excluded, direction).map_err(|e| e.to_string()));
+            let res = transport(&server).map_err(|e| e.to_string()).and_then(|t| rustpy_deploy::plan_server_sync(t.as_ref(), &server, &root, &excluded, direction).map_err(|e| e.to_string()));
             JobResult::Plan(res)
         });
     }
@@ -192,7 +345,7 @@ impl DeployUi {
 
     fn list(&mut self, server: Server, dir: String) {
         self.spawn(format!("Listing {dir}"), move || {
-            let res = rustpy_deploy::transport_for(&server).map_err(|e| e.to_string()).and_then(|t| t.list(&dir).map_err(|e| e.to_string()));
+            let res = transport(&server).map_err(|e| e.to_string()).and_then(|t| t.list(&dir).map_err(|e| e.to_string()));
             JobResult::Listing(dir, res)
         });
     }
@@ -244,6 +397,21 @@ impl DeployUi {
                         }
                     }
                 }
+                JobResult::Passwords(found) => {
+                    if let Some(st) = &mut self.config_dialog {
+                        // Fill the fields the user has not typed into yet.
+                        for server in &mut st.config.servers {
+                            let key = password_key(server);
+                            if let (Some(key), ServerKind::Ftp { password, .. }) = (key, &mut server.kind) {
+                                if password.is_none() {
+                                    *password = found.get(&key).cloned();
+                                }
+                            }
+                        }
+                        st.stored = Some(found);
+                    }
+                }
+                JobResult::Done => {}
             }
         }
         let Some(root) = root else { return events };
@@ -301,6 +469,7 @@ impl DeployUi {
             });
             let selected = st.selected;
             let default_name = st.config.default_server.clone();
+            let passwords_read = st.stored.is_some();
             if let Some(s) = st.config.servers.get_mut(selected) {
                 egui::Grid::new("deploy_server_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                     ui.label("Name:");
@@ -346,7 +515,7 @@ impl DeployUi {
                             ui.text_edit_singleline(user);
                             ui.end_row();
                         }
-                        ServerKind::Ftp { host, port, user, password } => {
+                        ServerKind::Ftp { host, port, user, password, save_password } => {
                             ui.label("Host:");
                             ui.text_edit_singleline(host);
                             ui.end_row();
@@ -357,10 +526,14 @@ impl DeployUi {
                             ui.text_edit_singleline(user);
                             ui.end_row();
                             ui.label("Password:");
-                            let mut t = password.clone().unwrap_or_default();
-                            if ui.add(egui::TextEdit::singleline(&mut t).password(true).hint_text("~/.netrc when empty")).changed() {
-                                *password = if t.is_empty() { None } else { Some(t) };
-                            }
+                            ui.horizontal(|ui| {
+                                let mut t = password.clone().unwrap_or_default();
+                                let hint = if passwords_read { "~/.netrc when empty" } else { "reading the password safe…" };
+                                if ui.add(egui::TextEdit::singleline(&mut t).password(true).hint_text(hint)).changed() {
+                                    *password = if t.is_empty() { None } else { Some(t) };
+                                }
+                                ui.checkbox(save_password, "Save password").on_hover_text("Keep the password in the password safe (Settings › Appearance & Behavior › System Settings › Passwords). Otherwise it is forgotten when RustPy exits. Passwords are never written to .rustpy/deployment.json.");
+                            });
                             ui.end_row();
                         }
                     }
@@ -374,8 +547,8 @@ impl DeployUi {
                     }
                     ui.end_row();
                 });
-                if s.has_plaintext_password() {
-                    ui.colored_label(theme.warning, rustpy_deploy::PLAINTEXT_PASSWORD_WARNING);
+                if matches!(s.kind, ServerKind::Ftp { .. }) {
+                    ui.label(RichText::new("The password is kept in the IDE's password safe, not in .rustpy/deployment.json.").color(theme.text_dim).small());
                 }
                 ui.add_space(4.0);
                 ui.label(RichText::new("Mappings (local path relative to the project → deployment path)").strong());
@@ -419,7 +592,7 @@ impl DeployUi {
             });
         });
         if let Some(server) = test {
-            self.spawn(format!("Testing {}", server.name), move || match rustpy_deploy::transport_for(&server).and_then(|t| t.test_connection()) {
+            self.spawn(format!("Testing {}", server.name), move || match transport(&server).and_then(|t| t.test_connection()) {
                 Ok(m) => JobResult::Message(format!("{}: connection OK — {m}", server.name), false),
                 Err(e) => JobResult::Message(format!("{}: connection failed — {e}", server.name), false),
             });
@@ -431,10 +604,18 @@ impl DeployUi {
             }
             st.errors = st.config.validate();
             if st.errors.is_empty() {
-                match st.config.save(root) {
+                // Passwords go to the password safe, not into the file.
+                let mut to_write = st.config.clone();
+                let secrets = take_passwords(&mut to_write);
+                match to_write.save(root) {
                     Ok(()) => {
                         events.push(DeployEvent::Status("Deployment configuration saved".into()));
+                        let stored = st.stored.take();
                         self.config_dialog = None;
+                        if !secrets.is_empty() {
+                            let root = root.to_path_buf();
+                            self.spawn("Storing deployment passwords", move || store_passwords(&root, secrets, stored));
+                        }
                         return;
                     }
                     Err(e) => st.errors.push(e.to_string()),
@@ -530,7 +711,7 @@ impl DeployUi {
             if let Ok((_, server)) = Self::server_or_default(root, Some(&server_name)) {
                 let root_c = root.to_path_buf();
                 self.spawn(format!("Synchronizing with {}", server.name), move || {
-                    let transport = match rustpy_deploy::transport_for(&server) {
+                    let transport = match transport(&server) {
                         Ok(t) => t,
                         Err(e) => return JobResult::Message(format!("Sync failed: {e}"), false),
                     };
@@ -599,7 +780,7 @@ impl DeployUi {
                 match rustpy_deploy::local_path(&server, root, &remote) {
                     Some(local) => {
                         let label = format!("Downloading {remote}");
-                        self.spawn(label, move || match rustpy_deploy::transport_for(&server).and_then(|t| t.download(&remote, &local)) {
+                        self.spawn(label, move || match transport(&server).and_then(|t| t.download(&remote, &local)) {
                             Ok(()) => JobResult::Message(format!("Downloaded {}", local.display()), true),
                             Err(e) => JobResult::Message(format!("Download failed: {e}"), false),
                         });
@@ -611,5 +792,78 @@ impl DeployUi {
         if !open {
             self.browser = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustpy_secrets::{Backend as _, EncryptedFile, PasswordSettings, PasswordStorage, Safe, SafeConfig};
+
+    const KEY: &str = "deployment/ftp://bob@ftp.example.com:21";
+
+    #[test]
+    fn passwords_are_taken_out_of_the_configuration() {
+        let mut cfg = DeploymentConfig::default();
+        cfg.servers.push(Server::ftp("f", " FTP.Example.com ", "bob", Some("pw".into()), "/"));
+        cfg.servers.push(Server::ftp("g", "h", "", Some(String::new()), "/"));
+        cfg.servers.push(Server::sftp("s", "h", "me", "/"));
+        assert_eq!(password_key(&cfg.servers[0]).as_deref(), Some(KEY), "host case and spaces do not matter");
+        assert_eq!(password_key(&cfg.servers[2]), None);
+        let taken = take_passwords(&mut cfg);
+        assert_eq!(taken, vec![(KEY.to_string(), Some("pw".to_string()), true), ("deployment/ftp://@h:21".to_string(), None, true)]);
+        assert!(cfg.plaintext_password_servers().is_empty());
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("\"pw\""));
+    }
+
+    #[test]
+    fn plaintext_passwords_move_into_the_safe_and_back_when_it_refuses() {
+        let _g = crate::netsec::safe_test_lock();
+        rustpy_secrets::install(Safe::new(SafeConfig::memory()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = DeploymentConfig::default();
+        cfg.servers.push(Server::ftp("legacy", "ftp.example.com", "bob", Some("s3cret".into()), "/"));
+        cfg.servers.push(Server::local("folder", dir.path().join("out")));
+        cfg.save(dir.path()).unwrap();
+        // Older versions kept the password in deployment.json: it moves into the safe.
+        let msg = migrate_plaintext_passwords(dir.path()).unwrap();
+        assert!(msg.contains("legacy"), "{msg}");
+        let text = std::fs::read_to_string(DeploymentConfig::path(dir.path())).unwrap();
+        assert!(!text.contains("s3cret"), "{text}");
+        assert_eq!(rustpy_secrets::get(KEY).unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(migrate_plaintext_passwords(dir.path()), None, "nothing left to move");
+        // Transfers find it in the safe.
+        let server = DeploymentConfig::load(dir.path()).unwrap().servers[0].clone();
+        let ServerKind::Ftp { password, .. } = with_stored_password(server).kind else { panic!("ftp") };
+        assert_eq!(password.as_deref(), Some("s3cret"));
+        // "Save password" off: usable this session, gone from storage — also when
+        // the dialog had not read the password yet (empty field).
+        for typed in [Some("s3cret".to_string()), None] {
+            rustpy_secrets::set(KEY, "s3cret").unwrap();
+            assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), typed.clone(), false)], None), JobResult::Done));
+            assert_eq!(rustpy_secrets::safe().get(KEY).unwrap(), None, "{typed:?}");
+            assert_eq!(rustpy_secrets::peek(KEY).as_deref(), Some("s3cret"), "{typed:?}");
+        }
+        // A cleared field forgets the password the dialog had read.
+        rustpy_secrets::set(KEY, "s3cret").unwrap();
+        let stored = HashMap::from([(KEY.to_string(), "s3cret".to_string())]);
+        assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), None, true)], Some(stored)), JobResult::Done));
+        assert_eq!(rustpy_secrets::get(KEY).unwrap(), None);
+        // An empty field the dialog never filled leaves the stored password alone.
+        rustpy_secrets::set(KEY, "kept").unwrap();
+        assert!(matches!(store_passwords(dir.path(), vec![(KEY.into(), None, true)], None), JobResult::Done));
+        assert_eq!(rustpy_secrets::safe().get(KEY).unwrap().as_deref(), Some("kept"));
+        // A safe that refuses (locked master password): the password is kept in the file.
+        let db = dir.path().join("safe");
+        let locked = EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000);
+        locked.set("x", "y").unwrap();
+        locked.set_master_password(Some("master")).unwrap();
+        let config = SafeConfig::from_settings(&PasswordSettings { storage: PasswordStorage::EncryptedFile, database: String::new() }, &db);
+        rustpy_secrets::install(Safe::new(config).with_file(EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000)));
+        let result = store_passwords(dir.path(), vec![(KEY.into(), Some("new-pw".into()), true)], None);
+        assert!(matches!(&result, JobResult::Message(m, false) if m.contains("plain text")));
+        let text = std::fs::read_to_string(DeploymentConfig::path(dir.path())).unwrap();
+        assert!(text.contains("new-pw"), "{text}");
+        rustpy_secrets::install(Safe::new(SafeConfig::memory()));
     }
 }

@@ -21,6 +21,7 @@ mod local_history;
 #[cfg(test)]
 mod menu_tests;
 mod navigation;
+mod netsec_ui;
 mod project_dialogs;
 mod project_open;
 mod project_setup;
@@ -4859,6 +4860,7 @@ impl IdeApp {
     /// Re-reads settings from disk and re-applies theme, scheme, keymap and templates.
     fn reload_settings(&mut self, ctx: &egui::Context) {
         self.settings = Settings::load();
+        self.netsec_settings_reloaded();
         self.theme = UiTheme::for_name(&self.settings.appearance.theme);
         self.scheme = settings_ui::scheme_by_name(&self.settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         self.theme.apply(ctx);
@@ -8447,6 +8449,8 @@ impl eframe::App for IdeApp {
             }
         }
 
+        // Before shortcuts: modal certificate / master-password prompts own the keyboard.
+        self.netsec_tick(&ctx);
         self.global_shortcuts(ui);
         let now = ctx.input(|i| i.time);
         self.poll_interpreters();
@@ -8908,6 +8912,9 @@ impl eframe::App for IdeApp {
                     "templates" => settings_ui::SettingsPage::LiveTemplates,
                     "interpreter" => settings_ui::SettingsPage::Interpreter,
                     "inspections" => settings_ui::SettingsPage::Inspections,
+                    "proxy" => settings_ui::SettingsPage::HttpProxy,
+                    "passwords" => settings_ui::SettingsPage::Passwords,
+                    "certificates" => settings_ui::SettingsPage::ServerCertificates,
                     _ => settings_ui::SettingsPage::Appearance,
                 };
                 self.dialog = Dialog::Settings;
