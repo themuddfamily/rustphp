@@ -631,7 +631,10 @@ impl Unbound<'_, '_> {
     /// generator's later), reading the locals its own targets do not bind.
     /// Walrus targets inside bind in this scope.
     fn comprehension(&mut self, node: &SyntaxNode, st: &mut Vec<bool>) {
-        let first = node.descendants().find_map(ast::CompFor::cast).and_then(|c| c.iter());
+        // The comprehension's own first `for` clause (a child of the node): in
+        // `[{t for t in batch} for batch in groups]` that is `groups`, while
+        // `batch` belongs to the outer comprehension.
+        let first = node.children().find_map(ast::CompFor::cast).and_then(|c| c.iter());
         if let Some(first) = &first {
             self.expr(first.syntax(), st);
         }
@@ -893,9 +896,43 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
 /// Methods that initialize instances (and test fixtures).
 const INIT_METHODS: &[&str] = &["__init__", "__new__", "__post_init__", "__setstate__", "__init_subclass__", "setUp", "asyncSetUp", "setup_method", "setup", "setUpClass"];
 
+/// The names `f` refers to the instance by: its first parameter, and in
+/// `__new__` (whose first parameter is the class) the locals bound to the new
+/// instance (`self = super().__new__(cls)`, `obj = object.__new__(cls)`).
+fn instance_names(f: &ast::FuncDef) -> Vec<String> {
+    let mut names: Vec<String> = f.params().and_then(|p| p.params().next()).and_then(|p| p.name()).map(|t| t.text().to_string()).into_iter().collect();
+    if f.name_text() != "__new__" {
+        return names;
+    }
+    let Some(body) = f.body() else { return names };
+    let mut stack: Vec<SyntaxNode> = vec![body.syntax().clone()];
+    while let Some(n) = stack.pop() {
+        for c in n.children() {
+            match c.kind() {
+                SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR => {}
+                SyntaxKind::ASSIGN_STMT => {
+                    let Some(a) = ast::AssignStmt::cast(c.clone()) else { continue };
+                    let creates_instance = matches!(a.value(), Some(ast::Expr::Call(call)) if matches!(call.callee(), Some(ast::Expr::Attribute(attr)) if attr.attr_text() == "__new__"));
+                    if creates_instance {
+                        names.extend(a.targets().iter().filter_map(|t| match t {
+                            ast::Expr::Name(n) => Some(n.name_text()),
+                            _ => None,
+                        }));
+                    }
+                }
+                _ => stack.push(c),
+            }
+        }
+    }
+    names
+}
+
 /// `self.<name> = …` targets assigned directly in `f` (not in nested functions).
 fn self_assignments(f: &ast::FuncDef) -> Vec<SyntaxToken> {
-    let Some(self_name) = f.params().and_then(|p| p.params().next()).and_then(|p| p.name()).map(|t| t.text().to_string()) else { return Vec::new() };
+    let self_names = instance_names(f);
+    if self_names.is_empty() {
+        return Vec::new();
+    }
     let Some(body) = f.body() else { return Vec::new() };
     let mut out = Vec::new();
     let mut stack: Vec<SyntaxNode> = vec![body.syntax().clone()];
@@ -906,7 +943,7 @@ fn self_assignments(f: &ast::FuncDef) -> Vec<SyntaxToken> {
                 SyntaxKind::ASSIGN_STMT => {
                     if let Some(a) = ast::AssignStmt::cast(c.clone()) {
                         for t in a.targets() {
-                            self_targets(&t, &self_name, &mut out);
+                            self_targets(&t, &self_names, &mut out);
                         }
                     }
                     stack.push(c);
@@ -914,19 +951,19 @@ fn self_assignments(f: &ast::FuncDef) -> Vec<SyntaxToken> {
                 SyntaxKind::ANN_ASSIGN_STMT => {
                     if let Some(a) = ast::AnnAssignStmt::cast(c.clone()) {
                         if let (Some(t), Some(_)) = (a.target(), a.value()) {
-                            self_targets(&t, &self_name, &mut out);
+                            self_targets(&t, &self_names, &mut out);
                         }
                     }
                 }
                 SyntaxKind::FOR_STMT => {
                     if let Some(t) = ast::ForStmt::cast(c.clone()).and_then(|f| f.target()) {
-                        self_targets(&t, &self_name, &mut out);
+                        self_targets(&t, &self_names, &mut out);
                     }
                     stack.push(c);
                 }
                 SyntaxKind::WITH_ITEM => {
                     if let Some(t) = ast::WithItem::cast(c.clone()).and_then(|w| w.target()) {
-                        self_targets(&t, &self_name, &mut out);
+                        self_targets(&t, &self_names, &mut out);
                     }
                 }
                 _ => stack.push(c),
@@ -937,41 +974,41 @@ fn self_assignments(f: &ast::FuncDef) -> Vec<SyntaxToken> {
     out
 }
 
-fn self_targets(t: &ast::Expr, self_name: &str, out: &mut Vec<SyntaxToken>) {
+fn self_targets(t: &ast::Expr, self_names: &[String], out: &mut Vec<SyntaxToken>) {
     match t {
         ast::Expr::Attribute(a) => {
             if let (Some(ast::Expr::Name(obj)), Some(attr)) = (a.object(), a.attr()) {
-                if obj.name_text() == self_name {
+                if self_names.contains(&obj.name_text()) {
                     out.push(attr);
                 }
             }
         }
-        ast::Expr::Tuple(tu) => tu.elements().for_each(|e| self_targets(&e, self_name, out)),
-        ast::Expr::List(l) => l.elements().for_each(|e| self_targets(&e, self_name, out)),
+        ast::Expr::Tuple(tu) => tu.elements().for_each(|e| self_targets(&e, self_names, out)),
+        ast::Expr::List(l) => l.elements().for_each(|e| self_targets(&e, self_names, out)),
         ast::Expr::Paren(p) => {
             if let Some(i) = p.inner() {
-                self_targets(&i, self_name, out);
+                self_targets(&i, self_names, out);
             }
         }
         ast::Expr::Star(s) => {
             if let Some(i) = s.expr() {
-                self_targets(&i, self_name, out);
+                self_targets(&i, self_names, out);
             }
         }
         _ => {}
     }
 }
 
-/// Names of methods `f` calls as `self.<name>(…)`.
+/// Names of methods `f` calls as `self.<name>(…)` (on the new instance in `__new__`).
 fn self_method_calls(f: &ast::FuncDef) -> Vec<String> {
-    let Some(self_name) = f.params().and_then(|p| p.params().next()).and_then(|p| p.name()).map(|t| t.text().to_string()) else { return Vec::new() };
+    let self_names = instance_names(f);
     let Some(body) = f.body() else { return Vec::new() };
     body.syntax()
         .descendants()
         .filter_map(ast::CallExpr::cast)
         .filter_map(|c| match c.callee()? {
             ast::Expr::Attribute(a) => match a.object()? {
-                ast::Expr::Name(n) if n.name_text() == self_name => Some(a.attr_text()),
+                ast::Expr::Name(n) if self_names.contains(&n.name_text()) => Some(a.attr_text()),
                 _ => None,
             },
             _ => None,
@@ -1178,12 +1215,22 @@ fn class_like_callee(callee: &ast::Expr) -> Option<String> {
     last.starts_with(|c: char| c.is_uppercase()).then_some(last)
 }
 
+/// Whether `expr` is a name bound more than once in the scope it resolves to
+/// (`try: from a import TopRequest as Request` / `except ImportError: from a
+/// import Request`): which class it is depends on the run, while inference
+/// only sees the last binding.
+fn has_alternative_definitions(file: &FileInfo, expr: &ast::Expr) -> bool {
+    let ast::Expr::Name(n) = expr else { return false };
+    let scope = super::scope_of_node(file, n.syntax());
+    file.scopes.resolve(scope, &n.name_text()).is_some_and(|ids| ids.iter().filter(|id| file.scopes.binding(**id).is_definition()).count() > 1)
+}
+
 fn abstract_classes(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink: &mut Sink) {
     // Concrete subclasses that leave abstract methods unimplemented.
     for class in root.descendants().filter_map(ast::ClassDef::cast) {
         let Some(name) = class.name() else { continue };
         let cref = ClassRef { file: file.id, range: class.syntax().text_range(), name: SmolStr::new(name.text()) };
-        if declares_abstract(&class) || inf.has_unknown_base(&cref) || !uses_abc_meta(db, inf, &cref) {
+        if declares_abstract(&class) || class.bases().iter().any(|b| has_alternative_definitions(file, b)) || inf.has_unknown_base(&cref) || !uses_abc_meta(db, inf, &cref) {
             continue;
         }
         let missing = unimplemented_abstract(db, inf, &cref, false);
@@ -1201,6 +1248,9 @@ fn abstract_classes(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, root
     for call in root.descendants().filter_map(ast::CallExpr::cast) {
         let Some(callee) = call.callee() else { continue };
         let Some(last) = class_like_callee(&callee) else { continue };
+        if has_alternative_definitions(file, &callee) {
+            continue;
+        }
         let Type::Class(c, _) = inf.type_of_expr(file, &callee) else { continue };
         // `cls()` / `factory()` may create a concrete subclass: only the class's own name counts.
         if c.name != last {
@@ -1387,6 +1437,40 @@ mod tests {
     }
 
     #[test]
+    fn nested_comprehensions_read_their_own_variables() {
+        // The inner set comprehension iterates the outer comprehension's
+        // `batch`, not the function's (assigned later by the `for` loop).
+        let src = "def match(groups):\n    synonyms = [{t.lower() for t in batch} for batch in groups]\n    for batch in synonyms:\n        print(batch)\n\n\ndef eager(items):\n    out = [[x for x in later] for _ in items]\n    later = []\n    return out\n\n\ndef lazy(items):\n    gen = ((y for y in items) for z in rest)\n    rest = []\n    return gen\n";
+        let p = run(src);
+        let reported: Vec<String> = found(src, &p, "PyUnboundLocalVariable").into_iter().map(|(n, _)| n).collect();
+        // An inner list comprehension runs while the outer one does; a
+        // generator's first iterable is evaluated at once.
+        assert_eq!(reported, vec!["later", "rest"]);
+    }
+
+    #[test]
+    fn attributes_set_on_the_instance_in_new_are_declared() {
+        let src = "class Point:\n    def __new__(cls, x):\n        self = super().__new__(cls)\n        self.x = x\n        self._setup()\n        return self\n\n    def _setup(self):\n        self.ready = True\n\n    def move(self, dx):\n        self.x = self.x + dx\n        self.ready = False\n        self.speed = dx\n\n\nclass Token(str):\n    def __new__(cls, value):\n        obj = str.__new__(cls, value)\n        obj.kind = 'word'\n        return obj\n\n    def retag(self):\n        self.kind = 'tag'\n        self.extra = 1\n";
+        let p = run(src);
+        let reported: Vec<String> = found(src, &p, "PyAttributeOutsideInit").into_iter().map(|(n, _)| n).collect();
+        assert_eq!(reported, vec!["speed", "extra"]);
+    }
+
+    #[test]
+    fn conditionally_imported_classes_are_not_known_to_be_abstract() {
+        let db = Analysis::for_project(Path::new("/proj"));
+        db.set_file_text(Path::new("/proj/fixtures.py"), "import abc\n\n\nclass FixtureRequest(abc.ABC):\n    @abc.abstractmethod\n    def node(self): ...\n\n\nclass TopRequest(FixtureRequest):\n    def node(self):\n        return 1\n");
+        // `FixtureRequest` is the concrete `TopRequest` where it exists.
+        let src = "import fixtures\n\ntry:\n    from fixtures import TopRequest as FixtureRequest\nexcept ImportError:\n    from fixtures import FixtureRequest\n\n\ndef make():\n    return FixtureRequest(), fixtures.FixtureRequest()\n\n\nclass Plugin(FixtureRequest):\n    pass\n\n\nclass Broken(fixtures.FixtureRequest):\n    pass\n";
+        let id = db.set_file_text(Path::new("/proj/m.py"), src);
+        let f = db.file(id).unwrap();
+        let p = inspect(&db, &f, &InspectionOptions::default());
+        let hits = found(src, &p, "PyAbstractClass");
+        let expected = vec![("fixtures.FixtureRequest".to_string(), "Cannot instantiate abstract class 'FixtureRequest' (abstract methods: 'node')".to_string()), ("Broken".to_string(), "Class Broken must implement all abstract methods".to_string())];
+        assert_eq!(hits, expected, "only through the unambiguous `fixtures.FixtureRequest`");
+    }
+
+    #[test]
     fn sunder_names_and_special_methods_are_not_reported() {
         let src = "import enum\n\n\nclass Color(enum.Enum):\n    RED = 1\n\n\nclass Resource:\n    def __init__(self):\n        self.handle = None\n\n    def __enter__(self):\n        self.entered = True\n        return self\n\n    def reset(self):\n        self.count = 0\n\n\nprint(Color.RED._value_, Color.RED._name_)\n";
         let p = run(src);
@@ -1425,7 +1509,7 @@ mod tests {
 
     #[test]
     fn noinspection_comments_silence_statements_and_definitions() {
-        let src = "import json\ndata = 1\n\n\ndef deco(f):\n    return f\n\n\n# noinspection PyShadowingNames\n@deco\ndef load(json):\n    data = 2\n    return json, data\n\n\ndef keep(json):\n    # noinspection PyShadowingNames,PyUnusedLocal\n    data = 3\n    return json, data\n\n\ndef other_code(json):\n    # noinspection PyProtectedMember\n    data = 4\n    return json, data\n\n\ndef same_line(data):  # noinspection\n    return data\n";
+        let src = "import json\ndata = 1\n\n\ndef deco(f):\n    return f\n\n\n# noinspection PyShadowingNames\n@deco\ndef load(json):\n    data = 2\n    return json, data\n\n\ndef keep(json):\n    # noinspection PyShadowingNames,PyUnusedLocal\n    data = 3\n    return json, data\n\n\ndef other_code(json):\n    # noinspection PyProtectedMember\n    data = 4\n    return json, data\n\n\ndef same_line(data):  # noinspection\n    return data\n\n\n# noinspection ALL\ndef everything(data):\n    return data\n";
         let p = run(src);
         let names: Vec<String> = found(src, &p, "PyShadowingNames").into_iter().map(|(n, _)| n).collect();
         // The whole decorated function, one statement, and a comment for

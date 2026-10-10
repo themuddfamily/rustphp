@@ -171,7 +171,7 @@ impl<'a> Sink<'a> {
     }
     pub(crate) fn push(&mut self, range: TextRange, severity: Severity, code: &str, message: impl Into<String>, fixes: Vec<QuickFix>) {
         let line = line_of(self.text, range.start());
-        if has_noqa(self.text, line, code) || self.suppressed.iter().any(|(first, last, codes)| (*first..=*last).contains(&line) && codes.iter().any(|c| c == code || c == "All")) {
+        if has_noqa(self.text, line, code) || self.suppressed.iter().any(|(first, last, codes)| (*first..=*last).contains(&line) && codes.iter().any(|c| c == code || c.eq_ignore_ascii_case("all"))) {
             return;
         }
         self.out.push(Problem { diagnostic: Diagnostic::new(range, severity, code, message), fixes });

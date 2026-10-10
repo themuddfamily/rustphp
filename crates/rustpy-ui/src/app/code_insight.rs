@@ -15,6 +15,18 @@ pub(super) fn resolver_for(roots: Vec<PathBuf>, interpreter: Option<&Interpreter
     }
 }
 
+/// The dotted module name "Copy Reference" uses for `path`: the importable
+/// name (relative to the deepest source root or interpreter path, as for
+/// imports), else the path below the project `root`.
+pub(super) fn reference_module(resolver: &ModuleResolver, root: &Path, path: &Path) -> Option<String> {
+    if let Some(module) = resolver.module_name_of(path) {
+        return Some(module);
+    }
+    let rel = path.strip_prefix(root).ok()?;
+    let module = rel.with_extension("").components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join(".");
+    Some(module.trim_end_matches(".__init__").to_string())
+}
+
 /// Whether a file-system event for `path` adds or removes an importable
 /// top-level entry of a `site-packages` / `dist-packages` directory (a
 /// package being installed or uninstalled), e.g. `.venv/lib/python3.12/
@@ -236,6 +248,20 @@ mod tests {
         let r = resolver_for(vec![PathBuf::from("/p"), PathBuf::from("/p/src")], None);
         assert_eq!(r.roots.len(), 2);
         assert!(r.search_paths.is_empty());
+    }
+
+    #[test]
+    fn copy_reference_names_modules_like_imports() {
+        let root = Path::new("/p");
+        let r = resolver_for(vec![root.to_path_buf(), root.join("src")], None);
+        // A Sources Root names its modules (`pkg.mod`, not `src.pkg.mod`).
+        assert_eq!(reference_module(&r, root, &root.join("src/pkg/mod.py")).as_deref(), Some("pkg.mod"));
+        assert_eq!(reference_module(&r, root, &root.join("src/pkg/__init__.py")).as_deref(), Some("pkg"));
+        assert_eq!(reference_module(&r, root, &root.join("main.py")).as_deref(), Some("main"));
+        // Outside the resolver's roots: the path below the project root.
+        let bare = ModuleResolver::new(Vec::new(), Vec::new(), (3, 12));
+        assert_eq!(reference_module(&bare, root, &root.join("tools/gen/__init__.py")).as_deref(), Some("tools.gen"));
+        assert_eq!(reference_module(&bare, root, Path::new("/elsewhere/x.py")), None);
     }
 
     #[test]

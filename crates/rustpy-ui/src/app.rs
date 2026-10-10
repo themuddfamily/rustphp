@@ -2930,10 +2930,9 @@ impl IdeApp {
         items.push(("Path With Line Number".into(), format!("{}:{}", path.display(), line)));
         items.push(("File Name".into(), path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         if let Some(root) = &root {
-            if let Ok(rel) = path.strip_prefix(root) {
-                let module = rel.with_extension("").components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join(".");
+            if let Some(module) = self.project.as_ref().and_then(|p| code_insight::reference_module(&p.analysis.resolver, root, &path)) {
                 let crumbs = tab.state.breadcrumbs();
-                let mut reference = module.trim_end_matches(".__init__").to_string();
+                let mut reference = module;
                 for (c, _) in &crumbs {
                     reference.push('.');
                     reference.push_str(c.trim_end_matches("()"));
@@ -8922,11 +8921,16 @@ impl eframe::App for IdeApp {
                         self.set_status(format!("Marked {} as Sources Root", path.display()));
                     }
                     Some(TreeAction::MarkExcluded(path)) => {
+                        let mut was_source_root = false;
                         if let Some(p) = &mut self.project {
-                            p.tree.source_roots.remove(&path);
+                            was_source_root = p.tree.source_roots.remove(&path);
                             p.tree.excluded.insert(path.clone());
                         }
                         self.save_workspace();
+                        if was_source_root {
+                            // Modules no longer resolve from it.
+                            self.apply_interpreter_paths();
+                        }
                         self.set_status(format!("Excluded {}", path.display()));
                     }
                     Some(TreeAction::Unmark(path)) => {

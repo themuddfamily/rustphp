@@ -563,7 +563,59 @@ fn parse_plain(lines: &[String], out: &mut ParsedDocstring) {
     out.summary = summary;
     let (examples, rest) = extract_doctests(&lines[start.min(lines.len())..]);
     out.examples = examples;
+    let (params, rest) = clinic_params(&rest);
+    out.params = params;
     out.description = trim_blank_lines(&rest).join("\n");
+}
+
+/// A documented parameter: `(name, type, description)`.
+type ParamDoc = (String, Option<String>, String);
+
+/// Parameters listed the way builtins and C modules document them (Argument
+/// Clinic: `print`, `str.split`, `int.to_bytes`): after a blank line, each
+/// name alone on a line with its description indented below it.
+///
+/// ```text
+///   sep
+///     The separator used to split the string.
+///   maxsplit
+///     Maximum number of splits.
+/// ```
+///
+/// Returns the parameters and the lines outside such lists.
+fn clinic_params(lines: &[String]) -> (Vec<ParamDoc>, Vec<String>) {
+    let blank = |i: usize| lines.get(i).is_none_or(|l| l.trim().is_empty());
+    let deeper = |i: usize, k: usize| lines.get(i).is_some_and(|l| !l.trim().is_empty() && indent_of(l) > k);
+    // A parameter name (lowercase, unlike section titles such as `Returns`)
+    // at indentation `k`, followed directly by its description.
+    let item_at = |i: usize, k: usize| {
+        let line = &lines[i];
+        let name = line.trim().trim_start_matches('*');
+        indent_of(line) == k && line.trim().len() - name.len() <= 2 && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && deeper(i + 1, k)
+    };
+    let mut params = Vec::new();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let k = indent_of(&lines[i]);
+        if !((i == 0 || blank(i - 1)) && item_at(i, k)) {
+            rest.push(lines[i].clone());
+            i += 1;
+            continue;
+        }
+        while i < lines.len() && item_at(i, k) {
+            let name = lines[i].trim().to_string();
+            i += 1;
+            let mut desc: Vec<String> = Vec::new();
+            // The description, including blank lines between its paragraphs.
+            while deeper(i, k) || (blank(i) && i < lines.len() && deeper(i + 1, k)) {
+                desc.push(lines[i].clone());
+                i += 1;
+            }
+            params.push((name, None, join_desc(&desc)));
+        }
+    }
+    (params, rest)
 }
 
 /// Parses `doc` in the given format.
@@ -1181,6 +1233,34 @@ mod tests {
         let mut s = src.to_string();
         s.replace_range(usize::from(edit.0.start())..usize::from(edit.0.end()), &edit.1);
         s
+    }
+
+    #[test]
+    fn builtin_parameter_lists_render_as_parameters() {
+        // `print.__doc__` after `inspect.cleandoc`, as the interpreter dump has it.
+        let print = "Prints the values to a stream, or to sys.stdout by default.\n\nsep\n  string inserted between values, default a space.\nend\n  string appended after the last value, default a newline.\nfile\n  a file-like object (stream); defaults to the current sys.stdout.\nflush\n  whether to forcibly flush the stream.";
+        let p = parse(print);
+        assert_eq!(p.format, DocstringFormat::Plain);
+        let names: Vec<&str> = p.params.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(names, vec!["sep", "end", "file", "flush"]);
+        assert_eq!(p.params[0].2, "string inserted between values, default a space.");
+        assert!(p.description.is_empty(), "{:?}", p.description);
+        let md = render_markdown(print, DocstringFormat::Plain);
+        assert!(md.contains("**Parameters**\n\n- `sep` – string inserted between values, default a space.\n- `end` –"), "{md}");
+        // Indented by two with paragraphs inside a description; the text after
+        // the list stays the description.
+        let split = "Return a list of the substrings in the string, using sep as the separator string.\n\n  sep\n    The separator used to split the string.\n\n    When set to None (the default value), will split on any whitespace\n    character and will discard empty strings from the result.\n  maxsplit\n    Maximum number of splits.\n    -1 (the default value) means no limit.\n\nSplitting starts at the front of the string and works to the end.";
+        let p = parse(split);
+        assert_eq!(p.params, vec![("sep".to_string(), None, "The separator used to split the string. When set to None (the default value), will split on any whitespace character and will discard empty strings from the result.".to_string()), ("maxsplit".to_string(), None, "Maximum number of splits. -1 (the default value) means no limit.".to_string())]);
+        assert_eq!(p.description, "Splitting starts at the front of the string and works to the end.");
+        let to_bytes = "Return an array of bytes representing an integer.\n\nlength\n  Length of bytes object to use.\nbyteorder\n  The byte order used to represent the integer.\n*args\n  More.";
+        assert_eq!(parse(to_bytes).params.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), vec!["length", "byteorder", "*args"]);
+        // Not parameter lists: a section title, a wrapped sentence, an indented
+        // literal block after a sentence.
+        for doc in ["Summary.\n\nReturns\n    The value.", "Summary.\n\nSomething that wraps onto a\nsecond\n    indented line.", "Summary.\n\nRun it like this::\n\n    tool --all"] {
+            let p = parse(doc);
+            assert!(p.params.is_empty(), "{doc:?} → {:?}", p.params);
+        }
     }
 
     #[test]
