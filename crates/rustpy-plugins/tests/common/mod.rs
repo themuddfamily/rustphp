@@ -237,6 +237,11 @@ fn expand_macros(text: &str, macros: &[(&str, &str)]) -> String {
     'scan: while let Some(start) = rest.find('$') {
         out.push_str(&rest[..start]);
         rest = &rest[start..];
+        if let Some(after) = rest.strip_prefix("$$") {
+            out.push('$');
+            rest = after;
+            continue;
+        }
         for (name, value) in macros {
             if let Some(after) = rest.strip_prefix(&format!("${name}$")) {
                 out.push_str(value);

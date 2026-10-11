@@ -102,13 +102,24 @@ State: follow-up finished; its review did not complete.
 
 ## Plugins UI
 
-State: follow-up finished; its review did not complete. Re-checked on 2026-10-10 against
-main, where the External Tools merge had replaced the `sh` script runner with direct
+State: follow-up completed and independently reviewed on 2026-10-11. All original
+findings have regressions and pass: plugins (84), settings (47), UI (525; one existing
+ignored test), and three doc tests; all-target clippy for those crates is clean. The
+rebuilt IDE's Xvfb smoke shows the hostile-file watcher printing shell syntax literally
+(exit 0, no PWNED file) and the plugin's current grammar highlighting `x` in `.toy`.
+Windows-specific path rejection is covered by platform-neutral tests; no Windows GUI
+was run.
+Re-checked on 2026-10-10 against main, where the External Tools merge had replaced the `sh` script runner with direct
 execution for every tool (the user's, File Watchers and plugin tools): five findings no
 longer reproduce; the `$PluginDir$` path check reproduced in a new form and is fixed. The
 unused `sh` script machinery (`rustpy_plugins::tool_script`, `shell.rs`) was removed;
 plugin tools are now checked and quoted in the IDE's External Tools syntax
-(`rustpy-plugins/src/command.rs`).
+(`rustpy-plugins/src/command.rs`). Further audit found that literal runtime macro names
+inside the configuration directory (for example `$FilePath$` and `$Prompt$`) were expanded
+again when running a plugin tool. Installation now escapes literal dollars, the runtime
+reads `$$` as one literal dollar, and prompt detection respects that escape. The real-runner
+`plugin_tools_get_their_exact_paths` regression also covers literal macro names and newline
+characters in the configuration directory.
 
 - NOT REPRODUCIBLE: tools run their program directly, so a file name is an argument and the
   IDE never reads it as shell syntax. Smoke (Xvfb) with this exact watcher on

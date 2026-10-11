@@ -625,7 +625,7 @@ mod tests {
             {"name": "Quoted", "program": "\"$PluginDir$\"/bin/'run'.sh", "arguments": "--dir=\"$PluginDir$\" \"it's\" 'say \"hi\"'"},
             {"name": "Inner", "program": "$PluginDir$/bin/'run'.sh"},
             {"name": "Single", "program": "'$PluginDir$'/bin/run.sh", "arguments": "\"$FileName$\" '' $FileDir$/out"},
-            {"name": "Whole", "program": "\"$PluginDir$/bin/run.sh\"", "arguments": "-x"}
+            {"name": "Whole", "program": "\"$PluginDir$/bin/run.sh\"", "arguments": "-x", "working_dir": "$PluginDir$"}
         ]}});
         std::fs::write(src.join("plugin.json"), manifest.to_string()).unwrap();
         std::fs::write(src.join("bin/run.sh"), "#!/bin/sh\nprintf '[%s]\\n' \"$0\" \"$@\"\n").unwrap();
@@ -634,7 +634,7 @@ mod tests {
         let project = tmp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         let file = project.join("x;touch PWNED;.py");
-        for config in ["plain", "it's \"my\" $config \\ `dir`"] {
+        for config in ["plain", "it's \"my\" $config \\ `dir`", "$FilePath$ $ProjectFileDir$ $Prompt$ $$ line\nbreak"] {
             let mut registry = rustpy_plugins::PluginRegistry::load(&tmp.path().join(config));
             let p = registry.install_from_dir(&src).unwrap().dir.display().to_string();
             let tools = registry.contributions().external_tools;

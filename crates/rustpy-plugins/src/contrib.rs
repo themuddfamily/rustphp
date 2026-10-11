@@ -1060,7 +1060,9 @@ fn resolve_tool(
     let program_file = plugin_program(decl)
         .map(|rel| existing_file_inside(dir, &rel))
         .transpose()?;
-    let dir_text = dir.to_string_lossy();
+    // Runtime tool macros must never interpret characters from this path.
+    // External Tools decodes `$$` to a literal dollar after splitting.
+    let dir_text = dir.to_string_lossy().replace('$', "$$");
     let group = decl.group.trim();
     let tool = ExternalTool {
         name: decl.name.trim().to_string(),
@@ -1302,7 +1304,7 @@ mod tests {
                 working_dir: "$PluginDir$/bin".into(),
                 ..ExternalToolDecl::default()
             };
-            let d = dir.to_string_lossy();
+            let d = dir.to_string_lossy().replace('$', "$$");
             let (tool, file) = resolve_tool(&decl, &dir, "X").unwrap();
             assert_eq!(file, Some(dir.join("bin/run.sh")));
             assert_eq!(
