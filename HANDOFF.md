@@ -122,13 +122,27 @@ that list. This file tells the next agent where the work stands and how to conti
   Earlier scripts used a literal `#`, which the harness strips as a comment;
   those screenshots do not prove dirty-text preservation. Xvfb shutdown emitted
   BadWindow messages; the smoke exited successfully and the saved file was checked.
-  VFS source is frozen at `a7daf46`; independent source review is clear, but
-  final tests/build and pinned-binary native execution are still pending.
+  VFS author `a7daf46` passed final tests (959 passed, 2 ignored), workspace
+  Clippy/build and native same-metadata reload, dirty-save conflict and external
+  file checks. Independent review passed 43 focused tests and genuine dirty/
+  external Xvfb checks on the pinned binary. Merged as `6690a20`; integrated
+  Clippy passed, integrated tests/build/stdio are running in root session `61279`.
+  Logs: `/tmp/rustpy-vfs-integrated-{clippy,tests,build,stdio}.log`.
   Actual rename ownership is frozen at `6f66ff5` with 483 tests, Clippy/build
   and exact before/after probe parity passed; independent review is active.
   Project model/configuration/interpreter ownership is frozen at `4b612797`,
   with author and independent 275 tests and author Clippy/build passed.
-  Both ownership batches still need root UI bridges and combined/native gates.
+  Root UI bridges are independently approved: analysis/refactor `0ae2588`
+  (28 namespace substitutions) and project `4a8a650` (owner imports/paths only).
+  Both isolated branches passed workspace Clippy; UI/service tests and builds
+  are running in sessions `69182` and `75173`, respectively. Logs:
+  `/tmp/rustpy-crate-ui-{clippy,tests,build}.log` and
+  `/tmp/rustpy-project-ui-{clippy,tests,build}.log`. Native acceptance remains
+  pending final binaries. The rename branch retains its separate app bridge.
+  New independent source batches: shared persisted project scope services at
+  `/tmp/rustpy-project-scopes` (CLI/LSP currently omit UI-saved root marks), and
+  supported PEP 263 encoding-cookie precedence at `/tmp/rustpy-text-encodings`.
+  Both retain further roadmap gaps rather than claim full subsystem completion.
   Root owns excluded crate-import bridges in
   `app.rs`, `refactor_ui.rs`, `index_ui.rs` after those authors freeze. None of these
   three §0.1 requirements is marked complete. Agents explicitly use `gpt-6.1-sol`,

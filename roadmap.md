@@ -450,6 +450,17 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Shared VFS author `a7daf46` independently reviewed and merged
+  as `6690a20`. Shared bounded snapshots connect semantic freshness, editor disk
+  baselines, external watchers/reloads and checked saves; legacy index publication
+  rejects obsolete analysis identities. Author tests (959 passed, 2 ignored),
+  workspace Clippy/build and Xvfb scenarios passed. Independent review passed
+  43 focused tests plus external-parent reload and dirty-save conflict on the
+  exact binary. Integrated Clippy passed; root integrated tests/build/stdio remain
+  in progress. Completion marks await those gates. Ownership UI bridges `0ae2588`
+  and `4a8a650` passed independent source review and isolated workspace Clippy;
+  their final test/build/native gates remain pending.
+
 - 2026-10-11 — Persistent-index content validation/invalidation author `fa15830`
   independently reviewed and merged as `1c4e63c`. Integrated workspace Clippy,
   index/UI tests (617 passed, zero failed, 2 ignored), build and real-stdio
