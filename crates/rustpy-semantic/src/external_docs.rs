@@ -185,14 +185,20 @@ fn is_private(module: &str) -> bool {
 
 /// Whether the definition comes from the standard library, an installed
 /// package or the project.
-fn origin_of(db: &Analysis, file: &FileInfo, module: &str) -> Origin {
+pub(crate) fn origin_of(db: &Analysis, file: &FileInfo, module: &str) -> Origin {
     if file.path.starts_with("<typeshed>") {
         // Bundled stdlib stubs; a compiled package's placeholder lives under `@compiled`.
         return if file.path.starts_with("<typeshed>/@compiled") { Origin::Library } else { Origin::Stdlib };
     }
-    if file.path.components().any(|c| matches!(c.as_os_str().to_str(), Some("site-packages" | "dist-packages"))) {
+    // A root can itself live below a directory named site-packages. Only
+    // components below its deepest matching root identify installed packages
+    // (notably a project's own .venv), rather than the project's source.
+    let project_root = db.resolver.roots.iter().filter(|r| !r.as_os_str().is_empty() && file.path.starts_with(r)).max_by_key(|r| r.components().count());
+    let relative = project_root.and_then(|r| file.path.strip_prefix(r).ok()).unwrap_or(&file.path);
+    if relative.components().any(|c| matches!(c.as_os_str().to_str(), Some("site-packages" | "dist-packages"))) {
         return Origin::Library;
     }
+    if project_root.is_some() { return Origin::Project; }
     if db.resolver.search_paths.iter().any(|p| file.path.starts_with(p)) && !db.resolver.roots.iter().any(|r| file.path.starts_with(r)) {
         // The interpreter's own library directory holds the standard library sources.
         return if crate::typeshed::stub_for_module(top(module)).is_some() { Origin::Stdlib } else { Origin::Library };
@@ -437,6 +443,25 @@ mod tests {
         let id = db.file_for_path(&p).unwrap();
         let mine = vec![("yaml".to_string(), "https://pyyaml.org/wiki/{element.name}?py={python.version}".to_string())];
         assert_eq!(external_doc_url(&db, &id, TextSize::new(src.find("safe_load").unwrap() as u32), (3, 12), &mine).as_deref(), Some("https://pyyaml.org/wiki/safe_load?py=3.12"));
+    }
+
+    #[test]
+    fn project_roots_win_over_incidental_library_directory_names() {
+        for component in ["site-packages", "dist-packages"] {
+            let root = PathBuf::from(format!("/audit/{component}/project"));
+            let db = Analysis::new(ModuleResolver::new(vec![root.clone()], vec![root.clone()], (3, 12)));
+            let path = root.join("main.py");
+            let src = "def mine(): pass\nmine()\n";
+            assert_eq!(url(&db, &path, src, "mine()"), None);
+            let f = db.file_for_path(&path).unwrap();
+            assert_eq!(origin_of(&db, &f, "main"), Origin::Project);
+            let installed = root.join(".venv/lib/python3.12/site-packages/vendor.py");
+            let id = db.set_file_text(&installed, "def installed(): pass\n");
+            let library = db.file(id).unwrap();
+            assert_eq!(origin_of(&db, &library, "vendor"), Origin::Library);
+            let stdlib = db.module("abc").unwrap();
+            assert_eq!(origin_of(&db, &stdlib, "abc"), Origin::Stdlib);
+        }
     }
 
     #[test]

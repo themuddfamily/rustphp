@@ -403,13 +403,16 @@ pub fn toggle_all(state: &mut EditorState) {
 /// Whether `path` is library code: a bundled stub, a file in `site-packages` /
 /// `dist-packages`, or a file in one of the interpreter's `search_paths` (the
 /// standard library, …) outside the project `roots` (an editable install
-/// puts a project directory on the search path).
+/// puts a project directory on the search path). Library directory names above
+/// the deepest project root do not classify its own sources as libraries;
+/// installed packages inside that project's virtual environment still do.
 pub fn is_library_file(path: &Path, search_paths: &[PathBuf], roots: &[PathBuf]) -> bool {
-    if path.starts_with("<typeshed>") || path.components().any(|c| matches!(c.as_os_str().to_str(), Some("site-packages" | "dist-packages"))) {
-        return true;
-    }
+    if path.starts_with("<typeshed>") { return true; }
     let under = |dirs: &[PathBuf]| dirs.iter().any(|d| !d.as_os_str().is_empty() && path.starts_with(d));
-    under(search_paths) && !under(roots)
+    let project_root = roots.iter().filter(|r| !r.as_os_str().is_empty() && path.starts_with(r)).max_by_key(|r| r.components().count());
+    let relative = project_root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+    relative.components().any(|c| matches!(c.as_os_str().to_str(), Some("site-packages" | "dist-packages")))
+        || (project_root.is_none() && under(search_paths))
 }
 
 /// Whether a file opened from disk starts read-only, and so in reader mode:
@@ -1029,6 +1032,28 @@ mod tests {
         assert!(opens_read_only(Path::new("/usr/lib/python3.12/site-packages/x/__init__.pyi"), &search, &roots));
         assert!(!opens_read_only(Path::new("/usr/lib/python3.12/site-packages/x/README.md"), &search, &roots));
         assert!(!opens_read_only(Path::new("/home/u/proj/src/pkg/mod.py"), &search, &roots));
+    }
+
+    #[test]
+    fn explicit_project_roots_inside_library_named_directories_remain_editable() {
+        for component in ["site-packages", "dist-packages"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join(component).join("project");
+            std::fs::create_dir_all(&root).unwrap();
+            let path = root.join("main.py");
+            std::fs::write(&path, "x = 1\n").unwrap();
+            assert!(!opens_read_only(&path, std::slice::from_ref(&root), std::slice::from_ref(&root)));
+            let installed = root.join(".venv/lib/python3.12/site-packages/vendor.py");
+            assert!(opens_read_only(&installed, &[], std::slice::from_ref(&root)));
+            // An explicitly selected installed package becomes project source.
+            assert!(!opens_read_only(&installed, &[], &[root.clone(), installed.parent().unwrap().to_path_buf()]));
+            assert!(opens_read_only(&dir.path().join(component).join("other.py"), &[], std::slice::from_ref(&root)));
+            let mut state = editor("x = 1\n");
+            state.path = Some(path.clone());
+            lock_library_file(&mut state, std::slice::from_ref(&root), std::slice::from_ref(&root), true);
+            assert!(!state.doc.is_read_only());
+            assert!(opens_read_only(Path::new("<typeshed>/abc.pyi"), &[], &[PathBuf::from("<typeshed>")]));
+        }
     }
 
     #[test]

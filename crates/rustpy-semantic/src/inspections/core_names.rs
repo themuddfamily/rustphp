@@ -1155,16 +1155,63 @@ fn declares_abstract(class: &ast::ClassDef) -> bool {
     bases || meta || class.methods().any(|m| is_abstract_method(&m))
 }
 
+/// Resolve Protocol's declaration, including aliases and subscripted bases.
+/// ClassInfo's spelling flag is useful for inference but cannot prove ABCMeta.
+fn protocol_base(inf: &Inferer<'_>, file: &Arc<FileInfo>, expr: &ast::Expr) -> bool {
+    let head = match expr { ast::Expr::Subscript(s) => s.object(), other => Some(other.clone()) };
+    let Some(head) = head else { return false };
+    let def = match &head {
+        ast::Expr::Name(n) => inf.resolve_name(file, file.scopes.scope_at(n.syntax().text_range().start()), &n.name_text()),
+        ast::Expr::Attribute(a) => a.object().and_then(|object| match inf.type_of_expr(file, &object) {
+            Type::Module(m) => inf.db.file(m).and_then(|m| inf.resolve_in_module(&m, &a.attr_text(), 0)),
+            _ => None,
+        }),
+        _ => None,
+    };
+    def.map(|d| inf.follow_imports(d)).is_some_and(|d| {
+        d.binding().name == "Protocol" && matches!(d.file.module_name.as_deref(), Some("typing" | "typing_extensions"))
+            && d.file.path.starts_with("<typeshed>")
+    })
+}
+
+fn resolved_protocol_bases(inf: &Inferer<'_>, c: &ClassRef) -> Vec<String> {
+    let (Some(info), Some(file)) = (inf.class_info(c), inf.db.file(c.file)) else { return Vec::new() };
+    let root = file.parse.syntax_node();
+    info.base_exprs.iter().filter_map(|range| {
+        let expr = root.descendants().find(|n| n.text_range() == *range && ast::Expr::can_cast(n.kind())).and_then(ast::Expr::cast)?;
+        if !protocol_base(inf, &file, &expr) { return None; }
+        let head = match expr { ast::Expr::Subscript(s) => s.object()?, other => other };
+        Some(head.syntax().text().to_string().rsplit('.').next()?.to_string())
+    }).collect()
+}
+
+fn has_unknown_abstract_base(inf: &Inferer<'_>, c: &ClassRef) -> bool {
+    let names: Vec<String> = inf.mro(c).iter().flat_map(|c| resolved_protocol_bases(inf, c)).collect();
+    inf.has_unknown_base_ignoring(c, &names.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 /// Whether abstract methods are enforced for `c`: `ABCMeta` (directly, via
 /// `ABC`, or via a `Protocol` base, which the MRO leaves out) is the
 /// metaclass of a class in its MRO.
 fn uses_abc_meta(db: &Analysis, inf: &Inferer<'_>, c: &ClassRef) -> bool {
+    let abc_class = |cls: &ClassRef, name: &str| {
+        cls.name == name && db.file(cls.file).is_some_and(|f| {
+            f.module_name.as_deref() == Some("abc")
+                && crate::external_docs::origin_of(db, &f, "abc") == crate::external_docs::Origin::Stdlib
+        })
+    };
     inf.mro(c).iter().any(|cls| {
-        if matches!(cls.name.as_str(), "ABC" | "Protocol") {
-            return true;
-        }
+        if abc_class(cls, "ABC") { return true; }
         let (Some(info), Some(f)) = (inf.class_info(cls), db.file(cls.file)) else { return false };
-        info.is_protocol || info.keywords.iter().any(|(k, r)| k == "metaclass" && f.text.get(usize::from(r.start())..usize::from(r.end())).is_some_and(|t| t.ends_with("ABCMeta")))
+        if !resolved_protocol_bases(inf, cls).is_empty() { return true; }
+        let root = f.parse.syntax_node();
+        info.keywords.iter().any(|(k, r)| {
+            if k != "metaclass" { return false; }
+            let expr = root.descendants().find(|n| n.text_range() == *r && ast::Expr::can_cast(n.kind())).and_then(ast::Expr::cast);
+            let Some(expr) = expr else { return false };
+            let Type::Class(meta, _) = inf.type_of_expr(&f, &expr) else { return false };
+            inf.mro(&meta).iter().any(|base| abc_class(base, "ABCMeta"))
+        })
     })
 }
 
@@ -1230,7 +1277,7 @@ fn abstract_classes(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, root
     for class in root.descendants().filter_map(ast::ClassDef::cast) {
         let Some(name) = class.name() else { continue };
         let cref = ClassRef { file: file.id, range: class.syntax().text_range(), name: SmolStr::new(name.text()) };
-        if declares_abstract(&class) || class.bases().iter().any(|b| has_alternative_definitions(file, b)) || inf.has_unknown_base(&cref) || !uses_abc_meta(db, inf, &cref) {
+        if declares_abstract(&class) || class.bases().iter().any(|b| has_alternative_definitions(file, b)) || has_unknown_abstract_base(inf, &cref) || !uses_abc_meta(db, inf, &cref) {
             continue;
         }
         let missing = unimplemented_abstract(db, inf, &cref, false);
@@ -1257,7 +1304,7 @@ fn abstract_classes(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, root
             continue;
         }
         let missing = known.entry(c.clone()).or_insert_with(|| {
-            if inf.has_unknown_base(&c) || !uses_abc_meta(db, inf, &c) || inf.class_info(&c).is_some_and(|i| i.is_protocol) {
+            if has_unknown_abstract_base(inf, &c) || !uses_abc_meta(db, inf, &c) || !resolved_protocol_bases(inf, &c).is_empty() {
                 return Vec::new();
             }
             unimplemented_abstract(db, inf, &c, true)
@@ -1496,6 +1543,32 @@ mod tests {
         assert_eq!(msgs[0], "Class Table must implement all abstract methods");
         assert!(msgs[1].starts_with("Cannot instantiate abstract class 'Table' (abstract methods: '__getitem__'"), "{msgs:?}");
         assert!(msgs[2].starts_with("Cannot instantiate abstract class 'Mapping'"), "{msgs:?}");
+    }
+
+    #[test]
+    fn abstract_metaclasses_require_resolved_abc_identity() {
+        let src = "import abc\nclass ABC: pass\nclass ABCMeta(type): pass\nclass Custom(ABC):\n    @abc.abstractmethod\n    def f(self): pass\nclass Other(metaclass=ABCMeta):\n    @abc.abstractmethod\n    def f(self): pass\nCustom()\nOther()\n";
+        assert!(found(src, &run(src), "PyAbstractClass").is_empty());
+        let output = std::process::Command::new("python3").args(["-c", src]).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let src = "from abc import ABCMeta as Meta\nimport abc as a\nclass DerivedMeta(Meta): pass\nclass Real(metaclass=DerivedMeta):\n    @a.abstractmethod\n    def f(self): pass\nReal()\n";
+        let hits = found(src, &run(src), "PyAbstractClass");
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].1.starts_with("Cannot instantiate abstract class 'Real'"));
+        let output = std::process::Command::new("python3").args(["-c", src]).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("abstract"));
+        let src = "from abc import ABC as Base, abstractmethod\nclass Real(Base):\n    @abstractmethod\n    def f(self): pass\nReal()\n";
+        assert_eq!(found(src, &run(src), "PyAbstractClass").len(), 1);
+        let src = "import abc\nclass Protocol: pass\nclass Custom(Protocol):\n    @abc.abstractmethod\n    def f(self): pass\nclass Derived(Custom): pass\nCustom()\nDerived()\n";
+        assert!(found(src, &run(src), "PyAbstractClass").is_empty());
+        assert!(std::process::Command::new("python3").args(["-c", src]).status().unwrap().success());
+        let src = "from typing import Protocol as P\nfrom abc import abstractmethod\nclass Interface(P):\n    @abstractmethod\n    def f(self): pass\nclass Derived(Interface): pass\nDerived()\n";
+        let hits = found(src, &run(src), "PyAbstractClass");
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        let output = std::process::Command::new("python3").args(["-c", src]).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("abstract"));
     }
 
     #[test]
