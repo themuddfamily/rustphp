@@ -19,6 +19,7 @@ mod mini_xml;
 pub mod profile;
 pub mod report;
 pub mod style;
+pub mod window_registry;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

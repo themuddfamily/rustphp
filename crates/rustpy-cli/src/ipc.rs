@@ -59,6 +59,8 @@ pub struct Request {
     pub wait: bool,
     #[serde(default)]
     pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub expected_window: Option<crate::window_registry::ExpectedWindow>,
 }
 
 /// One response line from the IDE.
@@ -118,17 +120,32 @@ pub fn probe(config_dir: &Path) -> io::Result<Probe> {
     })
 }
 
+pub(crate) fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
+    lock_file(path, true)
+}
+/// Discovery never creates a lease on behalf of a starting window.
+pub(crate) fn try_existing_lock_file(path: &Path) -> io::Result<Option<File>> {
+    lock_file(path, false)
+}
+
 #[cfg(unix)]
-fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
+fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
     let file = OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .truncate(false)
         .mode(0o600)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "instance lease must be a regular file",
+        ));
+    }
     // SAFETY: `flock` only reads the descriptor, which `file` keeps open.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
@@ -143,13 +160,13 @@ fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
 }
 
 #[cfg(windows)]
-fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
+fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
     use std::os::windows::fs::OpenOptionsExt;
     // An unshared handle: other opens fail until this process closes it or ends.
     match OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .truncate(false)
         .share_mode(0)
         .open(path)
@@ -162,25 +179,25 @@ fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
+fn lock_file(path: &Path, create: bool) -> io::Result<Option<File>> {
     OpenOptions::new()
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .truncate(false)
         .open(path)
         .map(Some)
 }
 
 /// A new random token (64 hex digits).
-fn new_token() -> io::Result<String> {
+pub(crate) fn new_token() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(format!("no random numbers: {e}")))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Compares secrets without stopping at the first difference.
-fn same_secret(a: &str, b: &str) -> bool {
+pub(crate) fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -191,10 +208,10 @@ fn same_secret(a: &str, b: &str) -> bool {
 /// Writes `instance.json` (owner-only on Unix) through a temporary file.
 fn write_info(config_dir: &Path, info: &InstanceInfo) -> io::Result<()> {
     let path = info_path(config_dir);
-    let tmp = config_dir.join(format!("{INFO_FILE}.{}.tmp", std::process::id()));
+    let tmp = config_dir.join(format!("{INFO_FILE}.{}.tmp", new_token()?));
     {
         let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -208,7 +225,7 @@ fn write_info(config_dir: &Path, info: &InstanceInfo) -> io::Result<()> {
         )?;
         f.sync_all().ok();
     }
-    std::fs::rename(&tmp, &path).inspect_err(|_| {
+    crate::window_registry::replace_file(&tmp, &path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
@@ -226,6 +243,8 @@ pub struct Incoming {
     pub targets: Vec<OpenTarget>,
     pub wait: bool,
     pub cwd: Option<PathBuf>,
+    /// Routed request precondition; validate again at the UI consumption boundary.
+    pub expected_project: Option<PathBuf>,
     reply: mpsc::Sender<Vec<PathBuf>>,
     closed: Option<mpsc::Sender<()>>,
 }
@@ -262,7 +281,8 @@ pub struct Server {
     token: String,
     shutdown: Arc<AtomicBool>,
     config_dir: PathBuf,
-    _lock: InstanceLock,
+    _lock: Option<InstanceLock>,
+    registration: Arc<Mutex<crate::window_registry::Registration>>,
 }
 
 impl std::fmt::Debug for Server {
@@ -278,27 +298,39 @@ impl Server {
     /// Listens on a free localhost port and publishes it with a new token in
     /// `instance.json`. The lock is released again when this fails.
     pub fn start(lock: InstanceLock) -> io::Result<Server> {
+        Self::start_window(lock.config_dir.clone(), Some(lock))
+    }
+
+    /// Every secondary window owns an endpoint and OS liveness lease too.
+    pub fn start_secondary(config_dir: &Path) -> io::Result<Server> {
+        Self::start_window(config_dir.to_path_buf(), None)
+    }
+    fn start_window(config_dir: PathBuf, lock: Option<InstanceLock>) -> io::Result<Server> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         let token = new_token()?;
-        let config_dir = lock.config_dir.clone();
-        write_info(
+        let info = InstanceInfo {
+            pid: std::process::id(),
+            port,
+            token: token.clone(),
+            version: crate::help::VERSION.to_string(),
+        };
+        let registration = Arc::new(Mutex::new(crate::window_registry::Registration::create(
             &config_dir,
-            &InstanceInfo {
-                pid: std::process::id(),
-                port,
-                token: token.clone(),
-                version: crate::help::VERSION.to_string(),
-            },
-        )?;
+            info.clone(),
+        )?));
+        if lock.is_some() {
+            write_info(&config_dir, &info)?;
+        }
         let (tx, rx) = mpsc::channel();
         let waker: Waker = Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
         {
+            let registration = registration.clone();
             let (token, waker, shutdown) = (token.clone(), waker.clone(), shutdown.clone());
             std::thread::Builder::new()
                 .name("rustpy-ipc".into())
-                .spawn(move || accept_loop(listener, token, tx, waker, shutdown))?;
+                .spawn(move || accept_loop(listener, token, tx, waker, shutdown, registration))?;
         }
         log::info!(
             "single instance: listening on 127.0.0.1:{port} for {}",
@@ -312,7 +344,23 @@ impl Server {
             shutdown,
             config_dir,
             _lock: lock,
+            registration,
         })
+    }
+
+    pub fn set_project(&self, project: Option<&Path>) -> io::Result<()> {
+        self.registration
+            .lock()
+            .map_err(|_| io::Error::other("window registry poisoned"))?
+            .set_project(project)
+    }
+    pub fn window_id(&self) -> String {
+        self.registration
+            .lock()
+            .expect("window registry poisoned")
+            .info
+            .id
+            .clone()
     }
 
     pub fn port(&self) -> u16 {
@@ -339,6 +387,9 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        if let Ok(registration) = self.registration.lock() {
+            registration.unregister();
+        }
         self.shutdown.store(true, Ordering::SeqCst);
         // Wake the accept loop so its thread ends.
         let _ = TcpStream::connect_timeout(
@@ -346,7 +397,10 @@ impl Drop for Server {
             Duration::from_millis(200),
         );
         // Remove instance.json unless another instance has replaced it.
-        if read_info(&self.config_dir).is_ok_and(|i| i.port == self.port && i.token == self.token) {
+        if self._lock.is_some()
+            && read_info(&self.config_dir)
+                .is_ok_and(|i| i.port == self.port && i.token == self.token)
+        {
             let _ = std::fs::remove_file(info_path(&self.config_dir));
         }
     }
@@ -358,17 +412,19 @@ fn accept_loop(
     tx: mpsc::Sender<Incoming>,
     waker: Waker,
     shutdown: Arc<AtomicBool>,
+    registration: Arc<Mutex<crate::window_registry::Registration>>,
 ) {
     for stream in listener.incoming() {
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
         let Ok(stream) = stream else { continue };
+        let registration = registration.clone();
         let (token, tx, waker) = (token.clone(), tx.clone(), waker.clone());
         let spawned = std::thread::Builder::new()
             .name("rustpy-ipc-client".into())
             .spawn(move || {
-                if let Err(e) = serve(stream, &token, &tx, &waker) {
+                if let Err(e) = serve(stream, &token, &tx, &waker, &registration) {
                     log::debug!("single instance: request failed: {e}");
                 }
             });
@@ -390,11 +446,31 @@ fn serve(
     token: &str,
     tx: &mpsc::Sender<Incoming>,
     waker: &Waker,
+    registration: &Arc<Mutex<crate::window_registry::Registration>>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
+        if let Some(nonce) = value
+            .get("window_nonce")
+            .and_then(|nonce| nonce.as_str())
+            .filter(|nonce| nonce.len() == 64 && nonce.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            let info = &registration
+                .lock()
+                .map_err(|_| io::Error::other("window registry poisoned"))?
+                .info;
+            let proof = crate::window_registry::proof(info, nonce.to_string())?;
+            writeln!(
+                stream,
+                "{}",
+                serde_json::to_string(&proof).map_err(io::Error::other)?
+            )?;
+            return stream.flush();
+        }
+    }
     let request: Request = match serde_json::from_str(line.trim_end()) {
         Ok(r) => r,
         Err(e) => {
@@ -425,11 +501,25 @@ fn serve(
             },
         );
     }
+    if let Some(expected) = &request.expected_window {
+        let registration = registration
+            .lock()
+            .map_err(|_| io::Error::other("window registry poisoned"))?;
+        if expected.id != registration.info.id || expected.project != registration.info.project {
+            return write_line(
+                &mut stream,
+                &Response::Error {
+                    message: "the destination window changed project".into(),
+                },
+            );
+        }
+    }
     let (reply_tx, reply_rx) = mpsc::channel();
     let (closed_tx, closed_rx) = mpsc::channel();
     let incoming = Incoming {
         targets: request.targets,
         wait: request.wait,
+        expected_project: request.expected_window.and_then(|window| window.project),
         cwd: request.cwd,
         reply: reply_tx,
         closed: request.wait.then_some(closed_tx),
@@ -561,6 +651,38 @@ fn send(info: &InstanceInfo, request: &Request) -> Result<Forwarded, SendError> 
     }
 }
 
+/// Forwards only to a previously authenticated window, retaining normal ACK,
+/// rejection and --wait behavior. Never falls back to a different project.
+pub fn forward_window(
+    info: &crate::window_registry::WindowInfo,
+    targets: &[OpenTarget],
+    wait: bool,
+    cwd: Option<&Path>,
+) -> Result<Forwarded, ForwardError> {
+    let verified = crate::window_registry::verify_endpoint(info)
+        .map_err(|error| ForwardError::Unreachable(error.to_string()))?;
+    if verified.project != info.project {
+        return Err(ForwardError::Rejected(
+            "the destination window changed project".into(),
+        ));
+    }
+    let request = Request {
+        expected_window: Some(crate::window_registry::ExpectedWindow {
+            id: info.id.clone(),
+            project: info.project.clone(),
+        }),
+        protocol: PROTOCOL,
+        token: info.endpoint.token.clone(),
+        targets: targets.to_vec(),
+        wait,
+        cwd: cwd.map(Path::to_path_buf),
+    };
+    send(&info.endpoint, &request).map_err(|error| match error {
+        SendError::Io(error) => ForwardError::Unreachable(error.to_string()),
+        SendError::Rejected(message) => ForwardError::Rejected(message),
+    })
+}
+
 /// Sends `targets` to the IDE running for `config_dir`, retrying for up to
 /// `timeout` while it starts (or replaces a stale `instance.json`).
 pub fn forward(
@@ -576,6 +698,7 @@ pub fn forward(
         match read_info(config_dir) {
             Ok(info) => {
                 let request = Request {
+                    expected_window: None,
                     protocol: PROTOCOL,
                     token: info.token.clone(),
                     targets: targets.to_vec(),
@@ -775,6 +898,7 @@ mod tests {
         let server = Server::start(lock).unwrap();
         let info = read_info(dir.path()).unwrap();
         let bad = Request {
+            expected_window: None,
             protocol: PROTOCOL,
             token: "0".repeat(64),
             targets: vec![target("/etc/passwd", None)],

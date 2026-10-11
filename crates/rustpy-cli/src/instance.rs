@@ -50,6 +50,15 @@ fn finish(fw: Forwarded, wait: bool) -> i32 {
 /// Decides how to open `args`: forwards to the IDE running for `config_dir`,
 /// or returns the server this process should run the IDE with.
 pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Launch {
+    if args.new_window {
+        return match Server::start_secondary(config_dir) {
+            Ok(server) => Launch::Start(Some(server)),
+            Err(error) => {
+                eprintln!("rustpy: cannot register new window: {error}");
+                Launch::Done(1)
+            }
+        };
+    }
     if !single_instance_enabled(args) {
         if args.wait && !args.new_window {
             eprintln!("rustpy: --wait has no effect in a test run");
@@ -58,6 +67,25 @@ pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Lau
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let targets = ipc::absolute_targets(&args.targets, &cwd);
+    for target in &targets {
+        match crate::window_registry::find_project(config_dir, &target.path) {
+            Ok(Some(window)) => {
+                return match ipc::forward_window(&window, &targets, args.wait, Some(&cwd)) {
+                    Ok(forwarded) => Launch::Done(finish(forwarded, args.wait)),
+                    Err(error) => {
+                        eprintln!("rustpy: {error}");
+                        Launch::Done(1)
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                eprintln!("rustpy: window discovery failed: {error}");
+                return Launch::Done(1);
+            }
+        }
+    }
     match ipc::probe(config_dir) {
         Err(e) => {
             log::warn!(
@@ -132,12 +160,39 @@ pub fn spawn_detached(
     args: &[String],
     cwd: &Path,
 ) -> std::io::Result<std::process::Child> {
+    spawn_detached_with_log(program, args, cwd, &rustpy_settings::Settings::log_dir())
+}
+
+fn spawn_detached_with_log(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    log_dir: &Path,
+) -> std::io::Result<std::process::Child> {
+    // A real anonymous pipe is closed immediately after spawning. Output goes
+    // to an owned append log, so a detached child can outlive its launcher.
+    std::fs::create_dir_all(log_dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let log = options.open(log_dir.join("detached-launcher.log"))?;
+    if !log.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "detached output log must be a regular file",
+        ));
+    }
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -150,7 +205,9 @@ pub fn spawn_detached(
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
-    cmd.spawn()
+    let mut child = cmd.spawn()?;
+    drop(child.stdin.take());
+    Ok(child)
 }
 
 fn spawn_and_wait(
@@ -239,6 +296,86 @@ mod tests {
             assert!(!single_instance_enabled(&smoke));
         }
         assert!(!single_instance_enabled(&new_window));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_spawn_uses_closed_pipe_and_owned_append_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let arguments = vec![
+            "-c".into(),
+            "if read line; then exit 9; fi; printf eof; printf stderr >&2".into(),
+        ];
+        for _ in 0..2 {
+            let mut child = spawn_detached_with_log(
+                Path::new("/bin/sh"),
+                &arguments,
+                directory.path(),
+                directory.path(),
+            )
+            .unwrap();
+            assert!(child.stdin.is_none());
+            assert!(child.wait().unwrap().success());
+        }
+        assert_eq!(
+            std::fs::read(directory.path().join("detached-launcher.log")).unwrap(),
+            b"eofstderreofstderr"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detached_parent_helper() {
+        let Some(directory) = std::env::var_os("RUSTPY_DETACHED_PARENT_DIRECTORY") else {
+            return;
+        };
+        let directory = std::path::PathBuf::from(directory);
+        let script = r#"n=0; while [ ! -f "$1/release" ]; do n=$((n+1)); [ "$n" -lt 500 ] || exit 8; sleep 0.01; done; printf after-parent; printf stderr-after >&2; printf done > "$1/done""#;
+        let arguments = vec![
+            "-c".into(),
+            script.into(),
+            "child".into(),
+            directory.to_string_lossy().into_owned(),
+        ];
+        let child =
+            spawn_detached_with_log(Path::new("/bin/sh"), &arguments, &directory, &directory)
+                .unwrap();
+        std::fs::write(directory.join("spawned"), child.id().to_string()).unwrap();
+        // Intentionally exit without waiting: the child owns its output handles.
+    }
+    #[cfg(unix)]
+    #[test]
+    fn detached_output_survives_actual_launcher_process_exit() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut launcher = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "instance::tests::detached_parent_helper",
+                "--nocapture",
+            ])
+            .env("RUSTPY_DETACHED_PARENT_DIRECTORY", directory.path())
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(launcher.stdin.take());
+        let output = launcher.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(directory.path().join("spawned").exists());
+        assert!(!directory.path().join("done").exists());
+        std::fs::write(directory.path().join("release"), b"parent exited").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !directory.path().join("done").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read(directory.path().join("detached-launcher.log")).unwrap(),
+            b"after-parentstderr-after"
+        );
     }
 
     #[test]
