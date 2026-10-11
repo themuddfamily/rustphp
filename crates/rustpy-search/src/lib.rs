@@ -7,6 +7,7 @@
 //! UI thread.
 
 mod index;
+pub mod structural;
 
 pub use index::FileIndex;
 // Compatibility exports: implementation and policy belong to rustpy-project.
