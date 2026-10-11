@@ -53,10 +53,11 @@ pub struct RunSession {
     pub console: ConsoleBuffer,
     output_bytes: usize,
     pub finished_at: Option<Instant>,
-    /// The configuration the session was started from, as stored (set by
-    /// the launcher; `None` for a bare command line). Rerun falls back to it
-    /// when the store no longer has the configuration, e.g. a temporary one
-    /// that newer runs evicted.
+    /// The configuration the session runs, as launched (macros expanded; set
+    /// by [`RunSession::spawn`], `None` for a bare command line). Rerun of an
+    /// External Tool's session repeats it; a Run configuration's Rerun goes
+    /// through the stored configuration (see
+    /// [`RunConfigStore::config_for_rerun`](crate::RunConfigStore::config_for_rerun)).
     pub config: Option<RunConfig>,
     child: Option<Arc<Mutex<Child>>>,
     rx: Receiver<OutputChunk>,
@@ -274,6 +275,10 @@ impl RunSession {
     pub fn stop(&mut self) {
         if let Some(child) = &self.child {
             if let Ok(mut c) = child.lock() {
+                // The UI status can lag behind process exit. Never signal a reaped PID.
+                if !matches!(c.try_wait(), Ok(None)) {
+                    return;
+                }
                 #[cfg(unix)]
                 {
                     let pid = c.id() as i32;
@@ -284,6 +289,8 @@ impl RunSession {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                 }
                 let _ = c.kill();
+                // Release process-owned resources before a rerun starts (e.g. listening sockets).
+                let _ = c.wait();
             }
         }
     }
@@ -478,6 +485,24 @@ mod tests {
         assert!(text.contains("hello\n"), "{text}");
         assert!(s.output.iter().any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
         assert!(text.contains("exit code 3"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_does_not_signal_the_group_of_a_finished_process() {
+        let mut session = RunSession::spawn_command(91, "finished parent", Path::new("sh"), &["-c".into(), "sleep 30 & echo $!; exit 23".into()], Path::new("/"), &Default::default());
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while session.is_running() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        session.poll();
+        let pid = session.output.iter().filter(|chunk| chunk.kind == OutputKind::Stdout).find_map(|chunk| chunk.text.trim().parse::<u32>().ok()).expect("child PID");
+        session.stop();
+        let alive = Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success();
+        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        assert_eq!(session.status, SessionStatus::Exited(23));
+        assert!(alive, "stopping a reaped parent must not signal its old process group");
     }
 
     #[test]

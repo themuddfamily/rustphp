@@ -58,14 +58,14 @@ impl IdeApp {
     /// (asking for `$Prompt$` values first). A temporary configuration never
     /// replaces another one (see `RunConfigStore::resolve_temporary`).
     pub(super) fn launch_config(&mut self, cfg: RunConfig, mode: RunMode) {
-        self.launch_resolved(cfg, mode, false);
+        self.launch_resolved(cfg, mode, false, None);
     }
 
     /// Launches a configuration made from the editor or Project view context:
     /// an existing configuration with the same target runs instead (with its
     /// parameters and environment).
     pub(super) fn launch_context(&mut self, cfg: RunConfig, mode: RunMode) {
-        self.launch_resolved(cfg, mode, true);
+        self.launch_resolved(cfg, mode, true, None);
     }
 
     /// Project view Run / Debug: a script, a test file or the tests of a directory.
@@ -74,7 +74,10 @@ impl IdeApp {
         self.launch_context(cfg, mode);
     }
 
-    fn launch_resolved(&mut self, cfg: RunConfig, mode: RunMode, reuse: bool) {
+    /// `replaces`: the Run session a Rerun replaces. It is stopped and its
+    /// tab closed only when the launch starts ([`Self::launch_now`]), so it
+    /// keeps running when the launch cannot start or its `$Prompt$` is cancelled.
+    fn launch_resolved(&mut self, cfg: RunConfig, mode: RunMode, reuse: bool, replaces: Option<u64>) {
         if self.safe_mode {
             self.set_status(SAFE_MODE);
             return;
@@ -95,10 +98,10 @@ impl IdeApp {
         };
         let prompt = cfg.parameters.contains("$Prompt$") || cfg.working_dir.as_ref().is_some_and(|w| w.to_string_lossy().contains("$Prompt$"));
         if prompt {
-            self.run_panel.launcher.open_prompt(cfg, mode);
+            self.run_panel.launcher.open_prompt(cfg, mode, replaces);
             return;
         }
-        self.launch_now(cfg, mode);
+        self.launch_now(cfg, mode, replaces);
     }
 
     /// Why `cfg` cannot be launched in `mode`: safe mode, or (like PyCharm) a
@@ -113,13 +116,18 @@ impl IdeApp {
         cfg.input_problem(&self.project_root())
     }
 
-    fn launch_now(&mut self, cfg: RunConfig, mode: RunMode) {
+    fn launch_now(&mut self, cfg: RunConfig, mode: RunMode, replaces: Option<u64>) {
         if let Some(problem) = self.launch_problem(&cfg, mode) {
             self.set_status(problem);
             return;
         }
+        if let Some(id) = replaces {
+            if let Some(old) = self.run_panel.sessions.iter_mut().find(|s| s.id == id && s.is_running()) {
+                old.stop();
+            }
+        }
         match mode {
-            RunMode::Run => self.start_run(cfg),
+            RunMode::Run => self.start_run(cfg, replaces),
             RunMode::Debug => self.start_debug(cfg),
             RunMode::Coverage | RunMode::Profile => self.start_measured(cfg, mode),
         }
@@ -132,7 +140,7 @@ impl IdeApp {
         }
     }
 
-    fn start_run(&mut self, cfg: RunConfig) {
+    fn start_run(&mut self, cfg: RunConfig, replaces: Option<u64>) {
         if is_test_kind(&cfg) {
             self.run_test_config(&cfg);
             return;
@@ -159,6 +167,12 @@ impl IdeApp {
         let id = self.next_session_id;
         self.next_session_id += 1;
         let session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &launch, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root) };
+        // Preserve the old tab and its output if spawning the replacement failed.
+        if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
+            if let Some(old) = replaces {
+                self.run_panel.sessions.retain(|s| s.id != old);
+            }
+        }
         self.run_panel.add_session(session);
         self.run_panel.record_launch(id, cfg);
         self.bottom = Some(BottomTool::Run);
@@ -438,8 +452,8 @@ impl IdeApp {
         }
         if self.bottom == Some(BottomTool::Debug) {
             if let Some(name) = self.debug.as_ref().map(|d| d.name.clone()) {
-                let stored = self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == name).cloned());
-                match stored.or_else(|| self.run_panel.launcher.debug_launched.clone().filter(|c| c.name == name)) {
+                let own = self.run_panel.launcher.debug_launched.clone().filter(|c| c.name == name);
+                match self.project.as_ref().and_then(|p| p.run_configs.config_for_rerun(&name, own.as_ref())) {
                     Some(cfg) => self.launch_config(cfg, RunMode::Debug),
                     None => self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists")),
                 }
@@ -467,37 +481,52 @@ impl IdeApp {
     /// Runs the configuration or Run Anything command of a Run session again
     /// (see [`crate::run_panel::RunPanel::rerun_plan`]). What to run is
     /// resolved first: a running session is stopped and replaced only when
-    /// its replacement can start.
+    /// its replacement starts (not in safe mode, with a missing input file,
+    /// or when its `$Prompt$` is cancelled).
     pub(super) fn rerun_session(&mut self, id: u64) {
+        if self.safe_mode {
+            self.set_status(SAFE_MODE);
+            return;
+        }
         // An External Tool's session repeats its command line (tools_ui.rs).
         if let Some(cfg) = self.run_panel.sessions.iter().find(|s| s.id == id).and_then(|s| s.config.clone()).filter(|c| matches!(c.kind, RunConfigKind::Program { .. })) {
             self.start_program_session(cfg, true);
             return;
         }
         let Some(name) = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()) else { return };
-        let configs = self.project.as_ref().map(|p| p.run_configs.configs.as_slice()).unwrap_or_default();
-        let Some(plan) = self.run_panel.rerun_plan(id, configs) else {
+        let none = RunConfigStore::default();
+        let store = self.project.as_ref().map_or(&none, |p| &p.run_configs);
+        let Some(plan) = self.run_panel.rerun_plan(id, store) else {
             self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists"));
             return;
         };
-        if let RerunPlan::Config(cfg) = &plan {
-            if let Some(problem) = self.launch_problem(cfg, RunMode::Run) {
-                self.set_status(problem);
-                return;
-            }
-        }
-        self.run_panel.replace_running(id);
         match plan {
-            RerunPlan::Config(cfg) => self.launch_config(cfg, RunMode::Run),
-            RerunPlan::Command(name, spec) => self.spawn_command_session(&name, spec),
+            RerunPlan::Config(cfg) => self.launch_resolved(cfg, RunMode::Run, false, Some(id)),
+            RerunPlan::Command(name, spec) => {
+                self.spawn_command_session_replacing(&name, spec, Some(id));
+            }
         }
     }
 
     fn spawn_command_session(&mut self, name: &str, spec: CommandSpec) {
+        self.spawn_command_session_replacing(name, spec, None);
+    }
+
+    fn spawn_command_session_replacing(&mut self, name: &str, spec: CommandSpec, replaces: Option<u64>) {
         let id = self.next_session_id;
         self.next_session_id += 1;
         let env: std::collections::BTreeMap<String, String> = spec.env.iter().cloned().collect();
+        if let Some(old) = replaces {
+            if let Some(session) = self.run_panel.sessions.iter_mut().find(|s| s.id == old && s.is_running()) {
+                session.stop();
+            }
+        }
         let session = RunSession::spawn_command(id, name, &spec.program, &spec.args, &spec.cwd, &env);
+        if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
+            if let Some(old) = replaces {
+                self.run_panel.sessions.retain(|s| s.id != old);
+            }
+        }
         self.run_panel.launcher.commands.insert(name.to_string(), spec);
         self.run_panel.add_session(session);
         self.bottom = Some(BottomTool::Run);
@@ -645,13 +674,13 @@ impl IdeApp {
             LauncherEvent::EditConfigurations => self.dialog = Dialog::RunConfigurations,
             LauncherEvent::Command { line, debug } => self.run_anything_command(&line, debug),
             LauncherEvent::Stop(items) => self.stop_items(items),
-            LauncherEvent::Prompted { cfg, mode, answer } => {
+            LauncherEvent::Prompted { cfg, mode, answer, replaces } => {
                 let mut cfg = *cfg;
                 cfg.parameters = cfg.parameters.replace("$Prompt$", &answer);
                 if let Some(wd) = &cfg.working_dir {
                     cfg.working_dir = Some(PathBuf::from(wd.to_string_lossy().replace("$Prompt$", &answer)));
                 }
-                self.launch_now(cfg, mode);
+                self.launch_now(cfg, mode, replaces);
             }
         }
     }
@@ -762,5 +791,197 @@ mod tests {
         }
         let missing: Vec<&String> = actions.iter().filter(|a| !arms.contains(a.as_str())).collect();
         assert!(missing.is_empty(), "Run menu actions without a handle_action arm: {missing:?}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod rerun_tests {
+    use super::*;
+    use crate::run_anything::Popup;
+
+    /// A scratch project directory with a script, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("rustpy-rerun-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("srv.py"), "print('serving')\n").unwrap();
+        Scratch(dir.canonicalize().unwrap())
+    }
+
+    /// An IDE window on the project `root`, without interpreter discovery or Git.
+    fn app_with_project(root: &Path) -> IdeApp {
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.project = Some(Project { root: root.to_path_buf(), tree: ProjectTree::new(root.to_path_buf()), analysis: Arc::new(Analysis::for_project(root)), run_configs: RunConfigStore::load(root), interpreters: Vec::new(), interpreter: None, interpreter_rx: None, git: None, git_refreshed: -100.0, git_branch: None });
+        app
+    }
+
+    /// A running Run session started from `cfg` (a long `sleep` stands in for its process).
+    fn running(app: &mut IdeApp, cfg: &RunConfig) -> u64 {
+        let id = app.next_session_id;
+        app.next_session_id += 1;
+        app.run_panel.add_session(RunSession::spawn_command(id, &cfg.name, Path::new("sleep"), &["30".into()], Path::new("/"), &Default::default()));
+        app.run_panel.record_launch(id, cfg.clone());
+        id
+    }
+
+    fn is_running(app: &IdeApp, id: u64) -> bool {
+        app.run_panel.sessions.iter().any(|s| s.id == id && s.is_running())
+    }
+
+    fn stop_all(app: &mut IdeApp) {
+        for s in &mut app.run_panel.sessions {
+            s.stop();
+        }
+    }
+
+    /// Rerun of a running session whose configuration has a `$Prompt$`
+    /// parameter asks first: cancelling the prompt keeps the session (it
+    /// used to be stopped and its tab and output removed before the prompt
+    /// opened); the answer replaces it with the new run.
+    #[test]
+    fn rerun_replaces_a_session_only_when_the_new_run_starts() {
+        let dir = scratch("prompt");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig { name: "srv".into(), parameters: "--port $Prompt$".into(), temporary: false, ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        app.project.as_mut().unwrap().run_configs.upsert(cfg.clone());
+        let id = running(&mut app, &cfg);
+        app.rerun_session(id);
+        let asked = app.run_panel.launcher.is_open();
+        let kept_while_asking = is_running(&app, id);
+        app.run_panel.launcher.popup = None; // Cancel
+        let kept_after_cancel = is_running(&app, id);
+        app.rerun_session(id);
+        let answered = match app.run_panel.launcher.popup.take() {
+            Some(Popup::Prompt { cfg, mode, replaces, .. }) => {
+                app.handle_launcher_event(LauncherEvent::Prompted { cfg, mode, answer: "8080".into(), replaces });
+                replaces
+            }
+            _ => None,
+        };
+        let sessions: Vec<(u64, String)> = app.run_panel.sessions.iter().map(|s| (s.id, s.name.clone())).collect();
+        stop_all(&mut app);
+        assert!(asked, "the prompt asks for the value");
+        assert!(kept_while_asking && kept_after_cancel, "nothing stops before the answer");
+        assert_eq!(answered, Some(id), "the prompt knows the session it replaces");
+        assert!(sessions.iter().all(|(s, _)| *s != id) && sessions.iter().any(|(_, n)| n == "srv"), "{sessions:?}");
+    }
+
+    #[test]
+    fn server_rerun_releases_socket_before_replacement_executes() {
+        let dir = scratch("server-socket");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        std::fs::write(dir.0.join("srv.py"), "import os, signal, socket, time\nsignal.signal(signal.SIGTERM, lambda *_: time.sleep(30))\ns = socket.socket()\ns.bind(('127.0.0.1', int(__import__('sys').argv[1])))\ns.listen()\nopen('ready', 'w').write(str(os.getpid()))\ntime.sleep(30)\n").unwrap();
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig { parameters: port.to_string(), working_dir: Some(dir.0.clone()), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        app.launch_config(cfg, RunMode::Run);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !dir.0.join("ready").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let first_pid = std::fs::read_to_string(dir.0.join("ready")).ok();
+        let id = app.run_panel.sessions[0].id;
+        app.rerun_session(id);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut second_pid = first_pid.clone();
+        while second_pid == first_pid && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            second_pid = std::fs::read_to_string(dir.0.join("ready")).ok();
+        }
+        stop_all(&mut app);
+        assert!(first_pid.is_some() && second_pid.is_some() && first_pid != second_pid, "replacement must bind the same port after the old process exits");
+    }
+
+    #[test]
+    fn failed_replacement_preserves_session_output() {
+        let dir = scratch("spawn-failure");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig { interpreter: Some(dir.0.join("missing-python")), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        let id = running(&mut app, &cfg);
+        app.run_panel.sessions.iter_mut().find(|s| s.id == id).unwrap().output.push(rustpy_run::OutputChunk { kind: rustpy_run::OutputKind::Stdout, text: "valuable output".into() });
+        app.rerun_session(id);
+        let kept = app.run_panel.sessions.iter().any(|s| s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output"));
+        let failed = app.run_panel.sessions.iter().any(|s| s.id != id && matches!(s.status, rustpy_run::SessionStatus::Failed(_)));
+        stop_all(&mut app);
+        assert!(kept && failed, "failed spawn must retain the original output and report the failure");
+    }
+
+    #[test]
+    fn failed_rerun_preserves_output_after_the_old_session_is_polled() {
+        let dir = scratch("finished-output");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig { interpreter: Some(dir.0.join("missing-python")), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        let id = running(&mut app, &cfg);
+        let old = app.run_panel.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        old.output.push(rustpy_run::OutputChunk { kind: rustpy_run::OutputKind::Stdout, text: "valuable output".into() });
+        old.stop();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while old.is_running() && std::time::Instant::now() < deadline {
+            old.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!old.is_running());
+        app.rerun_session(id);
+        app.run_panel.poll();
+        app.rerun_session(id);
+        assert!(app.run_panel.sessions.iter().any(|s| s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output")), "repeated failed reruns preserve finished output");
+    }
+
+    #[test]
+    fn safe_mode_command_rerun_keeps_existing_session() {
+        let dir = scratch("safe-command");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig::for_script(&dir.0.join("srv.py"));
+        let id = running(&mut app, &cfg);
+        app.run_panel.launcher.launched.remove(&id);
+        app.run_panel.launcher.commands.insert(cfg.name.clone(), CommandSpec { program: PathBuf::from("sleep"), args: vec!["30".into()], cwd: dir.0.clone(), env: vec![] });
+        app.safe_mode = true;
+        app.rerun_session(id);
+        let kept = is_running(&app, id) && app.run_panel.sessions.len() == 1;
+        stop_all(&mut app);
+        assert!(kept, "safe mode must not rerun bare commands");
+    }
+
+    #[test]
+    fn failed_command_rerun_preserves_session_output() {
+        let dir = scratch("command-failure");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig::for_script(&dir.0.join("srv.py"));
+        let id = running(&mut app, &cfg);
+        app.run_panel.launcher.launched.remove(&id);
+        app.run_panel.launcher.commands.insert(cfg.name.clone(), CommandSpec { program: dir.0.join("missing-command"), args: vec![], cwd: dir.0.clone(), env: vec![] });
+        app.rerun_session(id);
+        let kept = app.run_panel.sessions.iter().any(|s| s.id == id);
+        let failed = app.run_panel.sessions.iter().any(|s| s.id != id && matches!(s.status, rustpy_run::SessionStatus::Failed(_)));
+        stop_all(&mut app);
+        assert!(kept && failed, "failed command spawn must retain the original session");
+    }
+
+    /// Rerun of a session whose permanent configuration was deleted runs it
+    /// as a temporary configuration: the rerun used to store it again and
+    /// save it to the project's run configurations.
+    #[test]
+    fn rerun_of_a_deleted_configuration_does_not_store_it_again() {
+        let dir = scratch("deleted");
+        let mut app = app_with_project(&dir.0);
+        let cfg = RunConfig { name: "plain".into(), temporary: false, ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        // Started from `cfg`, which is no longer in the store.
+        let id = running(&mut app, &cfg);
+        app.rerun_session(id);
+        let stored = app.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == "plain")).map(|c| c.temporary);
+        let reran = app.run_panel.sessions.iter().any(|s| s.id != id && s.name == "plain");
+        stop_all(&mut app);
+        assert!(reran, "the configuration runs again");
+        assert_eq!(stored, Some(true), "as a temporary configuration");
+        assert!(RunConfigStore::load(&dir.0).configs.is_empty(), "nothing is saved");
     }
 }

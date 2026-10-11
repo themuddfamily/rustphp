@@ -501,15 +501,18 @@ impl RunConfigStore {
         name
     }
 
-    /// The configuration a Run tab's Rerun starts. `name` is the tab's
-    /// name and `own` the configuration it was started with
-    /// ([`RunSession::config`](crate::RunSession::config)). The stored
-    /// configuration of that name while it runs the same target (it may have
-    /// been edited since), else `own`: a temporary configuration evicted by
-    /// newer runs, or a deleted one. That one runs as a temporary
-    /// configuration, so a deleted configuration is not stored for good again.
+    /// The configuration a Rerun of a Run or Debug tab starts. `name` is the
+    /// tab's name and `own` the configuration it was started with, as stored
+    /// then (before macro expansion). The stored configuration of that name
+    /// when it is still that configuration, so edits apply: one that runs
+    /// the same target, or a permanent configuration that the tab was
+    /// started from (its target may have been edited too). Otherwise `own`:
+    /// its temporary configuration was evicted by newer runs (its name may
+    /// now belong to a configuration for another script), or it was deleted.
+    /// `own` then runs as a temporary configuration, so a deleted
+    /// configuration is not stored for good again.
     pub fn config_for_rerun(&self, name: &str, own: Option<&RunConfig>) -> Option<RunConfig> {
-        let stored = self.configs.iter().find(|c| c.name == name).filter(|c| own.is_none_or(|o| o.kind == c.kind));
+        let stored = self.configs.iter().find(|c| c.name == name).filter(|c| own.is_none_or(|o| o.kind == c.kind || (!o.temporary && !c.temporary)));
         stored.cloned().or_else(|| own.map(|o| RunConfig { temporary: true, ..o.clone() }))
     }
 
@@ -984,8 +987,18 @@ mod context_tests {
         // The name now belongs to a configuration for another script.
         store.configs.clear();
         store.upsert(script("args", "/p/sub/args.py"));
-        assert_eq!(store.config_for_rerun("args", Some(&own)), Some(own));
+        assert_eq!(store.config_for_rerun("args", Some(&own)), Some(own.clone()));
         assert_eq!(RunConfigStore::default().config_for_rerun("args", None), None);
+        // A permanent configuration is the same one after any edit, its script included.
+        let permanent = RunConfig { temporary: false, ..own.clone() };
+        let moved = RunConfig { kind: RunConfigKind::Python { script: PathBuf::from("/p/v2/args.py") }, ..permanent.clone() };
+        store.configs.clear();
+        store.upsert(moved.clone());
+        assert_eq!(store.config_for_rerun("args", Some(&permanent)), Some(moved));
+        // A temporary configuration with that name is not the deleted permanent one.
+        store.configs.clear();
+        store.upsert(script("args", "/p/sub/args.py"));
+        assert_eq!(store.config_for_rerun("args", Some(&permanent)), Some(own));
     }
 
     /// A stored `-k` configuration of a test is not what the test's ▶ (or the
