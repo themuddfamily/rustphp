@@ -450,6 +450,8 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Isolated final undo bridge `1eb7edf` passed workspace Clippy, 643 text/UI tests and build. Root final-binary Xvfb restored an older Unicode branch and proved one Undo restores both parts of Code Cleanup; independent native review is pending. Session bridge `cbbf440` passed independent source review after guarding every rejected cross-file navigation, with final gates/native checks pending. Import directive review found a remaining alias-sort defect inside isort/fmt-off regions; repair remains isolated. Feature marks are unchanged until acceptance and integrated verification.
+
 - 2026-10-11 — Combined source `d8cc617` passed workspace all-target Clippy, full tests (2,500 passed, zero failed, 17 ignored; 116 targets), desktop build and all four real-stdio regressions (`43135`). Undo core passed independent 5,000-operation stress; its connected picker and nested Code Cleanup bridge remain isolated for final gates/native acceptance. Import comment repair and deferred session scrolling remain under author validation. Roadmap counts remain 74 complete, 215 partial, two cross-reference placeholders.
 
 - 2026-10-11 — Encoding/owner/CRLF combined main passed Clippy, 2,495 tests (zero failures, 17 ignored), build and corrected tracked stdio. Independently reviewed debugger frame columns merged as `ddcd759` after actual Xvfb exception/picker/execution-point checks. Import owner candidate passed 954 affected tests and ordinary native optimization, but real LSP suppression-comment loss blocks acceptance pending repair. Undo and session-scroll batches remain under implementation/review; complete feature marks are not inferred from partial gates.

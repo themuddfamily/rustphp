@@ -8,7 +8,7 @@ use ropey::{Rope, RopeSlice};
 use rustpy_core::{Position, TextRange, TextSize};
 
 use crate::encoding::{Encoding, EncodingError, LineEnding};
-use crate::undo::{Step, UndoHistory};
+use crate::undo::{HistoryEntry, HistoryError, HistoryId, Step, TransactionToken, UndoHistory};
 
 /// A caret with an anchor; `anchor == head` means no selection.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -232,6 +232,7 @@ impl Document {
     /// line separator throughout, so a file with mixed separators is no longer
     /// mixed once saved.
     pub fn mark_saved(&mut self) {
+        self.undo.break_merge();
         self.save_generation += 1;
         self.mixed_line_endings = false;
         self.saved_content_id = self.content_id;
@@ -459,27 +460,77 @@ impl Document {
 
     /// Undoes the last transaction; returns the selections to restore.
     pub fn undo(&mut self) -> Option<Vec<Selection>> {
-        let t = self.undo.pop_undo()?;
+        let t = self.undo.undo()?;
         for step in t.steps.iter().rev() {
             self.apply_raw(&step.inverse);
         }
         self.content_id = t.content_before;
         let sel = t.before.clone();
-        self.undo.push_redo(t);
         Some(sel)
     }
 
     /// Redoes the last undone transaction; returns the selections to restore.
     pub fn redo(&mut self) -> Option<Vec<Selection>> {
-        let t = self.undo.pop_redo()?;
+        let t = self.undo.redo()?;
         for step in &t.steps {
             self.apply_raw(&step.edits);
         }
         self.content_id = t.content_after;
         let sel = t.after.clone();
-        self.undo.push_undo_from_redo(t);
         Some(sel)
     }
+
+    /// Retained states for a history picker, including alternate redo branches.
+    pub fn undo_history(&self) -> Vec<HistoryEntry> { self.undo.entries() }
+
+    /// The current retained cursor. Edits in active scopes are not represented until commit.
+    pub fn current_history(&self) -> HistoryId { self.undo.current() }
+
+    /// Visits a retained state, restoring its text and selections. Versions keep increasing.
+    /// History IDs expire when pruned or when the document is reset/reloaded.
+    pub fn select_history(&mut self, target: HistoryId) -> Result<Vec<Selection>, HistoryError> {
+        if self.read_only { return Err(HistoryError::ReadOnly); }
+        let (backward, forward) = self.undo.route(target)?;
+        for &id in &backward {
+            let t = self.undo.transaction(id);
+            for step in t.steps.iter().rev() { self.apply_raw(&step.inverse); }
+        }
+        for &id in &forward {
+            let t = self.undo.transaction(id);
+            for step in &t.steps { self.apply_raw(&step.edits); }
+        }
+        let (content, selections) = self.undo.finish_selection(target, &backward, &forward);
+        self.content_id = content;
+        Ok(selections)
+    }
+
+    /// Begins a scope whose edits form one undo unit when the outermost scope commits.
+    /// Ordinary undo/redo and history selection are unavailable while scopes are active.
+    pub fn begin_transaction(&mut self, before: &[Selection], label: Option<&str>) -> Result<TransactionToken, HistoryError> {
+        if self.read_only { return Err(HistoryError::ReadOnly); }
+        Ok(self.undo.begin(before.to_vec(), label.map(str::to_owned), self.content_id, self.content_checkpoint()))
+    }
+
+    /// Commits the innermost scope. Nested commits join their parent; empty scopes add no unit.
+    pub fn commit_transaction(&mut self, token: TransactionToken, after: &[Selection]) -> Result<(), HistoryError> {
+        self.undo.commit(token, after.to_vec())
+    }
+
+    /// Reverts the innermost scope and restores its initial selections. Save state and
+    /// file format remain unchanged. Rollback is available even if read-only was enabled.
+    pub fn rollback_transaction(&mut self, token: TransactionToken) -> Result<Vec<Selection>, HistoryError> {
+        let (t, checkpoint) = self.undo.rollback(token)?;
+        for step in t.steps.iter().rev() { self.apply_raw(&step.inverse); }
+        self.content_id = t.content_before;
+        self.recognize_restored_content(&checkpoint);
+        Ok(t.before)
+    }
+
+    pub fn transaction_depth(&self) -> usize { self.undo.depth() }
+
+    /// Bounds retained edit units across all branches. Old alternate leaves are removed
+    /// first, then the oldest active ancestors. The current state always remains valid.
+    pub fn set_undo_limit(&mut self, limit: usize) -> Result<(), HistoryError> { self.undo.set_limit(limit) }
 
     /// Changes applied after `version`, oldest first, or `None` if the log no
     /// longer covers that version (caller must do a full refresh).
