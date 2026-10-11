@@ -59,6 +59,9 @@ mod refactor_ui;
 mod remotes_dialog;
 mod rename_ui;
 mod save_ui;
+mod save_pipeline;
+#[cfg(test)]
+mod save_pipeline_tests;
 mod scratches_ui;
 mod settings_ui;
 mod signature_ui;
@@ -3519,97 +3522,31 @@ impl IdeApp {
     }
 
     fn save_tab(&mut self, i: usize) -> bool {
-        if let Some(tab) = self.tabs.get_mut(i) {
-            Self::sync_notebook_doc(tab);
+        self.save_tab_prepared(i)
+    }
+
+    /// Publish save side effects only after the checked write and prepared
+    /// document commit succeeded. Local History retains the pre-save editor.
+    fn finish_saved_tab(&mut self, i: usize, path: PathBuf, revision: rustpy_core::vfs::ContentRevision, pre_save_text: &str) {
+        self.snapshot_text(&path, pre_save_text, "Before Save");
+        self.disk_revisions.insert(path.clone(), Some(revision));
+        let written_encoding = self.tabs[i].state.doc.encoding();
+        self.publish_encoding_override(&path, written_encoding);
+        self.persist_encoding_overrides();
+        self.reconcile_document_markers();
+        self.run_file_watchers(&path);
+        if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
+            self.deploy.on_saved(&root, &path, true);
         }
-        let Some(tab) = self.tabs.get_mut(i) else { return false };
-        let Some(path) = tab.state.path.clone() else { return false };
-        // Read-only views (image tabs, the hex view of binary files, large-file
-        // mode, library sources) are never written: saving them would replace
-        // the file with their display text (or nothing).
-        if tab.image.is_some() || tab.state.doc.is_read_only() {
-            let modified = tab.state.doc.is_modified();
-            self.set_status(format!("{} is read-only{}", path.display(), if modified { ": changes could not be saved" } else { ": nothing to save" }));
-            return !modified;
-        }
-        let expected = self.disk_revisions.get(&path).copied().flatten();
-        let baseline_snapshot = match self.file_vfs().read(&path, self.editor_read_limits()) {
-            Ok(snapshot) => Some(snapshot),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
-        };
-        let observed = baseline_snapshot.as_ref().map(|s| s.revision);
-        if expected != observed {
-            if matches!(self.dialog, Dialog::None) { self.observed_revisions.insert(path.clone(), observed); self.dialog = Dialog::ExternalChange(path.clone()); }
-            self.set_status(format!("Not saved: {} changed on disk; choose Reload or Keep first", path.display()));
-            return false;
-        }
-        let _operation = match rustpy_vcs::RepositoryOperation::enter(&path, "Saving file") {
-            Ok(operation) => operation,
-            Err(e) => { self.set_status(format!("Not saved: {e}")); return false; }
-        };
-        if self.settings.code_style.format_on_save && self.tabs[i].state.language == Language::Python && self.active == Some(i) {
-            self.reformat_code();
-        }
-        if self.settings.code_style.optimize_imports_on_save && self.tabs[i].state.language == Language::Python {
-            self.sync_analysis_now();
-            if let Some((_, file)) = self.analysis_file(i) {
-                let edits = rustpy_format::imports::optimize_imports(&file, &inspections::unused_import_ranges(&file));
-                if !edits.is_empty() {
-                    self.tabs[i].state.apply_text_edits(edits, "Optimize imports");
-                }
-            }
-        }
-        if let Err(error) = self.apply_save_actions(i, baseline_snapshot.as_ref().map(|s| s.bytes.as_ref())) { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
-        let tab = &mut self.tabs[i];
-        let bytes = match tab.state.doc.to_bytes_with_policy(rustpy_text::SourcePolicy::for_path(&path)) {
-            Ok(bytes) => bytes,
-            Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
-        };
-        if rustpy_text::is_python_source_path(&path) {
-            if let Err(error) = rustpy_text::Encoding::decode_python_source(&bytes) {
-                self.set_status(format!("Cannot save {}: {error}", path.display())); return false;
-            }
-        }
-        self.snapshot(i, "Save");
-        let baseline = self.disk_revisions.get(&path).copied().flatten();
-        match crate::editor::save_actions::checked_write(&self.file_vfs(), &path, &bytes, baseline, self.editor_read_limits()) {
-            Ok(revision) => {
-                self.tabs[i].state.doc.mark_saved();
-                self.disk_revisions.insert(path.clone(), Some(revision));
-                // EditorConfig may select a different save format. Persist the
-                // format actually written, after success, so reload agrees.
-                let written_encoding = self.tabs[i].state.doc.encoding();
-                if self.encoding_overrides.get(&path).map(String::as_str) != Some(written_encoding.key()) {
-                    self.publish_encoding_override(&path, written_encoding);
-                }
-                self.persist_encoding_overrides();
-                self.run_file_watchers(&path);
-                self.set_status(format!("Saved {}", path.display()));
-                if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
-                    self.deploy.on_saved(&root, &path, true);
-                }
-                if let Some(p) = &mut self.project {
-                    p.git_refreshed = -100.0;
-                }
-                true
-            }
-            Err(e) => {
-                self.set_status(format!("Cannot save {}: {e}", path.display()));
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    if !self.external_changes.contains(&path) { self.external_changes.push(path.clone()); }
-                    self.reconcile_external_changes();
-                }
-                false
-            }
-        }
+        if let Some(project) = &mut self.project { project.git_refreshed = -100.0; }
+        self.set_status(format!("Saved {}", path.display()));
     }
 
     fn save_all(&mut self) -> bool {
         let mut success = true;
         let mut failure_status = None;
         for i in 0..self.tabs.len() {
-            if (self.tabs[i].state.doc.is_modified() || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None))) && !self.save_tab(i) {
+            if (self.tabs[i].state.doc.is_modified() || self.tabs[i].notebook.as_ref().is_some_and(|nb| nb.dirty) || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None))) && !self.save_tab(i) {
                 success = false;
                 if failure_status.is_none() { failure_status = self.status.clone(); }
             }
