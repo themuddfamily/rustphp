@@ -145,7 +145,7 @@ impl IdeApp {
             self.run_test_config(&cfg);
             return;
         }
-        self.save_all();
+        if !self.save_all() { return; }
         let launch = self.launch_cfg(&cfg);
         self.report_env_errors(&launch);
         if launch.emulate_terminal {
@@ -183,7 +183,7 @@ impl IdeApp {
     /// interpreter options and working directory. A temporary (context)
     /// pytest configuration runs with the detected framework.
     fn run_test_config(&mut self, cfg: &RunConfig) {
-        self.save_all();
+        if !self.save_all() { return; }
         let Some(p) = &self.project else { return };
         let root = p.root.clone();
         let Some(interp) = cfg.interpreter.clone().or_else(|| p.interpreter.as_ref().map(|i| i.path.clone())) else {
@@ -245,7 +245,7 @@ impl IdeApp {
 
     /// Starts a debug session for a configuration (without saving it).
     pub(super) fn start_debug(&mut self, cfg: RunConfig) {
-        self.save_all();
+        if !self.save_all() { return; }
         let requested = cfg.clone();
         let Some(cfg) = self.process_test_cfg(cfg) else { return };
         let launch = self.launch_cfg(&cfg);
@@ -276,7 +276,7 @@ impl IdeApp {
 
     /// Run with Coverage / Profile.
     fn start_measured(&mut self, cfg: RunConfig, mode: RunMode) {
-        self.save_all();
+        if !self.save_all() { return; }
         let Some(cfg) = self.process_test_cfg(cfg) else { return };
         let launch = self.launch_cfg(&cfg);
         self.report_env_errors(&launch);
@@ -709,7 +709,7 @@ impl IdeApp {
                     self.set_status("No Python interpreter configured");
                     return;
                 };
-                self.save_all();
+                if !self.save_all() { return; }
                 let options = self.default_test_options();
                 self.bottom = Some(BottomTool::Tests);
                 if let Err(e) = self.test_panel.start_with(Framework::Pytest, &interp, &root, targets, args, options) {
@@ -729,7 +729,7 @@ impl IdeApp {
                 if debug {
                     self.set_status("Only Python scripts and pytest commands can be debugged; running instead");
                 }
-                self.save_all();
+                if !self.save_all() { return; }
                 let program = match program {
                     Some(p) => PathBuf::from(p),
                     None => interp.as_ref().map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" })),

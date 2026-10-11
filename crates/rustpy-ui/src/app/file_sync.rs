@@ -1,0 +1,573 @@
+//! Disk revisions shared with semantic analysis. A Keep decision acknowledges
+//! the displayed revision, never a later read of the same path.
+use super::*;
+use rustpy_core::vfs::{ReadLimits, Vfs};
+use std::sync::atomic::Ordering;
+impl IdeApp {
+    pub(super) fn file_vfs(&self) -> Arc<Vfs> {
+        self.analysis_handle()
+            .map(|a| a.vfs.clone())
+            .unwrap_or_else(|| self.vfs.clone())
+    }
+    pub(super) fn editor_read_limits(&self) -> ReadLimits {
+        ReadLimits {
+            max_file_bytes: 256 * 1024 * 1024,
+            max_cached_bytes: 32 * 1024 * 1024,
+            max_cached_files: 128,
+        }
+    }
+    pub(super) fn normal_editor_read_limits(&self) -> ReadLimits {
+        ReadLimits {
+            max_file_bytes: background::LARGE_FILE_GATE_BYTES as usize,
+            ..self.editor_read_limits()
+        }
+    }
+    pub(super) fn acknowledge_disk_revision(&mut self, path: &Path) {
+        if let Some(observed) = self.observed_revisions.remove(path) {
+            self.disk_revisions.insert(path.to_path_buf(), observed);
+        }
+        if !self.external_changes.iter().any(|p| p == path) {
+            self.external_changes.push(path.to_path_buf());
+        }
+    }
+    pub(super) fn sync_external_file_watches(&mut self) {
+        use notify::Watcher;
+        let wanted: std::collections::HashSet<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.state.path.as_ref())
+            .filter(|p| !p.starts_with("<typeshed>"))
+            .filter_map(|p| p.parent())
+            .filter(|p| {
+                !self
+                    .project
+                    .as_ref()
+                    .is_some_and(|project| p.starts_with(&project.root))
+                    && !self
+                        .project_index
+                        .watched_roots
+                        .iter()
+                        .any(|root| p.starts_with(root))
+            })
+            .map(Path::to_path_buf)
+            .collect();
+        if let Some(watcher) = &mut self.fs_watcher {
+            for parent in self.external_watches.difference(&wanted) {
+                if !self.project_index.watched_roots.contains(parent)
+                    && !self
+                        .project
+                        .as_ref()
+                        .is_some_and(|project| project.root == *parent)
+                {
+                    let _ = watcher.unwatch(parent);
+                }
+            }
+            self.external_watches.retain(|p| wanted.contains(p));
+            for parent in wanted
+                .difference(&self.external_watches)
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                match watcher.watch(&parent, notify::RecursiveMode::NonRecursive) {
+                    Ok(()) => { self.external_watches.insert(parent); },
+                    Err(error) => log::warn!("cannot watch external editor {}: {error}; focus and manual refresh reconcile it", parent.display()),
+                }
+            }
+        }
+    }
+    pub(super) fn queue_open_file_reconciliation(&mut self) {
+        self.sync_external_file_watches();
+        for path in self
+            .tabs
+            .iter()
+            .filter_map(|t| t.state.path.as_ref())
+            .filter(|p| !p.starts_with("<typeshed>"))
+        {
+            if !self.external_changes.contains(path) {
+                self.external_changes.push(path.clone());
+            }
+        }
+    }
+    pub(super) fn start_fs_watcher(&mut self, root: &Path) {
+        use notify::Watcher;
+        self.file_session = self.file_session.wrapping_add(1);
+        self.fs_watcher = None;
+        self.fs_events = None;
+        self.fs_dirty_since = None;
+        self.external_changes.clear();
+        if matches!(self.dialog, Dialog::ExternalChange(_)) {
+            self.dialog = Dialog::None;
+        }
+        self.observed_revisions.clear();
+        self.disk_revisions.clear();
+        self.external_watches.clear();
+        self.project_index.forget_watches();
+        let (tx, rx) = crossbeam_channel::bounded(1024);
+        self.fs_overflow = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let overflow = self.fs_overflow.clone();
+        match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+            if tx.try_send(ev).is_err() {
+                overflow.store(true, Ordering::Release);
+            }
+        }) {
+            Ok(mut watcher) => match watcher.watch(root, notify::RecursiveMode::Recursive) {
+                Ok(()) => {
+                    self.fs_watcher = Some(watcher);
+                    self.fs_events = Some(rx);
+                }
+                Err(e) => self.note_unwatched(root, &e.to_string()),
+            },
+            Err(e) => self.note_unwatched(root, &e.to_string()),
+        }
+        self.sync_external_file_watches();
+    }
+    pub(super) fn poll_fs_events(&mut self, now: f64) {
+        let mut touched = Vec::new();
+        let mut open_paths = Vec::new();
+        let mut rescan = self.fs_overflow.swap(false, Ordering::AcqRel);
+        let mut packages_changed = false;
+        if let Some(rx) = &self.fs_events {
+            // A fixed drain budget keeps the UI responsive during event storms.
+            for _ in 0..1024 {
+                let Ok(event) = rx.try_recv() else { break };
+                match event {
+                    Err(error) => {
+                        log::warn!("file watcher: {error}");
+                        rescan = true;
+                    }
+                    Ok(event) => {
+                        if matches!(event.kind, notify::EventKind::Access(_)) {
+                            continue;
+                        }
+                        rescan |= event.need_rescan();
+                        self.fs_dirty_since = Some(now);
+                        self.project_index.note_project_file(&event.paths);
+                        self.project_index.note_fs_event(&event.kind);
+                        for path in event.paths {
+                            open_paths.push(rustpy_core::vfs::normalize_path(&path));
+                            if path.components().any(|c| {
+                                matches!(
+                                    c.as_os_str().to_str(),
+                                    Some(
+                                        ".git"
+                                            | "__pycache__"
+                                            | ".rustpy"
+                                            | "target"
+                                            | ".venv"
+                                            | "venv"
+                                    )
+                                )
+                            }) {
+                                packages_changed |= code_insight::is_installed_package_entry(&path);
+                            } else {
+                                touched.push(rustpy_core::vfs::normalize_path(&path));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if packages_changed {
+            self.packages_changed();
+        }
+        if rescan {
+            self.reload_analysis_from_disk();
+            self.queue_open_file_reconciliation();
+            self.refresh_project_files();
+            self.fs_dirty_since = Some(now);
+        }
+        if !touched.is_empty() {
+            self.invalidate_analysis_paths(&touched);
+        }
+        if !open_paths.is_empty() {
+            for tab_path in self.tabs.iter().filter_map(|t| t.state.path.as_ref()) {
+                if open_paths
+                    .iter()
+                    .any(|p| tab_path == p || tab_path.starts_with(p))
+                    && !self.external_changes.contains(tab_path)
+                {
+                    self.external_changes.push(tab_path.clone());
+                }
+            }
+            self.fs_dirty_since = Some(now);
+        }
+        if self.fs_dirty_since.is_some_and(|since| now - since > 0.3) {
+            self.fs_dirty_since = None;
+            if let Some(project) = &mut self.project {
+                project.tree.invalidate_all();
+                project.git_refreshed = -100.0;
+            }
+            self.symbol_indexes.files_changed();
+            self.after_fs_changes();
+            self.reconcile_external_changes();
+        }
+    }
+    pub(super) fn refresh_notebook_from_document(&mut self, i: usize) {
+        if self.tabs[i].notebook.is_some() {
+            if let Ok(model) = self.tabs[i]
+                .state
+                .doc
+                .text()
+                .parse::<rustpy_notebook::Notebook>()
+            {
+                let version = self.tabs[i].state.doc.version();
+                if let Some(nb) = self.tabs[i].notebook.as_mut() {
+                    nb.replace_model(model);
+                    nb.dirty = false;
+                    nb.synced_version = Some(version);
+                }
+            }
+        }
+    }
+    pub(super) fn reconcile_external_changes(&mut self) {
+        let paths = std::mem::take(&mut self.external_changes);
+        for path in paths {
+            let Some(i) = self.tab_of(&path) else {
+                continue;
+            };
+            Self::sync_notebook_doc(&mut self.tabs[i]);
+            if self.is_large_file_placeholder(i) || self.tabs[i].image.is_some() {
+                continue;
+            }
+            if self.reload_large_file(i, background::IfModified::Ask) {
+                continue;
+            }
+            let snapshot = self
+                .file_vfs()
+                .read(&path, self.normal_editor_read_limits());
+            let revision = match &snapshot {
+                Ok(s) => Some(s.revision),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    self.set_status(format!("Cannot read {}: {e}", path.display()));
+                    continue;
+                }
+            };
+            if self.disk_revisions.get(&path) == Some(&revision) {
+                continue;
+            }
+            // Missing files require an explicit choice even for clean buffers.
+            if revision.is_none() || self.tabs[i].state.doc.is_modified() {
+                if matches!(self.dialog, Dialog::None) {
+                    self.observed_revisions.insert(path.clone(), revision);
+                    self.dialog = Dialog::ExternalChange(path);
+                } else if !self.external_changes.contains(&path) {
+                    self.external_changes.push(path);
+                }
+            } else if let Ok(snapshot) = snapshot {
+                self.tabs[i].state.reload_from_bytes(&snapshot.bytes);
+                self.refresh_notebook_from_document(i);
+                self.disk_revisions.insert(path.clone(), revision);
+                self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
+            }
+        }
+    }
+    pub(super) fn reload_tab_from_disk(&mut self, i: usize) {
+        if self.reload_large_file(i, background::IfModified::Discard) {
+            return;
+        }
+        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else {
+            return;
+        };
+        match self
+            .file_vfs()
+            .read(&path, self.normal_editor_read_limits())
+        {
+            Ok(snapshot) => {
+                self.tabs[i].state.reload_from_bytes(&snapshot.bytes);
+                self.refresh_notebook_from_document(i);
+                self.disk_revisions
+                    .insert(path.clone(), Some(snapshot.revision));
+                self.set_status(format!("Reloaded {}", path.display()));
+            }
+            Err(error) => self.set_status(format!(
+                "Cannot reload {}: {error}. Keep the editor version to recreate a missing file.",
+                path.display()
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "rustpy-file-sync-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p.canonicalize().unwrap())
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn changed(app: &mut IdeApp) {
+        app.queue_open_file_reconciliation();
+        app.reconcile_external_changes();
+    }
+    fn edit(app: &mut IdeApp) {
+        app.tabs[0].state.apply_text_edits(
+            vec![(TextRange::empty(TextSize::new(0)), "# editor\n".into())],
+            "test edit",
+        );
+    }
+    #[test]
+    fn same_metadata_edits_and_raw_format_changes_reload() {
+        let dir = Scratch::new();
+        let path = dir.0.join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, b"x=2\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(mtime))
+            .unwrap();
+        changed(&mut app);
+        assert_eq!(app.tabs[0].state.doc.text(), "x=2\n");
+        std::fs::write(&path, b"\xef\xbb\xbfx=2\r\n").unwrap();
+        changed(&mut app);
+        assert_eq!(
+            app.tabs[0].state.doc.encoding(),
+            rustpy_text::Encoding::Utf8Bom
+        );
+        assert_eq!(
+            app.tabs[0].state.doc.line_ending(),
+            rustpy_text::LineEnding::CrLf
+        );
+    }
+    #[test]
+    fn keep_acknowledges_displayed_revision_and_save_conflicts_preserve_both() {
+        let dir = Scratch::new();
+        let path = dir.0.join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        edit(&mut app);
+        let editor = app.tabs[0].state.doc.text();
+        std::fs::write(&path, b"x=2\n").unwrap();
+        changed(&mut app);
+        let displayed = app.observed_revisions[&path];
+        std::fs::write(&path, b"x=3\n").unwrap();
+        changed(&mut app);
+        assert_eq!(app.observed_revisions[&path], displayed);
+        app.acknowledge_disk_revision(&path);
+        app.dialog = Dialog::None;
+        assert!(!app.save_all());
+        assert_eq!(app.tabs[0].state.doc.text(), editor);
+        assert_eq!(std::fs::read(&path).unwrap(), b"x=3\n");
+        app.acknowledge_disk_revision(&path);
+        app.dialog = Dialog::None;
+        assert!(app.save_all());
+        assert!(!app.tabs[0].state.doc.is_modified());
+        assert!(String::from_utf8(std::fs::read(&path).unwrap())
+            .unwrap()
+            .contains("# editor"));
+    }
+    #[test]
+    fn missing_clean_files_require_choice_and_keep_allows_recreation() {
+        let dir = Scratch::new();
+        let path = dir.0.join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        changed(&mut app);
+        assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
+        assert!(!app.save_tab(0));
+        assert!(!path.exists());
+        app.acknowledge_disk_revision(&path);
+        app.dialog = Dialog::None;
+        assert!(app.save_all());
+        assert_eq!(std::fs::read(&path).unwrap(), b"x=1\n");
+    }
+    #[test]
+    fn watcher_tracks_excluded_tabs_descendants_and_trailing_debounce() {
+        let dir = Scratch::new();
+        let folder = dir.0.join(".venv/pkg");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        let (tx, rx) = crossbeam_channel::bounded(4);
+        app.fs_events = Some(rx);
+        std::fs::write(&path, b"x=2\n").unwrap();
+        tx.send(Ok(notify::Event::new(notify::EventKind::Modify(
+            notify::event::ModifyKind::Any,
+        ))
+        .add_path(path.clone())))
+            .unwrap();
+        app.poll_fs_events(1.0);
+        app.poll_fs_events(1.2);
+        assert_eq!(app.tabs[0].state.doc.text(), "x=1\n");
+        tx.send(Ok(notify::Event::new(notify::EventKind::Modify(
+            notify::event::ModifyKind::Any,
+        ))
+        .add_path(path.clone())))
+            .unwrap();
+        app.poll_fs_events(1.2);
+        app.poll_fs_events(1.4);
+        assert_eq!(app.tabs[0].state.doc.text(), "x=1\n");
+        app.poll_fs_events(1.6);
+        assert_eq!(app.tabs[0].state.doc.text(), "x=2\n");
+        app.tabs[0].state.doc.set_read_only(false);
+        edit(&mut app);
+        app.tabs[0].state.doc.set_read_only(true);
+        std::fs::remove_dir_all(&folder).unwrap();
+        tx.send(Ok(notify::Event::new(notify::EventKind::Remove(
+            notify::event::RemoveKind::Folder,
+        ))
+        .add_path(folder)))
+            .unwrap();
+        app.poll_fs_events(2.0);
+        app.poll_fs_events(2.4);
+        assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
+    }
+    #[test]
+    fn overflow_and_watcher_error_rescan_open_tabs() {
+        let dir = Scratch::new();
+        let path = dir.0.join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        std::fs::write(&path, b"x=2\n").unwrap();
+        app.fs_overflow.store(true, Ordering::Release);
+        app.poll_fs_events(1.0);
+        app.poll_fs_events(1.4);
+        assert_eq!(app.tabs[0].state.doc.text(), "x=2\n");
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        app.fs_events = Some(rx);
+        std::fs::write(&path, b"x=3\n").unwrap();
+        tx.send(Err(notify::Error::generic("lost events"))).unwrap();
+        app.poll_fs_events(2.0);
+        app.poll_fs_events(2.4);
+        assert_eq!(app.tabs[0].state.doc.text(), "x=3\n");
+    }
+    #[test]
+    fn external_parent_watch_survives_content_root_attach_and_detach() {
+        let dir = Scratch::new();
+        let root = dir.0.join("project");
+        let external = dir.0.join("external");
+        std::fs::create_dir_all(root.join(".rustpy")).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        let path = external.join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.project = Some(Project {
+            root: root.clone(),
+            tree: ProjectTree::new(root.clone()),
+            analysis: Arc::new(Analysis::for_project(&root)),
+            run_configs: RunConfigStore::load(&root),
+            interpreters: Vec::new(),
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
+        app.start_fs_watcher(&root);
+        app.open_file(&path);
+        assert!(app.external_watches.contains(&external));
+        let pump = |app: &mut IdeApp, expected: &str| {
+            let start = std::time::Instant::now();
+            while app.tabs[0].state.doc.text() != expected {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(10),
+                    "external parent event was lost"
+                );
+                app.poll_fs_events(start.elapsed().as_secs_f64());
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        std::fs::write(&path, b"x=2\n").unwrap();
+        pump(&mut app, "x=2\n");
+        std::fs::write(
+            root.join(".rustpy/project.json"),
+            r#"{"content_roots":["../external"]}"#,
+        )
+        .unwrap();
+        app.refresh_project_files();
+        assert!(app.project_index.watched_roots.contains(&external));
+        assert!(!app.external_watches.contains(&external));
+        std::fs::write(&path, b"x=3\n").unwrap();
+        pump(&mut app, "x=3\n");
+        std::fs::write(root.join(".rustpy/project.json"), r#"{"content_roots":[]}"#).unwrap();
+        app.refresh_project_files();
+        assert!(!app.project_index.watched_roots.contains(&external));
+        assert!(app.external_watches.contains(&external));
+        std::fs::write(&path, b"x=4\n").unwrap();
+        pump(&mut app, "x=4\n");
+    }
+    #[test]
+    fn regained_focus_and_manual_refresh_reconcile_missed_editor_events() {
+        let dir = Scratch::new();
+        let path = dir.0.join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut IdeApp, focused: bool| {
+            let mut viewports = egui::ViewportIdMap::default();
+            viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo {
+                    focused: Some(focused),
+                    ..Default::default()
+                },
+            );
+            ctx.run_ui(
+                egui::RawInput {
+                    viewports,
+                    ..Default::default()
+                },
+                |ui| app.poll_project_index(ui.ctx()),
+            )
+            .drop_without_applying_deltas();
+        };
+        frame(&mut app, false);
+        std::fs::write(&path, b"x=2\n").unwrap();
+        frame(&mut app, true);
+        assert_eq!(app.tabs[0].state.doc.text(), "x=2\n");
+        std::fs::write(&path, b"x=3\n").unwrap();
+        app.refresh_project_files();
+        assert_eq!(app.tabs[0].state.doc.text(), "x=3\n");
+    }
+
+    #[test]
+    fn failed_save_blocks_run_and_preserves_editor() {
+        let dir = Scratch::new();
+        let path = dir.0.join("m.py");
+        std::fs::write(&path, b"x=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.open_file(&path);
+        edit(&mut app);
+        std::fs::write(&path, b"x=2\n").unwrap();
+        let cfg = RunConfig {
+            kind: RunConfigKind::Program {
+                program: "sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!("touch {}", dir.0.join("ran").display()),
+                ],
+            },
+            ..Default::default()
+        };
+        app.launch_config(cfg, crate::run_context::RunMode::Run);
+        assert!(app.run_panel.sessions.is_empty());
+        assert!(!dir.0.join("ran").exists());
+        assert!(app.tabs[0].state.doc.is_modified());
+        assert_eq!(std::fs::read(&path).unwrap(), b"x=2\n");
+    }
+}

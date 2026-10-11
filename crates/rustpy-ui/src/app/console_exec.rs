@@ -72,7 +72,7 @@ impl IdeApp {
             self.set_status("Run File in Python Console works on Python files");
             return;
         };
-        self.save_all();
+        if !self.save_all() { return; }
         if !self.console_for_editor_code() {
             return;
         }
@@ -129,7 +129,7 @@ impl IdeApp {
         if !cfg.run_with_console {
             return false;
         }
-        self.save_all();
+        if !self.save_all() { return false; }
         if !self.console_for_editor_code() {
             return true;
         }

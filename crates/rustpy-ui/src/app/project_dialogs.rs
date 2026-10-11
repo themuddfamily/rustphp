@@ -318,7 +318,7 @@ impl IdeApp {
 
     pub(super) fn close_project(&mut self) {
         self.save_workspace();
-        self.save_all();
+        if !self.save_all() { return; }
         self.cancel_project_tasks();
         self.forget_all_tabs();
         self.project = None;

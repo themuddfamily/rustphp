@@ -23,7 +23,7 @@ pub(super) struct ProjectIndex {
     /// structure is not changed (that would overwrite the file).
     pub structure_error: Option<String>,
     /// Content roots outside the project directory that the file watcher covers.
-    watched_roots: Vec<PathBuf>,
+    pub(super) watched_roots: Vec<PathBuf>,
     /// Walked folders the watcher could not cover: changes there go unnoticed,
     /// so the cached list is not trusted and project-wide features walk the disk.
     unwatched: Vec<PathBuf>,
@@ -107,6 +107,8 @@ impl IdeApp {
     /// Refresh: reads `project.json` again, retries watching the content roots
     /// and rebuilds the file list (for changes the watcher missed).
     pub(super) fn refresh_project_files(&mut self) {
+        self.queue_open_file_reconciliation();
+        self.reconcile_external_changes();
         let root = self.project.as_ref().map(|p| p.root.clone());
         self.project_index.unwatched.retain(|d| Some(d) == root.as_ref());
         self.reload_project_structure();
@@ -160,6 +162,7 @@ impl IdeApp {
                 Err(e) => self.note_unwatched(&dir, &e),
             }
         }
+        self.sync_external_file_watches();
     }
 
     /// The file watcher cannot cover `dir` (the inotify watch limit, a file
@@ -211,7 +214,10 @@ impl IdeApp {
     /// Windows programs writing to WSL's /mnt), so the project structure and the
     /// file list are reread as after file-system events.
     pub(super) fn poll_project_index(&mut self, ctx: &egui::Context) {
-        if self.project_index.note_window_focus(ctx.input(|i| i.viewport().focused)) && self.project.is_some() {
+        if self.project_index.note_window_focus(ctx.input(|i| i.viewport().focused)) {
+            self.queue_open_file_reconciliation();
+            self.reconcile_external_changes();
+            self.reload_analysis_from_disk();
             self.project_index.structure_changed = true;
             self.project_index.project_file_changed = true;
             self.fs_dirty_since.get_or_insert(ctx.input(|i| i.time));

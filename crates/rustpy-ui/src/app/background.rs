@@ -131,6 +131,7 @@ struct IndexJob {
 
 /// Module names of the symbols for a new analysis database (another interpreter).
 struct RemapJob {
+    root: PathBuf,
     db: Weak<Analysis>,
     handle: TaskHandle<Vec<(String, String)>>,
 }
@@ -138,7 +139,10 @@ struct RemapJob {
 /// A file opened in large-file mode: waiting for "Open", or loading.
 pub(super) struct LargeFile {
     pub size: u64,
-    load: Option<TaskHandle<Document>>,
+    load: Option<TaskHandle<(Document, rustpy_core::vfs::Snapshot)>>,
+    tab_id: egui::Id,
+    session: u64,
+    version: u64,
 }
 
 /// A loaded large file being read again after it changed on disk.
@@ -146,7 +150,10 @@ struct Reload {
     /// The editor's document version when the reload started: an edit
     /// since then wins over the disk.
     version: u64,
-    handle: TaskHandle<Document>,
+    handle: TaskHandle<(Document, rustpy_core::vfs::Snapshot)>,
+    tab_id: egui::Id,
+    session: u64,
+    if_modified: IfModified,
 }
 
 /// What [`IdeApp::reload_large_file`] does when the editor has unsaved changes.
@@ -231,6 +238,7 @@ fn module_symbols(db: &Analysis, symbols: &[Symbol], progress: &ProgressReporter
 }
 
 /// Reads `path` (of `size` bytes) reporting the fraction read; stops when cancelled.
+#[cfg(test)]
 fn read_with_progress(path: &Path, size: u64, progress: &ProgressReporter) -> TaskResult<Vec<u8>> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
@@ -251,7 +259,7 @@ fn read_with_progress(path: &Path, size: u64, progress: &ProgressReporter) -> Ta
 /// views read no more than they show.
 pub(super) fn read_head(path: &Path, limit: usize) -> Option<(Vec<u8>, u64)> {
     use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
+    let file = rustpy_core::vfs::open_regular_file(path).ok()?;
     let size = file.metadata().ok()?.len();
     let mut head = Vec::with_capacity(limit.min(usize::try_from(size).unwrap_or(limit)));
     file.take(limit as u64).read_to_end(&mut head).ok()?;
@@ -380,7 +388,7 @@ impl IdeApp {
     /// status bar); a build already running for this project is kept.
     pub(super) fn start_indexing(&mut self) {
         let Some(p) = &self.project else { return };
-        if self.bg.index.as_ref().is_some_and(|j| j.root == p.root && !j.handle.is_cancelled()) {
+        if self.bg.index.as_ref().is_some_and(|j| j.root == p.root && Weak::ptr_eq(&j.db, &Arc::downgrade(&p.analysis)) && !j.handle.is_cancelled()) {
             return;
         }
         let (root, analysis) = (p.root.clone(), p.analysis.clone());
@@ -403,6 +411,10 @@ impl IdeApp {
         if let Some(job) = self.bg.index.take() {
             job.handle.cancel();
         }
+        if let Some(job) = self.bg.remap.take() { job.handle.cancel(); }
+        self.bg.project_symbols = Arc::default();
+        self.bg.index_symbols = Arc::default();
+        self.bg.symbols_db = Weak::new();
         self.start_indexing();
     }
 
@@ -417,7 +429,7 @@ impl IdeApp {
         if let Some(result) = self.bg.index.as_mut().and_then(|j| j.handle.try_result()) {
             let job = self.bg.index.take().expect("polled job");
             match result {
-                Ok((symbols, modules)) if self.project.as_ref().is_some_and(|p| p.root == job.root) => {
+                Ok((symbols, modules)) if self.project.as_ref().is_some_and(|p| p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))) => {
                     log::info!("project index: {} symbols in {} ms", symbols.len(), job.handle.elapsed().as_millis());
                     self.bg.index_symbols = symbols;
                     self.bg.project_symbols = Arc::new(modules);
@@ -425,14 +437,18 @@ impl IdeApp {
                     updated = true;
                 }
                 Ok(_) | Err(TaskError::Cancelled) => {}
-                Err(TaskError::Failed(e)) => self.set_status(format!("Indexing failed: {e}")),
+                Err(TaskError::Failed(e)) if self.project.as_ref().is_some_and(|p| p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))) => self.set_status(format!("Indexing failed: {e}")),
+                Err(TaskError::Failed(_)) => {},
             }
         }
         if let Some(result) = self.bg.remap.as_mut().and_then(|j| j.handle.try_result()) {
             let job = self.bg.remap.take().expect("polled job");
-            if let Ok(modules) = result {
-                self.bg.project_symbols = Arc::new(modules);
-                self.bg.symbols_db = job.db;
+            if self.project.as_ref().is_some_and(|p| p.root == job.root && Weak::ptr_eq(&job.db, &Arc::downgrade(&p.analysis))) {
+                if let Ok(modules) = result {
+                    self.bg.project_symbols = Arc::new(modules);
+                    self.bg.symbols_db = job.db;
+                    updated = true;
+                }
             }
         }
         // Another analysis database (interpreter or source roots changed):
@@ -442,7 +458,8 @@ impl IdeApp {
         if self.bg.index.is_none() && self.bg.remap.is_none() && !self.bg.index_symbols.is_empty() && !Weak::ptr_eq(&self.bg.symbols_db, &current) {
             let symbols = self.bg.index_symbols.clone();
             let handle = TaskManager::global().task("Updating symbol index").hidden().spawn(move |progress| Ok(module_symbols(&analysis, &symbols, progress)?));
-            self.bg.remap = Some(RemapJob { db: current, handle });
+            let root = self.project.as_ref().unwrap().root.clone();
+            self.bg.remap = Some(RemapJob { root, db: current, handle });
         }
         updated
     }
@@ -619,7 +636,7 @@ impl IdeApp {
         let mut state = EditorState::new(Document::new(""), Some(path.clone()));
         state.doc.set_read_only(true);
         self.push_tab(state);
-        self.bg.large_files.insert(path, LargeFile { size, load: None });
+        self.bg.large_files.insert(path, LargeFile { size, load: None, tab_id: self.tabs.last().unwrap().view.id, session: self.file_session, version: self.tabs.last().unwrap().state.doc.version() });
         true
     }
 
@@ -666,18 +683,17 @@ impl IdeApp {
         true
     }
 
-    fn load_large_file(&mut self, path: &Path, size: u64) {
+    fn load_large_file(&mut self, path: &Path, _size: u64) {
         let file = path.to_path_buf();
         let title = format!("Loading {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let vfs = self.file_vfs();
+        let limits = self.editor_read_limits();
         let handle = TaskManager::global().task(title).spawn(move |progress| {
-            progress.set_text(format!("Reading {}", format_size(size)));
-            let bytes = read_with_progress(&file, size, progress)?;
-            progress.set_indeterminate();
-            progress.set_details("Decoding…");
-            Ok(Document::from_bytes(&bytes))
+            read_document_snapshot(&vfs, &file, limits, progress)
         });
         if let Some(lf) = self.bg.large_files.get_mut(path) {
             lf.load = Some(handle);
+            lf.version = self.tabs.iter().find(|t| t.state.path.as_deref() == Some(path)).map(|t| t.state.doc.version()).unwrap_or(0);
         }
     }
 
@@ -698,20 +714,21 @@ impl IdeApp {
         for (path, lf) in &mut self.bg.large_files {
             if let Some(result) = lf.load.as_mut().and_then(|h| h.try_result()) {
                 lf.load = None;
-                loaded.push((path.clone(), lf.size, result));
+                loaded.push((path.clone(), lf.size, lf.tab_id, lf.session, lf.version, result));
             }
         }
-        for (path, size, result) in loaded {
+        for (path, _advertised_size, tab_id, session, version, result) in loaded {
             match result {
-                Ok(doc) => {
+                Ok((doc, snapshot)) => {
                     self.bg.large_files.remove(&path);
                     let Some(i) = self.tab_of(&path) else { continue };
+                    if session != self.file_session || self.tabs[i].view.id != tab_id || self.tabs[i].state.doc.version() != version { continue; }
                     let mut state = EditorState::new(doc, Some(path.clone()));
-                    let read_only = size > READ_ONLY_FILE_BYTES;
+                    let (size, read_only) = loaded_file_state(snapshot.bytes.len(), false);
                     state.doc.set_read_only(read_only);
                     self.tabs[i].state = state;
                     // Later changes on disk are told apart from this version.
-                    self.record_mtime(&path);
+                    self.disk_revisions.insert(path.clone(), Some(snapshot.revision));
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.set_status(format!("{name} ({}) opened in large-file mode{}", format_size(size), if read_only { ", read-only" } else { "" }));
                 }
@@ -743,38 +760,18 @@ impl IdeApp {
         if meta.len().max(u64::from(u32::from(doc.len()))) <= LARGE_FILE_GATE_BYTES {
             return false;
         }
-        if doc.is_modified() {
-            match if_modified {
-                IfModified::Keep => return true,
-                IfModified::Ask => {
-                    if matches!(self.dialog, Dialog::None) {
-                        self.dialog = Dialog::ExternalChange(path);
-                    } else if !self.external_changes.contains(&path) {
-                        self.external_changes.push(path);
-                    }
-                    return true;
-                }
-                IfModified::Discard => {}
-            }
-        } else if if_modified != IfModified::Discard && meta.modified().ok().is_some_and(|m| self.disk_mtimes.get(&path) == Some(&m)) {
-            // Unchanged since it was loaded.
-            return true;
-        }
+        if doc.is_modified() && if_modified == IfModified::Keep { return true; }
         let version = doc.version();
         let file = path.clone();
         let title = format!("Reloading {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let vfs = self.file_vfs();
+        let limits = self.editor_read_limits();
         let handle = TaskManager::global().task(title).spawn(move |progress| {
-            let size = std::fs::metadata(&file)?.len();
-            progress.set_text(format!("Reading {}", format_size(size)));
-            let bytes = read_with_progress(&file, size, progress)?;
-            progress.set_indeterminate();
-            progress.set_details("Decoding…");
-            Ok(Document::from_bytes(&bytes))
+            read_document_snapshot(&vfs, &file, limits, progress)
         });
-        // The file changed again: the newer read replaces the older one.
-        if let Some(old) = self.bg.reloads.insert(path, Reload { version, handle }) {
-            old.handle.cancel();
-        }
+        let tab_id = self.tabs[i].view.id;
+        let session = self.file_session;
+        if let Some(old) = self.bg.reloads.insert(path, Reload { version, handle, tab_id, session, if_modified }) { old.handle.cancel(); }
         true
     }
 
@@ -793,33 +790,68 @@ impl IdeApp {
             }
             match r.handle.try_result() {
                 Some(result) => {
-                    done.push((path.clone(), r.version, result));
+                    done.push((path.clone(), r.version, r.tab_id, r.session, r.if_modified, result));
                     false
                 }
                 None => true,
             }
         });
-        for (path, version, result) in done {
-            let Some(i) = self.tab_of(&path) else { continue };
+        for (path, version, tab_id, session, if_modified, result) in done {
+            self.apply_disk_reload(path, version, tab_id, session, if_modified, result);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn apply_disk_reload(&mut self, path: PathBuf, version: u64, tab_id: egui::Id, session: u64, if_modified: IfModified, result: TaskResult<(Document, rustpy_core::vfs::Snapshot)>) {
+            let Some(i) = self.tab_of(&path) else { return };
+            if session != self.file_session || self.tabs[i].view.id != tab_id { return; }
             match result {
-                Ok(doc) if self.tabs[i].state.doc.version() == version => {
-                    self.tabs[i].state.reload_from_document(doc);
-                    self.record_mtime(&path);
-                    self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
-                }
-                // Edited while it was read: the editor's text and the disk differ, ask.
-                Ok(_) => {
-                    if matches!(self.dialog, Dialog::None) {
-                        self.dialog = Dialog::ExternalChange(path);
-                    } else if !self.external_changes.contains(&path) {
-                        self.external_changes.push(path);
+                Ok((doc, snapshot)) => {
+                    let revision = Some(snapshot.revision);
+                    if if_modified != IfModified::Discard && self.disk_revisions.get(&path) == Some(&revision) { return; }
+                    if self.tabs[i].state.doc.version() != version || (self.tabs[i].state.doc.is_modified() && if_modified != IfModified::Discard) {
+                        if matches!(self.dialog, Dialog::None) { self.observed_revisions.insert(path.clone(), revision); self.dialog = Dialog::ExternalChange(path); }
+                        else if !self.external_changes.contains(&path) { self.external_changes.push(path); }
+                    } else {
+                        let (_, read_only) = loaded_file_state(snapshot.bytes.len(), self.tabs[i].state.doc.is_read_only());
+                        self.tabs[i].state.reload_from_document(doc);
+                        self.tabs[i].state.doc.set_read_only(read_only);
+                        self.refresh_notebook_from_document(i);
+                        self.disk_revisions.insert(path.clone(), revision);
+                        self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
                     }
                 }
                 Err(TaskError::Cancelled) => {}
                 Err(TaskError::Failed(e)) => self.set_status(format!("Cannot reload {}: {e}", path.display())),
             }
-        }
     }
+
+}
+
+/// Classify the bytes actually read, rather than a pre-read metadata size.
+/// Reload preserves existing library/manual protection, including after a file
+/// shrinks; explicitly making it writable remains a separate user decision.
+fn loaded_file_state(actual_bytes: usize, was_read_only: bool) -> (u64, bool) {
+    let size = actual_bytes as u64;
+    (size, was_read_only || size > READ_ONLY_FILE_BYTES)
+}
+
+/// The revision belongs to the bytes decoded, with a second bounded read after
+/// decoding to reject changes while the worker ran. Application also guards
+/// project session, tab identity and document version.
+fn read_document_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
+    decode_verified_snapshot(vfs, path, limits, progress, Document::from_bytes)
+}
+fn decode_verified_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter, decode: impl FnOnce(&[u8]) -> Document) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
+    progress.check()?;
+    let checkpoint = || progress.check().map_err(|_| std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+    let read = || vfs.read_with(path, limits, checkpoint).map_err(|error| if progress.is_cancelled() { TaskError::Cancelled } else { error.into() });
+    let snapshot = read()?;
+    progress.set_details("Decoding…");
+    let document = decode(&snapshot.bytes);
+    progress.check()?;
+    let verified = read()?;
+    if verified.revision != snapshot.revision { return Err(TaskError::Failed("file changed while being read; refresh again".into())); }
+    Ok((document, snapshot))
 }
 
 /// Why `op` does not start while `running` runs in the same repository.
@@ -845,6 +877,82 @@ pub(super) fn large_file_explanation(size: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_size_crossing_advertised_threshold_locks_initial_load_and_reload() {
+        let advertised = (READ_ONLY_FILE_BYTES - 1) as usize;
+        let actual = (READ_ONLY_FILE_BYTES + 1) as usize;
+        assert!(!loaded_file_state(advertised, false).1);
+        assert_eq!(loaded_file_state(actual, false), (actual as u64, true));
+        assert!(!loaded_file_state(READ_ONLY_FILE_BYTES as usize, false).1);
+        assert!(loaded_file_state(actual, false).1, "a formerly writable buffer becomes protected when disk bytes grow");
+        assert!(loaded_file_state(1, true).1, "reload and shrink preserve existing manual/library protection");
+    }
+
+    fn wait_for_finished<T>(manager: &TaskManager, handle: &TaskHandle<T>) {
+        let start = std::time::Instant::now();
+        while !manager.finished().iter().any(|task| task.id == handle.id()) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10)); std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    #[test]
+    fn reindex_drops_finished_legacy_jobs_and_cached_symbols() {
+        let manager = TaskManager::new(); let analysis = Arc::new(Analysis::for_project(Path::new("/old-project")));
+        let mut app = IdeApp::new(Settings::default(), None);
+        let remap = manager.task("old remap").spawn(|_| Ok(vec![("old".into(), "old_module".into())])); wait_for_finished(&manager, &remap);
+        let index = manager.task("old index").spawn(|_| Ok((Arc::new(vec![("old".into(), "detail".into(), PathBuf::from("/old-project/m.py"), 1)]), vec![("old".into(), "old_module".into())]))); wait_for_finished(&manager, &index);
+        let remap_token = remap.token().clone(); let index_token = index.token().clone();
+        app.bg.remap = Some(RemapJob { root: PathBuf::from("/old-project"), db: Arc::downgrade(&analysis), handle: remap });
+        app.bg.index = Some(IndexJob { root: PathBuf::from("/old-project"), db: Arc::downgrade(&analysis), handle: index });
+        app.bg.index_symbols = Arc::new(vec![("old".into(), "detail".into(), PathBuf::from("/old-project/m.py"), 1)]);
+        app.bg.project_symbols = Arc::new(vec![("old".into(), "old_module".into())]); app.bg.symbols_db = Arc::downgrade(&analysis);
+        app.reindex(); assert!(remap_token.is_cancelled() && index_token.is_cancelled());
+        assert!(!app.poll_index()); assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty()); assert!(app.bg.symbols_db.upgrade().is_none());
+    }
+    #[test]
+    fn legacy_index_and_remap_reject_results_from_replaced_analysis_same_root() {
+        let dir = tempfile::tempdir().unwrap(); let root = dir.path().canonicalize().unwrap(); let manager = TaskManager::new();
+        let old = Arc::new(Analysis::for_project(&root)); let current = Arc::new(Analysis::for_project(&root));
+        let mut app = IdeApp::new(Settings::default(), None);
+        app.project = Some(Project { root: root.clone(), tree: ProjectTree::new(root.clone()), analysis: current, run_configs: RunConfigStore::load(&root), interpreters: Vec::new(), interpreter: None, interpreter_rx: None, git: None, git_refreshed: -100.0, git_branch: None });
+        let remap = manager.task("obsolete remap").spawn(|_| Ok(vec![("obsolete".into(), "old_module".into())])); wait_for_finished(&manager, &remap);
+        let index = manager.task("obsolete index").spawn(|_| Ok((Arc::new(vec![("obsolete".into(), "detail".into(), PathBuf::from("/old/m.py"), 1)]), vec![("obsolete".into(), "old_module".into())]))); wait_for_finished(&manager, &index);
+        app.bg.remap = Some(RemapJob { root: root.clone(), db: Arc::downgrade(&old), handle: remap });
+        app.bg.index = Some(IndexJob { root, db: Arc::downgrade(&old), handle: index });
+        assert!(!app.poll_index()); assert!(app.bg.index_symbols.is_empty() && app.bg.project_symbols.is_empty()); assert!(app.bg.symbols_db.upgrade().is_none());
+    }
+
+    #[test]
+    fn reload_results_guard_session_tab_and_document_incarnation() {
+        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("m.py"); std::fs::write(&path, b"old=1\n").unwrap();
+        let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path);
+        let id = app.tabs[0].view.id; let version = app.tabs[0].state.doc.version(); let session = app.file_session;
+        std::fs::write(&path, b"new=2\n").unwrap(); let snapshot = app.file_vfs().read(&path, app.editor_read_limits()).unwrap();
+        let result = || Ok((Document::from_bytes(&snapshot.bytes), snapshot.clone()));
+        app.apply_disk_reload(path.clone(), version, id, session.wrapping_add(1), IfModified::Ask, result()); assert_eq!(app.tabs[0].state.doc.text(), "old=1\n");
+        app.close_tab(0); std::fs::write(&path, b"open=3\n").unwrap(); app.open_file(&path);
+        app.apply_disk_reload(path.clone(), version, id, session, IfModified::Ask, result()); assert_eq!(app.tabs[0].state.doc.text(), "open=3\n");
+        let id = app.tabs[0].view.id; let version = app.tabs[0].state.doc.version();
+        app.tabs[0].state.apply_text_edits(vec![(rustpy_core::TextRange::empty(rustpy_core::TextSize::new(0)), "# dirty\n".into())], "edit");
+        let edited = app.tabs[0].state.doc.text(); app.apply_disk_reload(path, version, id, session, IfModified::Discard, result());
+        assert_eq!(app.tabs[0].state.doc.text(), edited); assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
+    }
+    #[test]
+    fn worker_rejects_same_metadata_rewrite_during_decode() {
+        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("m.py"); std::fs::write(&path, b"x=1\n").unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap(); let file = path.clone();
+        let result = TaskManager::global().task("test raced disk decode").spawn(move |progress| {
+            let vfs = rustpy_core::vfs::Vfs::new();
+            decode_verified_snapshot(&vfs, &file, rustpy_core::vfs::ReadLimits::default(), progress, |bytes| {
+                let doc = Document::from_bytes(bytes);
+                std::fs::write(&file, b"x=2\n").unwrap();
+                std::fs::File::options().write(true).open(&file).unwrap().set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+                doc
+            })
+        }).wait();
+        assert!(matches!(result, Err(TaskError::Failed(ref message)) if message.contains("changed while being read")));
+        assert_eq!(std::fs::read(path).unwrap(), b"x=2\n");
+    }
 
     #[test]
     fn power_save_mode_turns_background_features_off() {

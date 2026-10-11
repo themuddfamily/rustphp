@@ -67,23 +67,6 @@ fn describe_checkout(name: &str, out: &CheckoutOutcome) -> String {
     }
 }
 
-/// Whether saving an editor before a VCS operation would overwrite a change
-/// made on disk since the editor loaded or saved the file: the file waits for
-/// the "File Changed on Disk" decision (`pending`), or its modification time is
-/// no longer the one recorded then (`known` vs `now`) and the disk content
-/// differs from the editor's (`disk_differs`, only asked in that case), or it
-/// was deleted since.
-fn changed_on_disk(pending: bool, known: Option<std::time::SystemTime>, now: Option<std::time::SystemTime>, disk_differs: impl FnOnce() -> bool) -> bool {
-    if pending {
-        return true;
-    }
-    match (known, now) {
-        (Some(known), Some(now)) => known != now && disk_differs(),
-        (Some(_), None) => true,
-        (None, _) => false,
-    }
-}
-
 /// File names for a status line (at most three, then "and N more").
 fn file_names(paths: &[PathBuf]) -> String {
     let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())).collect();
@@ -270,8 +253,10 @@ impl IdeApp {
             Dialog::ConfirmClose { tab, .. } => *tab == i,
             _ => false,
         };
-        let now = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        changed_on_disk(pending, self.disk_mtimes.get(path).copied(), now, || std::fs::read(path).map(|b| Document::from_bytes(&b).text() != self.tabs[i].state.doc.text()).unwrap_or(true))
+        pending || match self.file_vfs().read(path, self.editor_read_limits()) {
+            Ok(snapshot) => self.disk_revisions.get(path).copied().flatten() != Some(snapshot.revision),
+            Err(_) => true,
+        }
     }
 
     /// Saves the modified editors before a VCS operation reads or rewrites their
@@ -818,24 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn editors_are_not_saved_over_changes_made_on_disk() {
-        use std::time::{Duration, SystemTime};
-        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        let t1 = t0 + Duration::from_secs(5);
-        let never = || -> bool { panic!("the content is only compared when the times differ") };
-        // Unchanged since the editor loaded or saved it: save.
-        assert!(!changed_on_disk(false, Some(t0), Some(t0), never));
-        // A "File Changed on Disk" decision is pending: never save over it.
-        assert!(changed_on_disk(true, Some(t0), Some(t0), never));
-        // Rewritten on disk (another tool, a merge, Update Project) and different: keep it.
-        assert!(changed_on_disk(false, Some(t0), Some(t1), || true));
-        // Only touched (same text as the editor): saving loses nothing.
-        assert!(!changed_on_disk(false, Some(t0), Some(t1), || false));
-        // Deleted on disk since: do not recreate it behind the user's back.
-        assert!(changed_on_disk(false, Some(t0), None, never));
-        // Never recorded (new file): nothing to protect.
-        assert!(!changed_on_disk(false, None, Some(t1), never));
-        assert!(!changed_on_disk(false, None, None, never));
+    fn file_names_are_bounded() {
         assert_eq!(file_names(&[PathBuf::from("/p/a.py"), PathBuf::from("/p/pkg/b.py")]), "a.py, b.py");
         assert_eq!(file_names(&(0..5).map(|i| PathBuf::from(format!("/p/f{i}.py"))).collect::<Vec<_>>()), "f0.py, f1.py, f2.py and 2 more");
     }

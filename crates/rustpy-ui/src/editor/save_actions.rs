@@ -126,43 +126,75 @@ pub fn save_edits(doc: &Document, policy: &SavePolicy, disk_text: Option<&str>, 
     edits
 }
 
-/// Writes `bytes` to `path` through a temporary file in the same directory
-/// that is then renamed over the original ("safe write"): a crash or a full
-/// disk never leaves a truncated file. A symlink is written through to its
-/// target and the file keeps its permissions. Files with several hard links,
-/// or when no temporary file can be created, are written in place.
+/// Atomic replacement for ordinary files, following symlinks and keeping permissions.
+/// Hard links retain their shared inode and therefore require an in-place write.
+/// No failed atomic write falls back to truncating the original file.
 pub fn safe_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let meta = std::fs::metadata(&target).ok();
-    // Renaming over the file needs only a writable directory: a file the user
-    // may not write (read-only, or another user's) must fail as a plain write would.
-    if meta.is_some() {
-        std::fs::OpenOptions::new().write(true).open(&target)?;
+    write_impl(path, bytes, || Ok(()))
+}
+
+/// Rejects unacknowledged disk changes, preserving both disk and editor bytes.
+/// The revision is checked again before replacement. Portable filesystems offer
+/// no compare-and-swap rename: another process can still write after that check.
+pub fn checked_write(vfs: &rustpy_core::vfs::Vfs, path: &Path, bytes: &[u8], expected: Option<rustpy_core::vfs::ContentRevision>, limits: rustpy_core::vfs::ReadLimits) -> std::io::Result<rustpy_core::vfs::ContentRevision> {
+    let check = || {
+        let observed = match vfs.read(path, limits) {
+            Ok(snapshot) => Some(snapshot.revision),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if observed != expected {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "file changed on disk; reload or explicitly Keep the editor version before saving"));
+        }
+        Ok(())
+    };
+    check()?;
+    write_impl(path, bytes, check)?;
+    Ok(rustpy_core::vfs::ContentRevision::of(bytes))
+}
+fn write_impl(path: &Path, bytes: &[u8], check: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let target = rustpy_core::vfs::normalize_path(path);
+    let meta = match std::fs::metadata(&target) { Ok(m) => Some(m), Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, Err(e) => return Err(e) };
+    let mut _original = None;
+    if let Some(meta) = &meta {
+        if !meta.is_file() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")); }
+        if meta.permissions().readonly() { return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "file is read-only")); }
+        _original = Some(rustpy_core::vfs::open_regular_file_for_write(&target)?);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if meta.as_ref().is_some_and(|m| m.nlink() > 1) {
-            return std::fs::write(&target, bytes);
+            check()?;
+            let file = _original.as_mut().unwrap();
+            file.set_len(0)?;
+            file.write_all(bytes)?;
+            return file.sync_all();
         }
     }
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else { return std::fs::write(&target, bytes) };
-    let tmp = dir.join(format!(".{}.rustpy-save-{}", name.to_string_lossy(), std::process::id()));
-    let written = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        if let Some(m) = &meta {
-            std::fs::set_permissions(&tmp, m.permissions())?;
+    let dir = target.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no parent directory"))?;
+    let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
+    let (tmp, mut file) = loop {
+        let nonce = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!(".{}.rustpy-save-{}-{nonce}", name.to_string_lossy(), std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
+    };
+    let result = (|| {
+        file.write_all(bytes)?;
+        if let Some(meta) = &meta { file.set_permissions(meta.permissions())?; }
+        file.sync_all()?;
+        check()?;
         std::fs::rename(&tmp, &target)
     })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return std::fs::write(&target, bytes);
-    }
-    Ok(())
+    drop(file);
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
 }
 
 #[cfg(test)]
@@ -255,6 +287,30 @@ mod tests {
     }
 
     #[test]
+    fn checked_save_conflicts_and_atomic_failures_leave_original_bytes() {
+        let dir = TempDir::new("checked-write"); let path = dir.path().join("m.py");
+        std::fs::write(&path, b"initial").unwrap();
+        let vfs = rustpy_core::vfs::Vfs::new(); let limits = rustpy_core::vfs::ReadLimits::default();
+        let first = vfs.read(&path, limits).unwrap(); std::fs::write(&path, b"external").unwrap();
+        assert!(checked_write(&vfs, &path, b"editor", Some(first.revision), limits).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"external");
+        let result = write_impl(&path, b"replacement", || Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "late failure")));
+        assert!(result.is_err()); assert_eq!(std::fs::read(&path).unwrap(), b"external");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        let current = vfs.read(&path, limits).unwrap(); assert!(checked_write(&vfs, &path, b"editor", Some(current.revision), limits).is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), b"editor");
+    }
+    #[test]
+    fn concurrent_safe_writes_use_unique_temps_and_never_partial_replacements() {
+        let dir = TempDir::new("concurrent-write"); let path = dir.path().join("m.py"); std::fs::write(&path, b"initial").unwrap();
+        let old_temp = dir.path().join(format!(".m.py.rustpy-save-{}", std::process::id())); std::fs::write(&old_temp, b"sentinel").unwrap();
+        let threads: Vec<_> = (1u8..=8).map(|byte| { let path = path.clone(); std::thread::spawn(move || safe_write(&path, &vec![byte; 65536]).unwrap()) }).collect();
+        for thread in threads { thread.join().unwrap(); }
+        let bytes = std::fs::read(&path).unwrap(); assert_eq!(bytes.len(), 65536); assert!(bytes.iter().all(|b| *b == bytes[0]));
+        assert_eq!(std::fs::read(old_temp).unwrap(), b"sentinel"); assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn safe_write_replaces_content_and_keeps_permissions() {
         let dir = TempDir::new("safe-write");
         let path = dir.path().join("f.py");
@@ -277,6 +333,11 @@ mod tests {
             safe_write(&link, b"via link").unwrap();
             assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "via link");
+            // A dangling symlink keeps its identity and creates its target.
+            let missing = dir.path().join("missing.py"); let dangling = dir.path().join("dangling.py");
+            std::os::unix::fs::symlink(&missing, &dangling).unwrap(); safe_write(&dangling, b"created").unwrap();
+            assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(&missing).unwrap(), b"created");
             // Hard links keep sharing the content.
             let hard = dir.path().join("hard.py");
             std::fs::hard_link(&path, &hard).unwrap();

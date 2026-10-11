@@ -119,7 +119,12 @@ impl IdeApp {
         let shown = self.group_active_tab(group) == Some(i);
         let index = groups[..i].iter().filter(|g| **g == group).count();
         let tab = self.tabs.remove(i);
+        self.sync_external_file_watches();
         if let Some(path) = tab.state.path {
+            self.disk_revisions.remove(&path);
+            self.observed_revisions.remove(&path);
+            if matches!(&self.dialog, Dialog::ExternalChange(p) if *p == path) { self.dialog = Dialog::None; }
+            self.external_changes.retain(|p| *p != path);
             self.closed_tabs.push(ClosedTab { path, group, index });
             if self.closed_tabs.len() > CLOSED_TABS_KEPT {
                 self.closed_tabs.remove(0);
@@ -162,7 +167,13 @@ impl IdeApp {
     /// (opening or closing a project): nothing of the old project can be
     /// reopened or stay in a detached window.
     pub(super) fn forget_all_tabs(&mut self) {
+        self.file_session = self.file_session.wrapping_add(1);
+        self.disk_revisions.clear();
+        self.observed_revisions.clear();
+        self.external_changes.clear();
+        if matches!(self.dialog, Dialog::ExternalChange(_)) { self.dialog = Dialog::None; }
         self.tabs.clear();
+        self.sync_external_file_watches();
         self.active = None;
         self.detached = None;
         self.closed_tabs.clear();

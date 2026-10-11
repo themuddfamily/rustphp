@@ -17,6 +17,7 @@ pub mod events;
 pub mod parallel;
 pub mod process;
 pub mod tasks;
+pub mod vfs;
 
 pub use cancel::{CancellationToken, Cancelled};
 pub use events::EventBus;

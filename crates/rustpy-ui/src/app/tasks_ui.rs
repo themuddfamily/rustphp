@@ -93,7 +93,7 @@ impl IdeApp {
 
     /// Saves modified files, closes the tabs (when `replace`) and opens `ctx`.
     pub(super) fn restore_context(&mut self, ctx: EditorContext, replace: bool) {
-        self.save_all();
+        if !self.save_all() { return; }
         if replace {
             while !self.tabs.is_empty() {
                 self.close_tab(self.tabs.len() - 1);
