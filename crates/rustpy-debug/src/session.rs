@@ -210,6 +210,10 @@ impl DebugSession {
         let stdin = rustpy_run::process::config_stdin(cfg, project_root).unwrap_or_else(Stdio::piped);
         cmd.args(&debug_args).current_dir(&cwd).envs(&env).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("Cannot run program \"{}\": {e}", program.display()))?;
+        if cfg.input_file(project_root).is_some() {
+            // Close a failed redirect's fallback pipe; a real file has no parent writer.
+            child.stdin.take();
+        }
         if let Some(out) = child.stdout.take() {
             spawn_reader(out, OutputKind::Stdout, tx.clone());
         }
@@ -1543,6 +1547,13 @@ mod tests {
         let text: String = s.output.iter().map(|c| c.text.as_str()).collect();
         assert!(finished, "state={:?} output={text}", s.state);
         assert!(text.contains("dev True input from the file"), "{text}");
+        std::fs::remove_file(dir.path().join("input.txt")).unwrap();
+        std::fs::write(&script, "import sys\nprint('redirect EOF:' + repr(sys.stdin.read()))\n").unwrap();
+        let mut s = DebugSession::launch(4, &cfg, None, dir.path(), LaunchSetup::default()).expect("launch after redirect disappeared");
+        assert!(s.child.as_ref().unwrap().stdin.is_none());
+        assert!(wait_until(&mut s, |s| matches!(s.state, DebugState::Terminated(_) | DebugState::Failed(_)), 30));
+        let text: String = s.output.iter().filter(|chunk| chunk.kind == OutputKind::Stdout).map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(text, "redirect EOF:''\n");
     }
 
     #[test]

@@ -42,7 +42,9 @@ pub fn spawn_collecting(id: u64, cfg: &RunConfig, interpreter: Option<&Interpret
     }
     let n = RunConfig::split_args(&cfg.interpreter_options).len();
     let args = wrap_args(&args, n, &collector, &output_path(project_root), project_root);
-    RunSession::spawn_command_with_stdin(id, &cfg.name, &program, &args, &cwd, &env, crate::process::config_stdin(cfg, project_root))
+    let mut session = RunSession::spawn_command_with_stdin(id, &cfg.name, &program, &args, &cwd, &env, crate::process::config_stdin(cfg, project_root));
+    session.close_redirected_stdin(cfg, project_root);
+    session
 }
 
 #[cfg(test)]
@@ -54,6 +56,30 @@ mod tests {
         let args: Vec<String> = ["-X", "dev", "main.py", "--fast"].iter().map(|s| s.to_string()).collect();
         let w = wrap_args(&args, 2, Path::new("/tmp/c.py"), Path::new("/p/.rustpy/rt.json"), Path::new("/p"));
         assert_eq!(w, vec!["-X", "dev", "/tmp/c.py", "/p/.rustpy/rt.json", "/p", "main.py", "--fast"]);
+    }
+
+    #[test]
+    fn collected_process_gets_eof_when_redirect_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("input.py");
+        std::fs::write(&script, "import sys\nprint('redirect EOF:' + repr(sys.stdin.read()))\n").unwrap();
+        let input = dir.path().join("null");
+        std::fs::write(&input, "owned nonempty regular input\n").unwrap();
+        let mut cfg = RunConfig::for_script(&script);
+        cfg.interpreter = Some(which::which("python3").expect("Python fixture interpreter"));
+        cfg.redirect_input = Some(input.clone());
+        assert!(cfg.input_problem(dir.path()).is_none());
+        std::fs::remove_file(input).unwrap();
+        let mut session = spawn_collecting(8, &cfg, None, dir.path());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while session.is_running() && std::time::Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        session.poll();
+        assert_eq!(session.status, crate::process::SessionStatus::Exited(0), "{}", session.text());
+        let stdout: String = session.output.iter().filter(|chunk| chunk.kind == crate::process::OutputKind::Stdout).map(|chunk| chunk.text.as_str()).collect();
+        assert_eq!(stdout, "redirect EOF:''\n");
     }
 
     #[test]
