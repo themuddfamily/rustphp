@@ -249,20 +249,31 @@ that list. This file tells the next agent where the work stands and how to conti
   Unicode branch and saved valid Python; a separate Code Cleanup followed by one
   Undo and Save restored the exact original unused import and unformatted statement.
   Evidence: `/tmp/rustpy-undo-ui-native/final-restored.png` and `cleanup-undone.png`.
-  Fresh independent final-binary native acceptance remains pending before merging.
+  Independent final-binary Xvfb repeated branch restore and single-Undo restoration,
+  and a cleanup-only control proved the command actually changes both inputs.
+  Evidence: `/tmp/rustpy-undo-independent/native/outcomes.json`. Approved undo
+  merged sequentially as `5040673`; integrated workspace gates remain pending.
   Session component `0da71e5` repairs the actual deferred-layout failure and passed
   seven focused cases and full UI gates. Root bridges are frozen at `cbbf440` in
   `/tmp/rustpy-session-ui`; independent source review found no remaining blockers.
   They capture real viewport rows separately from the caret, persist project/task
   positions, complete guarded background loads including empty documents, and
   cancel deferred restores on navigation while guarding failed cross-file opens.
-  Prior bridge `908ffb5` passed workspace Clippy, 602 UI tests (one ignored) and
-  build in `6581`; final-source gates run in `18043`, with native checks pending.
+  Final `cbbf440` passed workspace Clippy, 602 UI tests (one ignored) and build
+  in `18043`. Root and independent fresh Xvfb launches restored real viewport line
+  45 independently of caret (3,2), kept the pinned tab, and persisted those exact
+  fields for a second launch. Evidence: `/tmp/rustpy-session-ui-native/` and
+  `/tmp/rustpy-session-review-native/`. Session merged as `1c1d77c`; the sole module
+  declaration conflict retained both session and undo modules. Independent merge
+  review proved all accepted component files and call hooks preserved.
   Import comment repair `0557b29` passed 321 affected tests (one ignored), Clippy
   and independent 13 focused cases. Header and inline suppression targets are fixed;
   independent review found aliases still reorder inside outer isort/fmt-off regions.
-  That actual remaining defect is under format-only repair. Import integration stays
-  held for independent re-review and unchanged real-LSP/native acceptance.
+  Repair `6e28a12` now passes independent source review and all 14 optimizer cases,
+  author Clippy and 322 affected tests (one ignored). Root merged approved undo
+  into the isolated candidate `7f5fbc7`; workspace Clippy passed and affected tests,
+  build, tracked stdio and the unchanged actual LSP probe run in `19896`. Native
+  directive-policy acceptance remains pending before integrating the import owner.
   Further audited workspace-owner gaps are project environment generation, shared
   UI/LSP diagnostic composition and project-wide usage scan orchestration; a
   project duplicate-fragment detector was not found. Full workspace-layout ownership and these foundation rows remain partial.
