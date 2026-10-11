@@ -23,7 +23,8 @@ impl IdeApp {
             return;
         }
         self.open_file(path);
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+        let normalized = rustpy_core::vfs::normalize_path(path);
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)).filter(|tab| tab.state.path.as_deref() == Some(normalized.as_path())) {
             let scalar_column = (column > 0 && line > 0 && line <= tab.state.doc.line_count()).then(|| {
                 let text = tab.state.doc.line_text(line - 1);
                 let byte = encoding.byte_offset(&text, column);
@@ -165,15 +166,10 @@ impl IdeApp {
                 if d.selected_frame != 0 {
                     d.select_frame(0);
                 }
-                let Some((path, line)) = d.frames.first().and_then(|f| Some((f.path.clone()?, f.line))) else { return };
-                self.exec_point = Some((path.clone(), line));
-                if path.is_file() {
-                    self.open_file(&path);
-                    if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                        tab.state.go_to_line(line, None);
-                    }
-                    self.focus_editor = true;
-                }
+                let encoding = d.column_encoding();
+                let Some((path, line, column)) = d.frames.first().and_then(|f| Some((f.path.clone()?, f.line, f.column))) else { return };
+                self.navigate_debug_frame(&path, line, column, encoding);
+                self.focus_editor = true;
             }
             Action::QuickEvaluateExpression => {
                 let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else { return };
@@ -582,4 +578,22 @@ mod frame_navigation_tests {
         app.navigate_debug_frame(&path, 1, 0, ColumnEncoding::DebugpyScalar);
         assert_eq!(app.tabs[app.active.unwrap()].state.primary().head(), TextSize::new(0));
     }
+
+    #[test]
+    fn rejected_frame_file_preserves_previous_tab_and_caret() {
+        let (dir, mut app, path) = fixture();
+        app.navigate_debug_frame(&path, 1, 15, ColumnEncoding::DebugpyScalar);
+        let active = app.active;
+        let before = app.tabs[active.unwrap()].state.primary().head();
+        let rejected = dir.path().join("broken.py");
+        std::fs::write(&rejected, b"# coding: utf-8\nvalue = '\xff'\n").unwrap();
+        app.navigate_debug_frame(&rejected, 1, 1, ColumnEncoding::DebugpyScalar);
+        assert_eq!(app.active, active);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[active.unwrap()].state.primary().head(), before);
+        assert_eq!(app.tabs[active.unwrap()].state.path.as_deref(), Some(path.as_path()));
+        app.navigate_debug_frame(&dir.path().join("missing.py"), 1, 1, ColumnEncoding::DebugpyScalar);
+        assert_eq!(app.tabs[active.unwrap()].state.primary().head(), before);
+    }
+
 }
