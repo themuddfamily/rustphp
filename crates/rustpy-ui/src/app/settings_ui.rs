@@ -187,10 +187,16 @@ pub(super) struct SettingsUi {
 /// What the Settings dialog can change in place: restored on Cancel.
 pub(super) struct SettingsSnapshot {
     pub settings: Settings,
+    pub theme: UiTheme,
     pub scheme: ColorScheme,
     pub keymap: Keymap,
     /// Last frame the dialog was drawn (a dialog closed by something else counts as cancelled).
     pub frame: u64,
+}
+
+fn unavailable_custom_theme_message(selected: &str, active: &str, error: &str) -> String {
+    let recovery = if selected == active { "keeping last valid custom colors".to_owned() } else { format!("using {active} fallback") };
+    format!("Selected UI theme unavailable; {recovery}: {error}")
 }
 
 /// egui's default text styles scaled for a UI font size (13 = 100 %). Always
@@ -475,7 +481,7 @@ impl IdeApp {
     }
 
     fn take_settings_snapshot(&mut self) {
-        self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot { settings: self.settings.clone(), scheme: self.scheme.clone(), keymap: self.keymap.clone(), frame: self.frame_count }));
+        self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot { settings: self.settings.clone(), theme: self.theme.clone(), scheme: self.scheme.clone(), keymap: self.keymap.clone(), frame: self.frame_count }));
     }
 
     /// Cancel: puts back everything the dialog changed in place.
@@ -485,7 +491,7 @@ impl IdeApp {
         self.settings = snap.settings;
         self.scheme = snap.scheme;
         self.keymap = snap.keymap;
-        self.theme = UiTheme::for_name(&self.settings.appearance.theme);
+        self.theme = snap.theme;
         self.apply_ui_font_size(ctx);
         self.terminal_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
         for t in &mut self.tabs {
@@ -1061,7 +1067,7 @@ impl IdeApp {
                     if let Ok(path) = ui_themes::path(&config, &self.settings.appearance.theme) { self.settings_ui.ui_theme_file = path.display().to_string(); }
                 }
                 if let Err(e) = ui_themes::load(&config, &self.settings.appearance.theme) {
-                    self.settings_ui.message = Some(format!("Selected UI theme unavailable: {e}"));
+                    self.settings_ui.message = Some(unavailable_custom_theme_message(&self.settings.appearance.theme, self.theme.name(), &e));
                 }
             }
         }
@@ -2095,6 +2101,38 @@ mod tests {
         for page in [SettingsPage::HttpProxy, SettingsPage::Passwords, SettingsPage::ServerCertificates] {
             assert!(TREE.iter().any(|(_, pages)| pages.iter().any(|(_, p)| *p == page)), "{page:?}");
         }
+    }
+
+    #[test]
+    fn cancel_keeps_snapshotted_custom_colors_when_json_becomes_invalid() {
+        let config = tempfile::tempdir().unwrap();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let id = format!("custom:cancel-{nonce}.json");
+        std::fs::create_dir(rustpy_settings::ui_themes::directory(config.path())).unwrap();
+        let path = rustpy_settings::ui_themes::path(config.path(), &id).unwrap();
+        std::fs::write(&path, br##"{"name":"Valid before Cancel","base":"Light","colors":{"accent":"#123456"}}"##).unwrap();
+        let mut app = IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None);
+        let ctx = egui::Context::default();
+        app.apply_custom_ui_theme(&id, crate::theme::custom::load(config.path(), &id).unwrap(), &ctx);
+        let editor_before = app.scheme.name.clone();
+        app.take_settings_snapshot();
+        std::fs::write(&path, "invalid JSON").unwrap();
+        assert!(crate::theme::custom::load(config.path(), &id).is_err());
+        app.restore_settings_snapshot(&ctx);
+        assert_eq!(app.settings.appearance.theme, id);
+        assert_eq!(app.theme.name(), id);
+        assert_eq!(app.theme.accent, egui::Color32::from_rgb(18, 52, 86));
+        assert!(!app.theme.dark);
+        assert_eq!(app.scheme.name, editor_before);
+    }
+
+    #[test]
+    fn missing_custom_theme_warning_distinguishes_startup_fallback_and_retained_colors() {
+        let id = "custom:night.json";
+        assert!(unavailable_custom_theme_message(id, "Dark", "bad JSON").contains("using Dark fallback"));
+        let retained = unavailable_custom_theme_message(id, id, "bad JSON");
+        assert!(retained.contains("keeping last valid custom colors"));
+        assert!(!retained.contains("fallback"));
     }
 
     #[test]
