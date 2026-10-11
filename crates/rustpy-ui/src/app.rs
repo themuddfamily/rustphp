@@ -793,7 +793,7 @@ impl IdeApp {
         match self.file_vfs().read(&path, self.normal_editor_read_limits()) {
             Ok(snapshot) => {
                 let bytes = snapshot.bytes;
-                if matches!(ext.as_str(), "py" | "pyi" | "pyw") {
+                if rustpy_text::is_python_source_path(&path) {
                     if let Err(error) = rustpy_text::Encoding::decode_python_source(&bytes) {
                         self.set_status(format!("Cannot open {}: {error}", path.display())); return;
                     }
@@ -3517,6 +3517,11 @@ impl IdeApp {
             Ok(bytes) => bytes,
             Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
         };
+        if rustpy_text::is_python_source_path(&path) {
+            if let Err(error) = rustpy_text::Encoding::decode_python_source(&bytes) {
+                self.set_status(format!("Cannot save {}: {error}", path.display())); return false;
+            }
+        }
         self.snapshot(i, "Save");
         let baseline = self.disk_revisions.get(&path).copied().flatten();
         match crate::editor::save_actions::checked_write(&self.file_vfs(), &path, &bytes, baseline, self.editor_read_limits()) {

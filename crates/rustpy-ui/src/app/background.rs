@@ -847,7 +847,7 @@ fn decode_verified_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: ru
     let read = || vfs.read_with(path, limits, checkpoint).map_err(|error| if progress.is_cancelled() { TaskError::Cancelled } else { error.into() });
     let snapshot = read()?;
     progress.set_details("Decoding…");
-    if matches!(path.extension().and_then(|ext| ext.to_str()), Some("py" | "pyi" | "pyw")) {
+    if rustpy_text::is_python_source_path(path) {
         rustpy_text::Encoding::decode_python_source(&snapshot.bytes).map_err(|error| TaskError::Failed(error.to_string()))?;
     }
     let document = decode(&snapshot.bytes).map_err(|error| TaskError::Failed(error.to_string()))?;

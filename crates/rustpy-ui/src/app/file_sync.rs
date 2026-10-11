@@ -326,6 +326,28 @@ mod tests {
         );
     }
     #[test]
+    fn python_save_rejects_editorconfig_utf16_but_cython_reload_is_generic() {
+        let dir = Scratch::new();
+        std::fs::write(dir.0.join(".editorconfig"), "root=true\n[*]\ncharset=utf-16le\n").unwrap();
+        for extension in ["py", "pyi", "pyw", "PY"] {
+            let path = dir.0.join(format!("m.{extension}")); let original = b"x=1\n"; std::fs::write(&path, original).unwrap();
+            let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path); edit(&mut app);
+            let baseline = app.disk_revisions[&path];
+            assert!(!app.save_all()); assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert!(app.tabs[0].state.doc.is_modified()); assert_eq!(app.disk_revisions[&path], baseline);
+            let cfg = RunConfig { kind: RunConfigKind::Program { program: "sh".into(), args: vec!["-c".into(), format!("touch {}", dir.0.join("ran").display())] }, ..Default::default() };
+            app.launch_config(cfg, crate::run_context::RunMode::Run);
+            assert!(app.run_panel.sessions.is_empty() && !dir.0.join("ran").exists());
+        }
+        let path = dir.0.join("m.pyx"); let bytes = rustpy_text::Encoding::Utf16Le.encode("x=1\r\n").unwrap(); std::fs::write(&path, &bytes).unwrap();
+        let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path); assert_eq!(app.tabs.len(), 1);
+        let text = app.tabs[0].state.doc.text(); app.reload_tab_from_disk(0);
+        assert_eq!(app.tabs[0].state.doc.text(), text);
+        assert_eq!(app.tabs[0].state.doc.encoding(), rustpy_text::Encoding::Utf16Le);
+        assert!(app.status.as_ref().is_some_and(|(message, _)| message.starts_with("Reloaded")));
+    }
+
+    #[test]
     fn ordinary_open_edit_save_preserves_supported_format_and_raw_revision() {
         let dir = Scratch::new();
         for encoding in [rustpy_text::Encoding::Latin1, rustpy_text::Encoding::Utf8Bom, rustpy_text::Encoding::Utf16Le, rustpy_text::Encoding::Utf16Be] {

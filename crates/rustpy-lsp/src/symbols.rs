@@ -64,7 +64,7 @@ pub struct IndexedSymbol {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Stamp {
-    Disk { len: u64, mtime: Option<std::time::SystemTime> },
+    Disk { revision: rustpy_core::vfs::ContentRevision },
     Open { len: usize, hash: u64 },
 }
 
@@ -108,28 +108,24 @@ impl SymbolIndex {
                 return None;
             }
             seen.push(path);
-            let open_text = open(path);
-            let stamp = match &open_text {
-                Some(t) => Stamp::Open { len: t.len(), hash: hash(t) },
-                None => match std::fs::metadata(path) {
-                    Ok(m) => Stamp::Disk { len: m.len(), mtime: m.modified().ok() },
-                    Err(_) => continue,
-                },
-            };
-            if self.entries.lock().get(path).is_some_and(|e| e.stamp == stamp) {
-                continue;
-            }
-            let text: Arc<str> = match open_text {
-                Some(t) => t,
+            let (stamp, text): (Stamp, Arc<str>) = match open(path) {
+                Some(text) => (Stamp::Open { len: text.len(), hash: hash(&text) }, text),
                 None => {
                     let limits = rustpy_core::vfs::ReadLimits { max_file_bytes: 4 * 1024 * 1024, ..Default::default() };
-                    let decoded = rustpy_core::vfs::Vfs::new().read(path, limits).map_err(|e| e.to_string()).and_then(|snapshot| rustpy_text::Encoding::decode_python_source(&snapshot.bytes).map_err(|e| e.to_string()));
-                    match decoded {
-                        Ok(text) => Arc::from(text),
+                    let snapshot = match rustpy_core::vfs::Vfs::new().read(path, limits) {
+                        Ok(snapshot) => snapshot,
                         Err(error) => { log::warn!("Cannot index {}: {error}", path.display()); self.entries.lock().remove(path); continue; }
-                    }
-                },
+                    };
+                    let stamp = Stamp::Disk { revision: snapshot.revision };
+                    if self.entries.lock().get(path).is_some_and(|entry| entry.stamp == stamp) { continue; }
+                    let text = match rustpy_text::Encoding::decode_python_source(&snapshot.bytes) {
+                        Ok(text) => text,
+                        Err(error) => { log::warn!("Cannot index {}: {error}", path.display()); self.entries.lock().remove(path); continue; }
+                    };
+                    (stamp, Arc::from(text))
+                }
             };
+            if self.entries.lock().get(path).is_some_and(|entry| entry.stamp == stamp) { continue; }
             let symbols = Arc::new(index_text(&text, self.enc));
             self.entries.lock().insert(path.clone(), Entry { stamp, module: module_of(path), symbols });
         }
@@ -216,6 +212,25 @@ pub fn index_text(text: &str, enc: Encoding) -> Vec<IndexedSymbol> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_disk_symbols_validate_bytes_even_with_restored_metadata() {
+        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("m.py");
+        let original = b"# coding: utf-8\ndef old(): pass\n"; std::fs::write(&path, original).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let idx = SymbolIndex::new(Encoding::Utf16); let files = vec![path.clone()];
+        let module = |_: &Path| Some("m".to_owned());
+        idx.refresh(&files, &|_| None, &module, &|| false).unwrap();
+        assert_eq!(idx.search("old", 10)[0].1.name, "old");
+        let mut malformed = original.to_vec(); let at = original.windows(3).position(|s| s == b"old").unwrap(); malformed[at] = 0xff;
+        std::fs::write(&path, malformed).unwrap(); std::fs::File::options().write(true).open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+        idx.refresh(&files, &|_| None, &module, &|| false).unwrap();
+        assert!(idx.search("old", 10).is_empty());
+        std::fs::write(&path, original).unwrap(); idx.refresh(&files, &|_| None, &module, &|| false).unwrap();
+        assert!(!idx.search("old", 10).is_empty());
+        std::fs::remove_file(&path).unwrap(); idx.refresh(&files, &|_| None, &module, &|| false).unwrap();
+        assert!(idx.search("old", 10).is_empty());
+    }
 
     #[test]
     fn closed_symbols_decode_cookie_and_drop_malformed_sources() {

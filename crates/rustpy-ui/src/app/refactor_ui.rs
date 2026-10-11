@@ -38,14 +38,22 @@ pub(super) fn file_op_paths(ops: &[FileOp]) -> Vec<PathBuf> {
 /// Applies refactoring edits to a file that is not open, refusing (rather
 /// than panicking or corrupting it) when they do not fit its current text.
 pub(super) fn edit_closed_file(path: &Path, edits: &[(TextRange, String)]) -> Result<(), String> {
+    transform_closed_file(path, false, |text| refactor::try_apply_edits(text, edits).map(|text| (text, ())).map_err(|e| e.to_string()))
+}
+
+/// Read, transform and conditionally write one immutable bounded baseline.
+pub(super) fn transform_closed_file<T>(path: &Path, python_source: bool, transform: impl FnOnce(&str) -> Result<(String, T), String>) -> Result<T, String> {
     let vfs = rustpy_core::vfs::Vfs::new();
     let limits = rustpy_core::vfs::ReadLimits::default();
     let snapshot = vfs.read(path, limits).map_err(|e| format!("{}: {e}", path.display()))?;
+    if python_source { rustpy_text::Encoding::decode_python_source(&snapshot.bytes).map_err(|e| format!("{}: {e}", path.display()))?; }
     let (text, encoding) = rustpy_text::Encoding::decode(&snapshot.bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    // Edits use the raw decoded semantic text, including its original separators.
-    let new_text = refactor::try_apply_edits(&text, edits).map_err(|e| format!("{}: {e}", path.display()))?;
-    let bytes = encoding.encode(&new_text).map_err(|e| format!("{}: {e}", path.display()))?;
-    crate::editor::save_actions::checked_write(&vfs, path, &bytes, Some(snapshot.revision), limits).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
+    let (new_text, result) = transform(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if new_text != text {
+        let bytes = encoding.encode(&new_text).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::editor::save_actions::checked_write(&vfs, path, &bytes, Some(snapshot.revision), limits).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(result)
 }
 
 fn is_module_file(path: &Path) -> bool {
@@ -417,7 +425,7 @@ mod tests {
             let original = encoding.encode(source).unwrap(); std::fs::write(&path, &original).unwrap();
             let at = source.rfind("1").unwrap() as u32;
             edit_closed_file(&path, &[(TextRange::new(TextSize::new(at), TextSize::new(at+1)), "2".into())]).unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), encoding.encode(&source.replace("1\r", "2\r")).unwrap());
+            assert_eq!(std::fs::read(&path).unwrap(), encoding.encode(&source.replacen("x = 1", "x = 2", 1)).unwrap());
             let bytes = std::fs::read(&path).unwrap();
             if encoding == rustpy_text::Encoding::Latin1 {
                 assert!(edit_closed_file(&path, &[(TextRange::empty(TextSize::new(at)), "😀".into())]).is_err());

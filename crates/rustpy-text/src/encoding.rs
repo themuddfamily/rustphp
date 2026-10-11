@@ -128,6 +128,12 @@ pub enum EncodingError {
     Unrepresentable { character: char, offset: usize },
 }
 
+/// Shared frontend policy: Python files must use a Python source encoding.
+/// Cython and generic text files keep generic BOM/UTF-16 text support.
+pub fn is_python_source_path(path: &std::path::Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ["py", "pyi", "pyw"].iter().any(|suffix| ext.eq_ignore_ascii_case(suffix)))
+}
+
 impl Encoding {
     pub fn label(self) -> &'static str {
         match self {
