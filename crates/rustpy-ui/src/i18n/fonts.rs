@@ -1198,14 +1198,20 @@ mod tests {
     fn egui_leaves_some_characters_its_own_fonts_map_undrawn() {
         // What the plugin mirrors: egui draws ㊙ with NotoEmoji, but draws 卍 and 卐 as its
         // replacement glyph ◻ although emoji-icon-font, in every family, maps them.
-        let defs = crate::theme::font_definitions();
+        let mut defs = crate::theme::font_definitions();
         let icons = &defs.font_data["emoji-icon-font"];
         assert!(cjk_chars(&icons.font, icons.index).unwrap().contains('卍'));
         assert!(!drawn_cjk_chars("emoji-icon-font", icons).contains('卍') && !drawn_cjk_chars("emoji-icon-font", icons).contains('卐'));
         assert!(drawn_cjk_chars("emoji-icon-font", icons).contains('！'));
         assert!(drawn_cjk_chars("my-font", icons).contains('卍'), "only egui's own fonts are affected");
+        // Compare glyph identity independently of its fractional x position.
+        // With subpixel binning one replacement glyph can occupy several
+        // atlas rectangles when a fallback font has fractional advances.
+        for data in defs.font_data.values_mut() {
+            Arc::make_mut(data).tweak.subpixel_binning = Some(false);
+        }
         let ctx = Context::default();
-        crate::theme::install_fonts(&ctx);
+        ctx.set_fonts(defs);
         let mut out = ctx.run_ui(RawInput::default(), |_| {});
         out.textures_delta.clear();
         for family in [FontFamily::Proportional, crate::theme::mono_family(false, false)] {
