@@ -104,7 +104,8 @@ that list. This file tells the next agent where the work stands and how to conti
   at `.claude/worktrees/backlog-netsec` (`fix/foundation-vfs`); persistent-index
   content validation/invalidation at `/tmp/rustpy-foundation-indexes`; actual
   analysis/refactor crate relocation at `/tmp/rustpy-foundation-boundaries`
-  (`foundation/crate-owners`, frozen author `c534bb7`, gates in progress).
+  (`foundation/crate-owners`, frozen author `c534bb7`, independent scoped review
+  and 483 tests passed; root UI bridges and combined gates pending).
   Preparatory helper move `073a6f4` has root independent signoff and is merged
   as `6a8327f`. All moved helper bodies and before/after outputs are unchanged.
   Integrated workspace Clippy, semantic/CLI/LSP/UI tests (1,050 passed, zero
@@ -112,10 +113,22 @@ that list. This file tells the next agent where the work stands and how to conti
   `/tmp/rustpy-boundaries-integrated-{clippy,tests,build,stdio}.log`. VFS owns core, semantic `db.rs` and filesystem UI adapters; crate work
   owns semantic operations/queries, excluding `db.rs`; index work owns persistent
   index and symbol-index UI adapters. Index behavior commit `bfc60f5` and text
-  follow-up `fa15830` have independent source/behavior signoff; final exact-binary
-  author/reviewer checks remain pending before merge. VFS independent review is
-  active; current findings cover virtual keys, regular-file reads, checked-save
-  bypasses and external/content-root watcher ownership. Author is repairing these.
+  follow-up `fa15830` passed independent exact-binary native review and merged
+  as `1c4e63c`. Integrated workspace Clippy, index/UI tests (617 passed, zero
+  failed, 2 ignored), build and real-stdio checks passed; logs are
+  `/tmp/rustpy-indexes-integrated-{clippy,tests,build,stdio}.log`.
+  Root Xvfb `indexes-verified.png` under the combined smoke directory verifies
+  an unsaved `RootCacheModel` survives Invalidate Caches and is then saved.
+  Earlier scripts used a literal `#`, which the harness strips as a comment;
+  those screenshots do not prove dirty-text preservation. Xvfb shutdown emitted
+  BadWindow messages; the smoke exited successfully and the saved file was checked.
+  VFS source is frozen at `a7daf46`; independent source review is clear, but
+  final tests/build and pinned-binary native execution are still pending.
+  Actual rename ownership is frozen at `6f66ff5` with 483 tests, Clippy/build
+  and exact before/after probe parity passed; independent review is active.
+  Project model/configuration/interpreter ownership is frozen at `4b612797`,
+  with author and independent 275 tests and author Clippy/build passed.
+  Both ownership batches still need root UI bridges and combined/native gates.
   Root owns excluded crate-import bridges in
   `app.rs`, `refactor_ui.rs`, `index_ui.rs` after those authors freeze. None of these
   three §0.1 requirements is marked complete. Agents explicitly use `gpt-6.1-sol`,
@@ -123,7 +136,12 @@ that list. This file tells the next agent where the work stands and how to conti
   scroll/untitled restore, navigation bar, encoding, marker consumers and undo tree.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
-- Roadmap: **73 items done `[x]`, 216 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
+- CI formatting was incorrectly marked complete: its `|| true` masks failures,
+  and the read-only formatting audit fails across 411 files. The CI row is partial
+  until a reviewed mechanical formatting batch and strict gate are integrated;
+  defer that broad edit until active source branches are integrated to avoid overlap.
+  Audit log: `/tmp/rustpy-format-audit.log`.
+- Roadmap: **72 items done `[x]`, 217 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
 - All historical feature branches are merged; the new roadmap branches listed

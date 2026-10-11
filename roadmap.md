@@ -56,7 +56,7 @@ equivalent and are listed only for completeness.
 - [~] Virtual file system with change watching (notify), external-change detection and reload prompts
 - [~] Persistent caches / indexes with invalidation ("Invalidate Caches")
 - [x] Logging (idea.log equivalent), diagnostics bundle, crash reporting hooks
-- [x] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test
+- [~] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test — formatting failures are currently masked by `|| true`; strict formatting gate and existing formatting debt remain
 
 ### 0.2 Text buffer (`rustpy-text`)
 - [x] Rope-backed document with O(log n) edits and line/column ⇄ offset mapping
@@ -449,6 +449,20 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Persistent-index content validation/invalidation author `fa15830`
+  independently reviewed and merged as `1c4e63c`. Integrated workspace Clippy,
+  index/UI tests (617 passed, zero failed, 2 ignored), build and real-stdio
+  regression passed. Author/reviewer exact-binary Xvfb checks covered dirty
+  editors and visible cache-write errors; root combined smoke preserved and
+  saved an unsaved class through Invalidate Caches. Logs:
+  `/tmp/rustpy-indexes-integrated-*.log`; native root evidence:
+  `/tmp/rustpy-foundations-integrated-smoke/indexes-verified.png`.
+  The cache row remains partial pending legacy background publication guards.
+  CI formatting audit found masked failures and existing formatting differences
+  in 411 files; its completion mark is corrected to partial pending a separate
+  reviewed mechanical batch after active foundation branches integrate.
+  Current feature counts: 72 complete, 217 partial, 2 not started.
 
 - 2026-10-11 — Preparatory architecture boundary move `073a6f4` independently
   reviewed and merged as `6a8327f`: semantic calls/usages use lower edit helpers;
