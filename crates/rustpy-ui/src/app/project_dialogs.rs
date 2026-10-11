@@ -313,6 +313,7 @@ impl IdeApp {
     pub(super) fn close_project(&mut self) {
         self.save_workspace();
         if !self.save_all() { return; }
+        self.cancel_startup_terminal();
         self.cancel_project_tasks();
         self.forget_all_tabs();
         self.project = None;
@@ -571,8 +572,9 @@ impl IdeApp {
         let Some(p) = &mut self.project else { return };
         let (tx, rx) = crossbeam_channel::unbounded();
         let root = p.root.clone();
+        let preferred = Workspace::load(&root).interpreter;
         std::thread::spawn(move || {
-            let _ = tx.send(rustpy_project::discover_interpreters_with(Some(&root), trusted));
+            let _ = tx.send(rustpy_project::interpreter::discover_interpreters_with_preferred(Some(&root), trusted, preferred.as_deref()));
         });
         p.interpreter_rx = Some(rx);
     }
