@@ -1405,10 +1405,10 @@ fn delete_blockers(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, plan: 
         // from here (a re-export, `from .core import Engine` in `pkg/__init__.py`).
         Some(id) => {
             let mut v: Vec<usages::Usage> = file.scopes.references_to(id).into_iter().map(|r| usages::usage_at(file, r.range, r.is_write, false)).collect();
-            v.extend(usages::reexport_usages(db, &rustpy_semantic::infer::Definition { file: file.clone(), binding: id }, project_files));
+            v.extend(rustpy_search::usages::reexport_usages(db, &rustpy_semantic::infer::Definition { file: file.clone(), binding: id }, project_files));
             v
         }
-        None => usages::find_usages(db, file, offset, project_files).into_iter().filter(|u| !u.is_definition && !(u.path == file.path && plan.def_range.contains_range(u.range))).collect(),
+        None => rustpy_search::usages::find_usages(db, file, offset, project_files).into_iter().filter(|u| !u.is_definition && !(u.path == file.path && plan.def_range.contains_range(u.range))).collect(),
     };
     out.sort_by(|a, b| a.path.cmp(&b.path).then(a.range.start().cmp(&b.range.start())));
     out.dedup_by(|a, b| a.path == b.path && a.range == b.range);

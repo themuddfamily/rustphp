@@ -291,27 +291,39 @@ fn enclosing_function_name(file: &FileInfo, range: TextRange) -> String {
     }
 }
 
-/// Callers of the function at `offset`: usages that are call expressions, grouped by the enclosing function.
-pub fn callers(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<HierarchyNode> {
-    let offset = crate::clamp_offset(file, offset);
-    let found = usages::find_usages(db, file, offset, project_files);
-    let mut out: Vec<HierarchyNode> = Vec::new();
-    for u in found {
-        if u.is_definition {
-            continue;
-        }
-        let Some(f) = db.file_for_path(&u.path) else { continue };
-        let root = f.parse.syntax_node();
-        let Some(tok) = root.token_at_offset(u.range.start()).right_biased() else { continue };
-        let is_call = tok.parent_ancestors().take(3).any(|n| n.kind() == SyntaxKind::CALL_EXPR && ast::CallExpr::cast(n.clone()).and_then(|c| c.callee()).is_some_and(|c| c.syntax().text_range().contains_range(u.range)));
-        if !is_call {
-            continue;
-        }
-        let caller = enclosing_function_name(&f, u.range);
-        let detail = format!("{}:{}  {}", u.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), u.line + 1, u.line_text.trim());
-        out.push(HierarchyNode { name: caller, path: u.path.clone(), range: u.range, detail, children: Vec::new() });
+/// Classify a non-definition usage in one file as an incoming call.
+pub fn caller_in_file(f: &FileInfo, u: &usages::Usage) -> Option<HierarchyNode> {
+    if u.is_definition {
+        return None;
     }
-    out
+    let root = f.parse.syntax_node();
+    let tok = root.token_at_offset(u.range.start()).right_biased()?;
+    let is_call = tok.parent_ancestors().take(3).any(|n| {
+        n.kind() == SyntaxKind::CALL_EXPR
+            && ast::CallExpr::cast(n.clone())
+                .and_then(|c| c.callee())
+                .is_some_and(|c| c.syntax().text_range().contains_range(u.range))
+    });
+    if !is_call {
+        return None;
+    }
+    let caller = enclosing_function_name(f, u.range);
+    let detail = format!(
+        "{}:{}  {}",
+        u.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        u.line + 1,
+        u.line_text.trim()
+    );
+    Some(HierarchyNode {
+        name: caller,
+        path: u.path.clone(),
+        range: u.range,
+        detail,
+        children: Vec::new(),
+    })
 }
 
 /// Callees of the function at `offset`: resolved call targets inside its body.

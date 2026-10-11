@@ -3510,6 +3510,7 @@ dependencies = [
  "rustpy-format",
  "rustpy-packages",
  "rustpy-refactor",
+ "rustpy-search",
  "rustpy-semantic",
  "rustpy-syntax",
  "smol_str 0.3.6",
@@ -3828,6 +3829,7 @@ version = "0.1.0"
 dependencies = [
  "pretty_assertions",
  "rustpy-core",
+ "rustpy-search",
  "rustpy-semantic",
  "rustpy-syntax",
  "rustpy-text",
@@ -3875,6 +3877,7 @@ dependencies = [
  "rustpy-semantic",
  "rustpy-syntax",
  "serde",
+ "tempdir",
  "tempfile",
 ]
 

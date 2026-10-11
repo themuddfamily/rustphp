@@ -1,5 +1,5 @@
     use super::*;
-    use rustpy_semantic::usages::{docstring_param_ranges, searches_project, usages_in_file};
+    use rustpy_semantic::usages::{docstring_param_ranges, usages_in_file};
     use std::path::Path;
 
     fn setup(files: &[(&str, &str)]) -> (Analysis, Vec<PathBuf>) {
@@ -137,75 +137,6 @@
         // Untyped receivers match by method name, like method renames do.
         let u = usages_in_file(&db, &f, TextSize::new(src.find("by=1").unwrap() as u32));
         assert_eq!(u.len(), 4, "{u:?}");
-    }
-
-    #[test]
-    fn usages_follow_closed_files_on_disk() {
-        let dir = tempdir::TempDir::new("rustpy-usages").unwrap();
-        let root = dir.path();
-        let main = root.join("main.py");
-        let other = root.join("other.py");
-        std::fs::write(&main, "def helper():\n    return 1\n").unwrap();
-        std::fs::write(&other, "from main import helper\n\nhelper()\n").unwrap();
-        let db = Analysis::for_project(root);
-        let files = vec![main.clone(), other.clone()];
-        let f = db.file_for_path(&main).unwrap();
-        assert_eq!(find_usages(&db, &f, TextSize::new(4), &files).len(), 3);
-        // A call added on disk after the first search is found, at its current offset.
-        std::fs::write(&other, "from main import helper\n\nprint('a longer line first')\nhelper()\nhelper()\n").unwrap();
-        let u = find_usages(&db, &f, TextSize::new(4), &files);
-        let in_other: Vec<&Usage> = u.iter().filter(|u| u.path == other).collect();
-        assert_eq!(in_other.len(), 3, "{u:?}");
-        assert!(in_other.iter().all(|u| u.line_text.contains("helper")), "{u:?}");
-    }
-
-    #[test]
-    fn project_search_is_ordered_and_parses_only_files_that_mention_the_name() {
-        let dir = tempdir::TempDir::new("rustpy-usages").unwrap();
-        let root = dir.path();
-        std::fs::write(root.join("main.py"), "def helper():\n    return 1\n").unwrap();
-        let mut files = vec![root.join("main.py")];
-        for i in 0..40 {
-            let p = root.join(format!("m{i:02}.py"));
-            let src = if i % 2 == 0 { format!("from main import helper\n\nV{i} = helper() + helper()\n") } else { format!("W{i} = {i}\n") };
-            std::fs::write(&p, src).unwrap();
-            files.push(p);
-        }
-        // Listed out of order: results follow this order, file by file.
-        files.reverse();
-        let db = Analysis::for_project(root);
-        let f = db.file_for_path(&root.join("main.py")).unwrap();
-        let progress = ProgressReporter::new();
-        let u = find_usages_with_progress(&db, &f, TextSize::new(4), &files, &progress).unwrap();
-        assert_eq!(u.len(), 1 + 20 * 3, "the definition, plus an import and two calls per importer");
-        assert_eq!(u, find_usages(&db, &f, TextSize::new(4), &files), "deterministic");
-        let order: Vec<&PathBuf> = u.iter().map(|u| &u.path).fold(Vec::new(), |mut acc, p| {
-            if acc.last() != Some(&p) {
-                acc.push(p);
-            }
-            acc
-        });
-        let expected: Vec<&PathBuf> = std::iter::once(&files[40]).chain(files.iter().filter(|p| std::fs::read_to_string(p).unwrap().contains("helper") && !p.ends_with("main.py"))).collect();
-        assert_eq!(order, expected);
-        assert_eq!(progress.progress().2, Some(1.0));
-        // The 20 files without `helper` were read but never parsed into the cache.
-        let (cached, _) = db.cached_disk_files();
-        assert_eq!(cached, 21, "main.py and the 20 importers");
-    }
-
-    #[test]
-    fn only_symbols_visible_outside_their_file_search_the_project() {
-        let main = "def helper(count, *, scale=1):\n    local = count * scale\n    return local\n\nclass Box:\n    size = 1\n\nhelper(2, scale=3)\n";
-        let (db, paths) = setup(&[("main.py", main)]);
-        let f = db.file_for_path(&paths[0]).unwrap();
-        let at = |needle: &str| TextSize::new(main.find(needle).unwrap() as u32);
-        assert!(searches_project(&db, &f, at("helper")), "module-level function");
-        assert!(searches_project(&db, &f, at("Box")), "class");
-        assert!(searches_project(&db, &f, at("size")), "class attribute");
-        assert!(!searches_project(&db, &f, at("local =")), "local variable");
-        assert!(searches_project(&db, &f, at("scale=1")), "keyword parameter: call sites anywhere name it");
-        // Local searches need no project files and match a project-wide search.
-        assert_eq!(find_usages(&db, &f, at("local ="), &[]), find_usages(&db, &f, at("local ="), &paths));
     }
 
     #[test]

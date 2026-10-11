@@ -10,6 +10,7 @@ description = "RustPy IDE: extraction, inlining, class, module and signature ref
 rustpy-core.workspace = true
 rustpy-syntax.workspace = true
 rustpy-semantic.workspace = true
+rustpy-search.workspace = true
 
 [dev-dependencies]
 rustpy-text.workspace = true

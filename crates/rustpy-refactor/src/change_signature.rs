@@ -18,7 +18,8 @@ use rustpy_core::{TextRange, TextSize};
 use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::SyntaxKind;
 
-use rustpy_semantic::calls::{function_call_sites, CallSite};
+use rustpy_semantic::calls::CallSite;
+use rustpy_search::usages::function_call_sites;
 use rustpy_semantic::db::{Analysis, FileInfo};
 use rustpy_semantic::edit_helpers::{ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice, Edit};
 use crate::refactor2::MultiFileRefactoring;
