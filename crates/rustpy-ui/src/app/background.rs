@@ -178,6 +178,11 @@ pub(super) enum IfModified {
     Discard,
 }
 
+struct EncodingPreparation {
+    request: super::encoding_ui::EncodingReloadRequest,
+    handle: TaskHandle<rustpy_core::vfs::ContentRevision>,
+}
+
 /// Background state of the application (one field of `IdeApp`).
 pub(super) struct BackgroundState {
     /// The active editor's code analysis.
@@ -198,6 +203,7 @@ pub(super) struct BackgroundState {
     pub large_files: HashMap<PathBuf, LargeFile>,
     /// Large files being reloaded after they changed on disk.
     reloads: HashMap<PathBuf, Reload>,
+    encoding_preparations: HashMap<PathBuf, EncodingPreparation>,
     /// Alt+Enter pressed while the editor's analysis was running: the
     /// context actions open once it finishes, if the editor (view, document
     /// version, caret) is still where it was.
@@ -224,6 +230,7 @@ impl Default for BackgroundState {
             git: Vec::new(),
             large_files: HashMap::new(),
             reloads: HashMap::new(),
+            encoding_preparations: HashMap::new(),
             intentions_after_analysis: None,
             problems: ProjectProblems::default(),
             freeze: FreezeDetector::new(FreezeDetector::DEFAULT_THRESHOLD, FreezeDetector::STARTUP_GRACE),
@@ -309,10 +316,11 @@ impl IdeApp {
         self.poll_usages();
         self.poll_git();
         self.poll_large_files();
+        self.poll_encoding_preparations();
         self.poll_reloads();
         self.poll_project_problems();
         self.git_panel.busy = self.git_busy();
-        if self.bg.index.is_some() || self.bg.usages.is_some() || !self.bg.git.is_empty() || self.bg.analysis.has_job() || !self.bg.reloads.is_empty() {
+        if self.bg.index.is_some() || self.bg.usages.is_some() || !self.bg.git.is_empty() || self.bg.analysis.has_job() || !self.bg.reloads.is_empty() || !self.bg.encoding_preparations.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
@@ -489,6 +497,7 @@ impl IdeApp {
         for (_, r) in self.bg.reloads.drain() {
             r.handle.cancel();
         }
+        for (_, preparation) in self.bg.encoding_preparations.drain() { preparation.handle.cancel(); }
         self.bg.intentions_after_analysis = None;
         self.bg.problems.clear();
         self.bg.project_symbols = Arc::default();
@@ -797,11 +806,48 @@ impl IdeApp {
         true
     }
 
+    pub(super) fn prepare_large_encoding_reload(&mut self, request: super::encoding_ui::EncodingReloadRequest) {
+        let path = request.path.clone();
+        let file = path.clone();
+        let vfs = self.file_vfs();
+        let limits = self.editor_read_limits();
+        let handle = TaskManager::global().task(format!("Preparing encoding reload of {}", path.display())).spawn(move |progress| {
+            let read = || vfs.read_with(&file, limits, || progress.check().map_err(|_| std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"))).map_err(|error| if progress.is_cancelled() { TaskError::Cancelled } else { error.into() });
+            let snapshot = read()?;
+            progress.check()?;
+            if read()?.revision != snapshot.revision { return Err(TaskError::Failed("file changed while preparing encoding reload; choose again".into())); }
+            Ok(snapshot.revision)
+        });
+        if let Some(old) = self.bg.encoding_preparations.insert(path, EncodingPreparation { request, handle }) { old.handle.cancel(); }
+    }
+    fn poll_encoding_preparations(&mut self) {
+        let live: std::collections::HashSet<_> = self.tabs.iter().map(|tab| (tab.view.id, tab.state.doc.identity(), tab.state.doc.version())).collect();
+        let session = self.file_session;
+        let generation = self.encoding_generation;
+        let mut done = Vec::new();
+        self.bg.encoding_preparations.retain(|_, preparation| {
+            let request = &preparation.request;
+            if request.session != session || request.generation != generation || !live.contains(&(request.tab_id, request.document, request.version)) { preparation.handle.cancel(); return false; }
+            match preparation.handle.try_result() {
+                Some(result) => { done.push((preparation.request.clone(), result)); false }
+                None => true,
+            }
+        });
+        for (mut request, result) in done {
+            if self.encoding_request_index(&request).is_none() { continue; }
+            match result {
+                Ok(revision) => { request.revision = Some(revision); self.finish_encoding_reload_request(request); }
+                Err(TaskError::Cancelled) => {}
+                Err(TaskError::Failed(error)) => self.set_status(format!("Cannot prepare encoding reload: {error}")),
+            }
+        }
+    }
+
     pub(super) fn start_encoding_reload(&mut self, request: super::encoding_ui::EncodingReloadRequest) {
         let path = request.path.clone();
         let file = path.clone();
         let selected = Some(request.encoding);
-        let expected = request.revision;
+        let Some(expected) = request.revision else { self.set_status("Cannot reload encoding before its disk snapshot is prepared"); return; };
         let vfs = self.file_vfs();
         let limits = self.editor_read_limits();
         let handle = TaskManager::global().task(format!("Reloading {} as {}", path.display(), request.encoding.label())).spawn(move |progress| {
@@ -816,17 +862,19 @@ impl IdeApp {
         let Some(index) = self.encoding_request_index(&request) else { return };
         match result {
             Ok((document, snapshot)) => {
-                if snapshot.revision != request.revision { self.set_status("Encoding reload cancelled: the file changed on disk"); return; }
+                if Some(snapshot.revision) != request.revision { self.set_status("Encoding reload cancelled: the file changed on disk"); return; }
                 self.snapshot(index, "Before encoding reload");
+                let placeholder = self.is_large_file_placeholder(index);
                 let tab = &mut self.tabs[index];
                 let position = tab.view.session_position(&tab.state);
-                let (_, read_only) = loaded_file_state(snapshot.bytes.len(), tab.state.doc.is_read_only());
+                let (_, read_only) = loaded_file_state(snapshot.bytes.len(), !placeholder && tab.state.doc.is_read_only());
                 tab.state.reload_from_document(document);
                 tab.state.doc.set_read_only(read_only);
                 let carets = tab.state.carets.clone();
                 tab.view.restore_session_position(&mut tab.state, position, true);
-                tab.state.set_carets(carets);
+                if !placeholder { tab.state.set_carets(carets); }
                 let encoding = tab.state.doc.encoding();
+                self.bg.large_files.remove(&request.path);
                 self.disk_revisions.insert(request.path.clone(), Some(snapshot.revision));
                 self.publish_encoding_override(&request.path, encoding);
                 self.save_workspace();
@@ -1009,6 +1057,23 @@ mod tests {
         let edited = app.tabs[0].state.doc.text(); app.apply_disk_reload(path, version, id, session, IfModified::Discard, result());
         assert_eq!(app.tabs[0].state.doc.text(), edited); assert!(matches!(app.dialog, Dialog::ExternalChange(_)));
     }
+    #[test]
+    fn encoding_preparation_cancels_when_its_editor_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("m.txt"); std::fs::write(&path, b"owned disk").unwrap();
+        let mut settings = Settings::default(); settings.trust_project(directory.path());
+        let mut app = IdeApp::new(settings, Some(directory.path().to_path_buf()));
+        assert_eq!(app.project.as_ref().unwrap().root, directory.path()); app.open_file(&path);
+        let tab = &app.tabs[0];
+        let request = super::super::encoding_ui::EncodingReloadRequest { path: path.clone(), encoding: rustpy_text::Encoding::Latin1, tab_id: tab.view.id, document: tab.state.doc.identity(), version: tab.state.doc.version(), session: app.file_session, generation: app.encoding_generation, revision: None, convert: false };
+        app.prepare_large_encoding_reload(request);
+        app.tabs[0].state.apply_text_edits(vec![(rustpy_core::TextRange::empty(rustpy_core::TextSize::new(0)), "current edit".into())], "Changed during preparation");
+        app.poll_encoding_preparations();
+        assert!(app.bg.encoding_preparations.is_empty()); assert!(matches!(app.dialog, Dialog::None));
+        assert_eq!(app.tabs[0].state.doc.text(), "current editowned disk");
+        assert!(app.encoding_overrides.is_empty()); assert_eq!(std::fs::read(&path).unwrap(), b"owned disk");
+    }
+
     #[test]
     fn worker_rejects_same_metadata_rewrite_during_decode() {
         let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("m.py"); std::fs::write(&path, b"x=1\n").unwrap();

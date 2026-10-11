@@ -12,7 +12,7 @@ pub(super) struct EncodingReloadRequest {
     pub version: u64,
     pub session: u64,
     pub generation: u64,
-    pub revision: rustpy_core::vfs::ContentRevision,
+    pub revision: Option<rustpy_core::vfs::ContentRevision>,
     pub convert: bool,
 }
 
@@ -57,7 +57,7 @@ impl IdeApp {
         };
         if plan.affects_shebang() && !confirmed {
             let Some(revision) = self.disk_revisions.get(&path).copied().flatten() else { self.set_status("Save this file before adding a BOM before its shebang"); return; };
-            self.dialog = Dialog::EncodingReload(EncodingReloadRequest { path, encoding, tab_id: tab.view.id, document: tab.state.doc.identity(), version: tab.state.doc.version(), session: self.file_session, generation: self.encoding_generation, revision, convert: true });
+            self.dialog = Dialog::EncodingReload(EncodingReloadRequest { path, encoding, tab_id: tab.view.id, document: tab.state.doc.identity(), version: tab.state.doc.version(), session: self.file_session, generation: self.encoding_generation, revision: Some(revision), convert: true });
             return;
         }
         let before = tab.state.selections();
@@ -92,14 +92,25 @@ impl IdeApp {
     pub(super) fn request_encoding_reload(&mut self, i: usize, encoding: Encoding) {
         let Some(tab) = self.tabs.get(i) else { return };
         let Some(path) = tab.state.path.clone() else { return };
-        if tab.image.is_some() || tab.notebook.is_some() || path.starts_with("<typeshed>") || self.is_large_file_placeholder(i) {
+        if tab.image.is_some() || tab.notebook.is_some() || path.starts_with("<typeshed>") {
             self.set_status("This editor cannot reload its file encoding"); return;
         }
-        let Some(revision) = self.disk_revisions.get(&path).copied().flatten() else { self.set_status("Cannot reload encoding without a loaded disk baseline"); return; };
-        let request = EncodingReloadRequest { path, encoding, tab_id: tab.view.id, document: tab.state.doc.identity(), version: tab.state.doc.version(), session: self.file_session, generation: self.encoding_generation, revision, convert: false };
-        if tab.state.doc.is_modified() { self.dialog = Dialog::EncodingReload(request); }
+        let request = EncodingReloadRequest { path, encoding, tab_id: tab.view.id, document: tab.state.doc.identity(), version: tab.state.doc.version(), session: self.file_session, generation: self.encoding_generation, revision: None, convert: false };
+        if std::fs::metadata(&request.path).is_ok_and(|metadata| metadata.len() > background::LARGE_FILE_GATE_BYTES) {
+            self.prepare_large_encoding_reload(request);
+            return;
+        }
+        match self.file_vfs().read(&request.path, self.normal_editor_read_limits()) {
+            Ok(snapshot) => { let mut request = request; request.revision = Some(snapshot.revision); self.finish_encoding_reload_request(request); }
+            Err(error) => self.set_status(format!("Cannot reload {}: {error}", request.path.display())),
+        }
+    }
+    pub(super) fn finish_encoding_reload_request(&mut self, request: EncodingReloadRequest) {
+        let Some(index) = self.encoding_request_index(&request) else { return };
+        if self.tabs[index].state.doc.is_modified() { self.dialog = Dialog::EncodingReload(request); }
         else { self.confirm_encoding_reload(request); }
     }
+
     pub(super) fn encoding_request_index(&self, request: &EncodingReloadRequest) -> Option<usize> {
         if request.session != self.file_session || request.generation != self.encoding_generation { return None; }
         self.tabs.iter().position(|tab| tab.view.id == request.tab_id && tab.state.path.as_deref() == Some(request.path.as_path()) && tab.state.doc.identity() == request.document && tab.state.doc.version() == request.version)
@@ -107,7 +118,7 @@ impl IdeApp {
     pub(super) fn confirm_encoding_reload(&mut self, request: EncodingReloadRequest) {
         if self.encoding_request_index(&request).is_none() { self.set_status("Encoding reload cancelled: the editor changed"); return; }
         if request.convert {
-            if self.disk_revisions.get(&request.path).copied().flatten() != Some(request.revision) { self.set_status("Encoding conversion cancelled: the disk baseline changed"); return; }
+            if self.disk_revisions.get(&request.path).copied().flatten() != request.revision { self.set_status("Encoding conversion cancelled: the disk baseline changed"); return; }
             let index = self.encoding_request_index(&request).unwrap();
             self.perform_encoding_conversion(index, request.encoding, true);
         } else { self.start_encoding_reload(request); }
@@ -259,6 +270,43 @@ mod tests {
         }
         assert_eq!(app.tabs[0].state.doc.text(), "é\n"); assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Utf16BeNoBom);
+    }
+    #[test]
+    fn reload_accepts_current_external_bytes_but_rejects_changes_after_confirmation() {
+        let (_directory, mut app, path) = fixture("m.txt", b"old disk");
+        std::fs::write(&path, "é latest disk".as_bytes()).unwrap();
+        let request = reload_request(&mut app, Encoding::Latin1);
+        let snapshot = app.file_vfs().read(&path, app.editor_read_limits()).unwrap();
+        assert_eq!(request.revision, Some(snapshot.revision));
+        assert_ne!(request.revision, app.disk_revisions[&path]);
+        let document = Document::from_bytes_with_policy(&snapshot.bytes, SourcePolicy::Generic, Some(Encoding::Latin1)).unwrap();
+        app.apply_encoding_reload(request, Ok((document, snapshot)));
+        assert_eq!(app.tabs[0].state.doc.text(), "Ã© latest disk");
+        assert_eq!(std::fs::read(&path).unwrap(), "é latest disk".as_bytes());
+        let request = reload_request(&mut app, Encoding::Utf8);
+        let text = app.tabs[0].state.doc.text();
+        std::fs::write(&path, b"later race").unwrap();
+        let snapshot = app.file_vfs().read(&path, app.editor_read_limits()).unwrap();
+        app.apply_encoding_reload(request, Ok((Document::new("later race"), snapshot)));
+        assert_eq!(app.tabs[0].state.doc.text(), text); assert!(app.tabs[0].state.doc.is_modified());
+    }
+    #[test]
+    fn explicit_reload_loads_large_placeholder_with_selected_codec_off_ui_thread() {
+        let mut bytes = vec![b'x'; background::LARGE_FILE_GATE_BYTES as usize + 1];
+        bytes[..7].copy_from_slice("é\na\nb\n".as_bytes());
+        let (_directory, mut app, path) = fixture("m.txt", &bytes);
+        assert!(app.is_large_file_placeholder(0));
+        app.request_encoding_reload(0, Encoding::Latin1);
+        let context = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.is_large_file_placeholder(0) {
+            assert!(std::time::Instant::now() < deadline, "large reload result: {:?}", app.status);
+            app.poll_background(&context); std::thread::yield_now();
+        }
+        assert_eq!(app.tabs[0].state.doc.encoding(), Encoding::Latin1);
+        assert!(app.tabs[0].state.doc.line_text(0).starts_with("Ã©"));
+        assert!(!app.tabs[0].state.doc.is_read_only());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
     #[test]
     fn unknown_saved_choice_and_readonly_conversion_are_visible_and_inert() {
