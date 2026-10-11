@@ -93,6 +93,18 @@ impl FileInfo {
         let scopes = scope::build_with(&parse, static_env.as_ref());
         Self { id, path, module_name, text: Arc::from(text), parse, scopes, is_stub, is_open, static_env, disk_stamp: None, disk_revision: None, checked_ms: AtomicU64::new(0), last_used: AtomicU64::new(0), flow: Default::default(), deprecated_names: std::sync::OnceLock::new() }
     }
+    /// An unpublished view of candidate text with this file's semantic context.
+    /// Parsing and version-dependent caches are fresh; no live database is changed.
+    pub fn with_candidate_text(&self, text: String) -> Self {
+        let parse = rustpy_syntax::parse(&text);
+        let scopes = scope::build_with(&parse, self.static_env.as_ref());
+        Self { id: self.id, path: self.path.clone(), module_name: self.module_name.clone(),
+            text: Arc::from(text), parse, scopes, is_stub: self.is_stub, is_open: self.is_open,
+            static_env: self.static_env.clone(), disk_stamp: None, disk_revision: None,
+            checked_ms: AtomicU64::new(0), last_used: AtomicU64::new(0),
+            flow: Default::default(), deprecated_names: std::sync::OnceLock::new() }
+    }
+
     pub fn is_package_init(&self) -> bool {
         self.path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s == "__init__")
     }
@@ -1113,5 +1125,54 @@ mod tests {
         db.close_file(&path);
         assert_eq!(&*db.file_for_path(&path).unwrap().text, "on_disk = 1\n");
         assert_eq!(&*db.module("m").unwrap().text, "on_disk = 1\n");
+    }
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+
+    #[test]
+    fn candidate_reparses_without_publishing_or_reusing_version_caches() {
+        let dir = tempdir::TempDir::new("rustpy-candidate").unwrap();
+        let path = dir.path().join("candidate.py");
+        let db = Analysis::for_project(dir.path());
+        let id = db.set_file_text(&path, "old = 1\nprint(old)\n");
+        let live = db.file(id).unwrap();
+        let revision = db.revision_excluding(&dir.path().join("other.py"));
+        let old_flow = crate::flow::flow_of(&live, crate::scope::ScopeId(0));
+        live.deprecated_names.set(vec!["old".into()]).unwrap();
+        let candidate = live.with_candidate_text("new = 2\nprint(new)\n".into());
+        assert_eq!(candidate.id, id);
+        assert_eq!(candidate.path, live.path);
+        assert_eq!(candidate.module_name, live.module_name);
+        assert_eq!(candidate.is_open, live.is_open);
+        assert_eq!(candidate.static_env, live.static_env);
+        assert!(candidate.disk_stamp.is_none() && candidate.disk_revision.is_none());
+        assert!(candidate.deprecated_names.get().is_none());
+        assert_eq!(candidate.parse.syntax_node().text().to_string(), "new = 2\nprint(new)\n");
+        let flow = crate::flow::flow_of(&candidate, crate::scope::ScopeId(0));
+        assert!(!Arc::ptr_eq(&old_flow, &flow));
+        assert!(candidate.scopes.bindings.iter().any(|binding| binding.name == "new"));
+        assert!(!candidate.scopes.bindings.iter().any(|binding| binding.name == "old"));
+        assert!(Arc::ptr_eq(&live, &db.file(id).unwrap()));
+        assert_eq!(db.current_text(&path).as_deref(), Some("old = 1\nprint(old)\n"));
+        assert_eq!(db.revision_excluding(&dir.path().join("other.py")), revision);
+    }
+
+    #[test]
+    fn candidate_retains_stub_interpreter_and_module_context() {
+        let env = crate::static_cond::StaticEnv::new((3, 10), "win32");
+        let live = FileInfo::new(FileId(17), PathBuf::from("package/__init__.pyi"),
+            Some("package".into()), "OLD = 1\n".into(), true, false, &env);
+        let text = "import sys\nif sys.platform == 'win32':\n    WINDOWS = 1\nelse:\n    UNIX = 1\n";
+        let candidate = live.with_candidate_text(text.into());
+        assert_eq!(candidate.static_env.as_ref(), Some(&env));
+        assert!(candidate.is_stub && candidate.is_package_init());
+        assert!(!candidate.is_open);
+        assert_eq!(candidate.module_name.as_deref(), Some("package"));
+        assert!(candidate.scopes.bindings.iter().any(|binding| binding.name == "WINDOWS"));
+        assert!(!candidate.scopes.bindings.iter().any(|binding| binding.name == "UNIX"));
+        assert_eq!(&*live.text, "OLD = 1\n");
     }
 }

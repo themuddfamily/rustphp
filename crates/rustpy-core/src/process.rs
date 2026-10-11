@@ -82,6 +82,15 @@ pub fn output_cancellable(cmd: &mut Command, token: &CancellationToken) -> Resul
 
 /// Stops `child` and the processes it started: politely first, then after
 /// `grace` by force. Returns once `child` has exited.
+/// Terminates an owned child and its identified helpers, then reaps the child.
+/// Callers owning a separate process group should terminate that group too.
+pub fn terminate_owned(child: &mut Child, grace: Duration) {
+    // A cached exited Child may already have been reaped. Its numeric PID
+    // is then no longer ours; never pass it to the Unix signal helper.
+    if matches!(child.try_wait(), Ok(Some(_))) { return; }
+    terminate(child, grace);
+}
+
 fn terminate(child: &mut Child, grace: Duration) {
     #[cfg(unix)]
     {
