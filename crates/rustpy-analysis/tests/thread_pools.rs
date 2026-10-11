@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use rustpy_core::ProgressReporter;
 use rustpy_analysis::inspections::{self, InspectionOptions};
-use rustpy_semantic::{usages, Analysis, FileInfo, TextSize};
+use rustpy_semantic::{Analysis, FileInfo, TextSize};
+use rustpy_search::usages;
 
 /// The tests block pools the other one needs: one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -110,7 +111,7 @@ fn ui_searches_do_not_wait_for_background_scans() {
     let edits = finishes("Rename", move || rustpy_refactor::rename::rename(&d, &f, at, "assist", &p).unwrap());
     assert_eq!(edits.len(), 25);
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
-    let callers = finishes("Call Hierarchy", move || rustpy_semantic::hierarchy::callers(&d, &f, at, &p).len());
+    let callers = finishes("Call Hierarchy", move || rustpy_search::usages::callers(&d, &f, at, &p).len());
     assert_eq!(callers, 24);
 }
 

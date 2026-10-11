@@ -22,5 +22,6 @@ once_cell.workspace = true
 rayon = "1"
 
 [dev-dependencies]
+rustpy-search.workspace = true
 pretty_assertions.workspace = true
 tempdir = "0.3"
