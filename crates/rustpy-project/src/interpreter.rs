@@ -304,11 +304,30 @@ pub fn discover_interpreters(project_root: Option<&Path>) -> Vec<Interpreter> {
 /// Like [`discover_interpreters`]; pass `include_project_envs = false` while the
 /// project is not trusted, so no binary from inside it is run (see [`candidate_paths_with`]).
 pub fn discover_interpreters_with(project_root: Option<&Path>, include_project_envs: bool) -> Vec<Interpreter> {
+    discover_interpreters_with_preferred(project_root, include_project_envs, None)
+}
+
+/// Probes a trusted workspace's saved choice before automatic candidates. Keep
+/// the recorded path intact: resolving a venv's Python symlink loses its identity.
+/// Untrusted workspace choices are never executed, even outside the project.
+pub fn discover_interpreters_with_preferred(project_root: Option<&Path>, trusted: bool, preferred: Option<&Path>) -> Vec<Interpreter> {
+    discover_candidates(candidate_paths_with(project_root, trusted), trusted.then_some(preferred).flatten(), probe)
+}
+
+fn discover_candidates(candidates: Vec<(PathBuf, String)>, preferred: Option<&Path>, mut probe_candidate: impl FnMut(&Path, &str) -> Option<Interpreter>) -> Vec<Interpreter> {
     let mut out = Vec::new();
-    for (p, kind) in candidate_paths_with(project_root, include_project_envs) {
-        if let Some(i) = probe(&p, &kind) {
-            if !out.iter().any(|x: &Interpreter| x.prefix == i.prefix && x.version == i.version) {
-                out.push(i);
+    if let Some(path) = preferred {
+        if let Some(interpreter) = probe_candidate(path, "workspace") {
+            out.push(interpreter);
+        }
+    }
+    for (path, kind) in candidates {
+        if out.iter().any(|i: &Interpreter| i.path == path) {
+            continue;
+        }
+        if let Some(interpreter) = probe_candidate(&path, &kind) {
+            if !out.iter().any(|i: &Interpreter| i.prefix == interpreter.prefix && i.version == interpreter.version) {
+                out.push(interpreter);
             }
         }
     }
@@ -414,4 +433,42 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
+    #[cfg(unix)]
+    #[test]
+    fn recorded_external_provider_keeps_symlink_identity_and_falls_back_when_invalid() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let provider = dir.path().join("provider");
+        std::fs::write(&provider, "#!/bin/sh\nprintf '%s\n' '{\"version\":\"3.12.1\",\"prefix\":\"/external/env\",\"base_prefix\":\"/usr\",\"path\":[],\"platform\":\"linux\"}'\n").unwrap();
+        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let recorded = dir.path().join("venv-python");
+        symlink(&provider, &recorded).unwrap();
+        let candidates = vec![(provider.clone(), "system".to_string())];
+        let found = discover_candidates(candidates.clone(), Some(&recorded), probe);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, recorded);
+        assert!(found[0].is_venv);
+        let actual = discover_interpreters_with_preferred(None, true, Some(&recorded));
+        assert_eq!(actual[0].path, recorded, "saved external path wins outside automatic discovery");
+        let stale = dir.path().join("missing");
+        assert_eq!(discover_candidates(candidates.clone(), Some(&stale), probe)[0].path, provider);
+        let malformed = dir.path().join("malformed");
+        std::fs::write(&malformed, "#!/bin/sh\necho malformed\n").unwrap();
+        std::fs::set_permissions(&malformed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(discover_candidates(candidates, Some(&malformed), probe)[0].path, provider);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untrusted_recorded_external_provider_is_never_executed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let provider = dir.path().join("python");
+        let marker = dir.path().join("executed");
+        std::fs::write(&provider, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+        discover_interpreters_with_preferred(Some(dir.path()), false, Some(&provider));
+        assert!(!marker.exists());
+    }
+
 }

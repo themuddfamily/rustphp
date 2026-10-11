@@ -1,6 +1,7 @@
 //! Python inspections, quick fixes and intentions (roadmap §2.5–2.6).
 
 pub mod inspections;
+pub mod file_analysis;
 pub mod intentions;
 
 #[cfg(test)]
