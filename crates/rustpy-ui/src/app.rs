@@ -91,7 +91,7 @@ use crate::run_panel::{RunPanel, RunPanelEvent};
 use crate::terminal_panel::TerminalPanel;
 use rustpy_vcs::GitRepo;
 use rustpy_highlight::ColorScheme;
-use rustpy_settings::{OpenFileState, Settings, Workspace};
+use rustpy_settings::{Settings, Workspace};
 use rustpy_text::Document;
 
 use crate::actions::{Action, KeyChord, Keymap};
