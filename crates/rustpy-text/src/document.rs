@@ -564,6 +564,20 @@ impl Document {
         Ok(self.markers.point(at, affinity, deletion))
     }
 
+    /// Attaches to an original logical line, following joins and body replacements.
+    /// A true whole-line deletion invalidates it permanently through ordinary undo;
+    /// explicit transaction rollback restores the pre-scope marker membership.
+    /// Blank middle rows own their LF, trailing empty rows the preceding LF, and
+    /// an empty document its EOF. Nonempty replacements preserve the first new
+    /// logical row; inserting an interior LF likewise leaves ownership on the
+    /// first split row. Separate deletion and insertion do not transfer ownership.
+    /// The position is the owned content span's start.
+    /// Metadata attachment is allowed read-only and does not change undo/version.
+    pub fn line_marker(&mut self, line0: usize) -> Result<MarkerId, MarkerError> {
+        if line0 >= self.line_count() { return Err(MarkerError::LineOutOfBounds(line0)); }
+        Ok(self.markers.line(self.line_range(line0)))
+    }
+
     /// Attaches a range with independent boundary insertion affinities and deletion policy.
     /// Crossed endpoints collapse at mapped start. No text, version or undo unit changes.
     pub fn range_marker(&mut self, range: TextRange, start: Affinity, end: Affinity, deletion: RangeDeletion) -> Result<MarkerId, MarkerError> {
@@ -656,7 +670,7 @@ impl Document {
                 let end = self.rope.byte_to_char(edit.range.end().into());
                 !self.rope.slice(start..end).chars().eq(edit.text.chars())
             }).collect();
-            self.markers.apply(&changed);
+            self.markers.apply(&changed, &self.rope);
         }
         for e in edits.iter().rev() {
             let s = self.rope.byte_to_char(e.range.start().into());
@@ -668,6 +682,7 @@ impl Document {
                 self.rope.insert(s, &e.text);
             }
         }
+        self.markers.finish_lines(&self.rope);
         self.version += 1;
         self.change_log.push_back((self.version, edits.to_vec()));
         if self.change_log.len() > CHANGE_LOG_LIMIT {

@@ -3,8 +3,7 @@
 use super::*;
 use crate::breakpoints::{BreakpointStore, LineBp};
 use rustpy_text::{
-    Affinity, DocumentId, Edit as DocumentEdit, MarkerId, MarkerPosition, PointDeletion,
-    RangeDeletion,
+    Affinity, DocumentId, Edit as DocumentEdit, MarkerId, MarkerPosition, RangeDeletion,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -45,70 +44,29 @@ struct LineRow<T> {
     retired: bool,
 }
 
+// The Document owns logical-line identity and eagerly updates its span for
+// every accepted edit. The adapter only projects that identity into persistent
+// rows; it must not reconstruct anchors from a bounded edit journal.
 struct LineAnchor {
-    end: MarkerId,
-    start: MarkerId,
-    originally_nonempty: bool,
+    id: MarkerId,
 }
 impl LineAnchor {
     fn new(doc: &mut Document, line: usize) -> Option<Self> {
         let line = line
             .saturating_sub(1)
             .min(doc.line_count().saturating_sub(1));
-        let range = doc.line_range(line);
-        let trailing_empty = range.is_empty() && line > 0 && range.end() == doc.len();
-        // Empty lines have no content token to follow: an insertion at their
-        // start must carry the original blank line after the inserted text.
-        let affinity = if range.is_empty() {
-            Affinity::After
-        } else {
-            Affinity::Before
-        };
-        let end = doc
-            .point_marker(range.end(), affinity, PointDeletion::InvalidateCovered)
-            .ok()?;
-        // The trailing empty line's preceding LF is its deletion guard. EOF
-        // itself is outside a half-open DeleteLine deletion ending at EOF.
-        let (guard, deletion) = if trailing_empty {
-            (
-                range.start() - TextSize::new(1),
-                PointDeletion::InvalidateCovered,
-            )
-        } else {
-            (range.start(), PointDeletion::InvalidateInterior)
-        };
-        let start = match doc.point_marker(guard, Affinity::Before, deletion) {
-            Ok(start) => start,
-            Err(_) => {
-                let _ = doc.remove_marker(end);
-                return None;
-            }
-        };
-        Some(Self {
-            end,
-            start,
-            originally_nonempty: !range.is_empty(),
-        })
+        doc.line_marker(line).ok().map(|id| Self { id })
     }
 
     fn line(&self, doc: &Document) -> Option<usize> {
-        let MarkerPosition::Point(end) = doc.marker(self.end).ok()?? else {
+        let MarkerPosition::Point(at) = doc.marker(self.id).ok()?? else {
             return None;
         };
-        let MarkerPosition::Point(start) = doc.marker(self.start).ok()?? else {
-            return None;
-        };
-        // Half-open deletion ending at EOF leaves both boundary points alive;
-        // an emptied sole content line nevertheless no longer has a target.
-        if self.originally_nonempty && doc.is_empty() && start == end {
-            return None;
-        }
-        Some(doc.line_of(end) + 1)
+        Some(doc.line_of(at) + 1)
     }
 
     fn remove(&self, doc: &mut Document) {
-        let _ = doc.remove_marker(self.end);
-        let _ = doc.remove_marker(self.start);
+        let _ = doc.remove_marker(self.id);
     }
 }
 
@@ -120,11 +78,29 @@ impl<T: Clone + PartialEq> LineRows<T> {
         canonical_lines: bool,
     ) -> (Vec<(usize, T)>, bool) {
         let external_change = current != self.published;
+        let removed_lines: HashSet<_> = self
+            .published
+            .iter()
+            .filter(|(line, _)| !current.iter().any(|(at, _)| at == line))
+            .map(|(line, _)| *line)
+            .collect();
         let mut consumed = HashSet::new();
         // Compare with our last publication before consulting moved anchors:
         // this separates a model edit from an edit to the document's text.
         for row in &mut self.entries {
             if row.retired {
+                continue;
+            }
+            // Joined original lines can share one published row. Explicitly
+            // deleting that row deletes every owner behind it, including the
+            // live collision owners that are temporarily hidden.
+            if row
+                .anchor
+                .line(doc)
+                .is_some_and(|line| removed_lines.contains(&line))
+            {
+                row.retired = true;
+                row.anchor.remove(doc);
                 continue;
             }
             if let Some(line) = row.published_line {
@@ -171,7 +147,7 @@ impl<T: Clone + PartialEq> LineRows<T> {
             if let Some(line) = visible {
                 row.last_visible_line = line;
                 output.push((line, row.value.clone()));
-            } else if !in_transaction {
+            } else if line.is_none() && !in_transaction {
                 row.anchor.remove(doc);
                 return false;
             }
@@ -454,6 +430,98 @@ mod tests {
             .doc
             .edit(edits, &[], &[], EditGroup::Separate, Some("Marker fixture"))
             .unwrap();
+    }
+
+    #[test]
+    fn joined_distinct_rows_restore_on_undo_and_transaction_rollback() {
+        for transaction in [false, true] {
+            let (_dir, mut app, path) = fixture("keep = 2\nlast = 3\n");
+            mark(&mut app, &path, 1);
+            mark(&mut app, &path, 2);
+            let mut second = app.breakpoints.get(&path, 2).unwrap().clone();
+            second.enabled = true;
+            second.condition = "last == 3".into();
+            second.log_message = "second original row".into();
+            app.breakpoints.set(&path, 2, second);
+            app.bookmarks[1].mnemonic = Some('L');
+            app.bookmarks[1].description = "Second original row".into();
+            app.reconcile_document_markers();
+            let original_bp: Vec<_> = [1, 2]
+                .into_iter()
+                .map(|line| (line, app.breakpoints.get(&path, line).unwrap().clone()))
+                .collect();
+            let original_bm = app.bookmarks.clone();
+            let scope = transaction.then(|| {
+                app.tabs[0]
+                    .state
+                    .doc
+                    .begin_transaction(&[], Some("Join rows"))
+            });
+            edit(
+                &mut app,
+                0,
+                vec![DocumentEdit::delete(TextRange::new(
+                    TextSize::new(8),
+                    TextSize::new(9),
+                ))],
+            );
+            app.reconcile_document_markers();
+            app.reconcile_document_markers();
+            assert_eq!(app.breakpoints.lines(&path), vec![1]);
+            assert_eq!(app.bookmarks.len(), 1);
+            assert_eq!(
+                app.document_markers.docs[&app.tabs[0].state.doc.identity()]
+                    .breakpoints
+                    .entries
+                    .len(),
+                2
+            );
+            if let Some(scope) = scope {
+                app.tabs[0].state.doc.rollback_transaction(scope).unwrap();
+            } else {
+                assert!(app.tabs[0].state.undo());
+            }
+            app.reconcile_document_markers();
+            for (line, value) in original_bp {
+                assert_eq!(app.breakpoints.get(&path, line), Some(&value));
+            }
+            assert_eq!(app.bookmarks, original_bm);
+        }
+    }
+
+    #[test]
+    fn explicit_joined_row_deletion_retires_hidden_owners_before_undo() {
+        for transaction in [false, true] {
+            let (_dir, mut app, path) = fixture("keep = 2\nlast = 3\n");
+            mark(&mut app, &path, 1);
+            mark(&mut app, &path, 2);
+            let scope = transaction.then(|| {
+                app.tabs[0]
+                    .state
+                    .doc
+                    .begin_transaction(&[], Some("Explicit joined deletion"))
+            });
+            edit(
+                &mut app,
+                0,
+                vec![DocumentEdit::delete(TextRange::new(
+                    TextSize::new(8),
+                    TextSize::new(9),
+                ))],
+            );
+            app.reconcile_document_markers();
+            app.breakpoints.remove(&path, 1);
+            app.bookmarks.clear();
+            app.reconcile_document_markers();
+            if let Some(scope) = scope {
+                app.tabs[0].state.doc.rollback_transaction(scope).unwrap();
+            } else {
+                assert!(app.tabs[0].state.undo());
+            }
+            app.reconcile_document_markers();
+            assert!(app.breakpoints.lines(&path).is_empty());
+            assert!(app.bookmarks.is_empty());
+        }
     }
 
     #[test]
@@ -951,10 +1019,10 @@ mod tests {
             let doc = app.tabs[0].state.doc.identity();
             let bp = app.document_markers.docs[&doc].breakpoints.entries[0]
                 .anchor
-                .end;
+                .id;
             let bookmark = app.document_markers.docs[&doc].bookmarks.entries[0]
                 .anchor
-                .end;
+                .id;
             let token = app.tabs[0].state.doc.begin_transaction(&[], None).unwrap();
             app.tabs[0].state.path = if untitled {
                 None

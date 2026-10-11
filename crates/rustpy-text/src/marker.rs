@@ -86,12 +86,15 @@ pub enum MarkerError {
     OutOfBounds(TextSize),
     #[error("marker offset {0:?} is not a UTF-8 character boundary")]
     NotCharBoundary(TextSize),
+    #[error("marker line {0} is out of bounds")]
+    LineOutOfBounds(usize),
     #[error("edit journal no longer covers this cursor")]
     JournalExpired,
 }
 
 #[derive(Clone, Debug)]
 enum Policy {
+    Line(TrackedLineSpan),
     Point {
         affinity: Affinity,
         deletion: PointDeletion,
@@ -149,6 +152,9 @@ impl MarkerStore {
             },
         )
     }
+    pub fn line(&mut self, range: TextRange) -> MarkerId {
+        self.insert(MarkerPosition::Point(range.start()), Policy::Line(TrackedLineSpan { range }))
+    }
     fn insert(&mut self, position: MarkerPosition, policy: Policy) -> MarkerId {
         let id = MarkerId {
             document: self.document,
@@ -181,8 +187,31 @@ impl MarkerStore {
         self.entries.remove(&id);
         Ok(())
     }
-    pub fn apply(&mut self, edits: &[&Edit]) {
+    /// New logical rows introduced by a replacement do not inherit the owner.
+    /// Cap the mapped owned content at its first row after the accepted rope edit.
+    pub fn finish_lines(&mut self, rope: &ropey::Rope) {
         for entry in self.entries.values_mut() {
+            if let Policy::Line(span) = &mut entry.policy {
+                if entry.position.is_some() {
+                    let start = usize::from(span.range.start());
+                    let line = rope.byte_to_line(start);
+                    let slice = rope.line(line);
+                    let lf = slice.len_chars() > 0 && slice.char(slice.len_chars() - 1) == '\n';
+                    let end = rope.line_to_byte(line) + slice.len_bytes() - usize::from(lf);
+                    span.range = TextRange::new(span.range.start(), span.range.end().min(TextSize::new(end as u32)));
+                }
+            }
+        }
+    }
+
+    pub fn apply(&mut self, edits: &[&Edit], rope: &ropey::Rope) {
+        for entry in self.entries.values_mut() {
+            if let Policy::Line(span) = &mut entry.policy {
+                if entry.position.is_some() {
+                    entry.position = span.apply(edits, rope).then_some(MarkerPosition::Point(span.range.start()));
+                }
+                continue;
+            }
             entry.position = match (entry.position, &entry.policy) {
                 (Some(MarkerPosition::Point(at)), Policy::Point { affinity, deletion }) => {
                     let invalid = edits.iter().any(|edit| {
@@ -247,6 +276,92 @@ fn map_point(at: TextSize, affinity: Affinity, edits: &[&Edit]) -> TextSize {
             return TextSize::new(
                 (s + delta + if affinity == Affinity::After { n } else { 0 }) as u32,
             );
+        }
+    }
+    TextSize::new((at + delta) as u32)
+}
+
+/// Content owned by an original logical line, even after joining a neighboring row.
+/// Boundary ownership is derived from the pre-step rope, never a bounded edit journal.
+#[derive(Clone, Debug)]
+struct TrackedLineSpan {
+    range: TextRange,
+}
+impl TrackedLineSpan {
+    fn apply(&mut self, edits: &[&Edit], rope: &ropey::Rope) -> bool {
+        let start = usize::from(self.range.start());
+        let end = usize::from(self.range.end());
+        let line = rope.byte_to_line(start);
+        let physical_start = rope.line_to_byte(line);
+        let slice = rope.line(line);
+        let has_newline = slice.len_chars() > 0 && slice.char(slice.len_chars() - 1) == '\n';
+        let physical_end = physical_start + slice.len_bytes() - usize::from(has_newline);
+        let ending = has_newline.then(|| TextRange::new(TextSize::new(physical_end as u32), TextSize::new(physical_end as u32 + 1)));
+        let preceding = (physical_start > 0).then(|| TextRange::new(TextSize::new(physical_start as u32 - 1), TextSize::new(physical_start as u32)));
+        let replacement_body = edits.iter().any(|edit| !edit.text.is_empty() && !edit.range.is_empty() && if self.range.is_empty() {
+            edit.range.start() <= self.range.start() && self.range.start() < edit.range.end()
+        } else {
+            edit.range.start() < self.range.end() && self.range.start() < edit.range.end()
+        });
+        let invalid = !replacement_body && if self.range.is_empty() {
+            // A blank middle row owns its LF; the trailing empty row owns the
+            // preceding LF. An empty document has no removable line boundary.
+            ending.or(preceding).is_some_and(|guard| pure_deletion_covers(guard, edits))
+        } else {
+            let joined = start != physical_start || end != physical_end;
+            pure_deletion_covers(self.range, edits) && (joined
+                || ending.is_some_and(|guard| pure_deletion_covers(guard, edits))
+                || (!has_newline && preceding.is_some_and(|guard| pure_deletion_covers(guard, edits)))
+                || (!has_newline && physical_start == 0))
+        };
+        if invalid { return false; }
+        let empty = self.range.is_empty();
+        let replaces_start = pure_deletion_covers(self.range, edits) && replacement_body;
+        let follows_insert = !replaces_start && (!empty || edits.iter().any(|edit| edit.range.is_empty() && edit.range.start() == self.range.start() && edit.text.contains('\n')));
+        let start = map_line_boundary(self.range.start(), true, follows_insert, edits);
+        let end = map_line_boundary(self.range.end(), false, false, edits).max(start);
+        self.range = TextRange::new(start, end);
+        true
+    }
+}
+
+/// All edits have pre-step coordinates. Adjacent pure deletions may collectively
+/// remove an owned span; replacement text cannot prove the line was deleted.
+fn pure_deletion_covers(range: TextRange, edits: &[&Edit]) -> bool {
+    let mut covered = range.start();
+    for edit in edits.iter().filter(|edit| edit.text.is_empty() && !edit.range.is_empty()) {
+        if edit.range.end() <= covered { continue; }
+        if edit.range.start() > covered { return false; }
+        covered = edit.range.end();
+        if covered >= range.end() { return true; }
+    }
+    false
+}
+
+/// Line starts follow inserted prefixes but retain replacement bodies. Line ends
+/// include replacement bodies and appended characters up to the first new LF.
+fn map_line_boundary(at: TextSize, start: bool, follows_insert: bool, edits: &[&Edit]) -> TextSize {
+    let at = i64::from(u32::from(at));
+    let mut delta = 0_i64;
+    let mut end_insert_ended = false;
+    for edit in edits {
+        let s = i64::from(u32::from(edit.range.start()));
+        let e = i64::from(u32::from(edit.range.end()));
+        let n = edit.text.len() as i64;
+        if e < at || (e == at && s < e) {
+            delta += n - (e - s);
+            continue;
+        }
+        if s > at { break; }
+        if s == e {
+            if start && follows_insert { delta += n; }
+            else if !start && !end_insert_ended {
+                let prefix = edit.text.find('\n').unwrap_or(edit.text.len());
+                delta += prefix as i64;
+                end_insert_ended = prefix != edit.text.len();
+            }
+        } else {
+            return TextSize::new((s + delta + if start { 0 } else { n }) as u32);
         }
     }
     TextSize::new((at + delta) as u32)
