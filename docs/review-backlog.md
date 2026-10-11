@@ -266,22 +266,24 @@ reviewed and merged as `abd5975`, with integrated VCS/UI checks and native Xvfb 
 - FIXED (inferred unstaged renames remain unchecked): original finding: LOW, policy: a deleted tracked file plus a similar new untracked file is now one Renamed entry, which refresh() checks by default (only Untracked entries start unchecked), and commit() adds the new path. Repro: delete a.py and create secrets.py with mostly the same lines; status() returns a single Renamed entry 'secrets.py (renamed from a.py)', checked by default, so a plain Commit adds secrets.py although it was never added. PyCharm shows it as an unversioned, unchecked file.
 
 
-## Merged without any review
+## Reviews of previously unreviewed merges
 
-- Command-line launcher (`rustpy diff/merge/format/inspect`, single instance, completions):
-  initial independent audit on 2026-10-11 found two OPEN issues. `inspect` aborts
-  with a stack overflow on a valid 76 KB Python file containing 9,500 concatenated
-  list terms because scoped workers use default stacks. Global options before
-  `lsp` wrongly dispatch the GUI because only argv[1] is checked. CLI/LSP repairs
-  are in progress; the remaining launcher behavior still needs complete review.
-- `rustpy lsp` language server: initial independent audit on 2026-10-11 found two
-  OPEN issues. Unsaved declarations do not refresh auto-import completion or
-  import fixes until another operation refreshes the workspace index. Request
-  snapshots share mutable analysis with later document changes; a queued rename
-  returned new byte offsets through old line indexes as unversioned edits instead
-  of rejecting the stale request. Real stdio repros are
-  `/tmp/review-lsp-unsaved.py` and `/tmp/review-lsp-race.py`. Repairs are in progress;
-  this initial audit does not claim the entire server reviewed.
+- Command-line launcher: the two independently reproduced findings are FIXED
+  by reviewed `f9b4ee5`, merged as `2709fb1` on 2026-10-11. Named inspection
+  workers have a 16 MiB stack; a valid 9,500-term input no longer aborts. Parsed
+  LSP dispatch honors global options before the subcommand. CLI help and shell
+  completions include LSP. Independent actual-binary help/error/inspection and
+  stdio checks passed.
+- `rustpy lsp`: the two independently reproduced findings are FIXED by the same
+  reviewed commit. Captured open buffers have private prepared analysis/index
+  generations; changed epochs reject stale responses as `ContentModified` for
+  both WorkspaceEdit formats. Unsaved declarations refresh completion/import
+  fixes and closing a buffer restores disk symbols. Stale completion resolve
+  data is rejected. Original repros and tracked real-stdio fixture passed
+  independently. Integrated workspace clippy, CLI/LSP/main/UI tests passed;
+  rebuilt main passed the tracked fixture. Logs are
+  `/tmp/rustpy-cli-lsp-integrated-{clippy,tests,build,stdio}.log`. Closed files
+  retain existing disk freshness semantics; watched changes invalidate epochs.
 - Distribution: independent audit on 2026-10-11 confirmed four OPEN findings:
   update requests bypass configured IDE proxy/certificate handling; stable
   releases beyond the first page are missed; Flatpak bundles ignore requested

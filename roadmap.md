@@ -450,6 +450,15 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Independently reviewed CLI/LSP repairs merged (`2709fb1`). Global
+  options precede `lsp` correctly; large valid inspection input avoids stack aborts.
+  Open-document generations isolate pending requests, changed epochs reject stale
+  edits, and unsaved symbols immediately feed imports/completion. Original stdio
+  repros and tracked real-process fixture passed; integrated workspace clippy,
+  667 CLI/LSP/main/UI tests (one ignored), and binary build passed. Native QA found
+  a remaining zero-width Replace in Files bug; its repair is in review. Roadmap
+  completion marks remain unchanged.
+
 - 2026-10-11 — Independently reviewed debugger and shared Git reservation repairs
   merged (`31e69a1`, `abd5975`). Passive hover uses cached values; explicit
   evaluation is available. Multiline nested scopes no longer show module locals.

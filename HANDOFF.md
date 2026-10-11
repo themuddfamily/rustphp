@@ -40,9 +40,11 @@ that list. This file tells the next agent where the work stands and how to conti
 - The resumed independent audit found defects beyond the paused branches.
   Reader folding/library opt-out, formatter range/bytes/CRLF corruption, and
   passive debugger hover/multiline inline scopes are now repaired and reviewed.
-  Git serialization repairs are reviewed, merged and validated. CLI/LSP
-  snapshot/index/launcher, distribution/update-check and two newly reproduced
-  code-insight3 origin/abstract-class findings remain active.
+  Git serialization and CLI/LSP snapshot/index/launcher repairs are reviewed,
+  merged and validated. Distribution/update-check and two newly reproduced
+  code-insight3 origin/abstract-class findings remain active. Native QA found
+  Replace in Files dropping zero-length regex replacement edits; root is
+  repairing it on `fix/qa-find-zero-width` with independent review underway.
 - Reader rendering and persistent library protection preference are reviewed
   and merged as `486ca1e` (author `8e22478`); integrated clippy and settings/UI
   tests passed (593 passed, one ignored), with Xvfb evidence under
@@ -55,11 +57,16 @@ that list. This file tells the next agent where the work stands and how to conti
   integrated workspace clippy, VCS/UI tests (618 passed, one ignored), and rebuilt
   combined binary passed (`/tmp/rustpy-git-guard-integrated-*`,
   `/tmp/rustpy-reviewed-backlogs-build.log`).
-- Active isolated repair branches: `fix/cli-lsp-review` (snapshot/index/launcher), and `fix/review-distribution` (update networking/pagination and
-  packaging metadata), and `fix/code-insight3-origins` (project/library origin
-  and false abstract-class inference). Root owns documentation and sequential integration;
-  author branches do not edit these records. QA step 4 and roadmap gap analysis
-  still remain; native find/replace and tabs/focus QA checks are underway.
+- CLI/LSP repairs `f9b4ee5` passed independent review and merged as `2709fb1`;
+  integrated workspace clippy, CLI/LSP/main/UI tests (667 passed, one ignored),
+  binary build and tracked real-stdio fixture passed
+  (`/tmp/rustpy-cli-lsp-integrated-*.log`).
+- Active isolated repair branches: `fix/qa-find-zero-width` (root),
+  `fix/review-distribution` (independent review pending), and
+  `fix/code-insight3-origins` (project/library origin and false abstract-class
+  inference). Root owns documentation and sequential integration; author branches
+  do not edit these records. QA step 4 and roadmap gap analysis still remain;
+  native find/replace, tabs/focus, run and rename QA checks are underway.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
 - Roadmap: **70 items done `[x]`, 219 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
