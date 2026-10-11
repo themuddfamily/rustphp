@@ -3577,6 +3577,13 @@ impl IdeApp {
             Ok(revision) => {
                 self.tabs[i].state.doc.mark_saved();
                 self.disk_revisions.insert(path.clone(), Some(revision));
+                // EditorConfig may select a different save format. Persist the
+                // format actually written, after success, so reload agrees.
+                let written_encoding = self.tabs[i].state.doc.encoding();
+                if self.encoding_overrides.get(&path).map(String::as_str) != Some(written_encoding.key()) {
+                    self.publish_encoding_override(&path, written_encoding);
+                }
+                self.save_workspace();
                 self.run_file_watchers(&path);
                 self.set_status(format!("Saved {}", path.display()));
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
