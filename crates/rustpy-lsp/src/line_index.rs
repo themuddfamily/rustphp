@@ -130,7 +130,8 @@ impl LineIndex {
         let line = self.line_of(TextSize::new(off as u32));
         let start = self.starts[line] as usize;
         // An offset inside a `\r\n` pair belongs to the end of the line.
-        let off = off.max(start);
+        let end = usize::from(self.line_range(line).expect("the containing line exists").end());
+        let off = off.clamp(start, end);
         let character = enc.len(&self.text[start..off]);
         Position::new(line as u32, character)
     }
@@ -184,10 +185,8 @@ mod tests {
             for (off, _) in text.char_indices() {
                 let off = TextSize::new(off as u32);
                 let pos = idx.position(off, enc);
-                if text.as_bytes()[usize::from(off)] == b'\n' && text.as_bytes()[usize::from(off) - 1] == b'\r' {
-                    continue;
-                }
-                assert_eq!(idx.offset(pos, enc), off, "{enc:?} {pos:?}");
+                let content_end = idx.line_range(idx.line_of(off)).unwrap().end();
+                assert_eq!(idx.offset(pos, enc), off.min(content_end), "{enc:?} {pos:?}");
             }
         }
         // `c` starts after the lone `\r`.
@@ -205,6 +204,49 @@ mod tests {
         let idx = LineIndex::new("😀x");
         assert_eq!(idx.offset(Position::new(0, 1), Encoding::Utf16), TextSize::new(0));
         assert_eq!(idx.offset(Position::new(0, 2), Encoding::Utf16), TextSize::new(4));
+    }
+
+    #[test]
+    fn crlf_offsets_and_ranges_stop_before_the_line_break() {
+        let text = "é😀\r\n\r\nx\r\ny\rz\n";
+        let idx = LineIndex::new(text);
+        for (enc, first_line_units) in [(Encoding::Utf8, 6), (Encoding::Utf16, 3), (Encoding::Utf32, 2)] {
+            // Both positions within CRLF identify the same end-of-content cursor.
+            for off in [6, 7] {
+                assert_eq!(idx.position(TextSize::new(off), enc), Position::new(0, first_line_units));
+            }
+            assert_eq!(idx.position(TextSize::new(8), enc), Position::new(1, 0));
+            assert_eq!(idx.position(TextSize::new(9), enc), Position::new(1, 0));
+            assert_eq!(idx.position(TextSize::new(10), enc), Position::new(2, 0));
+            assert_eq!(idx.position(idx.len(), enc), Position::new(5, 0));
+            // A range including CRLF must end at the start of the next line.
+            assert_eq!(idx.range(TextRange::new(TextSize::new(0), TextSize::new(8)), enc), Range::new(Position::new(0, 0), Position::new(1, 0)));
+            assert_eq!(idx.range(TextRange::new(TextSize::new(6), TextSize::new(7)), enc), Range::new(Position::new(0, first_line_units), Position::new(0, first_line_units)));
+            for off in 0..=text.len() + 1 {
+                let boundary = rustpy_core::floor_char_boundary(text, off);
+                let line = idx.line_of(TextSize::new(boundary as u32));
+                let expected = TextSize::new(boundary as u32).min(idx.line_range(line).unwrap().end());
+                assert_eq!(idx.offset(idx.position(TextSize::new(off as u32), enc), enc), expected, "{enc:?} byte {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_columns_snap_to_unicode_boundaries_or_crlf_content_end() {
+        let idx = LineIndex::new("é😀\r\nx");
+        for enc in [Encoding::Utf8, Encoding::Utf16, Encoding::Utf32] {
+            assert_eq!(idx.offset(Position::new(0, 99), enc), TextSize::new(6));
+            assert_eq!(idx.offset(Position::new(1, 99), enc), TextSize::new(9));
+            assert_eq!(idx.offset(Position::new(99, 99), enc), idx.len());
+        }
+        assert_eq!(idx.offset(Position::new(0, 1), Encoding::Utf8), TextSize::new(0));
+        for column in 3..6 {
+            assert_eq!(idx.offset(Position::new(0, column), Encoding::Utf8), TextSize::new(2));
+        }
+        assert_eq!(idx.offset(Position::new(0, 2), Encoding::Utf16), TextSize::new(2));
+        assert_eq!(idx.offset(Position::new(0, 3), Encoding::Utf16), TextSize::new(6));
+        assert_eq!(idx.offset(Position::new(0, 1), Encoding::Utf32), TextSize::new(2));
+        assert_eq!(idx.offset(Position::new(0, 2), Encoding::Utf32), TextSize::new(6));
     }
 
     #[test]
