@@ -39,6 +39,7 @@ impl IdeApp {
         self.encoding_overrides.get(path).map(|key| Encoding::from_key(key).ok_or_else(|| format!("Unknown saved encoding {key:?} for {}", path.display()))).transpose()
     }
     pub(super) fn publish_encoding_override(&mut self, path: &Path, encoding: Encoding) {
+        if self.encoding_overrides.get(path).is_some_and(|key| key == encoding.key()) { return; }
         self.encoding_overrides.insert(path.to_path_buf(), encoding.key().to_owned());
         self.encoding_generation = self.encoding_generation.wrapping_add(1);
     }
