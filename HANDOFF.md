@@ -86,32 +86,37 @@ that list. This file tells the next agent where the work stands and how to conti
   debugger/console cases passed on pinned `2709fb1`, with exact per-case evidence
   in `/tmp/rustpy-debugconsole-qa/outcomes.json`. Refreshed combined main also
   passed native prefix replacement (`/tmp/rustpy-reviewed-final-smoke/`). Roadmap
-  custom JSON UI theme repair is active at `/tmp/rustpy-custom-ui-themes`.
-  Follow-up `e333303` repairs last-valid colors on Cancel after an invalid reload
-  and distinguishes retained colors from startup fallback. Independent exact-hash
-  review and native Cancel/retained-colors/startup-fallback checks passed; author
-  native import tests found long error messages clip Settings footer buttons.
-  A bounded footer repair is in progress before integration.
-  Outline emoji branch `3961931` at `/tmp/rustpy-modern-emoji` passed independent
-  exact-source/binary review, 621 tests (one ignored), Clippy/build, and independent
-  bundled/custom-font Xvfb rendering, caret and UTF-8 save checks. Font-only commits
-  are `28ced54` and `7ac262b`; its copied theme commits avoid concurrent edits.
-  Integration waits for the final theme footer repair and sequential main gates.
-  Native evidence: `/tmp/emoji-review-native/{bundled,custom}/final.png` and
-  `/tmp/theme-review-cancel/`. No real-display or native Windows/macOS claim.
-  The next §0.1 batches are active in separate areas: shared VFS and connected
-  editor/watch/reload/save repair at `.claude/worktrees/backlog-netsec` (branch
-  `fix/foundation-vfs`); preparatory language helper boundaries at
-  `/tmp/rustpy-foundation-boundaries` (branch `foundation/language-boundaries`).
-  VFS owns core, semantic `db.rs` and filesystem UI adapters; boundary work owns
-  semantic helper modules and consumers, excluding `db.rs`. Neither is complete
-  or marked on the roadmap. Both agents were explicitly started with
-  `gpt-6.1-sol`; no nested delegation. Read-only gap analyses also identified
-  session scroll/untitled restore, navigation bar, encoding correctness, marker
-  consumers and an undo tree. Partial requirements remain partial until verified.
+  custom JSON UI themes are independently reviewed and merged as `778c7b7`.
+  Follow-ups retain valid colors on invalid reload/Cancel, explain startup fallback,
+  and keep Settings buttons visible beside long errors with one full hover tooltip.
+  Outline emoji branch `3961931` is independently reviewed and merged as `05b583c`;
+  the merge retained the newer reviewed Settings footer. Both bundled and custom
+  fonts passed actual glyph/caret/UTF-8 checks. Combined workspace Clippy, full tests
+  (2,422 passed, zero failed, 17 ignored), desktop build and real-stdio regression
+  passed on `05b583c`. Logs: `/tmp/rustpy-foundations-integrated-*.log`.
+  Current-main Xvfb `/tmp/rustpy-foundations-integrated-smoke/export.png` shows teal
+  custom chrome, modern emoji and a successful local diagnostic export together.
+  The first startup-only run used waits in the wrong units; corrected seconds-based
+  input produced the verified export. Author/independent theme and font evidence
+  remains under `/tmp/rustpy-custom-theme-qa`, `/tmp/theme-review-footer`, and
+  `/tmp/emoji-review-native`. No real-display/native Windows/macOS claim.
+  §0.1 batches are active in separate areas: shared VFS/editor/watch/reload/save
+  at `.claude/worktrees/backlog-netsec` (`fix/foundation-vfs`); persistent-index
+  content validation/invalidation at `/tmp/rustpy-foundation-indexes`; actual
+  analysis/refactor crate relocation at `/tmp/rustpy-foundation-boundaries`
+  (`foundation/crate-owners`, frozen author `c534bb7`, gates in progress).
+  Preparatory helper move `073a6f4` has root independent signoff, 350 tests plus one
+  ignored, Clippy/build, and byte-identical before/after outputs; integration is
+  queued. VFS owns core, semantic `db.rs` and filesystem UI adapters; crate work
+  owns semantic operations/queries, excluding `db.rs`; index work owns persistent
+  index and symbol-index UI adapters. Root owns excluded crate-import bridges in
+  `app.rs`, `refactor_ui.rs`, `index_ui.rs` after those authors freeze. None of these
+  three §0.1 requirements is marked complete. Agents explicitly use `gpt-6.1-sol`,
+  no nested delegation. Further gaps include project crate ownership, session
+  scroll/untitled restore, navigation bar, encoding, marker consumers and undo tree.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
-- Roadmap: **71 items done `[x]`, 218 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
+- Roadmap: **73 items done `[x]`, 216 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
 - All historical feature branches are merged; the new roadmap branches listed

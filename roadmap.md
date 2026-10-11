@@ -75,12 +75,12 @@ equivalent and are listed only for completeness.
 - [x] eframe/egui application window with wgpu or glow backend, HiDPI/fractional scaling, Wayland + X11
 - [~] Main layout: title/menu bar, main toolbar, navigation bar, editor area, tool-window stripes, status bar
 - [~] Open folder as project, restore last session, multiple windows
-- [~] Editor widget: text rendering with monospace font, ligatures toggle, font fallback, emoji
+- [x] Editor widget: text rendering with monospace font, ligatures toggle, font fallback, emoji
 - [x] Editor tabs with modified indicator
 - [x] Project file tree
 - [x] Keyboard shortcut dispatch (keymap-driven), action system (every command is an `Action` with id, text, shortcut)
 - [x] Command palette / Find Action skeleton
-- [~] Theme engine: Darcula, IntelliJ Light, High Contrast, custom JSON themes
+- [x] Theme engine: Darcula, IntelliJ Light, High Contrast, custom JSON themes
 - [x] Headless mode for tests
 
 ---
@@ -449,6 +449,20 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Foundation custom JSON themes (`778c7b7`) and modern outline emoji
+  (`05b583c`) independently reviewed and merged. Themes validate RGB chrome keys,
+  retain last-valid colors on invalid reload/Cancel, preserve editor schemes and
+  keep Settings buttons visible beside long errors. Bundled outline emoji render
+  🙂/🫠 across all four faces and custom font chains, with glyph/caret/UTF-8 checks.
+  Combined workspace Clippy, full tests (2,422 passed, zero failed, 17 ignored),
+  desktop build and real-stdio regression passed; current-main Xvfb showed custom
+  chrome, emoji and local diagnostic export together. Logs:
+  `/tmp/rustpy-foundations-integrated-{clippy,tests,build,stdio}.log`; native evidence
+  `/tmp/rustpy-foundations-integrated-smoke/export.png`. Native validation Linux/Xvfb.
+  VFS, cache invalidation and substantive crate ownership remain separate active
+  batches; no other partial feature was marked complete.
+
 
 - 2026-10-11 — Foundation logging/diagnostic bundles/crash hooks complete:
   reviewed author `a7fec73` merged as `02def2a`. Continuous log rotation, bounded
