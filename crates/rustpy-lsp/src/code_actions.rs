@@ -22,13 +22,14 @@ fn allowed(only: &Option<Vec<CodeActionKind>>, kind: &CodeActionKind) -> bool {
 
 /// The inspection results for `doc`: the ones computed for diagnostics when
 /// they are current, otherwise a fresh run.
-fn problems_for(snap: &Snapshot, doc: &DocView) -> Arc<FileProblems> {
+fn problems_for(snap: &Snapshot, doc: &DocView) -> HResult<Arc<FileProblems>> {
+    snap.check_cancelled()?;
     if let (Some((v, p)), Some(version)) = (snap.problems.get(&doc.path), doc.version) {
         if *v == version {
-            return p.clone();
+            return Ok(p.clone());
         }
     }
-    Arc::new(diagnostics::problems(snap, doc))
+    Ok(Arc::new(diagnostics::problems(snap, doc)?))
 }
 
 pub fn code_action(snap: &Snapshot, params: CodeActionParams) -> HResult<Option<CodeActionResponse>> {
@@ -43,7 +44,7 @@ pub fn code_action(snap: &Snapshot, params: CodeActionParams) -> HResult<Option<
     let disabled = &snap.config.settings.disabled_intentions;
     // Quick fixes: problems under the caret win, otherwise those on its line.
     if allowed(only, &CodeActionKind::QUICKFIX) {
-        let problems = problems_for(snap, &doc);
+        let problems = problems_for(snap, &doc)?;
         let touches = |r: TextRange| r.intersect(range).is_some() || r.contains_inclusive(range.start());
         let at_caret: Vec<&diagnostics::Problem> = problems.iter().filter(|p| touches(p.diagnostic.range)).collect();
         let picked: Vec<&diagnostics::Problem> = if at_caret.iter().any(|p| !p.fixes.is_empty()) {

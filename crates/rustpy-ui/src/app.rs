@@ -392,6 +392,12 @@ enum Dialog {
     NewScratch(String, usize),
 }
 
+struct StartupTerminalDispatch {
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
+    command: String,
+}
+
 pub struct IdeApp {
     settings: Settings,
     theme: UiTheme,
@@ -562,6 +568,7 @@ pub struct IdeApp {
     pub run_on_start: bool,
     /// Smoke test: open the terminal and type this command.
     pub terminal_on_start: Option<String>,
+    startup_terminal_session: Option<u64>,
     /// Smoke test: open this bottom tool window on start ("git", "run", …).
     pub tool_on_start: Option<String>,
     /// Smoke test: move the caret to `line:col` (1-based) on start.
@@ -589,7 +596,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, exec_point_column: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, exec_point_column: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, startup_terminal_session: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -621,6 +628,7 @@ impl IdeApp {
             return;
         }
         self.save_workspace();
+        self.cancel_startup_terminal();
         self.forget_all_tabs();
         self.cancel_project_tasks();
         let analysis = Arc::new(Analysis::for_project(&root));
@@ -628,10 +636,12 @@ impl IdeApp {
         // Trust lives in the IDE settings only and is decided before anything runs:
         // discovery probes (executes) the project's own venvs only once it is trusted.
         let trusted = rustpy_settings::trust_all_from_env() || self.settings.is_project_trusted(&root);
+        let ws = Workspace::load(&root);
+        let preferred = ws.interpreter.clone();
         let (tx, rx) = crossbeam_channel::unbounded();
         let root_for_thread = root.clone();
         std::thread::spawn(move || {
-            let found = rustpy_project::discover_interpreters_with(Some(&root_for_thread), trusted);
+            let found = rustpy_project::interpreter::discover_interpreters_with_preferred(Some(&root_for_thread), trusted, preferred.as_deref());
             let _ = tx.send(found);
         });
         let git = GitRepo::discover(&root);
@@ -639,7 +649,6 @@ impl IdeApp {
         self.settings.add_recent_project(&root);
         let _ = self.settings.save();
         self.start_fs_watcher(&root);
-        let ws = Workspace::load(&root);
         if let Some(p) = &mut self.project {
             for d in &ws.expanded_dirs {
                 p.tree.expanded.insert(d.clone());
@@ -848,11 +857,41 @@ impl IdeApp {
         }
     }
 
+    fn interpreter_discovery_pending(&self) -> bool {
+        self.project.as_ref().is_some_and(|p| p.interpreter_rx.is_some())
+    }
+
+    fn cancel_startup_terminal(&mut self) {
+        self.terminal_on_start = None;
+        self.startup_terminal_session = None;
+    }
+
+    fn take_startup_terminal(&mut self, elapsed: f64) -> Option<StartupTerminalDispatch> {
+        self.terminal_on_start.as_ref()?;
+        let session = *self.startup_terminal_session.get_or_insert(self.file_session);
+        if session != self.file_session {
+            self.cancel_startup_terminal();
+            return None;
+        }
+        if elapsed <= 1.0 || self.interpreter_discovery_pending() {
+            return None;
+        }
+        let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
+        self.startup_terminal_session = None;
+        Some(StartupTerminalDispatch { cwd, env, command: self.terminal_on_start.take()? })
+    }
+
     /// Receives interpreter discovery results and applies the workspace choice.
     fn poll_interpreters(&mut self) {
         let Some(p) = &mut self.project else { return };
         let Some(rx) = &p.interpreter_rx else { return };
-        if let Ok(found) = rx.try_recv() {
+        let found = match rx.try_recv() {
+            Ok(found) => found,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => Vec::new(),
+        };
+        {
             p.interpreters = found;
             let ws = Workspace::load(&p.root);
             let preferred = ws.interpreter.and_then(|path| p.interpreters.iter().find(|i| i.path == path).cloned());
@@ -6261,7 +6300,12 @@ impl IdeApp {
                 let mono = egui::FontId::new(self.settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
                 let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let env = crate::terminal_panel::terminal_env(self.settings.terminal.activate_virtualenv, self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
-                self.terminal_panel.ui(ui, &theme, mono, &cwd, &env);
+                if (self.interpreter_discovery_pending() || self.terminal_on_start.is_some()) && self.terminal_panel.tab_count() == 0 {
+                    ui.label("Starting terminal…");
+                    ui.ctx().request_repaint();
+                } else {
+                    self.terminal_panel.ui(ui, &theme, mono, &cwd, &env);
+                }
             }
         }
     }
@@ -8318,20 +8362,18 @@ impl eframe::App for IdeApp {
                 _ => None,
             };
         }
-        if let Some(cmd) = self.terminal_on_start.clone() {
-            let console = self.bottom == Some(BottomTool::PythonConsole);
-            if self.frame_count == 3 && !console {
+        if self.terminal_on_start.is_some() {
+            ctx.request_repaint();
+            if let Some(StartupTerminalDispatch { cwd, env, command }) = self.take_startup_terminal(elapsed) {
                 self.bottom = Some(BottomTool::Terminal);
-                let cwd = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                let _ = self.terminal_panel.open(&cwd, &[]);
-            }
-            if elapsed > 1.0 {
-                let _ = console;
-                let panel = &mut self.terminal_panel;
-                if let Some(t) = panel.tabs.first_mut() {
-                    t.terminal.write(format!("{cmd}\n").as_bytes());
+                match self.terminal_panel.open(&cwd, &env) {
+                    Ok(()) => {
+                        if let Some(tab) = self.terminal_panel.tabs.get_mut(self.terminal_panel.active) {
+                            tab.terminal.write(format!("{command}\n").as_bytes());
+                        }
+                    }
+                    Err(error) => self.set_status(format!("Could not start terminal: {error}")),
                 }
-                self.terminal_on_start = None;
             }
         }
         if let Some(path) = self.screenshot_path.clone() {
@@ -8555,31 +8597,21 @@ fn user_dictionary_path() -> PathBuf {
 
 /// Typos as diagnostics with "Change to …" and "Save '…' to dictionary" fixes.
 fn spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
-    let mut diags = Vec::new();
-    let mut fixes = Vec::new();
-    for t in typos {
-        diags.push(rustpy_core::Diagnostic { range: t.range, severity: rustpy_core::Severity::Typo, message: format!("Typo: In word '{}'", t.word), code: "SpellCheckingInspection".into() });
-        let mut fx: Vec<rustpy_analysis::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_analysis::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
-        fx.push(rustpy_analysis::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
-        fixes.push((t.range, fx));
-    }
-    (diags, fixes)
+    use rustpy_analysis::file_analysis::{spelling_problems, DictionaryActionPolicy};
+    flatten_prose_problems(spelling_problems(typos, DictionaryActionPolicy::IncludeSaveWord))
 }
 
 /// Grammar issues as typo-style diagnostics plus "Replace with" quick fixes.
 type QuickFixes = Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>;
 
 fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
-    let mut diags = Vec::new();
-    let mut fixes = Vec::new();
-    for i in issues {
-        let range = TextRange::new(TextSize::new(i.range.start as u32), TextSize::new(i.range.end as u32));
-        diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Typo, message: format!("Grammar: {}", i.message), code: "Grammar".into() });
-        if !i.replacements.is_empty() {
-            fixes.push((range, i.replacements.iter().map(|r| rustpy_analysis::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
-        }
-    }
-    (diags, fixes)
+    flatten_prose_problems(rustpy_analysis::file_analysis::grammar_problems(issues))
+}
+
+fn flatten_prose_problems(problems: Vec<inspections::Problem>) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
+    let fixes = problems.iter().filter(|p| !p.fixes.is_empty()).map(|p| (p.diagnostic.range, p.fixes.clone())).collect();
+    let diagnostics = problems.into_iter().map(|p| p.diagnostic).collect();
+    (diagnostics, fixes)
 }
 
 /// Builtin live templates, then those of enabled plugins, then the user's own
