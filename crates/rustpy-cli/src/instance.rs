@@ -325,6 +325,9 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    // The enclosing test reaps this launcher, then releases the bounded child.
+    // Waiting here would invalidate the child-outlives-launcher regression.
+    #[allow(clippy::zombie_processes)]
     fn detached_parent_helper() {
         let Some(directory) = std::env::var_os("RUSTPY_DETACHED_PARENT_DIRECTORY") else {
             return;
