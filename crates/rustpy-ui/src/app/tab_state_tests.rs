@@ -36,7 +36,7 @@ fn closing_unsynced_notebook_prompts_and_retains_pending_model() {
 #[test]
 fn close_all_keeps_unsynced_notebook_model() {
     let (_directory, mut app, model) = pending_notebook();
-    app.execute_action(Action::CloseAllEditors);
+    app.handle_action(Action::CloseAllEditors, &egui::Context::default());
     assert_eq!(app.tabs.len(), 1);
     assert_eq!(app.tabs[0].notebook.as_ref().unwrap().nb.to_string(), model);
     assert!(app.tabs[0].has_unsaved_changes());
