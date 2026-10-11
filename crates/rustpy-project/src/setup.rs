@@ -349,7 +349,7 @@ fn run_command(
     command
         .args(args)
         .current_dir(cwd)
-        .stdin(std::process::Stdio::null());
+        .stdin(std::process::Stdio::piped());
     match rustpy_core::process::output_cancellable(&mut command, token) {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => {

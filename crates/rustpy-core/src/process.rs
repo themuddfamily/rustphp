@@ -47,7 +47,7 @@ pub const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 /// Runs `cmd` to completion and collects its output like
 /// [`Command::output`], but kills the process as soon as `token` is
 /// cancelled. Stdout and stderr are captured; stdin is whatever `cmd` sets
-/// (background commands should use `Stdio::null()`).
+/// Use piped stdin for commands with no input; its writer is closed after spawn.
 pub fn output_cancellable(
     cmd: &mut Command,
     token: &CancellationToken,
@@ -56,6 +56,8 @@ pub fn output_cancellable(
         return Err(ProcessError::Cancelled);
     }
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    // There is no input argument: a requested stdin pipe must deliver EOF.
+    drop(child.stdin.take());
     // Drain both pipes on their own threads so a chatty process never blocks on a full pipe.
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         pipe.map(|mut p| {
@@ -251,6 +253,32 @@ mod sys {
 
 #[cfg(all(test, unix))]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn piped_stdin_reaches_eof_before_cancellation() {
+        let token = CancellationToken::new();
+        let deadline_token = token.clone();
+        let (finished, completion) = std::sync::mpsc::channel();
+        let deadline = std::thread::spawn(move || {
+            if completion.recv_timeout(Duration::from_secs(3)).is_err() {
+                deadline_token.cancel();
+            }
+        });
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "if IFS= read -r value; then printf unexpected; exit 2; fi; printf eof",
+            ])
+            .stdin(Stdio::piped());
+        let result = output_cancellable(&mut command, &token);
+        let _ = finished.send(());
+        deadline.join().unwrap();
+        let output = result.expect("a command with no input must see EOF before cancellation");
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"eof");
+    }
     use super::*;
     use std::time::Instant;
 

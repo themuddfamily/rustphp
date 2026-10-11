@@ -210,7 +210,7 @@ fn django_failure_writes_preserved_scaffold_without_overwriting_existing_files()
 #[test]
 fn explicit_cancel_returns_cancelled_and_prevents_django_fallback() {
     let dir = tempfile::tempdir().unwrap();
-    let executable = provider(dir.path(), "touch started\nexec sleep 30");
+    let executable = provider(dir.path(), ": > started\nexec sleep 30");
     let mut service = Setup::new(
         dir.path().into(),
         executable,
@@ -229,6 +229,9 @@ fn explicit_cancel_returns_cancelled_and_prevents_django_fallback() {
     let task = CommandTask::spawn(command, service.command_token());
     let deadline = Instant::now() + Duration::from_secs(3);
     while !dir.path().join("started").exists() && Instant::now() < deadline {
+        if let Some(result) = task.poll() {
+            panic!("Django provider stopped before its readiness marker: {result:?}");
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(dir.path().join("started").exists());
