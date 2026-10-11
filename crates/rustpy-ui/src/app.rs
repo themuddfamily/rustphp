@@ -926,26 +926,8 @@ impl IdeApp {
     /// the configuration asks for them).
     fn pythonpath_for(&self, cfg: &RunConfig) -> Option<String> {
         let p = self.project.as_ref()?;
-        let mut parts: Vec<String> = Vec::new();
-        if cfg.add_content_roots {
-            parts.push(p.root.display().to_string());
-            parts.extend(p.tree.content_roots.iter().map(|r| r.display().to_string()));
-        }
-        if cfg.add_source_roots {
-            let mut roots: Vec<&PathBuf> = p.tree.source_roots.iter().chain(&p.tree.test_roots).collect();
-            roots.sort();
-            parts.extend(roots.into_iter().map(|r| r.display().to_string()));
-        }
-        if let Ok(existing) = std::env::var("PYTHONPATH") {
-            if !existing.is_empty() {
-                parts.push(existing);
-            }
-        }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(if cfg!(windows) { ";" } else { ":" }))
-        }
+        let inherited = std::env::var("PYTHONPATH").ok();
+        rustpy_project::env::pythonpath_for(&p.root, &p.tree.model(), cfg.add_content_roots, cfg.add_source_roots, inherited.as_deref())
     }
 
     /// Saves and runs a configuration: pytest / unittest in the Test Runner,
