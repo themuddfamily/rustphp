@@ -479,3 +479,68 @@ fn unrelated_patch_preserves_copied_absolute_legacy_path_meanings() {
     assert_eq!(result["open_files"][0]["future"], 17);
     assert_eq!(result["active_file"], "a.py");
 }
+
+#[test]
+fn exact_output_limit_is_loadable_and_oversized_patch_preserves_written_baseline() {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceStore::new(dir.path());
+    let missing = store.load().unwrap();
+    let empty = store
+        .commit(
+            &missing,
+            &WorkspacePatch {
+                watches: Some(vec![String::new()]),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let path = Workspace::path_for(dir.path());
+    let overhead = std::fs::read(&path).unwrap().len();
+    let payload_len = LIMIT - overhead;
+    let at_limit = WorkspacePatch {
+        watches: Some(vec!["a".repeat(payload_len)]),
+        ..Default::default()
+    };
+    let written = store.commit(&empty, &at_limit, None).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), LIMIT as u64);
+    let reloaded = store.load().unwrap();
+    assert_eq!(reloaded.revision(), written.revision());
+    assert_eq!(reloaded.workspace().watches[0].len(), payload_len);
+    let original = std::fs::read(&path).unwrap();
+    let oversized = WorkspacePatch {
+        watches: Some(vec!["b".repeat(payload_len + 1)]),
+        ..Default::default()
+    };
+    assert!(matches!(
+        store.commit(&written, &oversized, None),
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(store.load().unwrap().revision(), written.revision());
+    assert_eq!(written.workspace().watches[0].len(), payload_len);
+    assert_eq!(
+        oversized.watches.as_ref().unwrap()[0].len(),
+        payload_len + 1
+    );
+}
+
+#[test]
+fn oversized_first_patch_cannot_create_an_unloadable_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceStore::new(dir.path());
+    let missing = store.load().unwrap();
+    let patch = WorkspacePatch {
+        watches: Some(vec!["a".repeat(8 * 1024 * 1024)]),
+        ..Default::default()
+    };
+    assert!(matches!(
+        store.commit(&missing, &patch, None),
+        Err(WorkspaceError::Invalid { .. })
+    ));
+    assert!(!Workspace::path_for(dir.path()).exists());
+    assert_eq!(store.load().unwrap().revision(), None);
+    assert_eq!(missing.revision(), None);
+    assert_eq!(patch.watches.as_ref().unwrap()[0].len(), 8 * 1024 * 1024);
+}

@@ -435,6 +435,12 @@ impl WorkspaceStore {
             reason: e.to_string(),
         })?;
         let path = Workspace::path_for(&self.project);
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(WorkspaceError::Invalid {
+                path,
+                reason: "prepared workspace exceeds 8 MiB".into(),
+            });
+        }
         if read_checked(&path)?.as_deref().map(ContentRevision::of) != current.revision {
             return Err(WorkspaceError::Conflict("external file replacement".into()));
         }
