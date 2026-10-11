@@ -3864,10 +3864,13 @@ dependencies = [
 name = "rustpy-search"
 version = "0.1.0"
 dependencies = [
+ "once_cell",
  "rayon",
  "regex",
  "rustpy-core",
  "rustpy-project",
+ "rustpy-semantic",
+ "rustpy-syntax",
  "serde",
  "tempfile",
 ]

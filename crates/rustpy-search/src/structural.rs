@@ -21,7 +21,7 @@ use rustpy_core::{TextRange, TextSize};
 use rustpy_syntax::rowan::NodeOrToken;
 use rustpy_syntax::{parse, Parse, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
-use crate::db::FileInfo;
+use rustpy_semantic::FileInfo;
 
 /// Restricts what a placeholder may bind to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

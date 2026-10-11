@@ -24,7 +24,6 @@ pub mod module;
 pub mod narrow;
 pub mod scope;
 pub mod static_cond;
-pub mod structural;
 pub mod stub_docs;
 pub mod typeshed;
 pub mod types;
