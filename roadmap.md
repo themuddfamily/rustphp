@@ -450,6 +450,15 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — All four paused backlog branches are independently reviewed and
+  merged: plugins `6f39a3a`, run/test `1a32534`, networking/secrets `c9595a1`,
+  persistent index `a3873f9`. Focused regressions and rebuilt-binary Xvfb checks
+  passed. Import completion uses a separate worker with isolated unsaved-buffer
+  analysis; server reruns preserve output on failure and release sockets before
+  replacement; bridge peers and native certificate restrictions are checked.
+  Combined workspace validation is running. These are backlog repairs; roadmap
+  completion marks remain unchanged pending section-by-section gap analysis.
+
 - 2026-10-11 — Resumed review backlog with gpt-6.1-sol agents. Plugins fixes
   independently reviewed and merged (`6f39a3a`): validate plugin program paths
   with the runtime command syntax, preserve hostile filenames and literal macro
