@@ -206,21 +206,51 @@ that list. This file tells the next agent where the work stands and how to conti
   `/tmp/rustpy-file-sync-ambient-write-evidence.txt`; this failed gate is not a pass.
   The repair passed full UI tests (592 passed, one ignored), Clippy, ten repeated
   author file-sync runs and 33 independent repeated tests with unchanged source
-  hashes. Encoding plus isolation merged cleanly as `6156a96`; combined current
-  main gates remain pending. Evidence: `/tmp/rustpy-encoding-independent/` and
+  hashes. Encoding plus isolation merged cleanly as `6156a96`. Combined main
+  source passed workspace Clippy, full tests (2,495 passed, zero failed, 17 ignored;
+  116 targets) and desktop build. Gate `62031` exited 2 only because root used a
+  nonexistent stdio script path; the tracked stdio regression rerun in `15749`
+  passed all four cases. Logs: `/tmp/rustpy-foundation-combined-{clippy,tests,build}.log`
+  and `/tmp/rustpy-foundation-combined-stdio-corrected.log`. Evidence: `/tmp/rustpy-encoding-independent/` and
   `/tmp/rustpy-vfs-test-isolation-evidence/outcomes.json`.
   Import ownership candidate `a27f144` retains suppression policy in analysis,
   facts in semantic and the actual optimizer in format. Independent source and
   44-line before/after probe reviews passed; root UI/LSP bridges are approved.
-  Root combined Clippy passed; tests/build continue in session `33163`.
+  First gate `33163` passed; merged encoding/CRLF candidate `b3be900` passed
+  workspace Clippy, 954 affected tests (zero failures, two ignored), build and
+  tracked stdio (`27761`). Native Optimize Imports saved expected Unicode source.
+  Actual LSP organize-imports uncovered retained imports losing `noqa` comments;
+  ownership merge is held for a reviewed comment-preservation repair in
+  `crates/rustpy-format/src/imports.rs`. Evidence:
+  `/tmp/rustpy-imports-owner-native/lsp-organize.log` (failed suppression case)
+  and `optimized.png` (passing ordinary case); do not claim all native cases passed.
   Debugger column candidate `3b375e6` explicitly preserves debugpy scalar
   compatibility and converts incoming frame columns for actual poll, frame
   picker and Show Execution Point. It guards the previous caret if opening the
-  target fails. Independent source review passed; combined gates run in `29734`,
-  followed by Xvfb acceptance. No whole column-conversion row mark is inferred.
+  target fails. Independent source review, workspace Clippy, 623 debugger/UI tests
+  (zero failures, one ignored), build and tracked stdio passed. Root Xvfb exception,
+  frame-picker and Show Execution Point probes plus a fresh independent repetition
+  returned to the actual slash at 1:15; persisted caret column 14 confirms it.
+  Evidence: `/tmp/rustpy-dap-column-native/` and `/tmp/rustpy-dap-column-review/`.
+  Merged as `ddcd759`. Current combined source `d8cc617` passed workspace
+  all-target Clippy with denied warnings, full tests (2,500 passed, zero failures,
+  17 ignored; 116 targets), desktop build and all four tracked stdio cases;
+  root gate `43135` closed successfully. Logs:
+  `/tmp/rustpy-foundation-final-{clippy,tests,build,stdio}.log`. No whole
+  column-conversion row mark is inferred.
   Next independent source work covers text undo tree/nested transactions and
   session scroll capture/restore in non-overlapping text and editor-view areas.
-  Full workspace-layout ownership and these foundation rows remain partial.
+  Undo core `d4cb733` passed 50 tests, Clippy and independent 5,000-operation
+  branch/prune/nested rollback stress. Root connected Undo History picker and
+  actual nested Code Cleanup commands are frozen at `55c93e2` in
+  `/tmp/rustpy-undo-owner`; independent source review passed. Workspace Clippy,
+  text/UI tests and build run in root `90104`; native picker acceptance remains
+  pending. Source remains isolated from main until acceptance. Session focused
+  tests found a real deferred-layout scroll bug (three passed, one failed); author
+  is repairing retry/cancellation/loaded-empty handling before freezing source.
+  Further audited workspace-owner gaps are project environment generation, shared
+  UI/LSP diagnostic composition and project-wide usage scan orchestration; a
+  project duplicate-fragment detector was not found. Full workspace-layout ownership and these foundation rows remain partial.
   All foundation agents were explicitly created using `gpt-6.1-sol`; the user
   reaffirmed that model and superseded every historical Opus/Claude instruction.
   No nested delegation.

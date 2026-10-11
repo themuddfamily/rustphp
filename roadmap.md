@@ -450,6 +450,10 @@ equivalent and are listed only for completeness.
 
 ## Status log
 
+- 2026-10-11 — Combined source `d8cc617` passed workspace all-target Clippy, full tests (2,500 passed, zero failed, 17 ignored; 116 targets), desktop build and all four real-stdio regressions (`43135`). Undo core passed independent 5,000-operation stress; its connected picker and nested Code Cleanup bridge remain isolated for final gates/native acceptance. Import comment repair and deferred session scrolling remain under author validation. Roadmap counts remain 74 complete, 215 partial, two cross-reference placeholders.
+
+- 2026-10-11 — Encoding/owner/CRLF combined main passed Clippy, 2,495 tests (zero failures, 17 ignored), build and corrected tracked stdio. Independently reviewed debugger frame columns merged as `ddcd759` after actual Xvfb exception/picker/execution-point checks. Import owner candidate passed 954 affected tests and ordinary native optimization, but real LSP suppression-comment loss blocks acceptance pending repair. Undo and session-scroll batches remain under implementation/review; complete feature marks are not inferred from partial gates.
+
 - 2026-10-11 — Reviewed structural search and Local History engines moved to their actual owners and passed independent Xvfb replacement/revert checks. CRLF LSP boundary fix passed real-stdio UTF-8/16/32 probes. Fallible encoding consumers and isolated file-sync test fixtures merged as `6156a96`; author and independent scoped gates passed, combined main gates pending. Import optimizer ownership and connected debugger-column navigation are under root combined validation. Undo tree/nested transactions and session scroll batches started independently. Foundation partial marks remain unchanged until their complete requirements are proved.
 
 - 2026-10-11 — User reaffirmed `gpt-6.1-sol` for every agent; historical Opus/Claude

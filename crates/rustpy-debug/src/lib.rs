@@ -4,5 +4,5 @@ pub mod dap;
 pub mod model;
 pub mod session;
 
-pub use model::{Breakpoint, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget};
+pub use model::{Breakpoint, ColumnEncoding, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget};
 pub use session::{DebugSession, DebugState, EvalResult, LaunchSetup, ReplEntry, ReplItem, Scope, StackFrame, Variable, Watch};
