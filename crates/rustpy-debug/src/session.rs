@@ -15,7 +15,7 @@ use rustpy_run::{OutputChunk, OutputKind};
 use serde_json::{json, Value};
 
 use crate::dap::{DapClient, Message};
-pub use crate::model::{apply_completion, breakpoint_rejection, completion_position, dap_breakpoints, debug_command, identifier_start, log_expression, Breakpoint, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget};
+pub use crate::model::{apply_completion, breakpoint_rejection, completion_position, dap_breakpoints, debug_command, identifier_start, log_expression, Breakpoint, ColumnEncoding, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugState {
@@ -32,6 +32,7 @@ pub struct StackFrame {
     pub name: String,
     pub path: Option<PathBuf>,
     pub line: usize,
+    /// One-based wire column, in [`DebugSession::column_encoding`] units.
     pub column: usize,
     /// Library / stdlib frame (deemphasized).
     pub is_library: bool,
@@ -1076,12 +1077,18 @@ impl DebugSession {
         self.request("setVariable", json!({ "variablesReference": reference, "name": name, "value": value }), Pending::SetVariable { reference, name: name.to_string(), epoch });
     }
 
-    /// Asks for debug console completions of `text` with the cursor at byte offset `cursor`;
+    /// Encoding used by this debugpy session for completion and frame columns.
+    /// debugpy/pydevd uses scalar indices rather than the DAP UTF-16 contract.
+    pub fn column_encoding(&self) -> ColumnEncoding {
+        ColumnEncoding::DebugpyScalar
+    }
+
+    /// Asks for debug console completions of `text` with a UTF-8 byte cursor;
     /// the answer arrives in `completions`.
     pub fn request_completions(&mut self, text: &str, cursor: usize) {
         let Some(frame) = self.frames.get(self.selected_frame) else { return };
         let fid = frame.id;
-        let (line, column) = completion_position(text, cursor);
+        let (line, column) = self.column_encoding().position(text, cursor);
         self.completion_seq += 1;
         let (id, epoch) = (self.completion_seq, self.stop_epoch);
         self.completions = None;
@@ -1552,6 +1559,23 @@ mod tests {
         assert!(wait_until(&mut s, |s| !s.is_active(), 10));
     }
 
+    #[test]
+    fn exception_frame_columns_use_debugpy_scalar_compatibility() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let line = "(\"😀e\u{301}\", 1)[1] / 0";
+        let (mut s, script) = launch_script(23, &py, dir.path(), "columns.py", &format!("{line}\n"), "", |p| setup(p, vec![]));
+        assert!(wait_until(&mut s, |s| s.is_stopped() && s.exception_info.is_some() && !s.frames.is_empty(), 30), "state={:?}", s.state);
+        let frame = s.frames.iter().find(|f| f.path.as_ref() == Some(&script)).expect("source frame");
+        assert_eq!(frame.line, 1);
+        assert_eq!(frame.column, 15, "installed debugpy reports the slash in scalar units");
+        let byte = s.column_encoding().byte_offset(line, frame.column);
+        assert_eq!(byte, line.find('/').unwrap());
+        assert_eq!(ColumnEncoding::Utf16.column(line, byte), 16);
+        s.stop();
+        assert!(wait_until(&mut s, |s| !s.is_active(), 10));
+    }
+
     /// Interpreter options used to end up after debugpy's switches, which it rejects.
     #[test]
     fn interpreter_options_reach_the_debuggee() {
@@ -1595,6 +1619,21 @@ mod tests {
         s.request_completions(multi, multi.len());
         assert!(wait_until(&mut s, |s| s.completions.is_some(), 10));
         assert!(s.completions.as_ref().unwrap().items.iter().any(|c| c.label == "count"), "{:?}", s.completions);
+        // Astral characters distinguish debugpy scalar columns from standard
+        // UTF-16. The suffix keeps an oversized column from clamping at EOF.
+        for (text, label) in [
+            ("('😀', items.appzzz)", "append"),
+            ("('e\u{301}', items.appzzz)", "append"),
+            ("('😀e\u{301}', items.appzzz)", "append"),
+            ("func('😀e\u{301}', itezzz)", "items"),
+            ("func('😀e\u{301}', items.appzzz)", "append"),
+            ("'😀e\u{301}'\nitems.appzzz", "append"),
+        ] {
+            let cursor = text.find("zzz").unwrap();
+            s.request_completions(text, cursor);
+            assert!(wait_until(&mut s, |s| s.completions.is_some(), 10));
+            assert!(s.completions.as_ref().unwrap().items.iter().any(|c| c.label == label), "{text}: {:?}", s.completions);
+        }
         // The console log stays in order: input, result.
         s.evaluate_repl("items + [9]");
         assert!(wait_until(&mut s, |s| s.repl.iter().any(|r| matches!(&r.entry, ReplEntry::Value(v) if v.value == "[7, 8, 9]" && v.variables_reference != 0 && v.name == "items + [9]")), 10), "{:?}", s.repl);
