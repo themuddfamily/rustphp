@@ -178,7 +178,7 @@ equivalent and are listed only for completeness.
 - [~] Intention bulb (Alt+Enter) with grouped actions: quick fixes, intentions, inspection toggles, "Edit inspection profile setting", "Disable inspection", "Run inspection on…", "Suppress for statement/function/class/file"
 - [~] External change reload prompt, read-only prompts, "File was changed in editor and on disk" conflict dialog, "Make writable" for read-only files
 - [~] Code style application on paste/typing (indent), EditorConfig (`.editorconfig`) support with import of `root`, `indent_style`, `indent_size`, `tab_width`, `end_of_line`, `charset`, `trim_trailing_whitespace`, `insert_final_newline`, `max_line_length`, and `ij_*` IDE properties
-- [x] Encoding/line separator status bar widgets with change actions (convert file; "Reload in…")
+- [~] Encoding/line separator status bar widgets with change actions (convert file; "Reload in…") — separator conversion exists; encoding conversion and explicit reload actions remain missing
 - [~] Line separators: change for file / project, warn on mixed, "Convert Line Separators"
 - [~] Macros: record (Edit → Macros → Start/Stop Macro Recording), play back, edit, bind shortcut
 - [x] Quick Lists (user-defined action lists invoked by shortcut) — Ctrl+Alt+Shift+Q popup, list edited in Settings › Keymap
@@ -449,6 +449,8 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — Reviewed actual project usages ownership and UI/LSP clients are integrated: 1,051 connected tests plus Clippy/build/stdio and fresh Unicode/dirty-overlay usages, callers and rename acceptance; combined main passed all 2,584 tests (17 ignored). Raw-CR REPL completion and save-policy encoding preflight repairs were independently reviewed and integrated; new combined gates are next. Marker client union remains isolated pending runtime/native gates. Encoding-status row corrected to partial after a concrete audit found missing Convert/Reload actions; foundation encoding, save-policy and workspace-layout rows remain partial.
 
 - 2026-10-11 — Independently reviewed same-process debugger port leases are integrated after 38/38 tests, strict affected Clippy and actual four-session ownership proof; all 32 original tests/assertions remain byte-identical. The new debugger finding is fixed in scope; fresh full combined-main gates are next before push. Marker backend passed 66 tests and independent source review; real UI adapters remain pending. Usages connected union passed source review and workspace Clippy, with tests/build/stdio running. Counts remain 76/213/2.
 

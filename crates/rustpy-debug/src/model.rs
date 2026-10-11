@@ -349,15 +349,28 @@ impl ColumnEncoding {
     /// Convert a byte cursor in multi-line input to a one-based line and column.
     pub fn position(self, text: &str, cursor: usize) -> (usize, usize) {
         let cursor = floor_boundary(text, cursor);
-        let before = &text[..cursor];
-        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
-        (before.matches('\n').count() + 1, self.column(&text[line_start..], cursor - line_start))
+        let bytes = text.as_bytes();
+        let (mut line, mut line_start, mut offset) = (1, 0, 0);
+        while offset < cursor {
+            let separator = match bytes[offset] {
+                b'\r' if bytes.get(offset + 1) == Some(&b'\n') => 2,
+                b'\r' | b'\n' => 1,
+                _ => { offset += 1; continue; }
+            };
+            // A cursor inside CRLF belongs to the preceding line's end.
+            if offset + separator > cursor {
+                break;
+            }
+            offset += separator;
+            line += 1;
+            line_start = offset;
+        }
+        (line, self.column(&text[line_start..], cursor - line_start))
     }
 }
 
 fn source_line(text: &str) -> &str {
-    let line = text.split_once('\n').map(|(line, _)| line).unwrap_or(text);
-    line.strip_suffix('\r').unwrap_or(line)
+    text.split(['\r', '\n']).next().unwrap_or(text)
 }
 
 /// debugpy completion position for a UTF-8 byte cursor. Kept for existing
@@ -575,6 +588,33 @@ mod tests {
         assert_eq!(ColumnEncoding::DebugpyScalar.column(line, 5), 3);
         assert_eq!(ColumnEncoding::Utf16.column("e\u{301}", 3), 3, "combining mark is a separate code unit");
         assert_eq!(ColumnEncoding::Utf16.position("", usize::MAX), (1, 1));
+    }
+
+    #[test]
+    fn physical_newlines_preserve_column_units_and_cursor_boundaries() {
+        let content = "😀e\u{301}";
+        for encoding in [ColumnEncoding::Utf16, ColumnEncoding::DebugpyScalar] {
+            let end_column = encoding.column(content, content.len());
+            for separator in ["\r", "\n", "\r\n"] {
+                let text = format!("{content}{separator}z");
+                assert_eq!(encoding.position(&text, content.len()), (1, end_column));
+                if separator == "\r\n" {
+                    assert_eq!(encoding.position(&text, content.len() + 1), (1, end_column));
+                }
+                assert_eq!(encoding.position(&text, content.len() + separator.len()), (2, 1));
+                assert_eq!(encoding.position(&text, usize::MAX), (2, 2));
+                assert_eq!(encoding.column(&text, usize::MAX), end_column);
+                assert_eq!(encoding.byte_offset(&text, usize::MAX), content.len());
+                assert_eq!(encoding.position(&text, 3), (1, 1));
+                assert_eq!(encoding.position(&text, 6), (1, encoding.column(content, 5)));
+                for byte in content.char_indices().map(|(byte, _)| byte).chain([content.len()]) {
+                    assert_eq!(encoding.byte_offset(&text, encoding.column(&text, byte)), byte);
+                }
+                assert_eq!(encoding.position(&format!("{content}{separator}"), usize::MAX), (2, 1));
+            }
+            assert_eq!(encoding.position("a\rb\r\nc\nd", usize::MAX), (4, 2));
+            assert_eq!(encoding.position("\r\n\r\n", 3), (2, 1));
+        }
     }
 
     #[test]
