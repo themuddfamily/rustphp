@@ -67,7 +67,7 @@ fn name_fixes(file: &Arc<FileInfo>, text: &str, name_node: &SyntaxNode, name: &s
         }
     }
     if let Some(range) = func_scope {
-        if let Some(func) = crate::refactor::node_with_range(&file.parse.syntax_node(), range).and_then(ast::FuncDef::cast) {
+        if let Some(func) = crate::edit_helpers::node_with_range(&file.parse.syntax_node(), range).and_then(ast::FuncDef::cast) {
             if let Some(edit) = create_parameter(&func, name) {
                 fixes.push(QuickFix { title: format!("Create parameter '{name}'"), edits: vec![edit] });
             }

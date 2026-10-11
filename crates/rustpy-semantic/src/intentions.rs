@@ -14,7 +14,7 @@ use rustpy_syntax::ast::{self, AstNode};
 use rustpy_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::db::{Analysis, FileInfo};
-use crate::refactor::{after_last_line, ancestor_at, deletion_range, element_with_comma, indent_at, is_assignment_target, is_atom, line_start, normalize, reindent, rng, slice, stmt_lines, token_at, Edit};
+use crate::edit_helpers::{after_last_line, ancestor_at, deletion_range, element_with_comma, indent_at, is_assignment_target, is_atom, line_start, normalize, reindent, rng, slice, stmt_lines, token_at, Edit};
 use crate::scope::BindingKind;
 
 /// A code-transform intention: a title and the edits that apply it.
@@ -24,9 +24,9 @@ pub struct Intention {
     pub edits: Vec<Edit>,
 }
 
-/// Applies `edits` to `text` (same as [`crate::refactor::apply_edits`]).
+/// Applies `edits` to `text` (same as [`crate::edit_helpers::apply_edits`]).
 pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
-    crate::refactor::apply_edits(text, edits)
+    crate::edit_helpers::apply_edits(text, edits)
 }
 
 type IntentionFn = fn(&Arc<FileInfo>, TextSize) -> Option<Intention>;
@@ -1195,7 +1195,7 @@ pub fn move_import_to_top(file: &Arc<FileInfo>, offset: TextSize) -> Option<Inte
     let offset = crate::clamp_offset(file, offset);
     let (root, text) = root_and_text(file);
     let stmt = token_at(&root, offset)?.parent_ancestors().find(|n| matches!(n.kind(), SyntaxKind::IMPORT_STMT | SyntaxKind::IMPORT_FROM_STMT))?;
-    let insert_at: usize = crate::inspections::import_insert_offset(file).into();
+    let insert_at: usize = crate::import_placement::import_insert_offset(file).into();
     let start: usize = stmt.text_range().start().into();
     let at_top = stmt.parent().is_some_and(|p| p.kind() == SyntaxKind::MODULE);
     if at_top && start < insert_at {

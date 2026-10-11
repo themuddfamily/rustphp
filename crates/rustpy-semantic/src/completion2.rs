@@ -670,7 +670,7 @@ pub fn import_edit_for(file: &FileInfo, module: &str, name: &str) -> (TextRange,
                 }
             }
         }
-        return (TextRange::empty(crate::inspections::import_insert_offset(file)), format!("import {module}\n"));
+        return (TextRange::empty(crate::import_placement::import_insert_offset(file)), format!("import {module}\n"));
     }
     for stmt in m.statements() {
         let ast::Stmt::ImportFrom(imp) = &stmt else { continue };
@@ -685,7 +685,7 @@ pub fn import_edit_for(file: &FileInfo, module: &str, name: &str) -> (TextRange,
             return (TextRange::empty(last.syntax().text_range().end()), format!(", {name}"));
         }
     }
-    (TextRange::empty(crate::inspections::import_insert_offset(file)), format!("from {module} import {name}\n"))
+    (TextRange::empty(crate::import_placement::import_insert_offset(file)), format!("from {module} import {name}\n"))
 }
 
 // ---------------------------------------------------------------------------

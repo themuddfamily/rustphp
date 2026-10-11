@@ -324,7 +324,7 @@ fn keyword_param(def: &Definition) -> Option<KeywordParam> {
     if scope.kind != ScopeKind::Function {
         return None;
     }
-    let func = crate::refactor::node_with_range(&def.file.parse.syntax_node(), scope.range).and_then(ast::FuncDef::cast)?;
+    let func = crate::edit_helpers::node_with_range(&def.file.parse.syntax_node(), scope.range).and_then(ast::FuncDef::cast)?;
     let params = func.params()?;
     let (mut found, mut first, mut slash_after) = (false, false, false);
     let mut plain_seen = 0;
@@ -349,7 +349,7 @@ fn keyword_param(def: &Definition) -> Option<KeywordParam> {
     if matches!(func.name_text().as_str(), "__init__" | "__new__") {
         if let Some(class_scope) = scope.parent.map(|p| scopes.scope(p)).filter(|s| s.kind == ScopeKind::Class) {
             callee_names.extend(class_scope.name.as_ref().map(|n| n.to_string()));
-            constructor = crate::refactor::node_with_range(&def.file.parse.syntax_node(), class_scope.range).and_then(ast::ClassDef::cast).map(|c| (c, func.clone()));
+            constructor = crate::edit_helpers::node_with_range(&def.file.parse.syntax_node(), class_scope.range).and_then(ast::ClassDef::cast).map(|c| (c, func.clone()));
         }
     }
     let method_name = func.is_method().then(|| func.name_text());
@@ -382,7 +382,7 @@ fn untyped_receiver_call(inf: &Inferer<'_>, file: &Arc<FileInfo>, kw: &SyntaxNod
 /// `func_range`: Sphinx `:param name:` / `:param type name:` / `:type
 /// name:`, Google `name (type):` / `name:` and NumPy `name : type` entries.
 pub(crate) fn docstring_param_ranges(file: &FileInfo, func_range: TextRange, name: &str) -> Vec<TextRange> {
-    let Some(func) = crate::refactor::node_with_range(&file.parse.syntax_node(), func_range).and_then(ast::FuncDef::cast) else { return Vec::new() };
+    let Some(func) = crate::edit_helpers::node_with_range(&file.parse.syntax_node(), func_range).and_then(ast::FuncDef::cast) else { return Vec::new() };
     let Some(doc) = func.docstring() else { return Vec::new() };
     let r = doc.syntax().text_range();
     let start = usize::from(r.start());
@@ -417,7 +417,7 @@ pub(crate) fn docstring_param_ranges(file: &FileInfo, func_range: TextRange, nam
 /// The import alias node of an import binding (`helper as h` in `from m
 /// import helper as h`).
 fn import_alias_of(file: &FileInfo, b: &crate::scope::Binding) -> Option<ast::ImportAlias> {
-    let node = crate::refactor::node_with_range(&file.parse.syntax_node(), b.node_range)?;
+    let node = crate::edit_helpers::node_with_range(&file.parse.syntax_node(), b.node_range)?;
     node.ancestors().find_map(ast::ImportAlias::cast)
 }
 
@@ -1474,7 +1474,7 @@ pub fn apply_rename_edits(text: &str, edits: &[(TextRange, String)], old_name: &
             return Err(format!("the file changed since it was analysed (expected '{old_name}' at offset {})", usize::from(r.start())));
         }
     }
-    crate::refactor::try_apply_edits(text, edits)
+    crate::edit_helpers::try_apply_edits(text, edits)
 }
 
 #[cfg(test)]
@@ -1494,7 +1494,7 @@ mod tests {
     }
 
     fn apply(src: &str, edits: &[(TextRange, String)]) -> String {
-        crate::refactor::apply_edits(src, edits)
+        crate::edit_helpers::apply_edits(src, edits)
     }
 
     fn edits_for<'a>(r: &'a RenameEdits, path: &str) -> &'a [(TextRange, String)] {

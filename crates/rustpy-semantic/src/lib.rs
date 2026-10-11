@@ -1,6 +1,8 @@
 //! RustPy IDE — semantic model: scopes, bindings, name resolution, module
 //! index, typeshed stubs and type inference (roadmap §2.2).
 
+pub mod edit_helpers;
+pub mod import_placement;
 pub mod endpoints;
 pub mod external_docs;
 pub mod runtime_docs;

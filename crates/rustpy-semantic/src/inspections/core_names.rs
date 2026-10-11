@@ -1406,7 +1406,7 @@ mod tests {
 
     fn apply(src: &str, problems: &[Problem], code: &str, title: &str) -> String {
         let fix = problems.iter().filter(|p| p.diagnostic.code == code).flat_map(|p| p.fixes.iter()).find(|f| f.title.starts_with(title)).unwrap_or_else(|| panic!("no fix {title}"));
-        crate::refactor::apply_edits(src, &fix.edits)
+        crate::edit_helpers::apply_edits(src, &fix.edits)
     }
 
     #[test]

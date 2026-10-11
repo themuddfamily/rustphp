@@ -20,7 +20,7 @@ use rustpy_syntax::SyntaxKind;
 
 use crate::calls::{function_call_sites, CallSite};
 use crate::db::{Analysis, FileInfo};
-use crate::refactor::{ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice, Edit};
+use crate::edit_helpers::{ancestor_at, apply_edits, indent_at, is_identifier, node_with_range, slice, Edit};
 use crate::refactor2::MultiFileRefactoring;
 use crate::scope::BindingKind;
 pub use crate::types::ParamKind;
@@ -547,7 +547,7 @@ fn rebuild_call(model: &SignatureModel, site: &CallSite, args: &ast::ArgList, te
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::refactor::apply_edits;
+    use crate::edit_helpers::apply_edits;
     use std::path::Path;
 
     struct Project {

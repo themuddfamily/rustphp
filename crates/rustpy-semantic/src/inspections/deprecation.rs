@@ -284,7 +284,7 @@ impl Checker<'_> {
                 .iter()
                 .map(|id| def.file.scopes.binding(*id))
                 .filter(|x| matches!(x.kind, BindingKind::Function))
-                .filter_map(|x| crate::refactor::node_with_range(&root, x.node_range).and_then(ast::FuncDef::cast))
+                .filter_map(|x| crate::edit_helpers::node_with_range(&root, x.node_range).and_then(ast::FuncDef::cast))
                 .filter(|f| f.has_decorator("overload") || f.has_decorator("typing.overload") || f.has_decorator("typing_extensions.overload"))
                 .map(|f| f.syntax().text_range())
                 .collect();
