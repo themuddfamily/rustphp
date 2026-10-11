@@ -8,6 +8,7 @@ use ropey::{Rope, RopeSlice};
 use rustpy_core::{Position, TextRange, TextSize};
 
 use crate::encoding::{Encoding, EncodingError, LineEnding};
+use crate::marker::{Affinity, DocumentId, JournalCursor, MarkerError, MarkerId, MarkerPosition, MarkerStore, PointDeletion, RangeDeletion};
 use crate::undo::{HistoryEntry, HistoryError, HistoryId, Step, TransactionToken, UndoHistory};
 
 /// A caret with an anchor; `anchor == head` means no selection.
@@ -112,6 +113,8 @@ pub struct Document {
     saved_format: (LineEnding, Encoding, bool),
     read_only: bool,
     undo: UndoHistory,
+    markers: MarkerStore,
+    marker_frames: Vec<(TransactionToken, MarkerStore)>,
     /// Recent `(version_after, edits)` pairs for incremental consumers.
     change_log: VecDeque<(u64, Vec<Edit>)>,
 }
@@ -143,6 +146,8 @@ impl Document {
             saved_format: (line_ending, Encoding::Utf8, mixed),
             read_only: false,
             undo: UndoHistory::new(UNDO_LIMIT),
+            markers: MarkerStore::new(),
+            marker_frames: Vec::new(),
             change_log: VecDeque::new(),
         }
     }
@@ -169,11 +174,21 @@ impl Document {
     /// [`Document::reload_from_bytes`] with a document decoded elsewhere (a
     /// background task reloading a large file): `loaded` replaces the
     /// content, the version keeps increasing and read-only stays as it was.
+    /// Source and destination history, transactions, markers and cursors expire.
+    /// The loaded content, format and saved/dirty identities are preserved.
     pub fn reload_from(&mut self, loaded: Document) {
         let (version, read_only) = (self.version, self.read_only);
         *self = loaded;
         self.version = version + 1;
         self.read_only = read_only;
+        // A reload is a new incarnation, even if its source was edited or marked.
+        // Preserve loaded content/save identities, but expire all external handles.
+        self.incarnation = Arc::new(());
+        self.markers = MarkerStore::new();
+        self.marker_frames.clear();
+        self.undo = UndoHistory::new(UNDO_LIMIT);
+        self.undo.restore_content_identity(0, self.content_id);
+        self.change_log.clear();
     }
 
     /// Serializes the document using its encoding and line-ending convention.
@@ -508,12 +523,17 @@ impl Document {
     /// Ordinary undo/redo and history selection are unavailable while scopes are active.
     pub fn begin_transaction(&mut self, before: &[Selection], label: Option<&str>) -> Result<TransactionToken, HistoryError> {
         if self.read_only { return Err(HistoryError::ReadOnly); }
-        Ok(self.undo.begin(before.to_vec(), label.map(str::to_owned), self.content_id, self.content_checkpoint()))
+        let token = self.undo.begin(before.to_vec(), label.map(str::to_owned), self.content_id, self.content_checkpoint());
+        self.marker_frames.push((token, self.markers.clone()));
+        Ok(token)
     }
 
     /// Commits the innermost scope. Nested commits join their parent; empty scopes add no unit.
     pub fn commit_transaction(&mut self, token: TransactionToken, after: &[Selection]) -> Result<(), HistoryError> {
-        self.undo.commit(token, after.to_vec())
+        self.undo.commit(token, after.to_vec())?;
+        let (frame_token, _) = self.marker_frames.pop().expect("marker scope matches undo scope");
+        debug_assert_eq!(frame_token, token);
+        Ok(())
     }
 
     /// Reverts the innermost scope and restores its initial selections. Save state and
@@ -523,6 +543,9 @@ impl Document {
         for step in t.steps.iter().rev() { self.apply_raw(&step.inverse); }
         self.content_id = t.content_before;
         self.recognize_restored_content(&checkpoint);
+        let (frame_token, markers) = self.marker_frames.pop().expect("marker scope matches undo scope");
+        debug_assert_eq!(frame_token, token);
+        self.markers = markers;
         Ok(t.before)
     }
 
@@ -531,6 +554,46 @@ impl Document {
     /// Bounds retained edit units across all branches. Old alternate leaves are removed
     /// first, then the oldest active ancestors. The current state always remains valid.
     pub fn set_undo_limit(&mut self, limit: usize) -> Result<(), HistoryError> { self.undo.set_limit(limit) }
+
+    /// Identity changes on reset/reload, even when two documents have equal versions/text.
+    pub fn identity(&self) -> DocumentId { self.markers.document() }
+
+    /// Attaches a point in UTF-8 byte coordinates. Metadata attachment is allowed read-only.
+    pub fn point_marker(&mut self, at: TextSize, affinity: Affinity, deletion: PointDeletion) -> Result<MarkerId, MarkerError> {
+        self.check_marker_offset(at)?;
+        Ok(self.markers.point(at, affinity, deletion))
+    }
+
+    /// Attaches a range with independent boundary insertion affinities and deletion policy.
+    /// Crossed endpoints collapse at mapped start. No text, version or undo unit changes.
+    pub fn range_marker(&mut self, range: TextRange, start: Affinity, end: Affinity, deletion: RangeDeletion) -> Result<MarkerId, MarkerError> {
+        self.check_marker_offset(range.start())?;
+        self.check_marker_offset(range.end())?;
+        Ok(self.markers.range(range, start, end, deletion))
+    }
+
+    /// Current position, or None after deletion invalidates the marker. Ordinary undo does
+    /// not revive invalidated markers. Explicit rollback restores exact pre-scope metadata,
+    /// including removed/invalidated markers; markers created in that scope expire instead.
+    pub fn marker(&self, id: MarkerId) -> Result<Option<MarkerPosition>, MarkerError> { self.markers.get(id) }
+
+    /// Removes marker metadata. Transaction rollback can restore a pre-scope removed marker.
+    pub fn remove_marker(&mut self, id: MarkerId) -> Result<(), MarkerError> { self.markers.remove(id) }
+
+    pub fn journal_cursor(&self) -> JournalCursor { JournalCursor { document: self.identity(), version: self.version } }
+
+    /// Identity-guarded edit batches after a cursor, oldest first, with original coordinates
+    /// per step (including undo/redo/rollback). Eager markers do not depend on log retention.
+    pub fn edits_since(&self, cursor: JournalCursor) -> Result<Vec<&[Edit]>, MarkerError> {
+        if cursor.document != self.identity() { return Err(MarkerError::ForeignDocument); }
+        self.changes_since(cursor.version).ok_or(MarkerError::JournalExpired)
+    }
+
+    fn check_marker_offset(&self, at: TextSize) -> Result<(), MarkerError> {
+        if at > self.len() { return Err(MarkerError::OutOfBounds(at)); }
+        if self.rope.char_to_byte(self.rope.byte_to_char(at.into())) != usize::from(at) { return Err(MarkerError::NotCharBoundary(at)); }
+        Ok(())
+    }
 
     /// Changes applied after `version`, oldest first, or `None` if the log no
     /// longer covers that version (caller must do a full refresh).
@@ -585,6 +648,16 @@ impl Document {
 
     /// Applies sorted, non-overlapping edits from last to first.
     fn apply_raw(&mut self, edits: &[Edit]) {
+        if !self.markers.is_empty() {
+            // An accepted identical replacement still has history/version semantics,
+            // but it must not delete or move metadata attached to unchanged text.
+            let changed: Vec<&Edit> = edits.iter().filter(|edit| {
+                let start = self.rope.byte_to_char(edit.range.start().into());
+                let end = self.rope.byte_to_char(edit.range.end().into());
+                !self.rope.slice(start..end).chars().eq(edit.text.chars())
+            }).collect();
+            self.markers.apply(&changed);
+        }
         for e in edits.iter().rev() {
             let s = self.rope.byte_to_char(e.range.start().into());
             let en = self.rope.byte_to_char(e.range.end().into());
