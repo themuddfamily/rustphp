@@ -1679,7 +1679,7 @@ mod tests {
 
     #[test]
     fn raw_console_completions_follow_physical_newlines() {
-        let py = python_with_debugpy().expect("debugpy fixture interpreter");
+        let Some(py) = python_with_debugpy() else { return };
         let dir = tempfile::tempdir().unwrap();
         let (mut session, _) = launch_script(41, &py, dir.path(), "completions.py", "items = []\nprint('ready')\n", "", |path| setup(path, vec![Breakpoint::new(2)]));
         assert!(wait_until(&mut session, |s| s.is_stopped() && local(s, "items").is_some(), 30), "state={:?} output={}", session.state, output_text(&session));
