@@ -4,8 +4,8 @@
 //! and Delete in the Project view, and Move (F6).
 
 use super::*;
-use rustpy_semantic::refactor::{MoveTarget, SafeDeleteError};
-use rustpy_semantic::refactor2::{self, FileOp};
+use rustpy_refactor::refactor::{MoveTarget, SafeDeleteError};
+use rustpy_refactor::refactor2::{self, FileOp};
 
 /// Safe Delete found usages: offer "Delete Anyway".
 pub(super) struct SafeDeleteState {
@@ -300,7 +300,7 @@ impl IdeApp {
         let typed = typed.trim();
         let name = typed.strip_suffix(".py").unwrap_or(typed);
         let Some(analysis) = self.analysis_handle() else { return Err("No project".into()) };
-        self.save_all();
+        if !self.save_all() { return Err("Save failed; refactoring cancelled".into()); }
         self.sync_open_tabs_now();
         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
         let files = self.project_files();

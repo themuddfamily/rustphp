@@ -4,7 +4,7 @@
 //! structure is saved in the shareable `.rustpy/project.json`.
 
 use super::*;
-use rustpy_settings::project::{ProjectModel, RootKind};
+use rustpy_project::project::{ProjectModel, RootKind};
 
 /// Widget state of the Project Structure page (kept in egui memory).
 #[derive(Clone, Default)]

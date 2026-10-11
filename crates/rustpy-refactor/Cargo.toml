@@ -12,5 +12,6 @@ rustpy-syntax.workspace = true
 rustpy-semantic.workspace = true
 
 [dev-dependencies]
+rustpy-text.workspace = true
 pretty_assertions.workspace = true
 tempdir = "0.3"

@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+pub mod custom;
+
 use egui::{Color32, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
 use rustpy_highlight::Rgb;
 
@@ -29,6 +31,7 @@ pub fn bundled_font_definitions() -> FontDefinitions {
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
         mono.insert(0, MONO_REGULAR.to_owned());
     }
+    crate::fonts::install_emoji_fallback(&mut fonts);
     fonts
 }
 
@@ -61,6 +64,8 @@ pub fn rgb(c: Rgb) -> Color32 {
 /// Colors for custom-painted chrome (tabs, gutters, tool-window headers).
 #[derive(Clone, Debug)]
 pub struct UiTheme {
+    /// Persistent selection identity; independent of the display name.
+    custom_id: Option<String>,
     pub dark: bool,
     /// The High Contrast theme: white on black, strong borders and focus rings.
     pub high_contrast: bool,
@@ -88,6 +93,7 @@ pub struct UiTheme {
 impl UiTheme {
     pub fn dark() -> Self {
         Self {
+            custom_id: None,
             dark: true,
             high_contrast: false,
             panel_bg: Color32::from_rgb(0x3C, 0x3F, 0x41),
@@ -114,6 +120,7 @@ impl UiTheme {
 
     pub fn light() -> Self {
         Self {
+            custom_id: None,
             dark: false,
             high_contrast: false,
             panel_bg: Color32::from_rgb(0xF2, 0xF2, 0xF2),
@@ -143,6 +150,7 @@ impl UiTheme {
     /// colors keep a contrast ratio of at least 7:1 against the background.
     pub fn high_contrast() -> Self {
         Self {
+            custom_id: None,
             dark: true,
             high_contrast: true,
             panel_bg: Color32::BLACK,
@@ -169,6 +177,12 @@ impl UiTheme {
 
     /// `"Light"`, `"High Contrast"`, otherwise Darcula.
     pub fn for_name(name: &str) -> Self {
+        if name.starts_with(rustpy_settings::ui_themes::PREFIX) {
+            return custom::load(&rustpy_settings::Settings::config_dir(), name).unwrap_or_else(|e| {
+                log::warn!("Cannot load UI theme {name}: {e}; using Dark");
+                Self::dark()
+            });
+        }
         match name {
             "Light" => Self::light(),
             "High Contrast" => Self::high_contrast(),
@@ -177,7 +191,8 @@ impl UiTheme {
     }
 
     /// The name `for_name` reads back (`appearance.theme`).
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &str {
+        if let Some(id) = &self.custom_id { return id; }
         if self.high_contrast {
             "High Contrast"
         } else if self.dark {
@@ -235,6 +250,30 @@ impl UiTheme {
             v.faint_bg_color = Color32::from_rgb(0x1A, 0x1A, 0x1A);
             v.popup_shadow = egui::epaint::Shadow::NONE;
         }
+        if self.custom_id.is_some() {
+            // Preset accessibility geometry stays; custom colors are the user's
+            // choice, including High Contrast overrides.
+            v.window_stroke.color = self.border;
+            v.extreme_bg_color = self.panel_bg_darker;
+            v.faint_bg_color = self.hover_bg;
+            v.selection.stroke.color = self.text;
+            v.hyperlink_color = self.accent;
+            v.text_cursor.stroke.color = self.accent;
+            for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+                w.fg_stroke.color = self.text;
+                w.bg_stroke.color = self.border;
+            }
+            v.widgets.inactive.bg_fill = self.panel_bg_darker;
+            v.widgets.inactive.weak_bg_fill = self.panel_bg;
+            v.widgets.hovered.bg_fill = self.hover_bg;
+            v.widgets.hovered.weak_bg_fill = self.hover_bg;
+            v.widgets.active.bg_fill = self.selection_bg;
+            v.widgets.active.weak_bg_fill = self.selection_bg;
+            v.widgets.open.bg_fill = self.selection_bg;
+            v.widgets.open.weak_bg_fill = self.selection_bg;
+        }
+        // Appearance is an explicit selection, independent of OS light/dark changes.
+        ctx.set_theme(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
         ctx.set_visuals(v);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(6.0, 4.0);

@@ -578,7 +578,8 @@ mod tests {
     /// window spawns it (`app/tools_ui.rs`, `run_invocation`). Returns stdout.
     #[cfg(unix)]
     fn run_like_the_ide(tool: &ExternalTool, file: &Path, project: &Path) -> String {
-        use rustpy_run::{RunConfig, RunConfigKind, RunSession};
+        use rustpy_project::{RunConfig, RunConfigKind};
+        use rustpy_run::RunSession;
         let ctx = crate::external_tools::MacroContext { file: Some(file.to_path_buf()), project_root: Some(project.to_path_buf()), ..Default::default() };
         let inv = crate::external_tools::tool_invocation(tool, &ctx).unwrap();
         let working_dir = inv.working_dir.map(|d| project.join(d)).unwrap_or_else(|| project.to_path_buf());

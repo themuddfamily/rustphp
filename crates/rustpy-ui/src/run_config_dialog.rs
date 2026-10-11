@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use egui::Vec2;
-use rustpy_run::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
+use rustpy_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
 
 use crate::theme::UiTheme;
 

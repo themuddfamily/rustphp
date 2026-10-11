@@ -160,7 +160,7 @@ impl NewProjectState {
     pub fn new(start: PathBuf) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
         std::thread::spawn(move || {
-            let _ = tx.send(rustpy_run::discover_interpreters(None));
+            let _ = tx.send(rustpy_project::discover_interpreters(None));
         });
         let uv = super::project_setup::find_on_path("uv");
         Self { browser: FileBrowser::new(start), name: "pythonProject".into(), kind: ProjectKind::Pure, create_venv: true, use_uv: false, uv, inherit_site_packages: false, base_interpreter: None, interpreters: Vec::new(), interp_rx: Some(rx), create_main: true, git_init: false, error: None }
@@ -318,7 +318,7 @@ impl IdeApp {
 
     pub(super) fn close_project(&mut self) {
         self.save_workspace();
-        self.save_all();
+        if !self.save_all() { return; }
         self.cancel_project_tasks();
         self.forget_all_tabs();
         self.project = None;
@@ -513,18 +513,18 @@ impl IdeApp {
                 let _ = std::fs::create_dir_all(root.join("templates"));
                 let _ = std::fs::create_dir_all(root.join("static"));
                 std::fs::write(root.join("requirements.txt"), "flask>=3.0\n").map_err(|e| e.to_string())?;
-                run_cfg = Some(RunConfig { name: "Flask (app.py)".into(), kind: rustpy_run::RunConfigKind::PythonModule { module: "flask".into() }, parameters: "--app app run --debug".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
+                run_cfg = Some(RunConfig { name: "Flask (app.py)".into(), kind: rustpy_project::RunConfigKind::PythonModule { module: "flask".into() }, parameters: "--app app run --debug".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
             }
             ProjectKind::FastApi => {
                 std::fs::write(root.join("main.py"), "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get(\"/\")\nasync def root() -> dict[str, str]:\n    return {\"message\": \"Hello from FastAPI!\"}\n").map_err(|e| e.to_string())?;
                 std::fs::write(root.join("requirements.txt"), "fastapi>=0.110\nuvicorn[standard]>=0.29\n").map_err(|e| e.to_string())?;
-                run_cfg = Some(RunConfig { name: "FastAPI (uvicorn)".into(), kind: rustpy_run::RunConfigKind::PythonModule { module: "uvicorn".into() }, parameters: "main:app --reload".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
+                run_cfg = Some(RunConfig { name: "FastAPI (uvicorn)".into(), kind: rustpy_project::RunConfigKind::PythonModule { module: "uvicorn".into() }, parameters: "main:app --reload".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
             }
             ProjectKind::Django => {
                 std::fs::write(root.join("requirements.txt"), "django>=5.0\n").map_err(|e| e.to_string())?;
                 // manage.py and the package come from `django startproject`, run with the
                 // new environment once Django is installed into it (project_setup).
-                run_cfg = Some(RunConfig { name: "Django server".into(), kind: rustpy_run::RunConfigKind::Python { script: root.join("manage.py") }, parameters: "runserver".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
+                run_cfg = Some(RunConfig { name: "Django server".into(), kind: rustpy_project::RunConfigKind::Python { script: root.join("manage.py") }, parameters: "runserver".into(), working_dir: Some(root.to_path_buf()), ..Default::default() });
             }
         }
         // Everything the project needs at open time goes to disk first: the run
@@ -578,7 +578,7 @@ impl IdeApp {
         let (tx, rx) = crossbeam_channel::unbounded();
         let root = p.root.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(rustpy_run::discover_interpreters_with(Some(&root), trusted));
+            let _ = tx.send(rustpy_project::discover_interpreters_with(Some(&root), trusted));
         });
         p.interpreter_rx = Some(rx);
     }
@@ -707,7 +707,7 @@ mod tests {
         let gitignore = builder.build().unwrap();
         let ignored = |path: &str, dir: bool| gitignore.matched_path_or_any_parents(Path::new("/p").join(path), dir).is_ignore();
         assert!(!ignored(".rustpy/project.json", false), "the project structure can be committed");
-        for shared in rustpy_settings::project::SHARED_FILES {
+        for shared in rustpy_project::project::SHARED_FILES {
             assert!(!ignored(&format!(".rustpy/{shared}"), false), "{shared} can be shared with a team");
         }
         for per_user in [".rustpy/workspace.json", ".rustpy/deployment.json", ".rustpy/tasks.json", ".rustpy/http-history.log", ".rustpy/coverage/run.coverage"] {
@@ -724,7 +724,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustpy-dir-gitignore-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        rustpy_settings::project::ProjectModel::default().save(&dir).unwrap();
+        rustpy_project::project::ProjectModel::default().save(&dir).unwrap();
         let text = std::fs::read_to_string(dir.join(".rustpy/.gitignore")).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let mut builder = ignore::gitignore::GitignoreBuilder::new("/p/.rustpy");
@@ -733,7 +733,7 @@ mod tests {
         }
         let gitignore = builder.build().unwrap();
         let ignored = |name: &str| gitignore.matched_path_or_any_parents(Path::new("/p/.rustpy").join(name), false).is_ignore();
-        for shared in rustpy_settings::project::SHARED_FILES.into_iter().chain([".gitignore"]) {
+        for shared in rustpy_project::project::SHARED_FILES.into_iter().chain([".gitignore"]) {
             assert!(!ignored(shared), "{shared} can be shared with a team, as documented");
         }
         for per_user in ["workspace.json", "deployment.json", "tasks.json", "http-history.log", "console_history.txt", "runtime_types.json", "coverage/run.coverage", "a-file-of-a-later-version.json"] {

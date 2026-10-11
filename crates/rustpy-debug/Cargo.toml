@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "RustPy IDE: Debug Adapter Protocol client for debugpy"
 
 [dependencies]
+rustpy-project.workspace = true
 rustpy-run.workspace = true
 serde.workspace = true
 serde_json.workspace = true

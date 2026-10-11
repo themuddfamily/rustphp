@@ -727,7 +727,7 @@ mod tests {
         let lines = ["import queue", "q = queue.Queue()", "f = open('data.txt')", "first = f.readline().strip()", "v = 1 if q.empty() else q.get().x", "second = f.readline().strip()", "with open('result.txt', 'w') as out:", "    out.write(first + ',' + second + ',' + str(v))"];
         let script = dir.path().join("hover.py");
         std::fs::write(&script, lines.join("\n") + "\n").unwrap();
-        let mut cfg = rustpy_run::RunConfig::for_script(&script);
+        let mut cfg = rustpy_project::RunConfig::for_script(&script);
         cfg.interpreter = Some(py);
         let breakpoints = HashMap::from([(script.clone(), vec![rustpy_debug::Breakpoint::new(4), rustpy_debug::Breakpoint::new(5)])]);
         let mut s = DebugSession::launch(1, &cfg, None, dir.path(), rustpy_debug::LaunchSetup { breakpoints, ..Default::default() }).expect("launch");
@@ -815,7 +815,7 @@ mod tests {
         let script = dir.path().join("passive.py");
         let code = "count = 0\nclass C:\n    def __repr__(self):\n        global count\n        count += 1\n        return 'C instance'\n    @property\n    def value(self):\n        global count\n        count += 100\n        return count\n    def __getitem__(self, key):\n        global count\n        count += 1000\n        return self\nobj = C()\nmarker = 1\nprint(count)\n";
         std::fs::write(&script, code).unwrap();
-        let mut cfg = rustpy_run::RunConfig::for_script(&script);
+        let mut cfg = rustpy_project::RunConfig::for_script(&script);
         cfg.interpreter = Some(py);
         let breakpoints = HashMap::from([(script.clone(), vec![rustpy_debug::Breakpoint::new(17)])]);
         let mut session = DebugSession::launch(1, &cfg, None, dir.path(), rustpy_debug::LaunchSetup { breakpoints, ..Default::default() }).unwrap();

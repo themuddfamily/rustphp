@@ -1,7 +1,7 @@
 //! Symbol indexes in the IDE (roadmap §7 "Shared indexes"): the index of the
 //! project interpreter's libraries and the index of the project, loaded from
-//! disk and refreshed on background threads. A refresh only re-reads files
-//! whose size or modification time changed, and only parses those whose
+//! disk and refreshed on background threads. A refresh validates bounded file
+//! content and only parses files whose
 //! content is in no index or shared bundle yet (see `rustpy_index`).
 //!
 //! Consumers take an [`IndexSnapshot`] (cheap to clone): Go to Class / Go to
@@ -17,7 +17,7 @@ use crossbeam_channel::{Receiver, TryRecvError};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 use rustpy_index::{refresh, walk_library_roots, BuildOptions, IndexError, IndexKind, IndexMeta, IndexStore, Progress, RefreshStats, RootKind, RootSpec, SearchOptions, SourceFile, StoredIndex, SymbolHit, SymbolIndex, SymbolKind};
-use rustpy_run::Interpreter;
+use rustpy_project::Interpreter;
 use rustpy_semantic::completion2::ImportableName;
 use rustpy_semantic::features::CompletionKind;
 
@@ -136,7 +136,7 @@ enum JobMsg {
     /// The index as stored on disk, usable while it is refreshed.
     Loaded(Loaded),
     /// The refresh finished: a new index, or `None` when the loaded one is current.
-    Done(Result<(Option<Loaded>, RefreshStats), String>),
+    Done(Result<(Option<Loaded>, RefreshStats, Option<String>), String>),
 }
 
 struct Job {
@@ -205,17 +205,19 @@ impl<T> Slot<T> {
                 }
                 Ok(JobMsg::Done(result)) => {
                     match result {
-                        Ok((Some(loaded), stats)) => {
+                        Ok((Some(loaded), stats, warning)) => {
                             log::info!("index: {} — {}", loaded.index.meta().label, stats.summary());
                             retired.index(self.index.replace(loaded.index));
                             retired.data(std::mem::replace(&mut self.data, loaded.data));
                             self.stats = Some(stats);
-                            self.error = None;
+                            self.error = warning;
                             changed = true;
                         }
-                        Ok((None, stats)) => {
+                        Ok((None, stats, warning)) => {
                             self.stats = Some(stats);
-                            self.error = None;
+                            // A no-change refresh did not save the index: retain
+                            // any previous persistence failure until a save succeeds.
+                            if warning.is_some() { self.error = warning; }
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -594,6 +596,7 @@ impl SymbolIndexes {
     /// Files changed in the project (the file watcher saw them): the project
     /// index is refreshed once the changes stop for a moment.
     pub fn files_changed(&mut self) {
+        self.project.cancel();
         self.project_changed_at = Some(Instant::now());
     }
 
@@ -650,6 +653,11 @@ impl SymbolIndexes {
         if self.library.target.is_some() {
             self.library.suppressed = false;
             self.library.cancel();
+            let error = self.evict_generated(self.library_file());
+            self.retired.index(self.library.index.take());
+            self.library.stats = None;
+            self.library.error = error;
+            self.generation += 1;
             self.start_library(true);
         }
     }
@@ -658,7 +666,34 @@ impl SymbolIndexes {
         if self.project.target.is_some() {
             self.project.suppressed = false;
             self.project.cancel();
+            let error = self.evict_generated(self.project_file());
+            self.retired.index(self.project.index.take());
+            self.retired.data(self.project.data.take());
+            self.project.stats = None;
+            self.project.error = error;
+            self.project_changed_at = None;
+            self.generation += 1;
             self.start_project(true);
+        }
+    }
+
+    /// Cancel the slot before calling: under this lock no cancelled worker
+    /// can republish the disk artifact after its removal.
+    fn evict_generated(&mut self, path: Option<PathBuf>) -> Option<String> {
+        let path = path?;
+        let result = {
+            let _saving = self.save_lock.lock();
+            self.store.delete(&path)
+        };
+        match result {
+            Ok(()) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                let message = format!("Cannot invalidate {}: {e}", path.display());
+                self.messages.push(message.clone());
+                self.last_message = Some(Err(message.clone()));
+                Some(message)
+            }
         }
     }
 
@@ -948,24 +983,25 @@ fn spawn_job(spec: JobSpec, rebuild: bool, old: Option<Arc<SymbolIndex>>) -> Job
                 log::debug!("index: {name}: {}", stats.summary());
                 // Written aside, then put in place unless the job was
                 // cancelled meanwhile (the index deleted in Settings).
-                match IndexStore::stage(&path, &index) {
+                let warning = match IndexStore::stage(&path, &index) {
                     Ok(staged) => {
                         let _saving = save_lock.lock();
                         if progress.is_cancelled() {
                             staged.discard();
-                        } else if let Err(e) = staged.finish() {
-                            log::warn!("index: cannot save {}: {e}", path.display());
+                            None
+                        } else {
+                            staged.finish().err().map(|e| format!("Cannot save {}: {e}", path.display()))
                         }
                     }
-                    Err(e) => log::warn!("index: cannot save {}: {e}", path.display()),
-                }
+                    Err(e) => Some(format!("Cannot save {}: {e}", path.display())),
+                };
                 if progress.is_cancelled() {
                     Err("cancelled".to_string())
                 } else {
-                    Ok((Some(loaded(Arc::new(index))), stats))
+                    Ok((Some(loaded(Arc::new(index))), stats, warning))
                 }
             }
-            Ok((None, stats)) => Ok((None, stats)),
+            Ok((None, stats)) => Ok((None, stats, None)),
             Err(_) => Err("cancelled".to_string()),
         };
         let _ = tx.send(JobMsg::Done(result));
@@ -1273,6 +1309,122 @@ mod tests {
         assert!(wait_until(|| staged_files(&saves) == 0));
         std::thread::sleep(Duration::from_millis(100));
         assert!(!file.exists() && idx.project().is_none() && idx.project_view().unwrap().suppressed);
+    }
+
+    #[test]
+    fn rebuilding_discards_published_and_queued_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let path = project.join("models.py");
+        std::fs::write(&path, "class OldModel: pass\n").unwrap();
+        let mut idx = SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        idx.set_project_root(Some(&project));
+        wait(&mut idx);
+        let old = idx.project().unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let progress = Arc::new(Progress::default());
+        tx.send(JobMsg::Done(Ok((
+            Some(Loaded {
+                data: Some(Arc::new(ProjectData::of(&old))),
+                index: old,
+            }),
+            RefreshStats::default(),
+            None,
+        ))))
+        .unwrap();
+        idx.project.job = Some(Job {
+            progress: progress.clone(),
+            rx,
+            started: Instant::now(),
+            rebuild: false,
+        });
+        idx.project.queued = Some(false);
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, "class NewModel: pass\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let generation = idx.snapshot().generation;
+        idx.rebuild_project();
+        assert!(progress.is_cancelled());
+        assert!(idx.project.queued.is_none());
+        assert!(idx.snapshot().project.is_none());
+        assert!(idx.snapshot().generation > generation);
+        wait(&mut idx);
+        assert!(idx
+            .snapshot()
+            .search("OldModel", true, false, 10, &contains_score)
+            .is_empty());
+        assert_eq!(
+            idx.snapshot()
+                .search("NewModel", true, false, 10, &contains_score)
+                .len(),
+            1
+        );
+        let mut restarted = SymbolIndexes::new(idx.store.clone());
+        restarted.set_project_root(Some(&project));
+        wait(&mut restarted);
+        assert_eq!(
+            restarted
+                .snapshot()
+                .search("NewModel", true, false, 10, &contains_score)
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn rebuilding_removes_the_old_disk_artifact_before_worker_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("old.py"), "class Old: pass\n").unwrap();
+        let mut idx = SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        idx.set_project_root(Some(&project));
+        wait(&mut idx);
+        let path = idx.project_file().unwrap();
+        std::fs::write(project.join("old.py"), "class New: pass\n").unwrap();
+        idx.rebuild_project();
+        // Restart before completion sees no artifact, or the newly rebuilt
+        // one if the worker has already finished, never the invalidated one.
+        match IndexStore::load(&path) {
+            Err(IndexError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Ok(index) => assert!(index.search("Old", &SearchOptions::default(), &contains_score).is_empty()),
+            other => panic!("unexpected load: {other:?}"),
+        }
+        wait(&mut idx);
+        assert!(path.is_file());
+        // A directory occupying the generated cache path cannot be removed
+        // as a file: that failure is immediately visible to the UI.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        idx.rebuild_project();
+        assert!(idx.errors().1.is_some_and(|e| e.starts_with("Cannot invalidate")));
+        assert!(matches!(idx.last_message, Some(Err(_))));
+        wait(&mut idx);
+        assert!(idx.errors().1.is_some_and(|e| e.starts_with("Cannot save")));
+    }
+
+    #[test]
+    fn save_failures_are_visible_without_losing_fresh_memory_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        std::fs::write(dir.path().join("fresh.py"), "class Fresh: pass\n").unwrap();
+        let mut idx = SymbolIndexes::new(IndexStore::new(&blocked));
+        idx.set_project_root(Some(dir.path()));
+        wait(&mut idx);
+        assert!(idx.errors().1.is_some_and(|e| e.starts_with("Cannot save")));
+        assert_eq!(
+            idx.snapshot()
+                .search("Fresh", true, false, 10, &contains_score)
+                .len(),
+            1
+        );
     }
 
     #[test]

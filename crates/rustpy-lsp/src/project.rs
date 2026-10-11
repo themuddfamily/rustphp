@@ -75,7 +75,7 @@ pub struct InterpreterInfo {
 }
 
 impl InterpreterInfo {
-    fn from_probe(i: &rustpy_run::Interpreter) -> Self {
+    fn from_probe(i: &rustpy_project::Interpreter) -> Self {
         Self { label: i.label(), path: Some(i.path.clone()), version: i.major_minor(), platform: i.platform.clone(), search_paths: i.search_paths() }
     }
 }
@@ -98,7 +98,7 @@ pub fn build_analysis(model: &ProjectModel, interp: Option<&InterpreterInfo>) ->
 pub fn discover_interpreter(model: &ProjectModel, choice: &InterpreterChoice, settings: &Settings) -> Option<InterpreterInfo> {
     match choice {
         InterpreterChoice::Disabled => None,
-        InterpreterChoice::Path(p) => match rustpy_run::interpreter::probe(p, "configured") {
+        InterpreterChoice::Path(p) => match rustpy_project::interpreter::probe(p, "configured") {
             Some(i) => Some(InterpreterInfo::from_probe(&i)),
             None => {
                 log::warn!("lsp: cannot run the configured interpreter {}", p.display());
@@ -114,7 +114,7 @@ pub fn discover_interpreter(model: &ProjectModel, choice: &InterpreterChoice, se
                     return Some(venv);
                 }
             }
-            let found = rustpy_run::discover_interpreters_with(root, trusted);
+            let found = rustpy_project::discover_interpreters_with(root, trusted);
             let preferred = model.ide_interpreter.as_ref().and_then(|p| found.iter().find(|i| &i.path == p));
             let chosen = preferred.or_else(|| found.iter().find(|i| i.kind.contains("venv"))).or_else(|| found.first());
             chosen.map(InterpreterInfo::from_probe)

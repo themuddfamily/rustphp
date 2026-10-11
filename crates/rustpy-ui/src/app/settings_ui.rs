@@ -154,6 +154,8 @@ pub(super) struct SettingsUi {
     pub recording: Option<Action>,
     pub scheme_tag: Option<HighlightTag>,
     pub scheme_save_name: String,
+    pub ui_theme_file: String,
+    pub ui_theme_entries: Option<Vec<(String, Result<rustpy_settings::ui_themes::Theme, String>)>>,
     pub template_selected: Option<String>,
     pub template_draft: Option<LiveTemplate>,
     pub interpreter_input: String,
@@ -185,10 +187,29 @@ pub(super) struct SettingsUi {
 /// What the Settings dialog can change in place: restored on Cancel.
 pub(super) struct SettingsSnapshot {
     pub settings: Settings,
+    pub theme: UiTheme,
     pub scheme: ColorScheme,
     pub keymap: Keymap,
     /// Last frame the dialog was drawn (a dialog closed by something else counts as cancelled).
     pub frame: u64,
+}
+
+/// Allocate translated actions first so a long diagnostic cannot hide them.
+fn settings_footer(ui: &mut egui::Ui, message: Option<&str>, modified: bool, color: egui::Color32) -> [egui::Response; 3] {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let ok = ui.button(tr_static("OK"));
+        let apply = ui.add_enabled(modified, egui::Button::new(tr_static("Apply")));
+        let cancel = ui.button(tr_static("Cancel"));
+        if let Some(message) = message {
+            ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate().show_tooltip_when_elided(false)).on_hover_text(message);
+        }
+        [ok, apply, cancel]
+    }).inner
+}
+
+fn unavailable_custom_theme_message(selected: &str, active: &str, error: &str) -> String {
+    let recovery = if selected == active { "keeping last valid custom colors".to_owned() } else { format!("using {active} fallback") };
+    format!("Selected UI theme unavailable; {recovery}: {error}")
 }
 
 /// egui's default text styles scaled for a UI font size (13 = 100 %). Always
@@ -473,7 +494,7 @@ impl IdeApp {
     }
 
     fn take_settings_snapshot(&mut self) {
-        self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot { settings: self.settings.clone(), scheme: self.scheme.clone(), keymap: self.keymap.clone(), frame: self.frame_count }));
+        self.settings_ui.snapshot = Some(Box::new(SettingsSnapshot { settings: self.settings.clone(), theme: self.theme.clone(), scheme: self.scheme.clone(), keymap: self.keymap.clone(), frame: self.frame_count }));
     }
 
     /// Cancel: puts back everything the dialog changed in place.
@@ -483,7 +504,7 @@ impl IdeApp {
         self.settings = snap.settings;
         self.scheme = snap.scheme;
         self.keymap = snap.keymap;
-        self.theme = UiTheme::for_name(&self.settings.appearance.theme);
+        self.theme = snap.theme;
         self.apply_ui_font_size(ctx);
         self.terminal_panel.shell = Some(self.settings.terminal.shell.clone()).filter(|s| !s.trim().is_empty());
         for t in &mut self.tabs {
@@ -524,7 +545,7 @@ impl IdeApp {
     /// for the other one (a light scheme in the dark theme). Does not save.
     fn set_editor_scheme(&mut self, name: &str, ctx: &egui::Context) {
         let Some(s) = scheme_by_name(name) else { return };
-        if s.dark != self.theme.dark {
+        if s.dark != self.theme.dark && !self.settings.appearance.theme.starts_with(rustpy_settings::ui_themes::PREFIX) {
             self.switch_theme(s.dark, ctx);
         }
         if s.dark {
@@ -638,6 +659,7 @@ impl IdeApp {
         // Opening: the search field takes the keyboard (PyCharm), nothing is being recorded.
         let opened = self.settings_ui.snapshot.is_none();
         if opened {
+            self.settings_ui.ui_theme_entries = None;
             self.take_settings_snapshot();
             self.settings_ui.message = None;
             self.end_shortcut_capture();
@@ -719,20 +741,10 @@ impl IdeApp {
             });
             egui::Panel::bottom("settings_buttons").show_separator_line(true).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(m) = &self.settings_ui.message {
-                        ui.label(egui::RichText::new(m).color(theme.text_dim));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr_static("OK")).clicked() {
-                            ok = true;
-                        }
-                        if ui.add_enabled(!modified.is_empty(), egui::Button::new(tr_static("Apply"))).clicked() {
-                            apply = true;
-                        }
-                        if ui.button(tr_static("Cancel")).clicked() {
-                            cancel = true;
-                        }
-                    });
+                    let buttons = settings_footer(ui, self.settings_ui.message.as_deref(), !modified.is_empty(), theme.text_dim);
+                    ok |= buttons[0].clicked();
+                    apply |= buttons[1].clicked();
+                    cancel |= buttons[2].clicked();
                 });
             });
             egui::ScrollArea::vertical().id_salt("settings_page_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -972,6 +984,7 @@ impl IdeApp {
             if let Some(old) = self.settings_ui.snapshot.as_ref().map(|s| s.settings.clone()) {
                 self.apply_netsec_settings(&old);
             }
+            self.settings_ui.ui_theme_entries = None;
             self.take_settings_snapshot();
         }
         if let Some(d) = self.pending_dialog.take() {
@@ -1047,10 +1060,93 @@ impl IdeApp {
         }
     }
 
+    fn custom_ui_themes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use rustpy_settings::ui_themes;
+        let config = Settings::config_dir();
+        if self.settings_ui.ui_theme_entries.is_none() {
+            self.settings_ui.ui_theme_entries = Some(ui_themes::list(&config));
+            if self.settings.appearance.theme.starts_with(ui_themes::PREFIX) {
+                if self.settings_ui.ui_theme_file.is_empty() {
+                    if let Ok(path) = ui_themes::path(&config, &self.settings.appearance.theme) { self.settings_ui.ui_theme_file = path.display().to_string(); }
+                }
+                if let Err(e) = ui_themes::load(&config, &self.settings.appearance.theme) {
+                    self.settings_ui.message = Some(unavailable_custom_theme_message(&self.settings.appearance.theme, self.theme.name(), &e));
+                }
+            }
+        }
+        ui.add_space(8.0);
+        ui.label("Custom JSON UI themes (menus, tabs and tool windows; editor schemes are separate)");
+        let mut select = None;
+        let mut refresh = false;
+        let mut reload_selected = false;
+        for (id, entry) in self.settings_ui.ui_theme_entries.as_ref().unwrap() {
+            match entry {
+                Ok(theme) => {
+                    if ui.selectable_label(self.settings.appearance.theme == *id, format!("{} ({})", theme.name, id.trim_start_matches(ui_themes::PREFIX))).clicked() { select = Some(id.clone()); }
+                }
+                Err(e) => { ui.colored_label(self.theme.error, e); }
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Reload themes").clicked() { refresh = true; reload_selected = true; }
+            if ui.button("Create example JSON").clicked() {
+                let base = if self.theme.high_contrast { ui_themes::Base::HighContrast } else if self.theme.dark { ui_themes::Base::Dark } else { ui_themes::Base::Light };
+                let color = self.theme.accent;
+                let sample = ui_themes::Theme { name: "My UI theme".into(), base, colors: [("accent".into(), format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b()))].into() };
+                match ui_themes::install(&config, &sample) {
+                    Ok(id) => {
+                        self.settings_ui.ui_theme_file = ui_themes::path(&config, &id).unwrap().display().to_string();
+                        self.settings_ui.message = Some("Example created. Edit the JSON file, then Reload themes and select it.".into());
+                        refresh = true;
+                    }
+                    Err(e) => self.settings_ui.message = Some(e),
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("JSON file");
+            ui.add(egui::TextEdit::singleline(&mut self.settings_ui.ui_theme_file).desired_width(280.0).hint_text("Path to a UI theme JSON file"));
+            if ui.button("Import UI theme").clicked() {
+                match ui_themes::import(&config, Path::new(self.settings_ui.ui_theme_file.trim())) {
+                    Ok(id) => { select = Some(id); refresh = true; }
+                    Err(e) => self.settings_ui.message = Some(format!("Cannot import UI theme: {e}")),
+                }
+            }
+        });
+        if ui.button("Open JSON in editor").on_hover_text("Open an editor tab, close Settings to edit and save, then return here and Reload themes").clicked() {
+            let path = PathBuf::from(self.settings_ui.ui_theme_file.trim());
+            if path.is_file() {
+                self.open_file(&path);
+                self.settings_ui.message = Some("JSON opened in an editor tab. Close Settings to edit and save; then return and Reload themes.".into());
+            } else {
+                self.settings_ui.message = Some("Enter an existing JSON file path, or Create example JSON first".into());
+            }
+        }
+        if let Ok(path) = ui_themes::path(&config, &self.settings.appearance.theme) {
+            ui.label(format!("Selected theme file: {}", path.display()));
+        }
+        ui.collapsing("JSON format and color keys", |ui| {
+            ui.monospace(r##"{"name":"My theme","base":"Dark","colors":{"accent":"#8ab4f8"}}"##);
+            ui.label("Base: Dark, Light or High Contrast. Colors inherit the base; use #RRGGBB.");
+            ui.label(ui_themes::COLOR_KEYS.join(", "));
+        });
+        if refresh {
+            self.settings_ui.ui_theme_entries = Some(ui_themes::list(&config));
+            if reload_selected && select.is_none() && self.settings.appearance.theme.starts_with(ui_themes::PREFIX) {
+                // Reload keeps the last valid colors if an edited file is broken.
+                select = Some(self.settings.appearance.theme.clone());
+            }
+        }
+        if let Some(id) = select {
+            if let Ok(path) = ui_themes::path(&config, &id) { self.settings_ui.ui_theme_file = path.display().to_string(); }
+            self.set_ui_theme(&id, ctx);
+        }
+    }
+
     fn page_appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading(tr_static("Theme"));
         ui.horizontal(|ui| {
-            let current = self.theme.name();
+            let current = self.settings.appearance.theme.clone();
             for (name, label) in THEMES {
                 let hint = if *name == "High Contrast" { "White on black with strong borders and focus rings; uses the High Contrast editor scheme" } else { label };
                 if ui.selectable_label(current == *name, *label).on_hover_text(hint).clicked() && current != *name {
@@ -1058,6 +1154,7 @@ impl IdeApp {
                 }
             }
         });
+        self.custom_ui_themes(ui, ctx);
         ui.add_space(8.0);
         crate::i18n::language_section(ui, &mut self.settings.appearance.language);
         ui.add_space(8.0);
@@ -1722,7 +1819,7 @@ impl IdeApp {
             ui.add(egui::TextEdit::singleline(&mut self.settings_ui.interpreter_input).hint_text("/path/to/python").desired_width(320.0));
             if ui.button("Add").clicked() {
                 let path = PathBuf::from(self.settings_ui.interpreter_input.trim());
-                match rustpy_run::interpreter::probe(&path, "custom") {
+                match rustpy_project::interpreter::probe(&path, "custom") {
                     Some(i) => {
                         if let Some(p) = &mut self.project {
                             p.interpreters.retain(|x| x.path != i.path);
@@ -1790,7 +1887,7 @@ impl IdeApp {
                     return;
                 }
                 let py = venv.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-                if let Some(i) = rustpy_run::interpreter::probe(&py, "venv") {
+                if let Some(i) = rustpy_project::interpreter::probe(&py, "venv") {
                     if let Some(p) = &mut self.project {
                         p.interpreters.insert(0, i.clone());
                     }
@@ -2006,6 +2103,94 @@ mod tests {
         // Every page is in the tree.
         for page in [SettingsPage::HttpProxy, SettingsPage::Passwords, SettingsPage::ServerCertificates] {
             assert!(TREE.iter().any(|(_, pages)| pages.iter().any(|(_, p)| *p == page)), "{page:?}");
+        }
+    }
+
+    #[test]
+    fn long_unicode_settings_error_keeps_action_buttons_inside_one_footer_row() {
+        for width in [280.0, 650.0] {
+            let ctx = egui::Context::default();
+            let message = format!("Cannot import UI theme /夜/{}: Unknown UI color acccent", "long path ".repeat(400));
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 80.0))), ..Default::default() };
+            let mut geometry = None;
+            ctx.run_ui(input, |ui| {
+                ui.horizontal(|ui| {
+                    let bounds = ui.available_rect_before_wrap();
+                    let buttons = settings_footer(ui, Some(&message), true, egui::Color32::GRAY);
+                    geometry = Some((bounds, buttons.map(|r| r.rect)));
+                });
+            }).drop_without_applying_deltas();
+            let (bounds, buttons) = geometry.unwrap();
+            for button in buttons {
+                assert!(button.min.x >= bounds.min.x && button.max.x <= bounds.max.x, "{button:?} outside {bounds:?}");
+                assert!(button.width() > 20.0 && button.height() > 10.0);
+                assert_eq!(button.center().y, buttons[0].center().y, "actions stay in one row");
+            }
+            assert!(buttons[2].max.x < buttons[1].min.x && buttons[1].max.x < buttons[0].min.x);
+        }
+    }
+
+    #[test]
+    fn cancel_keeps_snapshotted_custom_colors_when_json_becomes_invalid() {
+        let config = tempfile::tempdir().unwrap();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let id = format!("custom:cancel-{nonce}.json");
+        std::fs::create_dir(rustpy_settings::ui_themes::directory(config.path())).unwrap();
+        let path = rustpy_settings::ui_themes::path(config.path(), &id).unwrap();
+        std::fs::write(&path, br##"{"name":"Valid before Cancel","base":"Light","colors":{"accent":"#123456"}}"##).unwrap();
+        let mut app = IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None);
+        let ctx = egui::Context::default();
+        app.apply_custom_ui_theme(&id, crate::theme::custom::load(config.path(), &id).unwrap(), &ctx);
+        let editor_before = app.scheme.name.clone();
+        app.take_settings_snapshot();
+        std::fs::write(&path, "invalid JSON").unwrap();
+        assert!(crate::theme::custom::load(config.path(), &id).is_err());
+        app.restore_settings_snapshot(&ctx);
+        assert_eq!(app.settings.appearance.theme, id);
+        assert_eq!(app.theme.name(), id);
+        assert_eq!(app.theme.accent, egui::Color32::from_rgb(18, 52, 86));
+        assert!(!app.theme.dark);
+        assert_eq!(app.scheme.name, editor_before);
+    }
+
+    #[test]
+    fn missing_custom_theme_warning_distinguishes_startup_fallback_and_retained_colors() {
+        let id = "custom:night.json";
+        assert!(unavailable_custom_theme_message(id, "Dark", "bad JSON").contains("using Dark fallback"));
+        let retained = unavailable_custom_theme_message(id, id, "bad JSON");
+        assert!(retained.contains("keeping last valid custom colors"));
+        assert!(!retained.contains("fallback"));
+    }
+
+    #[test]
+    fn custom_chrome_and_opposite_editor_scheme_remain_independent_after_persistence() {
+        use rustpy_settings::ui_themes::{self, Base, Theme};
+        for base in [Base::Light, Base::Dark] {
+            let config = tempfile::tempdir().unwrap();
+            let definition = Theme { name: "Custom chrome".into(), base, colors: [("accent".into(), "#123456".into())].into() };
+            let id = ui_themes::install(config.path(), &definition).unwrap();
+            let mut app = IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None);
+            let ctx = egui::Context::default();
+            let editor_before = app.scheme.name.clone();
+            app.apply_custom_ui_theme(&id, crate::theme::custom::load(config.path(), &id).unwrap(), &ctx);
+            assert_eq!(app.scheme.name, editor_before, "custom selection never changes editor scheme");
+            let matching = if base == Base::Light { "IntelliJ Light" } else { "Darcula" };
+            let opposite = if base == Base::Light { "Darcula" } else { "IntelliJ Light" };
+            app.set_editor_scheme(matching, &ctx);
+            app.set_editor_scheme(opposite, &ctx);
+            assert_eq!(app.settings.appearance.theme, id);
+            assert_eq!(app.theme.name(), id);
+            assert_eq!(app.theme.accent, egui::Color32::from_rgb(18, 52, 86));
+            assert_ne!(app.scheme.dark, app.theme.dark);
+            let file = config.path().join("settings.json");
+            std::fs::write(&file, serde_json::to_vec(&app.settings).unwrap()).unwrap();
+            let restored: Settings = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            let chrome = crate::theme::custom::load(config.path(), &restored.appearance.theme).unwrap();
+            let editor = scheme_by_name(&restored.editor.color_scheme).unwrap();
+            assert_eq!(chrome.name(), id);
+            assert_eq!(chrome.accent, app.theme.accent);
+            assert_eq!(editor.name, opposite);
+            assert_ne!(chrome.dark, editor.dark);
         }
     }
 

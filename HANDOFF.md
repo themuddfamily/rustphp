@@ -86,22 +86,98 @@ that list. This file tells the next agent where the work stands and how to conti
   debugger/console cases passed on pinned `2709fb1`, with exact per-case evidence
   in `/tmp/rustpy-debugconsole-qa/outcomes.json`. Refreshed combined main also
   passed native prefix replacement (`/tmp/rustpy-reviewed-final-smoke/`). Roadmap
-  custom JSON UI theme repair is active at `/tmp/rustpy-custom-ui-themes`.
-  Follow-up `e333303` repairs last-valid colors on Cancel after an invalid reload
-  and distinguishes retained colors from startup fallback. Final native and
-  independent exact-source checks are pending. Diagnostics is merged above.
-  Independent font review found 🙂/🫠 missing in all four editor faces despite
-  existing font tests; an installed bitmap-color font rendered empty glyphs.
-  An outline emoji repair is active at `/tmp/rustpy-modern-emoji`; its one-line
-  startup-theme integration waits for the custom-theme author to freeze, avoiding
-  overlapping edits. Actual-glyph probes pass the proposed outline fallback;
-  final gates, native checks and independent review are still required. Read-only roadmap gap analyses
-  identified missing VFS, diagnostics/crash hooks, session scroll/untitled restore,
-  navigation bar, custom UI themes, encoding correctness, marker consumers and
-  an undo tree. No partial requirement has been marked complete from this audit.
+  custom JSON UI themes are independently reviewed and merged as `778c7b7`.
+  Follow-ups retain valid colors on invalid reload/Cancel, explain startup fallback,
+  and keep Settings buttons visible beside long errors with one full hover tooltip.
+  Outline emoji branch `3961931` is independently reviewed and merged as `05b583c`;
+  the merge retained the newer reviewed Settings footer. Both bundled and custom
+  fonts passed actual glyph/caret/UTF-8 checks. Combined workspace Clippy, full tests
+  (2,422 passed, zero failed, 17 ignored), desktop build and real-stdio regression
+  passed on `05b583c`. Logs: `/tmp/rustpy-foundations-integrated-*.log`.
+  Current-main Xvfb `/tmp/rustpy-foundations-integrated-smoke/export.png` shows teal
+  custom chrome, modern emoji and a successful local diagnostic export together.
+  The first startup-only run used waits in the wrong units; corrected seconds-based
+  input produced the verified export. Author/independent theme and font evidence
+  remains under `/tmp/rustpy-custom-theme-qa`, `/tmp/theme-review-footer`, and
+  `/tmp/emoji-review-native`. No real-display/native Windows/macOS claim.
+  §0.1 batches are active in separate areas: shared VFS/editor/watch/reload/save
+  at `.claude/worktrees/backlog-netsec` (`fix/foundation-vfs`); persistent-index
+  content validation/invalidation at `/tmp/rustpy-foundation-indexes`; actual
+  analysis/refactor crate relocation at `/tmp/rustpy-foundation-boundaries`
+  (`foundation/crate-owners`, frozen author `c534bb7`, independent scoped review
+  and 483 tests passed; root UI bridges and combined gates pending).
+  Preparatory helper move `073a6f4` has root independent signoff and is merged
+  as `6a8327f`. All moved helper bodies and before/after outputs are unchanged.
+  Integrated workspace Clippy, semantic/CLI/LSP/UI tests (1,050 passed, zero
+  failed, 2 ignored), desktop build and real-stdio checks passed. Logs:
+  `/tmp/rustpy-boundaries-integrated-{clippy,tests,build,stdio}.log`. VFS owns core, semantic `db.rs` and filesystem UI adapters; crate work
+  owns semantic operations/queries, excluding `db.rs`; index work owns persistent
+  index and symbol-index UI adapters. Index behavior commit `bfc60f5` and text
+  follow-up `fa15830` passed independent exact-binary native review and merged
+  as `1c4e63c`. Integrated workspace Clippy, index/UI tests (617 passed, zero
+  failed, 2 ignored), build and real-stdio checks passed; logs are
+  `/tmp/rustpy-indexes-integrated-{clippy,tests,build,stdio}.log`.
+  Root Xvfb `indexes-verified.png` under the combined smoke directory verifies
+  an unsaved `RootCacheModel` survives Invalidate Caches and is then saved.
+  Earlier scripts used a literal `#`, which the harness strips as a comment;
+  those screenshots do not prove dirty-text preservation. Xvfb shutdown emitted
+  BadWindow messages; the smoke exited successfully and the saved file was checked.
+  VFS author `a7daf46` passed final tests (959 passed, 2 ignored), workspace
+  Clippy/build and native same-metadata reload, dirty-save conflict and external
+  file checks. Independent review passed 43 focused tests and genuine dirty/
+  external Xvfb checks on the pinned binary. Merged as `6690a20`; integrated
+  Clippy, tests (1,017 passed, zero failed, 3 ignored), build and stdio passed;
+  session `61279` completed successfully. Root same-metadata reload Xvfb passed
+  under `/tmp/rustpy-vfs-integrated-smoke/`. These three foundation rows are complete.
+  Logs: `/tmp/rustpy-vfs-integrated-{clippy,tests,build,stdio}.log`.
+  Actual rename ownership is frozen at `6f66ff5` with 483 tests, Clippy/build
+  and exact before/after probe parity passed; independent scoped review passed.
+  Project model/configuration/interpreter ownership is frozen at `4b612797`,
+  with author and independent 275 tests and author Clippy/build passed.
+  Root UI bridges are independently approved: analysis/refactor `0ae2588`
+  (28 namespace substitutions) and project `4a8a650` (owner imports/paths only).
+  Both isolated branches passed workspace Clippy; UI/service tests and builds
+  were started in sessions `69182` and `75173`, respectively. Analysis/refactor
+  session `69182` completed successfully (690 tests, zero failures, one ignored;
+  build passed). Native acceptance found a real blocker: converting a class at
+  offset zero puts `@dataclass` before its new import, producing invalid Python.
+  `/tmp/rustpy-crate-ui-smoke/project/person.py` records the actual saved result;
+  repaired in independently reviewed `c764b43`, with seven Document edit/undo/redo
+  and Python execution fixtures. Final combined gate session `95302` and native
+  retry remain pending; this branch is held from merge.
+  Project session `75173` completed successfully: 847 tests, zero failures,
+  one ignored, workspace Clippy and build passed. Actual Xvfb run consumed a
+  legacy saved configuration, explicit interpreter/environment and shared source
+  root, printed `PROJECT_OWNER_OK` and exited zero (`/tmp/rustpy-project-ui-smoke/run.png`).
+  Project ownership merged as `db8fb27`; integrated Clippy passed and remaining
+  tests/build/stdio are running in session `81124` on the released VFS target.
+  Do not mutate main source while that gate reads it. Logs:
+  `/tmp/rustpy-crate-ui-{clippy,tests,build}.log` and
+  `/tmp/rustpy-project-ui-{clippy,tests,build}.log`. Native acceptance remains
+  pending final binaries. The rename branch retains its separate app bridge.
+  New independent source batches: shared persisted project scope services at
+  `/tmp/rustpy-project-scopes` (CLI/LSP currently omit UI-saved root marks), and
+  supported PEP 263 encoding-cookie precedence at `/tmp/rustpy-text-encodings`.
+  Scope author `35f3491` passed 187 tests, Clippy/build; independent scoped review
+  is active and root UI bridge is pending. Encoding follow-up `41204bd` corrects
+  CR-only physical line boundaries: 32 tests/text Clippy and 125 independent
+  Python oracle fixtures passed. Ready after the live main gate closes.
+  Unsupported codecs, malformed-byte
+  errors and BOM-cookie conflicts remain for a later fallible decoding API.
+  Both retain further roadmap gaps rather than claim full subsystem completion.
+  Root owns excluded crate-import bridges in
+  `app.rs`, `refactor_ui.rs`, `index_ui.rs` after those authors freeze. Full
+  workspace-layout ownership remains partial. Agents explicitly use `gpt-6.1-sol`,
+  no nested delegation. Further gaps include project crate ownership, session
+  scroll/untitled restore, navigation bar, encoding, marker consumers and undo tree.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
-- Roadmap: **71 items done `[x]`, 218 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
+- CI formatting was incorrectly marked complete: its `|| true` masks failures,
+  and the read-only formatting audit fails across 411 files. The CI row is partial
+  until a reviewed mechanical formatting batch and strict gate are integrated;
+  defer that broad edit until active source branches are integrated to avoid overlap.
+  Audit log: `/tmp/rustpy-format-audit.log`.
+- Roadmap: **75 items done `[x]`, 214 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
 - All historical feature branches are merged; the new roadmap branches listed

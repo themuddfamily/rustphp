@@ -22,6 +22,19 @@ use crate::theme::{self, MONO_REGULAR};
 /// The editor font that is always there: the bundled rustphp Mono.
 pub const BUNDLED_EDITOR_FONT: &str = "rustphp Mono";
 
+const BUNDLED_EMOJI: &str = "NotoEmoji-Outline";
+
+/// Adds outline emoji usable by egui's glyph rasterizer, even before the
+/// installed-font scan. Bitmap-only system emoji fonts cannot be drawn here.
+pub fn install_emoji_fallback(defs: &mut FontDefinitions) {
+    defs.font_data.insert(BUNDLED_EMOJI.into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/NotoEmoji-Variable.ttf"))));
+    for fonts in defs.families.values_mut() {
+        fonts.retain(|name| name != BUNDLED_EMOJI);
+        let at = fonts.iter().position(|name| name == "NotoEmoji-Regular" || name == "emoji-icon-font").unwrap_or(fonts.len());
+        fonts.insert(at, BUNDLED_EMOJI.into());
+    }
+}
+
 /// One face of an installed font family.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Face {
@@ -583,6 +596,62 @@ mod tests {
         assert_eq!((g[2][0], g[2][1]), (g[0][0], g[1][0]), "without them it is a plain '-' and '>'");
     }
 
+    /// Check rasterized glyphs, not just character maps: bitmap emoji fonts
+    /// can advertise a character while producing an empty atlas rectangle.
+    fn assert_editor_emoji_drawn(mut defs: FontDefinitions) {
+        for data in defs.font_data.values_mut() {
+            Arc::make_mut(data).tweak.subpixel_binning = Some(false);
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        for _ in 0..2 {
+            let mut full = ctx.run_ui(Default::default(), |ui| {
+                for (name, _, _, _) in theme::BUNDLED_MONO_FACES {
+                    let id = egui::FontId::new(16.0, FontFamily::Name(name.into()));
+                    let layout = |text: &str| ui.painter().layout_no_wrap(text.into(), id.clone(), egui::Color32::WHITE);
+                    let atlas = |galley: &egui::Galley| {
+                        galley.rows.iter().flat_map(|row| row.glyphs.iter().map(|g| (g.uv_rect.min, g.uv_rect.max))).collect::<Vec<_>>()
+                    };
+                    let missing = atlas(&layout("\u{10ffff}"));
+                    let cell = layout("M").size().x;
+                    for text in ["🙂", "🫠", "😀", "🚀", "❤", "👍", "👍🏽", "🇬🇧", "👨‍👩‍👧‍👦"] {
+                        let galley = layout(text);
+                        let drawn = atlas(&galley);
+                        assert_ne!(drawn, missing, "{name}: {text} must not be the missing glyph");
+                        assert!(drawn.iter().any(|(min, max)| max[0] > min[0] && max[1] > min[1]), "{name}: {text} must occupy the atlas");
+                        assert!(galley.size().x > 0.0 && galley.size().x <= 3.0 * cell, "{name}: {text} has usable dimensions: {:?}", galley.size());
+                    }
+                    let width = layout("iiii").size().x;
+                    for text in ["WWWW", "0000"] {
+                        assert!((layout(text).size().x - width).abs() < 0.01, "{name}: Latin remains monospaced");
+                    }
+                }
+            });
+            full.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn modern_emoji_draw_with_bundled_editor_fonts_before_the_scan() {
+        assert_editor_emoji_drawn(theme::bundled_font_definitions());
+        for ligatures in [false, true] {
+            let defs = definitions(&FontChoice { ligatures, ..Default::default() }, None, false);
+            assert_editor_emoji_drawn(defs);
+        }
+    }
+
+    #[test]
+    fn emoji_fallback_is_idempotent_and_keeps_primary_and_legacy_fonts() {
+        let mut defs = theme::bundled_font_definitions();
+        install_emoji_fallback(&mut defs);
+        let once = defs.families.clone();
+        install_emoji_fallback(&mut defs);
+        assert_eq!(defs.families, once);
+        for (name, _, _, _) in theme::BUNDLED_MONO_FACES {
+            assert_eq!(defs.families[&FontFamily::Name(name.into())], [name, BUNDLED_EMOJI, "NotoEmoji-Regular", "emoji-icon-font"]);
+        }
+    }
+
     #[test]
     fn definitions_add_the_chosen_families_and_fallbacks() {
         // Fonts on disk: the bundled rustphp Mono files stand in for installed fonts.
@@ -601,6 +670,8 @@ mod tests {
         system.fallbacks = vec![("Test Mono".into(), system.family("Test Mono").unwrap().faces[0].clone()), ("Broken Sans".into(), Face { path: broken, index: 0, weight: 400, italic: false })];
         let choice = FontChoice { editor_family: "test mono".into(), ui_family: "Test Mono".into(), ligatures: true };
         let defs = definitions(&choice, Some(&system), true);
+        assert_editor_emoji_drawn(defs.clone());
+        assert_editor_emoji_drawn(definitions(&FontChoice { ligatures: false, ..choice.clone() }, Some(&system), true));
         let family = |f: FontFamily| defs.families[&f].clone();
         assert_eq!(family(FontFamily::Name(MONO_REGULAR.into()))[..2], ["editor: rustphpMono".to_string(), MONO_REGULAR.to_string()]);
         assert_eq!(family(FontFamily::Name(theme::MONO_BOLD.into()))[0], "editor: rustphpMono-Bold");

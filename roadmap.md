@@ -52,11 +52,11 @@ equivalent and are listed only for completeness.
   - `crates/rustpy-ui` — egui/eframe front-end: editor widget, tool windows, dialogs, popups, status bar
   - `crates/rustpy-lsp` — optional LSP server exposing the engine to other editors
   - `src/main.rs` — the `rustpy` binary (IDE launcher + CLI subcommands)
-- [~] Shared `rustpy-core` utilities: file IDs, VFS abstraction, cancellation tokens, background task scheduler, event bus — cancellation tokens, task manager with progress and history, event bus, cancellable processes (rustpy-core); no VFS abstraction yet
-- [~] Virtual file system with change watching (notify), external-change detection and reload prompts
-- [~] Persistent caches / indexes with invalidation ("Invalidate Caches")
+- [x] Shared `rustpy-core` utilities: file IDs, VFS abstraction, cancellation tokens, background task scheduler, event bus
+- [x] Virtual file system with change watching (notify), external-change detection and reload prompts
+- [x] Persistent caches / indexes with invalidation ("Invalidate Caches")
 - [x] Logging (idea.log equivalent), diagnostics bundle, crash reporting hooks
-- [x] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test
+- [~] CI: `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, headless UI smoke test — formatting failures are currently masked by `|| true`; strict formatting gate and existing formatting debt remain
 
 ### 0.2 Text buffer (`rustpy-text`)
 - [x] Rope-backed document with O(log n) edits and line/column ⇄ offset mapping
@@ -75,12 +75,12 @@ equivalent and are listed only for completeness.
 - [x] eframe/egui application window with wgpu or glow backend, HiDPI/fractional scaling, Wayland + X11
 - [~] Main layout: title/menu bar, main toolbar, navigation bar, editor area, tool-window stripes, status bar
 - [~] Open folder as project, restore last session, multiple windows
-- [~] Editor widget: text rendering with monospace font, ligatures toggle, font fallback, emoji
+- [x] Editor widget: text rendering with monospace font, ligatures toggle, font fallback, emoji
 - [x] Editor tabs with modified indicator
 - [x] Project file tree
 - [x] Keyboard shortcut dispatch (keymap-driven), action system (every command is an `Action` with id, text, shortcut)
 - [x] Command palette / Find Action skeleton
-- [~] Theme engine: Darcula, IntelliJ Light, High Contrast, custom JSON themes
+- [x] Theme engine: Darcula, IntelliJ Light, High Contrast, custom JSON themes
 - [x] Headless mode for tests
 
 ---
@@ -449,6 +449,65 @@ equivalent and are listed only for completeness.
 10. **M9 — Platform**: installers/CLI/LSP/i18n/accessibility/perf hardening.
 
 ## Status log
+
+- 2026-10-11 — VFS integrated workspace Clippy, core/semantic/index/UI tests
+  (1,017 passed, zero failed, 3 ignored), binary build and real-stdio regression
+  passed through `6690a20`. Root Xvfb verified same-size/restored-mtime disk
+  rewrite reloaded the editor (`/tmp/rustpy-vfs-integrated-smoke/reload.png`),
+  supplementing independent dirty-save conflict and external-parent checks.
+  Shared core utilities, watched VFS and persistent-cache invalidation rows are
+  now complete. Project ownership `4a8a650` independently reviewed and merged
+  as `db8fb27`; premerge workspace Clippy, 847 tests, build, stdio and native
+  legacy configuration/environment/shared-source-root execution passed.
+  Integrated project gates are running. Current counts: 75 complete, 214 partial,
+  2 not started. Full workspace-layout ownership remains partial.
+
+- 2026-10-11 — Shared VFS author `a7daf46` independently reviewed and merged
+  as `6690a20`. Shared bounded snapshots connect semantic freshness, editor disk
+  baselines, external watchers/reloads and checked saves; legacy index publication
+  rejects obsolete analysis identities. Author tests (959 passed, 2 ignored),
+  workspace Clippy/build and Xvfb scenarios passed. Independent review passed
+  43 focused tests plus external-parent reload and dirty-save conflict on the
+  exact binary. Integrated Clippy passed; root integrated tests/build/stdio remain
+  in progress. Completion marks await those gates. Ownership UI bridges `0ae2588`
+  and `4a8a650` passed independent source review and isolated workspace Clippy;
+  their final test/build/native gates remain pending.
+
+- 2026-10-11 — Persistent-index content validation/invalidation author `fa15830`
+  independently reviewed and merged as `1c4e63c`. Integrated workspace Clippy,
+  index/UI tests (617 passed, zero failed, 2 ignored), build and real-stdio
+  regression passed. Author/reviewer exact-binary Xvfb checks covered dirty
+  editors and visible cache-write errors; root combined smoke preserved and
+  saved an unsaved class through Invalidate Caches. Logs:
+  `/tmp/rustpy-indexes-integrated-*.log`; native root evidence:
+  `/tmp/rustpy-foundations-integrated-smoke/indexes-verified.png`.
+  The cache row remains partial pending legacy background publication guards.
+  CI formatting audit found masked failures and existing formatting differences
+  in 411 files; its completion mark is corrected to partial pending a separate
+  reviewed mechanical batch after active foundation branches integrate.
+  Current feature counts: 72 complete, 217 partial, 2 not started.
+
+- 2026-10-11 — Preparatory architecture boundary move `073a6f4` independently
+  reviewed and merged as `6a8327f`: semantic calls/usages use lower edit helpers;
+  import placement no longer depends on inspections. All moved function bodies
+  and 47-line before/after output probe are unchanged. Integrated workspace Clippy,
+  semantic/CLI/LSP/UI tests (1,050 passed, zero failed, 2 ignored), build
+  and stdio checks passed (`/tmp/rustpy-boundaries-integrated-*.log`). Actual crate
+  relocation is a separate active batch; workspace-layout remains `[~]`.
+
+- 2026-10-11 — Foundation custom JSON themes (`778c7b7`) and modern outline emoji
+  (`05b583c`) independently reviewed and merged. Themes validate RGB chrome keys,
+  retain last-valid colors on invalid reload/Cancel, preserve editor schemes and
+  keep Settings buttons visible beside long errors. Bundled outline emoji render
+  🙂/🫠 across all four faces and custom font chains, with glyph/caret/UTF-8 checks.
+  Combined workspace Clippy, full tests (2,422 passed, zero failed, 17 ignored),
+  desktop build and real-stdio regression passed; current-main Xvfb showed custom
+  chrome, emoji and local diagnostic export together. Logs:
+  `/tmp/rustpy-foundations-integrated-{clippy,tests,build,stdio}.log`; native evidence
+  `/tmp/rustpy-foundations-integrated-smoke/export.png`. Native validation Linux/Xvfb.
+  VFS, cache invalidation and substantive crate ownership remain separate active
+  batches; no other partial feature was marked complete.
+
 
 - 2026-10-11 — Foundation logging/diagnostic bundles/crash hooks complete:
   reviewed author `a7fec73` merged as `02def2a`. Continuous log rotation, bounded

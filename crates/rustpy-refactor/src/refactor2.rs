@@ -1522,7 +1522,7 @@ pub fn convert_to_dataclass(db: &Analysis, file: &Arc<FileInfo>, class_offset: T
     }
     let mut ed = Edits::default();
     let at = line_start(text, class.syntax().text_range().start().into());
-    ed.add(rng(at, at), format!("{}@dataclass\n", class_indent(text, &class)));
+    let mut prefix_edits = vec![(rng(at, at), format!("{}@dataclass\n", class_indent(text, &class)))];
     let init_stmt = ast::Stmt::FuncDef(init.clone());
     let remaining = body_statements(&class).iter().filter(|s| s.syntax().text_range() != init.syntax().text_range()).count();
     let replacement = if fields.is_empty() && remaining == 0 { format!("{ind}pass\n") } else { fields };
@@ -1532,13 +1532,19 @@ pub fn convert_to_dataclass(db: &Analysis, file: &Arc<FileInfo>, class_offset: T
     if needs_field {
         names.push("field");
     }
-    if let Some((r, t)) = ensure_from_import(file, "dataclasses", &names) {
-        ed.add(r, t);
-    }
-    if needs_any {
-        if let Some((r, t)) = ensure_from_import(file, "typing", &["Any"]) {
-            ed.add(r, t);
+    let imports = [ensure_from_import(file, "dataclasses", &names), if needs_any { ensure_from_import(file, "typing", &["Any"]) } else { None }];
+    for (range, text) in imports.into_iter().flatten() {
+        // Import and decorator insertions can share an offset. Compose their
+        // text explicitly: Document and string edit appliers order equal
+        // ranges differently, and an import must precede the decorator.
+        if let Some((_, existing)) = prefix_edits.iter_mut().find(|(r, _)| r.is_empty() && *r == range) {
+            existing.insert_str(0, &text);
+        } else {
+            prefix_edits.push((range, text));
         }
+    }
+    for (range, text) in prefix_edits {
+        ed.add(range, text);
     }
     let (edits, _) = ed.finish();
     Ok(Refactoring { title: format!("Convert '{}' to a dataclass", class.name_text()), edits, rename_ranges: Vec::new(), name: class.name_text() })
@@ -1949,6 +1955,34 @@ mod tests {
         let src2 = "class C:\n    def __init__(self, a):\n        self.a = a\n        print(a)\n";
         let (db, f) = setup(&[("/proj/m.py", src2)]);
         assert!(convert_to_dataclass(&db, &f[0], at(src2, "class C")).is_err());
+    }
+
+    #[test]
+    fn convert_to_dataclass_document_edits() {
+        use rustpy_text::{Document, Edit as DocumentEdit, EditGroup};
+
+        let cases = [
+            ("no_imports", "class Person:\n    def __init__(self, name: str):\n        self.name = name\n", "from dataclasses import dataclass\n\n\n@dataclass\nclass Person:\n    name: str\n"),
+            ("existing_import", "import os\n\nclass Person:\n    def __init__(self, name: str):\n        self.name = name\n", "import os\nfrom dataclasses import dataclass\n\n@dataclass\nclass Person:\n    name: str\n"),
+            ("existing_dataclass", "from dataclasses import dataclass\n\nclass Person:\n    def __init__(self, name: str):\n        self.name = name\n", "from dataclasses import dataclass\n\n@dataclass\nclass Person:\n    name: str\n"),
+            ("nested", "class Outer:\n    class Person:\n        def __init__(self, name: str):\n            self.name = name\n", "from dataclasses import dataclass\n\n\nclass Outer:\n    @dataclass\n    class Person:\n        name: str\n"),
+            ("needs_any", "class Person:\n    def __init__(self, name):\n        self.name = name\n", "from typing import Any\n\n\nfrom dataclasses import dataclass\n\n\n@dataclass\nclass Person:\n    name: Any\n"),
+            ("needs_any_and_field", "class Person:\n    def __init__(self, name, tags=[]):\n        self.name = name\n        self.tags = tags\n", "from typing import Any\n\n\nfrom dataclasses import dataclass, field\n\n\n@dataclass\nclass Person:\n    name: Any\n    tags: list = field(default_factory=list)\n"),
+            ("merge_existing_field_import", "from dataclasses import dataclass\n\nclass Person:\n    def __init__(self, tags=[]):\n        self.tags = tags\n", "from dataclasses import dataclass, field\n\n@dataclass\nclass Person:\n    tags: list = field(default_factory=list)\n"),
+        ];
+        for (name, src, expected) in cases {
+            let (db, files) = setup(&[("/proj/m.py", src)]);
+            let result = convert_to_dataclass(&db, &files[0], at(src, "class Person")).unwrap();
+            let mut document = Document::new(src);
+            let edits = result.edits.iter().map(|(range, text)| DocumentEdit::replace(*range, text.clone())).collect();
+            document.edit(edits, &[], &[], EditGroup::Separate, Some(&result.title)).unwrap();
+            assert_eq!(document.text(), expected, "{name}");
+            assert_eq!(apply_edits(src, &result.edits), expected, "helper: {name}");
+            document.undo().unwrap();
+            assert_eq!(document.text(), src, "undo: {name}");
+            document.redo().unwrap();
+            assert_eq!(document.text(), expected, "redo: {name}");
+        }
     }
 
     #[test]

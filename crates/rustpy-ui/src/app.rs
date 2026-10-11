@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_core::{TextRange, TextSize};
-use rustpy_run::{Interpreter, RunConfig, RunConfigKind, RunConfigStore, RunSession};
+use rustpy_project::{Interpreter, RunConfig, RunConfigKind, RunConfigStore};
+use rustpy_run::RunSession;
 use rustpy_semantic::features::{self, CompletionItem, CompletionKind, HoverInfo, SignatureHelp};
-use rustpy_semantic::inspections::{self, InspectionOptions, QuickFix};
-use rustpy_semantic::refactor::{self, Refactoring};
+use rustpy_analysis::inspections::{self, InspectionOptions, QuickFix};
+use rustpy_refactor::refactor::{self, Refactoring};
 use rustpy_syntax::ast::AstNode;
 use rustpy_semantic::usages::{self, Usage};
 use rustpy_semantic::Analysis;
@@ -18,6 +19,7 @@ mod choice_popup;
 mod cli_requests;
 mod analysis_jobs;
 mod background;
+mod file_sync;
 mod diagnostics;
 mod a11y_ui;
 mod console_exec;
@@ -473,8 +475,13 @@ pub struct IdeApp {
     fs_dirty_since: Option<f64>,
     /// Paths changed on disk that still need a decision (modified in the editor too).
     external_changes: Vec<PathBuf>,
-    /// Modification times of open files as last loaded/saved.
-    disk_mtimes: std::collections::HashMap<PathBuf, std::time::SystemTime>,
+    /// Raw byte revisions of open files as last loaded, saved or acknowledged.
+    disk_revisions: std::collections::HashMap<PathBuf, Option<rustpy_core::vfs::ContentRevision>>,
+    observed_revisions: std::collections::HashMap<PathBuf, Option<rustpy_core::vfs::ContentRevision>>,
+    vfs: Arc<rustpy_core::vfs::Vfs>,
+    fs_overflow: Arc<std::sync::atomic::AtomicBool>,
+    file_session: u64,
+    external_watches: std::collections::HashSet<PathBuf>,
     /// Macro recording: steps collected since Start.
     macro_recording: Option<Vec<String>>,
     window_title: String,
@@ -578,7 +585,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_mtimes: std::collections::HashMap::new(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -620,7 +627,7 @@ impl IdeApp {
         let (tx, rx) = crossbeam_channel::unbounded();
         let root_for_thread = root.clone();
         std::thread::spawn(move || {
-            let found = rustpy_run::discover_interpreters_with(Some(&root_for_thread), trusted);
+            let found = rustpy_project::discover_interpreters_with(Some(&root_for_thread), trusted);
             let _ = tx.send(found);
         });
         let git = GitRepo::discover(&root);
@@ -699,6 +706,8 @@ impl IdeApp {
     }
 
     pub fn open_file(&mut self, path: &Path) {
+        let normalized = if path.starts_with("<typeshed>") { path.to_path_buf() } else { rustpy_core::vfs::normalize_path(path) };
+        let path = normalized.as_path();
         self.record_recent(path);
         if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path)) {
             self.active = Some(i);
@@ -706,12 +715,17 @@ impl IdeApp {
             return;
         }
         // Only when the file is loaded: re-activating a tab must not hide a change made on disk since.
-        self.record_mtime(path);
+
         let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
         if ext == "ipynb" {
-            match crate::notebook_view::NotebookTab::open(path) {
-                Ok(nb) => {
-                    let text = std::fs::read_to_string(path).unwrap_or_default();
+            let loaded = self.file_vfs().read(path, self.normal_editor_read_limits()).map_err(|e| e.to_string()).and_then(|snapshot| {
+                let text = std::str::from_utf8(&snapshot.bytes).map_err(|e| e.to_string())?.to_owned();
+                let model = text.parse::<rustpy_notebook::Notebook>().map_err(|e| e.to_string())?;
+                Ok((crate::notebook_view::NotebookTab::from_notebook(model), text, snapshot.revision))
+            });
+            match loaded {
+                Ok((nb, text, revision)) => {
+                    self.disk_revisions.insert(path.to_path_buf(), Some(revision));
                     let mut state = EditorState::from_text(&text, Language::Json);
                     state.path = Some(path.to_path_buf());
                     self.push_tab(state);
@@ -725,7 +739,7 @@ impl IdeApp {
             }
         }
         if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "tiff" | "tif") {
-            match std::fs::read(path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
+            match self.file_vfs().read(path, self.normal_editor_read_limits()).ok().and_then(|s| image::load_from_memory(&s.bytes).ok()) {
                 Some(img) => {
                     let rgba = img.to_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
@@ -776,8 +790,10 @@ impl IdeApp {
             self.focus_editor = true;
             return;
         }
-        match std::fs::read(&path) {
-            Ok(bytes) => {
+        match self.file_vfs().read(&path, self.normal_editor_read_limits()) {
+            Ok(snapshot) => {
+                let bytes = snapshot.bytes;
+                self.disk_revisions.insert(path.clone(), Some(snapshot.revision));
                 let doc = Document::from_bytes(&bytes);
                 // Python library sources open read-only, so in reader mode (Settings › Editor › Reader Mode).
                 let (search_paths, roots) = self.project.as_ref().map(|p| (p.analysis.resolver.search_paths.as_slice(), p.analysis.resolver.roots.as_slice())).unwrap_or((&[], &[]));
@@ -816,29 +832,8 @@ impl IdeApp {
 
     /// Reloads editors whose files changed on disk (after rollback/pull/checkout).
     fn reload_changed_files(&mut self) {
-        let mut reloaded = Vec::new();
-        for i in 0..self.tabs.len() {
-            // Large-file mode: read in the background (a placeholder: not at all).
-            if self.reload_large_file(i, background::IfModified::Keep) {
-                continue;
-            }
-            let tab = &mut self.tabs[i];
-            let Some(path) = &tab.state.path else { continue };
-            if path.starts_with("<typeshed>") {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(path) {
-                let on_disk = Document::from_bytes(&bytes).text();
-                if on_disk != tab.state.doc.text() && !tab.state.doc.is_modified() {
-                    reloaded.push(path.clone());
-                    tab.state.reload_from_bytes(&bytes);
-                }
-            }
-        }
-        // The editor now holds the disk version: remember its time like a load.
-        for path in reloaded {
-            self.record_mtime(&path);
-        }
+        self.queue_open_file_reconciliation();
+        self.reconcile_external_changes();
         if let Some(p) = &mut self.project {
             p.git_refreshed = -100.0;
             p.tree.invalidate_all();
@@ -896,7 +891,7 @@ impl IdeApp {
             self.notify_safe_mode("Running tests");
             return;
         }
-        self.save_all();
+        if !self.save_all() { return; }
         let Some(p) = &self.project else { return };
         let Some(interp) = p.interpreter.as_ref().map(|i| i.path.clone()) else {
             self.notify_no_interpreter();
@@ -1130,139 +1125,6 @@ impl IdeApp {
                     analysis.file_for_path(&path).map(|file| usages::usages_in_file(&analysis, &file, caret).into_iter().map(|u| (u.range, u.is_write)).collect()).unwrap_or_default()
                 };
             }
-        }
-    }
-
-    fn start_fs_watcher(&mut self, root: &Path) {
-        use notify::Watcher;
-        self.fs_watcher = None;
-        self.fs_events = None;
-        self.project_index.forget_watches();
-        let (tx, rx) = crossbeam_channel::unbounded();
-        match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
-            let _ = tx.send(ev);
-        }) {
-            Ok(mut w) => match w.watch(root, notify::RecursiveMode::Recursive) {
-                Ok(()) => {
-                    self.fs_watcher = Some(w);
-                    self.fs_events = Some(rx);
-                }
-                Err(e) => self.note_unwatched(root, &e.to_string()),
-            },
-            Err(e) => self.note_unwatched(root, &format!("file watcher unavailable: {e}")),
-        }
-    }
-
-    fn record_mtime(&mut self, path: &Path) {
-        if let Ok(m) = std::fs::metadata(path).and_then(|m| m.modified()) {
-            self.disk_mtimes.insert(path.to_path_buf(), m);
-        }
-    }
-
-    /// Drains file-system events (debounced) and reconciles open editors with the disk.
-    fn poll_fs_events(&mut self, now: f64) {
-        let mut touched: Vec<PathBuf> = Vec::new();
-        let mut packages_changed = false;
-        if let Some(rx) = &self.fs_events {
-            while let Ok(ev) = rx.try_recv() {
-                if let Ok(ev) = ev {
-                    if matches!(ev.kind, notify::EventKind::Access(_)) {
-                        continue;
-                    }
-                    if self.project_index.note_project_file(&ev.paths) {
-                        self.fs_dirty_since.get_or_insert(now);
-                    }
-                    let before = touched.len();
-                    for p in ev.paths {
-                        if p.components().any(|c| matches!(c.as_os_str().to_str(), Some(".git" | "__pycache__" | ".rustpy" | "target" | ".venv" | "venv"))) {
-                            packages_changed |= code_insight::is_installed_package_entry(&p);
-                            continue;
-                        }
-                        touched.push(p);
-                    }
-                    if touched.len() > before {
-                        self.project_index.note_fs_event(&ev.kind);
-                    }
-                }
-            }
-        }
-        if packages_changed {
-            self.packages_changed();
-        }
-        if !touched.is_empty() {
-            self.fs_dirty_since.get_or_insert(now);
-            self.invalidate_analysis_paths(&touched);
-            for p in touched {
-                if self.tabs.iter().any(|t| t.state.path.as_deref() == Some(p.as_path())) && !self.external_changes.contains(&p) {
-                    self.external_changes.push(p);
-                }
-            }
-        }
-        // Debounce: refresh the tree and reconcile editors 300 ms after the last burst.
-        if let Some(since) = self.fs_dirty_since {
-            if now - since > 0.3 {
-                self.fs_dirty_since = None;
-                if let Some(p) = &mut self.project {
-                    p.tree.invalidate_all();
-                    p.git_refreshed = -100.0;
-                }
-                self.symbol_indexes.files_changed();
-                self.after_fs_changes();
-                self.reconcile_external_changes();
-            }
-        }
-    }
-
-    /// Reloads unmodified editors whose files changed on disk; asks about modified ones.
-    fn reconcile_external_changes(&mut self) {
-        let paths = std::mem::take(&mut self.external_changes);
-        for path in paths {
-            let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(path.as_path())) else { continue };
-            let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            if mtime.is_some() && mtime == self.disk_mtimes.get(&path).copied() {
-                continue; // our own save
-            }
-            // Large-file mode: read in the background (a placeholder: not at all).
-            if self.reload_large_file(i, background::IfModified::Ask) {
-                continue;
-            }
-            let (bytes, on_disk) = match std::fs::read(&path) {
-                Ok(b) => {
-                    let text = Document::from_bytes(&b).text();
-                    (b, text)
-                }
-                Err(_) => {
-                    self.set_status(format!("{} was deleted on disk", path.display()));
-                    continue;
-                }
-            };
-            if on_disk == self.tabs[i].state.doc.text() {
-                self.record_mtime(&path);
-                continue;
-            }
-            if self.tabs[i].state.doc.is_modified() {
-                if matches!(self.dialog, Dialog::None) {
-                    self.dialog = Dialog::ExternalChange(path.clone());
-                } else {
-                    self.external_changes.push(path.clone());
-                }
-            } else {
-                self.tabs[i].state.reload_from_bytes(&bytes);
-                self.record_mtime(&path);
-                self.set_status(format!("Reloaded {} (changed on disk)", path.display()));
-            }
-        }
-    }
-
-    fn reload_tab_from_disk(&mut self, i: usize) {
-        if self.reload_large_file(i, background::IfModified::Discard) {
-            return;
-        }
-        let Some(path) = self.tabs.get(i).and_then(|t| t.state.path.clone()) else { return };
-        if let Ok(b) = std::fs::read(&path) {
-            self.tabs[i].state.reload_from_bytes(&b);
-            self.record_mtime(&path);
-            self.set_status(format!("Reloaded {}", path.display()));
         }
     }
 
@@ -1523,7 +1385,7 @@ impl IdeApp {
         for step in rustpy_gherkin::unresolved_steps(&feature, &defs) {
             let range = TextRange::new(TextSize::new(step.text_range.start as u32), TextSize::new(step.text_range.end as u32));
             diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::WeakWarning, message: format!("Undefined step reference: {}", step.text), code: "BehaveUndefinedStep".into() });
-            fixes.push((range, vec![rustpy_semantic::inspections::QuickFix { title: format!("Create step definition: {} {}", step.keyword, step.text), edits: Vec::new() }]));
+            fixes.push((range, vec![rustpy_analysis::inspections::QuickFix { title: format!("Create step definition: {} {}", step.keyword, step.text), edits: Vec::new() }]));
         }
         for d in &feature.diagnostics {
             let range = TextRange::new(TextSize::new(d.range.start as u32), TextSize::new(d.range.end as u32));
@@ -1946,12 +1808,12 @@ impl IdeApp {
     }
 
     /// Applies file operations from multi-file refactorings (edits to open tabs or disk, create/move/delete).
-    fn apply_file_ops(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) {
+    fn apply_file_ops(&mut self, ops: Vec<rustpy_refactor::refactor2::FileOp>, title: &str) {
         self.apply_file_ops_failures(ops, title);
     }
 
     /// [`Self::apply_file_ops`], returning the edits of closed files that could not be written.
-    fn apply_file_ops_failures(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) -> Vec<String> {
+    fn apply_file_ops_failures(&mut self, ops: Vec<rustpy_refactor::refactor2::FileOp>, title: &str) -> Vec<String> {
         let _operation = match self.project.as_ref().and_then(|p| p.git.as_ref()) {
             Some(git) => match rustpy_vcs::RepositoryOperation::enter(git.root(), title) {
                 Ok(operation) => Some(operation),
@@ -1959,7 +1821,7 @@ impl IdeApp {
             },
             None => None,
         };
-        use rustpy_semantic::refactor2::FileOp;
+        use rustpy_refactor::refactor2::FileOp;
         let mut touched = 0;
         let touched_paths = refactor_ui::file_op_paths(&ops);
         let mut failed: Vec<String> = Vec::new();
@@ -2031,10 +1893,10 @@ impl IdeApp {
         failed
     }
 
-    fn apply_multi(&mut self, r: Result<rustpy_semantic::refactor2::MultiFileRefactoring, String>) {
+    fn apply_multi(&mut self, r: Result<rustpy_refactor::refactor2::MultiFileRefactoring, String>) {
         match r {
             Ok(m) => {
-                let ops = m.changes.into_iter().map(|(p, e)| rustpy_semantic::refactor2::FileOp::Edit(p, e)).collect();
+                let ops = m.changes.into_iter().map(|(p, e)| rustpy_refactor::refactor2::FileOp::Edit(p, e)).collect();
                 let title = m.title.clone();
                 self.apply_file_ops(ops, &title);
             }
@@ -3337,7 +3199,7 @@ impl IdeApp {
             if rustpy_semantic::docstrings::generate(&analysis, &file, caret, self.docstring_format()).is_some() {
                 fixes.push(QuickFix { title: "Insert documentation string stub".into(), edits: Vec::new() });
             }
-            for it in rustpy_semantic::intentions::intentions_at(&analysis, &file, caret) {
+            for it in rustpy_analysis::intentions::intentions_at(&analysis, &file, caret) {
                 if !fixes.iter().any(|f| f.title == it.title) {
                     fixes.push(QuickFix { title: it.title, edits: it.edits });
                 }
@@ -3535,6 +3397,7 @@ impl IdeApp {
         if let (Some(p), Some(path)) = (&mut self.project, self.tabs.last().and_then(|t| t.state.path.clone())) {
             p.tree.reveal(&path);
         }
+        self.sync_external_file_watches();
     }
 
     /// Writes a notebook's model into its document (marks the tab modified).
@@ -3608,9 +3471,21 @@ impl IdeApp {
         // mode, library sources) are never written: saving them would replace
         // the file with their display text (or nothing).
         if tab.image.is_some() || tab.state.doc.is_read_only() {
-            tab.state.doc.mark_saved();
-            self.set_status(format!("{} is read-only: nothing to save", path.display()));
-            return true;
+            let modified = tab.state.doc.is_modified();
+            self.set_status(format!("{} is read-only{}", path.display(), if modified { ": changes could not be saved" } else { ": nothing to save" }));
+            return !modified;
+        }
+        let expected = self.disk_revisions.get(&path).copied().flatten();
+        let baseline_snapshot = match self.file_vfs().read(&path, self.editor_read_limits()) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
+        };
+        let observed = baseline_snapshot.as_ref().map(|s| s.revision);
+        if expected != observed {
+            if matches!(self.dialog, Dialog::None) { self.observed_revisions.insert(path.clone(), observed); self.dialog = Dialog::ExternalChange(path.clone()); }
+            self.set_status(format!("Not saved: {} changed on disk; choose Reload or Keep first", path.display()));
+            return false;
         }
         let _operation = match rustpy_vcs::RepositoryOperation::enter(&path, "Saving file") {
             Ok(operation) => operation,
@@ -3628,17 +3503,15 @@ impl IdeApp {
                 }
             }
         }
-        self.apply_save_actions(i);
+        self.apply_save_actions(i, baseline_snapshot.as_ref().map(|s| s.bytes.as_ref()));
         let tab = &mut self.tabs[i];
         let bytes = tab.state.doc.to_bytes();
         self.snapshot(i, "Save");
-        let tab = &mut self.tabs[i];
-        match crate::editor::save_actions::safe_write(&path, &bytes) {
-            Ok(()) => {
-                tab.state.doc.mark_saved();
-                if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
-                    self.disk_mtimes.insert(path.clone(), m);
-                }
+        let baseline = self.disk_revisions.get(&path).copied().flatten();
+        match crate::editor::save_actions::checked_write(&self.file_vfs(), &path, &bytes, baseline, self.editor_read_limits()) {
+            Ok(revision) => {
+                self.tabs[i].state.doc.mark_saved();
+                self.disk_revisions.insert(path.clone(), Some(revision));
                 self.run_file_watchers(&path);
                 self.set_status(format!("Saved {}", path.display()));
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {
@@ -3651,17 +3524,23 @@ impl IdeApp {
             }
             Err(e) => {
                 self.set_status(format!("Cannot save {}: {e}", path.display()));
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    if !self.external_changes.contains(&path) { self.external_changes.push(path.clone()); }
+                    self.reconcile_external_changes();
+                }
                 false
             }
         }
     }
 
-    fn save_all(&mut self) {
+    fn save_all(&mut self) -> bool {
+        let mut success = true;
         for i in 0..self.tabs.len() {
-            if self.tabs[i].state.doc.is_modified() {
-                self.save_tab(i);
+            if self.tabs[i].state.doc.is_modified() || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None)) {
+                success &= self.save_tab(i);
             }
         }
+        success
     }
 
     fn request_close_tab(&mut self, i: usize) {
@@ -3685,7 +3564,7 @@ impl IdeApp {
     fn save_workspace(&self) {
         let Some(p) = &self.project else { return };
         let on_disk = Workspace::load(&p.root);
-        let legacy_roots = !rustpy_settings::project::ProjectModel::exists(&p.root);
+        let legacy_roots = !rustpy_project::project::ProjectModel::exists(&p.root);
         let mut ws = Workspace {
             open_files: self
                 .tabs
@@ -3753,7 +3632,7 @@ impl IdeApp {
                     self.save_tab(i);
                 }
             }
-            SaveAll => self.save_all(),
+            SaveAll => { self.save_all(); },
             CloseEditor => {
                 if let Some(i) = self.active {
                     self.request_close_tab(i);
@@ -4063,12 +3942,12 @@ impl IdeApp {
                         None
                     }
                     DeploymentUpload => {
-                        self.save_all();
+                        if !self.save_all() { return; }
                         self.deploy.upload(&root, target)
                     }
                     DeploymentDownload => self.deploy.download(&root, target),
                     DeploymentSync => {
-                        self.save_all();
+                        if !self.save_all() { return; }
                         self.deploy.open_sync(&root)
                     }
                     _ => self.deploy.open_browser(&root),
@@ -4185,7 +4064,7 @@ impl IdeApp {
                     Some(d) => {
                         let rel = d.strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or_else(|_| d.display().to_string());
                         let rel = if rel.is_empty() { ".".to_string() } else { rel };
-                        let cfg = RunConfig { name: "Sphinx docs".into(), kind: rustpy_run::RunConfigKind::PythonModule { module: "sphinx".into() }, parameters: format!("-M html {rel} {rel}/_build"), working_dir: Some(root.clone()), temporary: true, ..Default::default() };
+                        let cfg = RunConfig { name: "Sphinx docs".into(), kind: rustpy_project::RunConfigKind::PythonModule { module: "sphinx".into() }, parameters: format!("-M html {rel} {rel}/_build"), working_dir: Some(root.clone()), temporary: true, ..Default::default() };
                         self.run_config(cfg);
                     }
                     None => self.set_status("No Sphinx project found (docs/conf.py). Install sphinx and run sphinx-quickstart."),
@@ -4234,7 +4113,7 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::make_abstract(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::make_abstract(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             ImplementAbstractMethods => {
@@ -4242,7 +4121,7 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::implement_abstract_methods(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::implement_abstract_methods(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             ConvertToDataclass => {
@@ -4250,7 +4129,7 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::convert_to_dataclass(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::convert_to_dataclass(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             AddTypeHints => {
@@ -4258,7 +4137,7 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::add_type_hints(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::add_type_hints(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             IntroduceTypeAlias => {
@@ -4269,7 +4148,7 @@ impl IdeApp {
                     self.set_status("Select a type annotation expression to introduce an alias");
                     return;
                 }
-                let r = rustpy_semantic::refactor2::introduce_type_alias(&file, k.range(), "Alias");
+                let r = rustpy_refactor::refactor2::introduce_type_alias(&file, k.range(), "Alias");
                 self.apply_refactoring(r);
             }
             InlineTypeAlias => {
@@ -4277,13 +4156,13 @@ impl IdeApp {
                 self.sync_analysis_now();
                 let Some((analysis, file)) = self.analysis_file(i) else { return };
                 let caret = self.tabs[i].state.primary().head();
-                let r = rustpy_semantic::refactor2::inline_type_alias(&analysis, &file, caret);
+                let r = rustpy_refactor::refactor2::inline_type_alias(&analysis, &file, caret);
                 self.apply_refactoring(r);
             }
             ConvertToPackage => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
                 match path {
-                    Some(p) => match rustpy_semantic::refactor2::convert_to_package(&p) {
+                    Some(p) => match rustpy_refactor::refactor2::convert_to_package(&p) {
                         Ok(ops) => self.apply_file_ops(ops, "Convert to package"),
                         Err(e) => self.set_status(e),
                     },
@@ -4293,7 +4172,7 @@ impl IdeApp {
             ConvertToModule => {
                 let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone());
                 match path.and_then(|p| if p.file_name().and_then(|n| n.to_str()) == Some("__init__.py") { p.parent().map(Path::to_path_buf) } else { None }) {
-                    Some(dir) => match rustpy_semantic::refactor2::convert_to_module(&dir) {
+                    Some(dir) => match rustpy_refactor::refactor2::convert_to_module(&dir) {
                         Ok(ops) => self.apply_file_ops(ops, "Convert to module"),
                         Err(e) => self.set_status(e),
                     },
@@ -6939,7 +6818,7 @@ impl IdeApp {
                 let mut reload = false;
                 let mut keep = false;
                 egui::Window::new("File Changed on Disk").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-                    ui.label(format!("{} was changed on disk and in the editor.", path.display()));
+                    ui.label(format!("{} changed or was removed on disk. Choose which version to keep.", path.display()));
                     ui.horizontal(|ui| {
                         if ui.button("Reload from disk (lose editor changes)").clicked() {
                             reload = true;
@@ -6955,7 +6834,7 @@ impl IdeApp {
                         self.reload_tab_from_disk(i);
                     }
                 } else if keep {
-                    self.record_mtime(&path);
+                    self.acknowledge_disk_revision(&path);
                 } else if open {
                     self.dialog = Dialog::ExternalChange(path);
                 }
@@ -7180,7 +7059,7 @@ impl IdeApp {
                     if let Some((analysis, file)) = self.analysis_file(i) {
                         match kind {
                             MemberRefactoring::PullUp => {
-                                let r = rustpy_semantic::refactor2::pull_members_up(&analysis, &file, class_offset, &selected, &target);
+                                let r = rustpy_refactor::refactor2::pull_members_up(&analysis, &file, class_offset, &selected, &target);
                                 match r {
                                     Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
                                     ok => self.apply_multi(ok),
@@ -7188,14 +7067,14 @@ impl IdeApp {
                             }
                             MemberRefactoring::PushDown => {
                                 let files = self.project_files();
-                                let r = rustpy_semantic::refactor2::push_members_down(&analysis, &file, class_offset, &selected, &files);
+                                let r = rustpy_refactor::refactor2::push_members_down(&analysis, &file, class_offset, &selected, &files);
                                 match r {
                                     Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
                                     ok => self.apply_multi(ok),
                                 }
                             }
                             MemberRefactoring::ExtractSuperclass => {
-                                let r = rustpy_semantic::refactor2::extract_superclass(&analysis, &file, class_offset, new_name.trim(), &selected);
+                                let r = rustpy_refactor::refactor2::extract_superclass(&analysis, &file, class_offset, new_name.trim(), &selected);
                                 match r {
                                     Err(e) => self.dialog = Dialog::Members { kind, class_offset, members, bases, target, new_name, error: Some(e) },
                                     ok => self.apply_refactoring(ok),
@@ -7241,7 +7120,7 @@ impl IdeApp {
                         let caret = self.tabs[i].state.primary().head();
                         let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
                         let files = self.project_files();
-                        match rustpy_semantic::refactor2::move_symbol(&analysis, &file, caret, &target, &root, &files) {
+                        match rustpy_refactor::refactor2::move_symbol(&analysis, &file, caret, &target, &root, &files) {
                             Ok(ops) => self.apply_file_ops(ops, "Move symbol"),
                             Err(e) => self.set_status(format!("Cannot move: {e}")),
                         }
@@ -7503,7 +7382,7 @@ impl IdeApp {
                         use std::os::unix::fs::PermissionsExt;
                         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
                     }
-                    match rustpy_run::interpreter::probe(&path, &kind) {
+                    match rustpy_project::interpreter::probe(&path, &kind) {
                         Some(i) => {
                             if let Some(p) = &mut self.project {
                                 p.interpreters.retain(|x| x.path != i.path);
@@ -7575,7 +7454,7 @@ impl IdeApp {
                 });
                 if go && !task.trim().is_empty() {
                     let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
-                    let cfg = RunConfig { name: format!("manage.py {}", task.trim()), kind: rustpy_run::RunConfigKind::Python { script: root.join("manage.py") }, parameters: task.trim().to_string(), working_dir: Some(root), temporary: true, ..Default::default() };
+                    let cfg = RunConfig { name: format!("manage.py {}", task.trim()), kind: rustpy_project::RunConfigKind::Python { script: root.join("manage.py") }, parameters: task.trim().to_string(), working_dir: Some(root), temporary: true, ..Default::default() };
                     self.run_config(cfg);
                     self.focus_editor = true;
                 } else if open && !cancel {
@@ -8676,15 +8555,15 @@ fn spelling_diagnostics(typos: &[rustpy_spell::Typo]) -> (Vec<rustpy_core::Diagn
     let mut fixes = Vec::new();
     for t in typos {
         diags.push(rustpy_core::Diagnostic { range: t.range, severity: rustpy_core::Severity::Typo, message: format!("Typo: In word '{}'", t.word), code: "SpellCheckingInspection".into() });
-        let mut fx: Vec<rustpy_semantic::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_semantic::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
-        fx.push(rustpy_semantic::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
+        let mut fx: Vec<rustpy_analysis::inspections::QuickFix> = t.suggestions.iter().take(5).map(|s| rustpy_analysis::inspections::QuickFix { title: format!("Change to '{s}'"), edits: vec![(t.range, s.clone())] }).collect();
+        fx.push(rustpy_analysis::inspections::QuickFix { title: format!("Save '{}' to dictionary", t.word.to_lowercase()), edits: Vec::new() });
         fixes.push((t.range, fx));
     }
     (diags, fixes)
 }
 
 /// Grammar issues as typo-style diagnostics plus "Replace with" quick fixes.
-type QuickFixes = Vec<(TextRange, Vec<rustpy_semantic::inspections::QuickFix>)>;
+type QuickFixes = Vec<(TextRange, Vec<rustpy_analysis::inspections::QuickFix>)>;
 
 fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Diagnostic>, QuickFixes) {
     let mut diags = Vec::new();
@@ -8693,7 +8572,7 @@ fn grammar_diagnostics(issues: &[rustpy_grammar::Issue]) -> (Vec<rustpy_core::Di
         let range = TextRange::new(TextSize::new(i.range.start as u32), TextSize::new(i.range.end as u32));
         diags.push(rustpy_core::Diagnostic { range, severity: rustpy_core::Severity::Typo, message: format!("Grammar: {}", i.message), code: "Grammar".into() });
         if !i.replacements.is_empty() {
-            fixes.push((range, i.replacements.iter().map(|r| rustpy_semantic::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
+            fixes.push((range, i.replacements.iter().map(|r| rustpy_analysis::inspections::QuickFix { title: format!("Replace with '{r}'"), edits: vec![(range, r.clone())] }).collect()));
         }
     }
     (diags, fixes)

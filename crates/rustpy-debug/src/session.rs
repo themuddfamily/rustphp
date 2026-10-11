@@ -10,7 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use rustpy_run::{Interpreter, OutputChunk, OutputKind, RunConfig};
+use rustpy_project::{Interpreter, RunConfig};
+use rustpy_run::{OutputChunk, OutputKind};
 use serde_json::{json, Value};
 
 use crate::dap::{DapClient, Message};
@@ -1508,7 +1509,7 @@ mod tests {
         assert_eq!(program, PathBuf::from("/usr/bin/python3"));
         assert_eq!(args, vec!["-X", "dev", "-O", "-Xfrozen_modules=off", "-m", "debugpy", "--listen", "127.0.0.1:5678", "--wait-for-client", "/proj/app.py", "--port", "80"]);
         // A test configuration debugs `-m pytest <node id>`.
-        cfg.kind = rustpy_run::RunConfigKind::Pytest { target: "tests/test_a.py::TestK::test_x".into(), keywords: String::new() };
+        cfg.kind = rustpy_project::RunConfigKind::Pytest { target: "tests/test_a.py::TestK::test_x".into(), keywords: String::new() };
         cfg.interpreter_options.clear();
         cfg.parameters.clear();
         cfg.working_dir = None;

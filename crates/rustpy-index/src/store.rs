@@ -41,6 +41,18 @@ fn remove_stale_temp_files(dir: &Path, age: std::time::Duration) {
     }
 }
 
+/// Open without blocking on a FIFO substituted between metadata and open.
+pub(crate) fn open_source(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    options.open(path)
+}
+
 /// Why an index could not be loaded or saved.
 #[derive(Debug)]
 pub enum IndexError {
@@ -161,7 +173,7 @@ impl IndexStore {
     /// regular file, or larger than any index can be ([`format::MAX_FILE`]),
     /// is refused without being read.
     pub fn load(path: &Path) -> Result<SymbolIndex, IndexError> {
-        let file = std::fs::File::open(path)?;
+        let file = open_source(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() {
             return Err(FormatError::NotAnIndex.into());

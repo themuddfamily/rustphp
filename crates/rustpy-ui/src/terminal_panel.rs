@@ -632,7 +632,7 @@ impl TerminalPanel {
 
 /// Environment for new terminal tabs: the interpreter's virtualenv is
 /// activated only while Settings → Tools → Terminal → "Activate virtualenv" is on.
-pub fn terminal_env(activate_virtualenv: bool, interpreter: Option<&rustpy_run::Interpreter>) -> Vec<(String, String)> {
+pub fn terminal_env(activate_virtualenv: bool, interpreter: Option<&rustpy_project::Interpreter>) -> Vec<(String, String)> {
     if activate_virtualenv {
         venv_env(interpreter)
     } else {
@@ -641,7 +641,7 @@ pub fn terminal_env(activate_virtualenv: bool, interpreter: Option<&rustpy_run::
 }
 
 /// Environment that activates the selected interpreter's virtualenv in new shells.
-pub fn venv_env(interpreter: Option<&rustpy_run::Interpreter>) -> Vec<(String, String)> {
+pub fn venv_env(interpreter: Option<&rustpy_project::Interpreter>) -> Vec<(String, String)> {
     let mut env = Vec::new();
     if let Some(i) = interpreter {
         if i.is_venv {
@@ -692,12 +692,12 @@ mod tests {
 
     #[test]
     fn terminal_env_honours_activate_virtualenv() {
-        let venv = rustpy_run::Interpreter { path: PathBuf::from("/p/.venv/bin/python"), version: "3.12.1".into(), prefix: PathBuf::from("/p/.venv"), sys_path: Vec::new(), is_venv: true, platform: "linux".into(), kind: "venv".into() };
+        let venv = rustpy_project::Interpreter { path: PathBuf::from("/p/.venv/bin/python"), version: "3.12.1".into(), prefix: PathBuf::from("/p/.venv"), sys_path: Vec::new(), is_venv: true, platform: "linux".into(), kind: "venv".into() };
         let env = terminal_env(true, Some(&venv));
         assert!(env.contains(&("VIRTUAL_ENV".to_string(), "/p/.venv".to_string())), "{env:?}");
         assert!(env.iter().any(|(k, v)| k == "PATH" && v.starts_with("/p/.venv/bin")), "{env:?}");
         assert!(terminal_env(false, Some(&venv)).is_empty());
-        let system = rustpy_run::Interpreter { is_venv: false, ..venv };
+        let system = rustpy_project::Interpreter { is_venv: false, ..venv };
         assert!(terminal_env(true, Some(&system)).is_empty());
         assert!(terminal_env(true, None).is_empty());
     }
