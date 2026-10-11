@@ -189,7 +189,7 @@ pub fn initial_result(left: &str, right: &str, base: Option<&str>) -> (String, u
 }
 
 /// A file's text for the diff and merge windows (`None`: binary), with `\n` line breaks.
-fn read_text(path: &Path) -> anyhow::Result<Option<(String, LineEnding)>> {
+fn read_text(path: &Path) -> anyhow::Result<Option<(String, LineEnding, rustpy_text::Encoding)>> {
     if path.is_dir() {
         anyhow::bail!("{} is a folder; comparing folders is not supported", path.display());
     }
@@ -198,9 +198,9 @@ fn read_text(path: &Path) -> anyhow::Result<Option<(String, LineEnding)>> {
     if !utf16 && bytes[..bytes.len().min(8192)].contains(&0) {
         return Ok(None);
     }
-    let (text, _) = rustpy_text::Encoding::decode(&bytes);
+    let (text, encoding) = rustpy_text::Encoding::decode(&bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let (ending, _) = LineEnding::detect(&text);
-    Ok(Some((LineEnding::normalize_to_lf(&text).into_owned(), ending)))
+    Ok(Some((LineEnding::normalize_to_lf(&text).into_owned(), ending, encoding)))
 }
 
 fn file_title(path: &Path) -> String {
@@ -361,7 +361,7 @@ pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
         let same = files.windows(2).all(|w| std::fs::read(&w[0].1).ok() == std::fs::read(&w[1].1).ok());
         app.message = Some(format!("{} ({})", if same { "Binary files are identical" } else { "Binary files differ" }, sizes.join(", ")));
     } else {
-        let t: Vec<String> = texts.into_iter().map(|t| t.map(|(s, _)| s).unwrap_or_default()).collect();
+        let t: Vec<String> = texts.into_iter().map(|t| t.map(|(s, _, _)| s).unwrap_or_default()).collect();
         let (l, r) = (t[0].as_str(), t[1].as_str());
         let left = (names[0].as_str(), l);
         let right = (names[1].as_str(), r);
@@ -433,6 +433,7 @@ struct MergeApp {
     initial: String,
     result: String,
     line_ending: LineEnding,
+    encoding: rustpy_text::Encoding,
     panes: Vec<DiffPane>,
     selected: usize,
     /// Asking whether to apply a result that still has conflicts.
@@ -444,10 +445,15 @@ struct MergeApp {
     shot: Option<SmokeShot>,
 }
 
+fn write_merge_result(path: &Path, result: &str, ending: LineEnding, encoding: rustpy_text::Encoding) -> anyhow::Result<()> {
+    let bytes = encoding.encode(&ending.apply(result))?;
+    crate::editor::save_actions::safe_write(path, &bytes)?;
+    Ok(())
+}
+
 impl MergeApp {
     fn apply(&mut self, ctx: &egui::Context) {
-        let text = self.line_ending.apply(&self.result).into_owned();
-        match std::fs::write(&self.output, text) {
+        match write_merge_result(&self.output, &self.result, self.line_ending, self.encoding) {
             Ok(()) => {
                 self.exit.store(0, Ordering::SeqCst);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -600,15 +606,19 @@ impl eframe::App for MergeApp {
 /// `rustpy merge <left> <right> [<base>] <output>`: runs the merge window.
 /// Exit status 0 when the result was written to `output`, 1 when cancelled.
 pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
-    let read = |p: &Path| -> anyhow::Result<(String, LineEnding)> { read_text(p)?.ok_or_else(|| anyhow::anyhow!("{} is a binary file; it cannot be merged", p.display())) };
-    let (left, ending) = read(&args.left)?;
-    let (right, _) = read(&args.right)?;
+    let read = |p: &Path| -> anyhow::Result<(String, LineEnding, rustpy_text::Encoding)> { read_text(p)?.ok_or_else(|| anyhow::anyhow!("{} is a binary file; it cannot be merged", p.display())) };
+    let (left, mut ending, mut encoding) = read(&args.left)?;
+    let (right, _, _) = read(&args.right)?;
     let base = match &args.base {
         Some(b) => Some(read(b)?.0),
         None => None,
     };
     if args.output.is_dir() {
         anyhow::bail!("{} is a folder", args.output.display());
+    }
+    if args.output.is_file() {
+        let (_, output_ending, output_encoding) = read(&args.output)?;
+        ending = output_ending; encoding = output_encoding;
     }
     let (initial, _) = initial_result(&left, &right, base.as_deref());
     let names = (args.left.display().to_string(), args.right.display().to_string(), args.base.as_ref().map(|b| b.display().to_string()));
@@ -623,7 +633,7 @@ pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
         None => format!("Left: {}   Right: {}", names.0, names.1),
     };
     let exit = Arc::new(AtomicI32::new(1));
-    let app = MergeApp { theme: theme.clone(), mono, output: args.output.clone(), header, left, right, result: initial.clone(), initial, line_ending: ending, panes, selected: 0, confirm_apply: false, error: None, exit: exit.clone(), layout_cache: None, shot: SmokeShot::new(args.screenshot.clone()) };
+    let app = MergeApp { theme: theme.clone(), mono, output: args.output.clone(), header, left, right, result: initial.clone(), initial, line_ending: ending, encoding, panes, selected: 0, confirm_apply: false, error: None, exit: exit.clone(), layout_cache: None, shot: SmokeShot::new(args.screenshot.clone()) };
     let title = format!("Merge {} – RustPy", file_title(&args.output));
     eframe::run_native(
         "RustPy Merge",
@@ -640,6 +650,25 @@ pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_output_preserves_formats_and_refuses_loss() {
+        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("result.txt");
+        for encoding in [rustpy_text::Encoding::Latin1, rustpy_text::Encoding::Utf8Bom, rustpy_text::Encoding::Utf16Le, rustpy_text::Encoding::Utf16Be] {
+            let source = if encoding == rustpy_text::Encoding::Latin1 { "# coding: latin-1\r\ns='é'\r\n" } else { "s='é'\r\n" };
+            let original = encoding.encode(source).unwrap(); std::fs::write(&path, &original).unwrap();
+            let (text, ending, detected) = read_text(&path).unwrap().unwrap();
+            assert_eq!(detected, encoding);
+            write_merge_result(&path, &text.replace("é", "à"), ending, detected).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), encoding.encode(&source.replace("é", "à")).unwrap());
+            if encoding == rustpy_text::Encoding::Latin1 {
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(write_merge_result(&path, &(text + "😀"), ending, detected).is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            }
+        }
+        std::fs::write(&path, b"\xff\xfea").unwrap(); assert!(read_text(&path).is_err());
+    }
 
     #[test]
     fn finds_conflicts_with_and_without_base() {
@@ -693,7 +722,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let crlf = dir.path().join("crlf.txt");
         std::fs::write(&crlf, "a\r\nb\r\n").unwrap();
-        assert_eq!(read_text(&crlf).unwrap(), Some(("a\nb\n".to_string(), LineEnding::CrLf)));
+        assert_eq!(read_text(&crlf).unwrap(), Some(("a\nb\n".to_string(), LineEnding::CrLf, rustpy_text::Encoding::Utf8)));
         let bin = dir.path().join("x.bin");
         std::fs::write(&bin, [0u8, 1, 2]).unwrap();
         assert_eq!(read_text(&bin).unwrap(), None);

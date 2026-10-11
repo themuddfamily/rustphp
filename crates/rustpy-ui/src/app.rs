@@ -762,7 +762,7 @@ impl IdeApp {
         // The binary probe and the hex view read only the part they show.
         if let Some((bytes, size)) = background::read_head(path, 4096 * 16) {
             let probe = &bytes[..bytes.len().min(8192)];
-            if probe.contains(&0u8) && !matches!(ext.as_str(), "py" | "txt" | "md") {
+            if probe.contains(&0u8) && !probe.starts_with(&[0xff, 0xfe]) && !probe.starts_with(&[0xfe, 0xff]) && !matches!(ext.as_str(), "py" | "txt" | "md") {
                 // Binary file: hex dump viewer (read-only).
                 let mut out = String::new();
                 for (i, chunk) in bytes.chunks(16).take(4096).enumerate() {
@@ -794,8 +794,16 @@ impl IdeApp {
         match self.file_vfs().read(&path, self.normal_editor_read_limits()) {
             Ok(snapshot) => {
                 let bytes = snapshot.bytes;
+                if rustpy_text::is_python_source_path(&path) {
+                    if let Err(error) = rustpy_text::Encoding::decode_python_source(&bytes) {
+                        self.set_status(format!("Cannot open {}: {error}", path.display())); return;
+                    }
+                }
+                let doc = match Document::from_bytes(&bytes) {
+                    Ok(doc) => doc,
+                    Err(error) => { self.set_status(format!("Cannot open {}: {error}", path.display())); return; }
+                };
                 self.disk_revisions.insert(path.clone(), Some(snapshot.revision));
-                let doc = Document::from_bytes(&bytes);
                 // Python library sources open read-only, so in reader mode (Settings › Editor › Reader Mode).
                 let (search_paths, roots) = self.project.as_ref().map(|p| (p.analysis.resolver.search_paths.as_slice(), p.analysis.resolver.roots.as_slice())).unwrap_or((&[], &[]));
                 let mut state = EditorState::new(doc, Some(path.clone()));
@@ -3499,9 +3507,17 @@ impl IdeApp {
                 }
             }
         }
-        self.apply_save_actions(i, baseline_snapshot.as_ref().map(|s| s.bytes.as_ref()));
+        if let Err(error) = self.apply_save_actions(i, baseline_snapshot.as_ref().map(|s| s.bytes.as_ref())) { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
         let tab = &mut self.tabs[i];
-        let bytes = tab.state.doc.to_bytes();
+        let bytes = match tab.state.doc.to_bytes() {
+            Ok(bytes) => bytes,
+            Err(error) => { self.set_status(format!("Cannot save {}: {error}", path.display())); return false; }
+        };
+        if rustpy_text::is_python_source_path(&path) {
+            if let Err(error) = rustpy_text::Encoding::decode_python_source(&bytes) {
+                self.set_status(format!("Cannot save {}: {error}", path.display())); return false;
+            }
+        }
         self.snapshot(i, "Save");
         let baseline = self.disk_revisions.get(&path).copied().flatten();
         match crate::editor::save_actions::checked_write(&self.file_vfs(), &path, &bytes, baseline, self.editor_read_limits()) {
@@ -3531,11 +3547,14 @@ impl IdeApp {
 
     fn save_all(&mut self) -> bool {
         let mut success = true;
+        let mut failure_status = None;
         for i in 0..self.tabs.len() {
-            if self.tabs[i].state.doc.is_modified() || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None)) {
-                success &= self.save_tab(i);
+            if (self.tabs[i].state.doc.is_modified() || self.tabs[i].state.path.as_ref().is_some_and(|p| self.disk_revisions.get(p) == Some(&None))) && !self.save_tab(i) {
+                success = false;
+                if failure_status.is_none() { failure_status = self.status.clone(); }
             }
         }
+        if failure_status.is_some() { self.status = failure_status; }
         success
     }
 
@@ -3796,23 +3815,8 @@ impl IdeApp {
                 }
             }
             Synchronize => {
-                for i in 0..self.tabs.len() {
-                    if self.reload_large_file(i, background::IfModified::Ask) {
-                        continue;
-                    }
-                    if let Some(p) = self.tabs[i].state.path.clone() {
-                        if !self.tabs[i].state.doc.is_modified() {
-                            if let Ok(b) = std::fs::read(&p) {
-                                let on_disk = Document::from_bytes(&b).text();
-                                if on_disk != self.tabs[i].state.doc.text() {
-                                    self.reload_tab_from_disk(i);
-                                }
-                            }
-                        } else {
-                            self.external_changes.push(p);
-                        }
-                    }
-                }
+                self.set_status("Synchronizing with the file system");
+                self.queue_open_file_reconciliation();
                 self.reconcile_external_changes();
                 self.reload_analysis_from_disk();
                 if let Some(p) = &mut self.project {
@@ -3822,7 +3826,7 @@ impl IdeApp {
                 self.symbol_indexes.refresh_project(std::time::Duration::ZERO);
                 self.symbol_indexes.refresh_library(std::time::Duration::ZERO);
                 self.refresh_project_files();
-                self.set_status("Synchronized with the file system");
+
             }
             InvalidateCaches => {
                 if let Some(root) = self.project.as_ref().map(|p| p.root.clone()) {

@@ -163,7 +163,7 @@ impl Snapshot {
         if !matches!(path.extension().and_then(|e| e.to_str()), Some("py" | "pyi" | "pyw")) {
             return Err(LspError::failed("not a Python file"));
         }
-        let file = self.file_for_path(&path).ok_or_else(|| LspError::failed(format!("cannot read {}", path.display())))?;
+        let file = self.file_for_path(&path).ok_or_else(|| LspError::failed(self.analysis.file_encoding_error(&path).map(|e| format!("Cannot decode {}: {e}", path.display())).unwrap_or_else(|| format!("cannot read {}", path.display()))))?;
         Ok(DocView { uri: uri.clone(), path, version: None, index: Arc::new(LineIndex::new(file.text.clone())), file })
     }
 

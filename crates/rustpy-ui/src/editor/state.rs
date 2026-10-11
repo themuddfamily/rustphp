@@ -336,8 +336,11 @@ impl EditorState {
 
     /// Reload from disk: replaces the text (keeping the file's line separators
     /// and encoding) and detects the indentation again.
-    pub fn reload_from_bytes(&mut self, bytes: &[u8]) {
-        self.reload_from_document(Document::from_bytes(bytes));
+    pub fn reload_from_bytes(&mut self, bytes: &[u8]) -> Result<(), rustpy_text::EncodingError> {
+        if self.path.as_deref().is_some_and(rustpy_text::is_python_source_path) { rustpy_text::Encoding::decode_python_source(bytes)?; }
+        let loaded = Document::from_bytes(bytes)?;
+        self.reload_from_document(loaded);
+        Ok(())
     }
 
     /// [`EditorState::reload_from_bytes`] with a document decoded elsewhere

@@ -841,13 +841,16 @@ fn loaded_file_state(actual_bytes: usize, was_read_only: bool) -> (u64, bool) {
 fn read_document_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
     decode_verified_snapshot(vfs, path, limits, progress, Document::from_bytes)
 }
-fn decode_verified_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter, decode: impl FnOnce(&[u8]) -> Document) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
+fn decode_verified_snapshot(vfs: &rustpy_core::vfs::Vfs, path: &Path, limits: rustpy_core::vfs::ReadLimits, progress: &ProgressReporter, decode: impl FnOnce(&[u8]) -> Result<Document, rustpy_text::EncodingError>) -> TaskResult<(Document, rustpy_core::vfs::Snapshot)> {
     progress.check()?;
     let checkpoint = || progress.check().map_err(|_| std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
     let read = || vfs.read_with(path, limits, checkpoint).map_err(|error| if progress.is_cancelled() { TaskError::Cancelled } else { error.into() });
     let snapshot = read()?;
     progress.set_details("Decoding…");
-    let document = decode(&snapshot.bytes);
+    if rustpy_text::is_python_source_path(path) {
+        rustpy_text::Encoding::decode_python_source(&snapshot.bytes).map_err(|error| TaskError::Failed(error.to_string()))?;
+    }
+    let document = decode(&snapshot.bytes).map_err(|error| TaskError::Failed(error.to_string()))?;
     progress.check()?;
     let verified = read()?;
     if verified.revision != snapshot.revision { return Err(TaskError::Failed("file changed while being read; refresh again".into())); }
@@ -928,7 +931,7 @@ mod tests {
         let mut app = IdeApp::new(Settings::default(), None); app.open_file(&path);
         let id = app.tabs[0].view.id; let version = app.tabs[0].state.doc.version(); let session = app.file_session;
         std::fs::write(&path, b"new=2\n").unwrap(); let snapshot = app.file_vfs().read(&path, app.editor_read_limits()).unwrap();
-        let result = || Ok((Document::from_bytes(&snapshot.bytes), snapshot.clone()));
+        let result = || Ok((Document::from_bytes(&snapshot.bytes).unwrap(), snapshot.clone()));
         app.apply_disk_reload(path.clone(), version, id, session.wrapping_add(1), IfModified::Ask, result()); assert_eq!(app.tabs[0].state.doc.text(), "old=1\n");
         app.close_tab(0); std::fs::write(&path, b"open=3\n").unwrap(); app.open_file(&path);
         app.apply_disk_reload(path.clone(), version, id, session, IfModified::Ask, result()); assert_eq!(app.tabs[0].state.doc.text(), "open=3\n");
@@ -944,10 +947,10 @@ mod tests {
         let result = TaskManager::global().task("test raced disk decode").spawn(move |progress| {
             let vfs = rustpy_core::vfs::Vfs::new();
             decode_verified_snapshot(&vfs, &file, rustpy_core::vfs::ReadLimits::default(), progress, |bytes| {
-                let doc = Document::from_bytes(bytes);
+                let doc = Document::from_bytes(bytes).unwrap();
                 std::fs::write(&file, b"x=2\n").unwrap();
                 std::fs::File::options().write(true).open(&file).unwrap().set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
-                doc
+                Ok(doc)
             })
         }).wait();
         assert!(matches!(result, Err(TaskError::Failed(ref message)) if message.contains("changed while being read")));

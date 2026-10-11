@@ -13,11 +13,11 @@ impl IdeApp {
     /// General › On Save, or EditorConfig `trim_trailing_whitespace`) and adds
     /// the final line break as one undo step, then applies EditorConfig
     /// `end_of_line` and `charset`.
-    pub(super) fn apply_save_actions(&mut self, i: usize, baseline_bytes: Option<&[u8]>) {
-        let Some(tab) = self.tabs.get_mut(i) else { return };
-        let Some(path) = tab.state.path.clone() else { return };
+    pub(super) fn apply_save_actions(&mut self, i: usize, baseline_bytes: Option<&[u8]>) -> Result<(), rustpy_text::EncodingError> {
+        let Some(tab) = self.tabs.get_mut(i) else { return Ok(()) };
+        let Some(path) = tab.state.path.clone() else { return Ok(()) };
         if tab.state.doc.is_read_only() || tab.image.is_some() {
-            return;
+            return Ok(());
         }
         if path.file_name().is_some_and(|n| n == ".editorconfig") {
             rustpy_settings::editorconfig::invalidate_cache();
@@ -26,7 +26,7 @@ impl IdeApp {
         let policy = SavePolicy::resolve(self.settings.editor.strip_trailing_spaces_on_save, self.settings.editor.ensure_newline_at_eof, &ec);
         let doc = &tab.state.doc;
         // "Modified lines" are the lines that differ from the file on disk.
-        let disk = if policy.strip == StripTrailing::ModifiedLines { baseline_bytes.map(|b| Document::from_bytes(b).text()) } else { None };
+        let disk = if policy.strip == StripTrailing::ModifiedLines { baseline_bytes.map(|b| Document::from_bytes(b).map(|doc| doc.text())).transpose()? } else { None };
         // Trailing spaces on caret lines stay (the user may be typing there).
         let mut keep: HashSet<usize> = tab.state.carets.iter().map(|c| doc.line_of(c.head())).collect();
         // In Markdown two trailing spaces are a hard line break: keep them.
@@ -44,10 +44,12 @@ impl IdeApp {
             }
         }
         if let Some(enc) = policy.encoding {
-            if enc != tab.state.doc.encoding() && save_actions::can_encode(&tab.state.doc.text(), enc) {
+            if enc != tab.state.doc.encoding() {
+                enc.encode(&tab.state.doc.text())?;
                 tab.state.doc.set_encoding(enc);
             }
         }
+        Ok(())
     }
 
     /// Status-bar line separator of the active editor. Mixed separators show a
