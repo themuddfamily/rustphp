@@ -97,6 +97,29 @@ impl InlineState {
     }
 }
 
+/// A value already rendered for the selected frame. Passive hover never sends
+/// an evaluate or variables request: Python attribute access, indexing and even
+/// repr of a plain name can execute arbitrary code while the program is stopped.
+pub fn cached_hover_variable<'a>(session: &'a DebugSession, expression: &str) -> Option<&'a Variable> {
+    if !session.is_stopped() { return None; }
+    let mut seen = std::collections::HashSet::new();
+    for scope in &session.scopes {
+        let mut pending = vec![scope.variables_reference];
+        while let Some(reference) = pending.pop() {
+            if !seen.insert(reference) { continue; }
+            let Some(vars) = session.variables.get(&reference) else { continue };
+            for var in vars {
+                if var.evaluate_name.as_deref() == Some(expression)
+                    || (reference == scope.variables_reference && var.name == expression) {
+                    return Some(var);
+                }
+                if var.variables_reference != 0 { pending.push(var.variables_reference); }
+            }
+        }
+    }
+    None
+}
+
 /// Lines (0-based) annotated for a frame of function `name` executing at `exec`:
 /// from the start of the function (or of the module code above) to the
 /// execution line, without the functions and classes defined in between. Their
@@ -108,6 +131,8 @@ fn frame_lines(line_text: &impl Fn(usize) -> String, exec: usize, name: &str) ->
     let module = name == "<module>";
     let mut out = Vec::new();
     let mut in_string: Option<String> = None;
+    let mut brackets = 0usize;
+    let mut backslash = false;
     // Indentation of the `def` / `class` whose body is left out.
     let mut skip_deeper_than: Option<usize> = None;
     // A module scan that starts inside a function body waits for module-level code.
@@ -116,8 +141,8 @@ fn frame_lines(line_text: &impl Fn(usize) -> String, exec: usize, name: &str) ->
         let text = line_text(l);
         // Lines inside a multi-line string, blank lines and comments neither
         // open nor close a block.
-        let continued = in_string.is_some();
-        identifiers(&text, &mut in_string);
+        let continued = in_string.is_some() || brackets > 0 || backslash;
+        logical_line_state(&text, &mut in_string, &mut brackets, &mut backslash);
         let t = text.trim_start();
         if !continued && !t.is_empty() && !t.starts_with('#') {
             let indent = indent_of(&text);
@@ -141,6 +166,43 @@ fn frame_lines(line_text: &impl Fn(usize) -> String, exec: usize, name: &str) ->
         }
     }
     out
+}
+
+/// Carries Python physical-line continuation across multi-line headers. A
+/// closing `):` at the def's indentation still belongs to its header, so it
+/// cannot end the skipped body. Brackets in comments and strings do not count.
+fn logical_line_state(text: &str, quote: &mut Option<String>, brackets: &mut usize, backslash: &mut bool) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    *backslash = false;
+    while i < chars.len() {
+        if let Some(q) = quote.clone() {
+            let q: Vec<char> = q.chars().collect();
+            if chars[i] == '\\' {
+                *backslash = i + 1 == chars.len();
+                i += 2;
+            }
+            else if chars[i..].starts_with(&q) { i += q.len(); *quote = None; }
+            else { i += 1; }
+            continue;
+        }
+        match chars[i] {
+            '#' => break,
+            '\'' | '"' => {
+                let c = chars[i];
+                let n = if chars[i..].starts_with(&[c, c, c]) { 3 } else { 1 };
+                *quote = Some(std::iter::repeat_n(c, n).collect());
+                i += n;
+                continue;
+            }
+            '(' | '[' | '{' => *brackets += 1,
+            ')' | ']' | '}' => *brackets = brackets.saturating_sub(1),
+            '\\' if i + 1 == chars.len() => *backslash = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    if !*backslash && quote.as_ref().is_some_and(|q| q.len() == 1) { *quote = None; }
 }
 
 /// First line of the code of the function `name` executing at `exec` (0-based).
@@ -286,13 +348,13 @@ fn identifiers(text: &str, in_string: &mut Option<String>) -> Vec<String> {
     out
 }
 
-/// The expression the mouse hover evaluates at char `column` of `line`: the
+/// The expression the mouse hover looks up in the frame cache at char `column` of `line`: the
 /// identifier there with the dotted / subscripted chain before it
 /// (`self.items[0].name` when hovering `name`). None outside identifiers.
 ///
-/// Resting the mouse must not run the program's code (`f.readline().strip`
-/// would consume a line; `q.get().x` would block the suspended thread), so the
-/// chain holds no calls and subscripts hold only literals and names: hovering
+/// Passive hover uses only cached values (even plain attribute access or repr
+/// can run Python code). Call-result chains are also reserved for explicit
+/// Quick Evaluate, so this chain holds no calls and subscripts hold only literals and names: hovering
 /// `strip` in `f.readline().strip()` gives None, hovering `readline` gives
 /// `f.readline`.
 pub fn hover_expression(line: &str, column: usize) -> Option<String> {
@@ -725,6 +787,70 @@ mod tests {
         src.extend(["x = 2", "print(x)"]);
         let text = |l: usize| src.get(l).unwrap_or(&"").to_string();
         assert_eq!(frame_lines(&text, 403, "<module>"), vec![402, 403]);
+    }
+
+    #[test]
+    fn multiline_headers_keep_inner_scopes_out() {
+        for prefix in ["def scale(", "async def scale(", "class Scale("] {
+            let src = [prefix, "    v, # ) must not close the header", "):", "    v = 20", "v = 10", "print(v)"];
+            let text = |l: usize| src[l].to_string();
+            let expected = if prefix.starts_with("class") { vec![0, 4, 5] } else { vec![4, 5] };
+            assert_eq!(frame_lines(&text, 5, "<module>"), expected, "{prefix}");
+        }
+        let src = ["def outer():", "    def inner(", "        v=')',", "    ):", "        return v", "    v = 10", "    return v"];
+        let text = |l: usize| src[l].to_string();
+        assert_eq!(frame_lines(&text, 6, "outer"), vec![0, 5, 6]);
+        let src = ["def inner \\", "(v):", "    return v", "v = 10", "print(v)"];
+        let text = |l: usize| src[l].to_string();
+        assert_eq!(frame_lines(&text, 4, "<module>"), vec![3, 4]);
+    }
+
+    /// Render the real passive editor-hover path while debugpy is suspended.
+    /// Initial variable rendering may call repr; compare after those values
+    /// loaded, so this guards only extra work caused by resting the pointer.
+    #[test]
+    fn passive_hover_reuses_values_without_running_python() {
+        let Some(py) = python_with_debugpy() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("passive.py");
+        let code = "count = 0\nclass C:\n    def __repr__(self):\n        global count\n        count += 1\n        return 'C instance'\n    @property\n    def value(self):\n        global count\n        count += 100\n        return count\n    def __getitem__(self, key):\n        global count\n        count += 1000\n        return self\nobj = C()\nmarker = 1\nprint(count)\n";
+        std::fs::write(&script, code).unwrap();
+        let mut cfg = rustpy_run::RunConfig::for_script(&script);
+        cfg.interpreter = Some(py);
+        let breakpoints = HashMap::from([(script.clone(), vec![rustpy_debug::Breakpoint::new(17)])]);
+        let mut session = DebugSession::launch(1, &cfg, None, dir.path(), rustpy_debug::LaunchSetup { breakpoints, ..Default::default() }).unwrap();
+        assert!(wait_until(&mut session, |s| s.is_stopped() && s.scopes.first().is_some_and(|scope| s.variables.contains_key(&scope.variables_reference)), 30));
+        session.evaluate_hover("count");
+        assert!(wait_until(&mut session, |s| s.hover_result.as_ref().is_some_and(|r| r.expression == "count"), 10));
+        let before = session.hover_result.clone().unwrap();
+        let cached = cached_hover_variable(&session, "obj").cloned().unwrap();
+        assert_eq!(cached.value, "C instance");
+        let ctx = egui::Context::default();
+        let mut panel = crate::debug_panel::DebugPanel::default();
+        let theme = crate::theme::UiTheme::dark();
+        for (n, expr) in ["obj", "obj.value", "obj[0].value"].into_iter().enumerate() {
+            let column = expr.chars().count() - 1;
+            for elapsed in [0.0, 0.5, 0.8] {
+                let now = n as f64 * 2.0 + elapsed;
+                ctx.run_ui(egui::RawInput { time: Some(now), ..Default::default() }, |ui| {
+                    panel.editor_hover(ui, &theme, &mut session, Some((expr.into(), column)), now);
+                }).drop_without_applying_deltas();
+                session.poll();
+            }
+        }
+        // Any accidental evaluate would replace the count result.
+        for _ in 0..20 { session.poll(); std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert_eq!(session.hover_result, Some(before.clone()));
+        assert_eq!(cached_hover_variable(&session, "obj"), Some(&cached));
+        session.hover_result = None;
+        session.evaluate_hover("count");
+        assert!(wait_until(&mut session, |s| s.hover_result.is_some(), 10));
+        assert_eq!(session.hover_result.as_ref().unwrap().result, before.result);
+        // An explicit Quick Evaluate still evaluates properties.
+        panel.quick_evaluate(&mut session, "obj.value", egui::Pos2::ZERO);
+        assert!(wait_until(&mut session, |s| s.hover_result.as_ref().is_some_and(|r| r.expression == "obj.value"), 10));
+        session.stop();
+        assert!(wait_until(&mut session, |s| !s.is_active(), 10));
     }
 
     #[test]
