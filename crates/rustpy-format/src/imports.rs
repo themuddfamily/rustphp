@@ -62,6 +62,33 @@ fn line_directive(comment: &str) -> bool {
     comment.contains("noqa") || comment.contains("type: ignore") || comment.contains("pylint:") || comment.contains("pyright:") || comment.contains("noinspection")
 }
 
+type AliasRecord = (String, Vec<String>, Vec<String>);
+
+fn sort_alias_records(records: &mut Vec<AliasRecord>, header: &[String]) {
+    let mut disabled = [false; 2];
+    for note in header { apply_sort_directive(note, &mut disabled); }
+    let mut pending: Vec<AliasRecord> = Vec::new();
+    let mut sorted = Vec::new();
+    let flush = |pending: &mut Vec<AliasRecord>, sorted: &mut Vec<AliasRecord>, enabled: bool| {
+        if enabled {
+            pending.sort_by(|a, b| a.0.cmp(&b.0));
+            pending.dedup();
+        }
+        sorted.append(pending);
+    };
+    for record in std::mem::take(records) {
+        if record.1.iter().chain(&record.2).any(|note| scope_directive(note)) {
+            flush(&mut pending, &mut sorted, !disabled.iter().any(|off| *off));
+            for note in record.1.iter().chain(&record.2) { apply_sort_directive(note, &mut disabled); }
+            sorted.push(record);
+        } else {
+            pending.push(record);
+        }
+    }
+    flush(&mut pending, &mut sorted, !disabled.iter().any(|off| *off));
+    *records = sorted;
+}
+
 fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collections::HashSet<TextRange>) -> RenderedImport {
     let start = usize::from(stmt.text_range().start());
     let notes = comments(text, start, end);
@@ -103,7 +130,7 @@ fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collect
     // Preserve multiline alias comments while sorting alias records. Inline
     // notes follow the last alias on that physical line; standalone notes
     // precede the next alias. Notes from deleted bindings become standalone.
-    let mut records: Vec<(String, Vec<String>, Vec<String>)> = aliases.iter().map(|a| (alias_text(a), Vec::new(), Vec::new())).collect();
+    let mut records: Vec<AliasRecord> = aliases.iter().map(|a| (alias_text(a), Vec::new(), Vec::new())).collect();
     let mut header = Vec::new();
     let mut closing_before = Vec::new();
     let mut closing_after = Vec::new();
@@ -114,7 +141,7 @@ fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collect
             alias_end <= offset && alias_end > line_start
         });
         if let Some((i, _)) = same_line {
-            if line_directive(&note) {
+            if line_directive(&note) && !scope_directive(&note) {
                 for (j, alias) in aliases.iter().enumerate() {
                     let alias_end = usize::from(alias.text_range().end());
                     if alias_end <= offset && alias_end > line_start {
@@ -137,8 +164,14 @@ fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collect
     let mut orphan = Vec::new();
     let mut orphan_directives = Vec::new();
     let mut names = Vec::new();
-    for (alias, record) in aliases.iter().zip(records) {
+    for (alias, mut record) in aliases.iter().zip(records) {
         if unused.contains(&binding_range(alias)) {
+            if record.1.iter().chain(&record.2).any(|note| scope_directive(note)) {
+                record.0.clear();
+                record.1.append(&mut record.2);
+                names.push(record);
+                continue;
+            }
             for note in record.1.into_iter().chain(record.2) {
                 if line_directive(&note) { orphan_directives.push(note); } else { orphan.push(note); }
             }
@@ -146,14 +179,14 @@ fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collect
             names.push(record);
         }
     }
-    names.sort_by(|a, b| a.0.cmp(&b.0));
-    names.dedup();
+    sort_alias_records(&mut names, &header);
     let mut line = format!("from {module} import (");
     for c in header { line.push_str(&format!("  {c}")); }
     line.push('\n');
     for c in orphan { line.push_str(&format!("    {c}\n")); }
     for (name, before, after) in names {
         for c in before { line.push_str(&format!("    {c}\n")); }
+        if name.is_empty() { continue; }
         line.push_str(&format!("    {name},"));
         for c in after { line.push_str(&format!("  {c}")); }
         line.push('\n');
@@ -179,6 +212,35 @@ fn apply_sort_directive(comment: &str, disabled: &mut [bool; 2]) {
     if compact.contains("isort:on") { disabled[0] = false; }
     if compact.contains("fmt:off") { disabled[1] = true; }
     if compact.contains("fmt:on") { disabled[1] = false; }
+}
+
+/// A header next-statement directive belongs to the first import only when
+/// its next significant token is that import (not a preceding docstring).
+fn header_next_directives(module: &ast::Module, text: &str, first_start: rustpy_core::TextSize) -> (Vec<String>, Vec<Edit>) {
+    use rustpy_syntax::SyntaxKind;
+    let mut notes = Vec::new();
+    let mut edits = Vec::new();
+    for token in module.syntax().descendants_with_tokens().filter_map(|element| element.into_token()) {
+        if token.text_range().end() > first_start { break; }
+        if token.kind() != SyntaxKind::COMMENT || !(token.text().contains("noinspection") || token.text().replace(' ', "").contains("pylint:disable-next")) { continue; }
+        let start = usize::from(token.text_range().start());
+        let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if !text[line_start..start].trim().is_empty() { continue; }
+        let first_byte = usize::from(first_start);
+        let first_line = text[..first_byte].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if token.text().contains("noinspection") && start - line_start > first_byte - first_line { continue; }
+        let mut next = token.next_token();
+        while next.as_ref().is_some_and(|token| matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT | SyntaxKind::NL | SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT)) {
+            next = next.and_then(|token| token.next_token());
+        }
+        if next.is_some_and(|token| token.text_range().start() == first_start) {
+            notes.push(token.text().to_string());
+            // Leave newlines and preceding header lines in place, including
+            // a PEP 263 cookie on the second physical line.
+            edits.push((token.text_range(), String::new()));
+        }
+    }
+    (notes, edits)
 }
 
 fn render_groups(groups: &mut [Vec<(String, String)>; 4], unsorted: &mut Vec<String>, sort_enabled: bool) -> String {
@@ -221,7 +283,7 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
     let mut segments = Vec::new();
     let mut disabled = [false; 2];
     let first_start = block.first().unwrap().text_range().start();
-    // Header directives stay outside the replacement; inspect real comment
+    // Region directives stay outside the replacement; inspect real comment
     // tokens so a docstring mentioning `isort: off` does not disable sorting.
     for token in module.syntax().descendants_with_tokens().filter_map(|element| element.into_token()) {
         if token.text_range().end() > first_start { break; }
@@ -230,12 +292,18 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
         }
     }
     let mut sort_enabled = !disabled.iter().any(|off| *off);
+    let (header_notes, mut header_edits) = header_next_directives(&module, text, first_start);
+    let mut first_survives = false;
     let project_roots: Vec<String> = file.module_name.iter().map(|m| m.split('.').next().unwrap_or("").to_string()).collect();
     let mut previous_end = usize::from(block.first().unwrap().text_range().start());
     let mut orphan_comments = Vec::new();
     for stmt in &block {
         let stmt_start = usize::from(stmt.text_range().start());
-        let mut prefix: Vec<_> = comments(text, previous_end, stmt_start).into_iter().map(|(_, c)| c).collect();
+        let mut prefix: Vec<_> = if stmt.text_range().start() == first_start {
+            header_notes.clone()
+        } else {
+            comments(text, previous_end, stmt_start).into_iter().map(|(_, c)| c).collect()
+        };
         if prefix.iter().any(|comment| scope_directive(comment)) {
             let segment = render_groups(&mut groups, &mut unsorted, sort_enabled);
             if !segment.is_empty() { segments.push(segment); }
@@ -248,11 +316,23 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
         }
         let end = statement_end(text, stmt);
         previous_end = end;
+        let inline_controls: Vec<_> = comments(text, stmt_start, end).into_iter().map(|(_, note)| note).filter(|note| scope_directive(note)).collect();
+        if !inline_controls.is_empty() {
+            let segment = render_groups(&mut groups, &mut unsorted, sort_enabled);
+            if !segment.is_empty() { segments.push(segment); }
+        }
         let rendered = render_import(text, stmt, end, &unused);
-        let RenderedImport { module, mut lines, orphans } = rendered;
+        let RenderedImport { module, mut lines, mut orphans } = rendered;
+        if stmt.text_range().start() == first_start { first_survives = !lines.is_empty(); }
+        if !inline_controls.is_empty() { orphans.retain(|note| !scope_directive(note)); }
         if lines.is_empty() {
             orphan_comments.extend(prefix);
             orphan_comments.extend(orphans);
+            if !inline_controls.is_empty() {
+                segments.push(inline_controls.join("\n"));
+                for note in &inline_controls { apply_sort_directive(note, &mut disabled); }
+                sort_enabled = !disabled.iter().any(|off| *off);
+            }
             continue;
         }
         orphan_comments.extend(orphans);
@@ -263,6 +343,15 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
             } else {
                 lines[0] = format!("{prefix}\n{}", lines[0]);
             }
+        }
+        if !inline_controls.is_empty() {
+            for note in &inline_controls {
+                if !lines.iter().any(|line| line.contains(note)) { lines.push(note.clone()); }
+                apply_sort_directive(note, &mut disabled);
+            }
+            segments.push(lines.join("\n"));
+            sort_enabled = !disabled.iter().any(|off| *off);
+            continue;
         }
         let top = module.trim_start_matches('.').split('.').next().unwrap_or("").to_string();
         if !sort_enabled {
@@ -285,6 +374,15 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
     let segment = render_groups(&mut groups, &mut unsorted, sort_enabled);
     if !segment.is_empty() { segments.push(segment); }
     let mut new_block = segments.join("\n");
+    if first_survives && !header_notes.is_empty() {
+        let prefix = format!("{}\n", header_notes.join("\n"));
+        if let Some(rest) = new_block.strip_prefix(&prefix) {
+            // The original first import still leads the block: its header
+            // annotation can stay at its exact original position.
+            new_block = rest.to_string();
+            header_edits.clear();
+        }
+    }
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     if newline != "\n" { new_block = new_block.replace('\n', newline); }
     let start: usize = block.first().unwrap().text_range().start().into();
@@ -293,7 +391,7 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
     let old = &text[start..end];
     let old_trimmed = old.trim_end();
     let end = start + old_trimmed.len();
-    let mut edits = Vec::new();
+    let mut edits = header_edits;
     if old_trimmed != new_block {
         edits.push((TextRange::new(ts(start), ts(end)), new_block));
     }
@@ -402,9 +500,62 @@ mod tests {
     #[test]
     fn deleted_statement_directives_do_not_target_the_next_statement() {
         let src = "import os\n# noinspection PyUnusedImports\nimport json  # pylint: disable=unused-import\nprint(os)\n";
-        let expected = "import os\nprint(os)\n\n# noinspection PyUnusedImports\n# pylint: disable=unused-import\n";
+        let expected = "import os\n# pylint: disable=unused-import\nprint(os)\n\n# noinspection PyUnusedImports\n";
         assert_eq!(optimize(src, &["json"]), expected);
         assert_eq!(optimize(expected, &[]), expected);
+    }
+
+    #[test]
+    fn header_next_statement_directives_follow_their_import_only() {
+        for directive in ["# noinspection PyUnusedImports", "# pylint: disable-next=unused-import"] {
+            let src = format!("{directive}\nimport zeta\nimport alpha\nprint(alpha, zeta)\n");
+            let expected = format!("\nimport alpha\n{directive}\nimport zeta\nprint(alpha, zeta)\n");
+            assert_eq!(optimize(&src, &[]), expected);
+            assert_eq!(optimize(&expected, &[]), expected);
+            let src = format!("{directive}\nimport json\nprint('body')\n");
+            let expected = format!("\n\nprint('body')\n\n{directive}\n");
+            assert_eq!(optimize(&src, &["json"]), expected);
+            assert_eq!(optimize(&expected, &[]), expected);
+        }
+        let src = "    # noinspection PyUnusedImports\nimport zeta\nimport alpha\nx = 1\n";
+        let expected = src.replace("import zeta\nimport alpha", "import alpha\nimport zeta");
+        assert_eq!(optimize(src, &[]), expected, "a deeper header comment did not originally suppress an import");
+        assert_eq!(optimize(&expected, &[]), expected);
+        let src = "# noinspection PyUnusedImports\n# coding: utf-8\nimport zeta\nimport alpha\nprint('μ')\n";
+        let expected = "\n# coding: utf-8\nimport alpha\n# noinspection PyUnusedImports\nimport zeta\nprint('μ')\n";
+        assert_eq!(optimize(src, &[]), expected);
+        assert_eq!(optimize(expected, &[]), expected);
+        let src = "#!/usr/bin/python\n# coding: utf-8\n# noinspection PyUnusedImports\n\"\"\"μ doc\"\"\"\nfrom __future__ import annotations\nimport sys\nimport os\nx = 1\n";
+        let expected = src.replace("from __future__ import annotations\nimport sys\nimport os", "from __future__ import annotations\n\nimport os\nimport sys");
+        assert_eq!(optimize(src, &[]), expected, "the header annotation belongs to the docstring");
+        let src = "# noinspection PyUnusedImports\nimport sys, os\nx = 1\n";
+        let expected = "# noinspection PyUnusedImports\nimport os\n# noinspection PyUnusedImports\nimport sys\nx = 1\n";
+        // Each split statement keeps the annotation, even when the first one
+        // remains first and its original header line can stay outside the edit.
+        assert_eq!(optimize(src, &[]), expected);
+        assert_eq!(optimize(expected, &[]), expected);
+    }
+
+    #[test]
+    fn inline_block_controls_bound_sorting_and_survive_binding_removal() {
+        let src = "import sys\nimport os\nimport zeta  # pylint: disable=unused-import\nimport beta\nimport alpha\n# pylint: enable=unused-import\nimport urllib\nimport json\nx = 1\n";
+        let expected = "import os\nimport sys\nimport zeta  # pylint: disable=unused-import\nimport alpha\nimport beta\n# pylint: enable=unused-import\nimport json\nimport urllib\nx = 1\n";
+        assert_eq!(optimize(src, &[]), expected);
+        assert_eq!(optimize(expected, &[]), expected);
+        let expected_removed = expected.replace("import zeta  # pylint: disable=unused-import", "# pylint: disable=unused-import");
+        assert_eq!(optimize(src, &["zeta"]), expected_removed);
+        assert_eq!(optimize(&expected_removed, &[]), expected_removed);
+    }
+
+    #[test]
+    fn multiline_alias_block_controls_keep_their_scope_boundaries() {
+        let src = "from pkg import (\n    Zeta,  # pylint: disable=unused-import\n    Gamma,\n    Beta,\n    Alpha,  # pylint: enable=unused-import\n    Delta,\n)\nx = 1\n";
+        let expected = "from pkg import (\n    Zeta,  # pylint: disable=unused-import\n    Beta,\n    Gamma,\n    Alpha,  # pylint: enable=unused-import\n    Delta,\n)\nx = 1\n";
+        assert_eq!(optimize(src, &[]), expected);
+        assert_eq!(optimize(expected, &[]), expected);
+        let removed = expected.replace("    Zeta,  # pylint: disable=unused-import", "    # pylint: disable=unused-import");
+        assert_eq!(optimize(src, &["Zeta"]), removed);
+        assert_eq!(optimize(&removed, &[]), removed);
     }
 
     #[test]
