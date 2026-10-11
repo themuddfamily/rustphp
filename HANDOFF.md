@@ -184,12 +184,33 @@ that list. This file tells the next agent where the work stands and how to conti
   desktop build and real-stdio regression; session `12345` closed successfully.
   Logs: `/tmp/rustpy-foundation-services-integrated-{clippy,tests,build,stdio}.log`.
   Consistent fallible encoding readers/writers remain under independent review
-  at `/tmp/rustpy-encoding-errors`; a same-metadata LSP symbol-cache blocker
-  must be repaired before acceptance. Generic undeclared-invalid-UTF8 Latin-1
+  at `/tmp/rustpy-encoding-errors`; repaired candidate `aff9f0c` passed
+  independent source review for same-metadata LSP refreshes, ordinary Python
+  save/reopen policy, and closed structural replacement encoding/revision guards.
+  Final workspace gates are live in session `52347`; logs are
+  `/tmp/rustpy-encoding-errors-reviewed-final-{tests,build,stdio}.log`.
+  Runtime/native review remains pending; old `final-tests.log` records an earlier
+  failed fixture and must not be attributed to the new source. Generic undeclared-invalid-UTF8 Latin-1
   fallback remains deliberate; do not claim CPython parity for that policy.
   Full workspace-layout ownership remains partial: the next isolated batch
   moves the actual structural-search engine and retained tests to the search
-  owner, with a connected UI bridge. Further concrete gaps include import
+  owner, with a connected UI bridge. Clean candidate `f06a7d7` has independent
+  whole-module/test parity and compiled 28-line before/after probe signoff.
+  Root workspace Clippy, 747 tests (zero failures, one ignored) and desktop build
+  passed; session `73231` closed successfully,
+  `/tmp/rustpy-structural-ui-{clippy,tests,build}.log`. Baseline actual replacement
+  under Xvfb saved both Unicode and variadic matches; candidate Xvfb saved the
+  same output and also replaced a closed-file match. Both saved files compile
+  in Python; source/binary native acceptance passed. Evidence: `/tmp/rustpy-structural-owner-native/`.
+  Local History candidate `f686db0` moves its complete 319-line engine and three
+  tests byte-for-byte into VCS; root independent source review, workspace Clippy
+  and 653 tests (zero failures, one ignored), build and author native save/revert
+  passed. Root independently reran all three backend persistence/restore tests;
+  its separate native repetition remains active. Worktree: `/tmp/rustpy-local-history-owner`.
+  A separate import-optimizer ownership batch at `/tmp/rustpy-imports-owner`
+  will keep suppression policy in analysis, factual queries in semantic, and
+  the actual rendering/grouping/edit engine in format; root owns UI/LSP bridges
+  after the encoding author freezes. No complete subsystem mark is inferred. Further concrete gaps include import
   optimization, Local History ownership, session scroll/untitled restore,
   navigation bar, encoding, marker consumers and undo tree/nested transactions.
   All foundation agents were explicitly created using `gpt-6.1-sol`; the user
