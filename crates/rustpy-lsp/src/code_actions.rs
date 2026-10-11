@@ -85,7 +85,7 @@ pub fn code_action(snap: &Snapshot, params: CodeActionParams) -> HResult<Option<
         }
     }
     if allowed(only, &CodeActionKind::SOURCE_ORGANIZE_IMPORTS) {
-        let edits = inspections::optimize_imports(&doc.file);
+        let edits = rustpy_format::imports::optimize_imports(&doc.file, &inspections::unused_import_ranges(&doc.file));
         if !edits.is_empty() {
             actions.push(single("Optimize imports".into(), CodeActionKind::SOURCE_ORGANIZE_IMPORTS, edits, None)?);
         }
