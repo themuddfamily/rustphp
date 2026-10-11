@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use lsp_types::{Position, Range};
 use rustpy_core::{TextRange, TextSize};
+use rustpy_text::{ColumnUnits, TextIndex, TextPosition};
 
 /// The unit LSP character offsets are counted in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -43,97 +44,63 @@ impl Encoding {
         }
     }
 
-    fn units(self, c: char) -> u32 {
+    fn units(self) -> ColumnUnits {
         match self {
-            Encoding::Utf8 => c.len_utf8() as u32,
-            Encoding::Utf16 => c.len_utf16() as u32,
-            Encoding::Utf32 => 1,
+            Encoding::Utf8 => ColumnUnits::Bytes,
+            Encoding::Utf16 => ColumnUnits::Utf16,
+            Encoding::Utf32 => ColumnUnits::Scalars,
         }
     }
 
     /// Length of `s` in this encoding's units.
     pub fn len(self, s: &str) -> u32 {
-        match self {
-            Encoding::Utf8 => s.len() as u32,
-            Encoding::Utf16 => s.encode_utf16().count() as u32,
-            Encoding::Utf32 => s.chars().count() as u32,
-        }
+        self.units().len(s) as u32
     }
 }
 
 /// Line starts of one text, with the text itself.
 #[derive(Debug)]
 pub struct LineIndex {
-    text: Arc<str>,
-    /// Byte offset of the start of every line (the first is 0).
-    starts: Vec<u32>,
+    index: TextIndex,
 }
 
 impl LineIndex {
     pub fn new(text: impl Into<Arc<str>>) -> Self {
-        let text: Arc<str> = text.into();
-        let bytes = text.as_bytes();
-        let mut starts = vec![0u32];
-        let mut i = 0;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\n' => starts.push(i as u32 + 1),
-                b'\r' if bytes.get(i + 1) != Some(&b'\n') => starts.push(i as u32 + 1),
-                _ => {}
-            }
-            i += 1;
-        }
-        Self { text, starts }
+        Self { index: TextIndex::new(text) }
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        self.index.text()
     }
 
     pub fn text_arc(&self) -> Arc<str> {
-        self.text.clone()
+        self.index.text_arc()
     }
 
     pub fn len(&self) -> TextSize {
-        TextSize::of(&*self.text)
+        TextSize::new(self.index.len() as u32)
     }
 
     #[cfg(test)]
     pub fn line_count(&self) -> usize {
-        self.starts.len()
+        self.index.line_count()
     }
 
     /// Byte range of line `line` without its line break.
     pub fn line_range(&self, line: usize) -> Option<TextRange> {
-        let start = *self.starts.get(line)? as usize;
-        let mut end = self.starts.get(line + 1).map(|&s| s as usize).unwrap_or(self.text.len());
-        let bytes = self.text.as_bytes();
-        if end > start && bytes[end - 1] == b'\n' {
-            end -= 1;
-        }
-        if end > start && bytes[end - 1] == b'\r' {
-            end -= 1;
-        }
-        Some(TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)))
+        self.index.line_range(line).map(|range| TextRange::new(TextSize::new(range.start as u32), TextSize::new(range.end as u32)))
     }
 
     /// Zero-based line containing byte `offset`.
     pub fn line_of(&self, offset: TextSize) -> usize {
-        let off = u32::from(offset).min(self.text.len() as u32);
-        self.starts.partition_point(|&s| s <= off).saturating_sub(1)
+        self.index.line_of(usize::from(offset))
     }
 
     /// The LSP position of byte `offset` (clamped to the text and to a
     /// character boundary).
     pub fn position(&self, offset: TextSize, enc: Encoding) -> Position {
-        let off = rustpy_core::floor_char_boundary(&self.text, usize::from(offset));
-        let line = self.line_of(TextSize::new(off as u32));
-        let start = self.starts[line] as usize;
-        // An offset inside a `\r\n` pair belongs to the end of the line.
-        let end = usize::from(self.line_range(line).expect("the containing line exists").end());
-        let off = off.clamp(start, end);
-        let character = enc.len(&self.text[start..off]);
-        Position::new(line as u32, character)
+        let position = self.index.position(usize::from(offset), enc.units());
+        Position::new(position.line as u32, position.column as u32)
     }
 
     pub fn range(&self, range: TextRange, enc: Encoding) -> Range {
@@ -144,21 +111,7 @@ impl LineIndex {
     /// of the text and characters past the end of a line to its end (before
     /// the line break); an offset inside a character snaps to its start.
     pub fn offset(&self, pos: Position, enc: Encoding) -> TextSize {
-        let Some(line) = self.line_range(pos.line as usize) else { return self.len() };
-        let content = &self.text[usize::from(line.start())..usize::from(line.end())];
-        let mut units = 0u32;
-        for (i, c) in content.char_indices() {
-            if units >= pos.character {
-                return line.start() + TextSize::new(i as u32);
-            }
-            let next = units + enc.units(c);
-            if next > pos.character {
-                // Inside the character (a UTF-16 surrogate half, a UTF-8 continuation byte).
-                return line.start() + TextSize::new(i as u32);
-            }
-            units = next;
-        }
-        line.end()
+        TextSize::new(self.index.offset(TextPosition { line: pos.line as usize, column: pos.character as usize }, enc.units()) as u32)
     }
 
     pub fn text_range(&self, range: Range, enc: Encoding) -> TextRange {
@@ -257,4 +210,26 @@ mod tests {
         assert_eq!(Encoding::negotiate(Some(&[K::UTF16])), Encoding::Utf16);
         assert_eq!(Encoding::negotiate(Some(&[K::UTF32, K::UTF16])), Encoding::Utf32);
     }
+    #[test]
+    fn shared_index_keeps_raw_snapshot_identity_through_document_edits() {
+        use crate::docs::Doc;
+        use std::str::FromStr;
+        let original: Arc<str> = Arc::from("é😀\r\nx\rz\n");
+        let index = LineIndex::new(original.clone());
+        assert!(Arc::ptr_eq(&original, &index.text_arc()));
+        assert_eq!(index.text(), "é😀\r\nx\rz\n");
+        for (encoding, start, end) in [(Encoding::Utf8, 2, 6), (Encoding::Utf16, 1, 3), (Encoding::Utf32, 1, 2)] {
+            let mut doc = Doc::new(lsp_types::Uri::from_str("file:///owned/m.py").unwrap(), "/owned/m.py".into(), 1, "python", original.to_string());
+            let snapshot = doc.index.clone();
+            doc.apply_changes(2, vec![
+                lsp_types::TextDocumentContentChangeEvent { range: Some(Range::new(Position::new(0, start), Position::new(0, end))), range_length: None, text: "Q".into() },
+                lsp_types::TextDocumentContentChangeEvent { range: Some(Range::new(Position::new(1, 0), Position::new(1, 1))), range_length: None, text: "long".into() },
+            ], encoding);
+            assert_eq!(doc.version, 2);
+            assert_eq!(doc.text(), "éQ\r\nlong\rz\n");
+            assert_eq!(snapshot.text(), &*original, "old request snapshot stays immutable");
+            assert_eq!(doc.index.position(doc.index.line_range(2).unwrap().start(), encoding), Position::new(2, 0));
+        }
+    }
+
 }

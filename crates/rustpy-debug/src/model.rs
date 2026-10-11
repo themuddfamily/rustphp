@@ -315,62 +315,31 @@ pub enum ColumnEncoding {
 }
 
 impl ColumnEncoding {
-    fn width(self, c: char) -> usize {
+    fn units(self) -> rustpy_text::ColumnUnits {
         match self {
-            Self::Utf16 => c.len_utf16(),
-            Self::DebugpyScalar => 1,
+            Self::Utf16 => rustpy_text::ColumnUnits::Utf16,
+            Self::DebugpyScalar => rustpy_text::ColumnUnits::Scalars,
         }
     }
 
     /// Convert a byte cursor on a source line to a one-based column. Invalid
     /// byte offsets round down; oversized offsets stop at the line ending.
     pub fn column(self, line: &str, cursor: usize) -> usize {
-        let line = source_line(line);
-        line[..floor_boundary(line, cursor)].chars().map(|c| self.width(c)).sum::<usize>() + 1
+        rustpy_text::line_column(line, cursor, self.units()) + 1
     }
 
     /// Convert a one-based column to a byte cursor on a source line. Zero maps
     /// to the start, UTF-16 surrogate interiors round down, and oversized
     /// columns stop before the line ending. Work is bounded by the line length.
     pub fn byte_offset(self, line: &str, column: usize) -> usize {
-        let line = source_line(line);
-        let target = column.saturating_sub(1);
-        let mut units = 0;
-        for (byte, c) in line.char_indices() {
-            let width = self.width(c);
-            if target < units + width {
-                return byte;
-            }
-            units += width;
-        }
-        line.len()
+        rustpy_text::line_offset(line, column.saturating_sub(1), self.units())
     }
 
     /// Convert a byte cursor in multi-line input to a one-based line and column.
     pub fn position(self, text: &str, cursor: usize) -> (usize, usize) {
-        let cursor = floor_boundary(text, cursor);
-        let bytes = text.as_bytes();
-        let (mut line, mut line_start, mut offset) = (1, 0, 0);
-        while offset < cursor {
-            let separator = match bytes[offset] {
-                b'\r' if bytes.get(offset + 1) == Some(&b'\n') => 2,
-                b'\r' | b'\n' => 1,
-                _ => { offset += 1; continue; }
-            };
-            // A cursor inside CRLF belongs to the preceding line's end.
-            if offset + separator > cursor {
-                break;
-            }
-            offset += separator;
-            line += 1;
-            line_start = offset;
-        }
-        (line, self.column(&text[line_start..], cursor - line_start))
+        let position = rustpy_text::text_position(text, cursor, self.units());
+        (position.line + 1, position.column + 1)
     }
-}
-
-fn source_line(text: &str) -> &str {
-    text.split(['\r', '\n']).next().unwrap_or(text)
 }
 
 /// debugpy completion position for a UTF-8 byte cursor. Kept for existing
@@ -614,6 +583,29 @@ mod tests {
             }
             assert_eq!(encoding.position("a\rb\r\nc\nd", usize::MAX), (4, 2));
             assert_eq!(encoding.position("\r\n\r\n", 3), (2, 1));
+        }
+    }
+
+    #[test]
+    fn shared_positions_keep_dap_one_based_and_adapter_scalar_policy() {
+        for separator in ["\r", "\n", "\r\n"] {
+            let text = format!("😀{separator}e\u{301}😀.app");
+            let start = "😀".len() + separator.len();
+            let cursor = text.len();
+            assert_eq!(ColumnEncoding::DebugpyScalar.position(&text, cursor), (2, 8));
+            assert_eq!(ColumnEncoding::Utf16.position(&text, cursor), (2, 9));
+            assert_eq!(completion_position(&text, cursor), (2, 8));
+            let line = &text[start..];
+            assert_eq!(ColumnEncoding::DebugpyScalar.byte_offset(line, 4), 7);
+            assert_eq!(ColumnEncoding::Utf16.byte_offset(line, 4), 3, "surrogate interior floors");
+            assert_eq!(ColumnEncoding::Utf16.byte_offset(line, 5), 7);
+            assert_eq!(ColumnEncoding::DebugpyScalar.column(line, 7), 4);
+            assert_eq!(ColumnEncoding::Utf16.column(line, 7), 5);
+            for encoding in [ColumnEncoding::DebugpyScalar, ColumnEncoding::Utf16] {
+                assert_eq!(encoding.byte_offset(line, 0), 0);
+                assert_eq!(encoding.position(&text, start), (2, 1));
+                assert_eq!(encoding.position(&text, start + 5), (2, 3), "astral UTF-8 interior floors");
+            }
         }
     }
 
