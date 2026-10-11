@@ -1,7 +1,7 @@
 //! Terminal tool window: renders vt100 screens, forwards keyboard input,
 //! manages multiple shell tabs (roadmap §6 "Terminal").
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use egui::{Align2, Color32, EventFilter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
 use rustpy_terminal::{vt100, BufferPos, Key, Mods, Terminal, SCROLLBACK_LINES};
@@ -643,6 +643,8 @@ pub fn venv_env(interpreter: Option<&rustpy_project::Interpreter>) -> Vec<(Strin
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use rustpy_terminal::key_to_bytes;
 
