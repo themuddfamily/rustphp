@@ -17,7 +17,10 @@ pub enum SynthKind {
     Dataclass,
     /// attrs: `classic` for `@attr.s` (fields are `attr.ib()` unless
     /// `auto_attribs`), otherwise `@define` / `@frozen` / `@mutable`.
-    Attrs { classic: bool, auto_attribs: Option<bool> },
+    Attrs {
+        classic: bool,
+        auto_attribs: Option<bool>,
+    },
     /// `class P(NamedTuple)`.
     NamedTuple,
     /// `class Movie(TypedDict)`: keyword-only keys.
@@ -84,8 +87,18 @@ fn split_call(e: ast::Expr) -> (ast::Expr, Option<ast::ArgList>) {
 
 /// Source text for a default value shown in signatures.
 fn default_text(e: &ast::Expr) -> SmolStr {
-    let text: String = e.syntax().text().to_string().split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() > 40 { SmolStr::new("...") } else { SmolStr::new(text) }
+    let text: String = e
+        .syntax()
+        .text()
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.chars().count() > 40 {
+        SmolStr::new("...")
+    } else {
+        SmolStr::new(text)
+    }
 }
 
 /// `dataclass_transform(...)` decorator on a definition: `Some(kw_only_default)`.
@@ -103,7 +116,11 @@ fn transform_marker<'d>(decorators: impl Iterator<Item = &'d ast::Decorator>) ->
 impl<'a> Inferer<'a> {
     /// `(defining module, name)` of the symbol an expression refers to,
     /// following imports; for an unresolved import, what the import names.
-    pub fn symbol_origin(&self, file: &Arc<FileInfo>, expr: &ast::Expr) -> Option<(String, String)> {
+    pub fn symbol_origin(
+        &self,
+        file: &Arc<FileInfo>,
+        expr: &ast::Expr,
+    ) -> Option<(String, String)> {
         let from_def = |def: Definition| -> (String, String) {
             let def = self.follow_imports(def);
             let b = def.binding();
@@ -115,7 +132,10 @@ impl<'a> Inferer<'a> {
                         None => (module, String::new()),
                     }
                 }
-                _ => (def.file.module_name.clone().unwrap_or_default(), b.name.to_string()),
+                _ => (
+                    def.file.module_name.clone().unwrap_or_default(),
+                    b.name.to_string(),
+                ),
             }
         };
         match expr {
@@ -134,11 +154,15 @@ impl<'a> Inferer<'a> {
                     });
                 }
                 // `import attr` that does not resolve: `attr.s`.
-                let ast::Expr::Name(n) = &obj else { return None };
+                let ast::Expr::Name(n) = &obj else {
+                    return None;
+                };
                 let scope = self.scope_of(file, n.syntax());
                 let def = self.resolve_name(file, scope, &n.name_text())?;
                 match &def.binding().kind {
-                    BindingKind::Import(info) if info.name.is_none() => Some((info.module.to_string(), attr)),
+                    BindingKind::Import(info) if info.name.is_none() => {
+                        Some((info.module.to_string(), attr))
+                    }
                     _ => None,
                 }
             }
@@ -149,7 +173,10 @@ impl<'a> Inferer<'a> {
 
     fn class_node(&self, c: &ClassRef) -> Option<(Arc<FileInfo>, ast::ClassDef)> {
         let file = self.db.file(c.file)?;
-        let node = node_with_range(&file.parse.syntax_node(), c.range, |n| n.kind() == SyntaxKind::CLASS_DEF).and_then(ast::ClassDef::cast)?;
+        let node = node_with_range(&file.parse.syntax_node(), c.range, |n| {
+            n.kind() == SyntaxKind::CLASS_DEF
+        })
+        .and_then(ast::ClassDef::cast)?;
         Some((file, node))
     }
 
@@ -161,8 +188,14 @@ impl<'a> Inferer<'a> {
         if let Some(kw) = transform_marker(decorators.iter()) {
             return Some(kw);
         }
-        let meta = class.arguments()?.keywords().find(|k| k.name_text() == "metaclass")?.value()?;
-        let Type::Class(meta_class, _) = self.type_of_expr(&file, &meta) else { return None };
+        let meta = class
+            .arguments()?
+            .keywords()
+            .find(|k| k.name_text() == "metaclass")?
+            .value()?;
+        let Type::Class(meta_class, _) = self.type_of_expr(&file, &meta) else {
+            return None;
+        };
         self.mro(&meta_class).iter().find_map(|m| {
             let (_, node) = self.class_node(m)?;
             let decorators: Vec<ast::Decorator> = node.decorators().collect();
@@ -178,14 +211,22 @@ impl<'a> Inferer<'a> {
         // Placeholder while computing (guards against cyclic hierarchies).
         self.synth_cache.borrow_mut().insert(c.clone(), None);
         let spec = self.compute_synth_spec(c);
-        self.synth_cache.borrow_mut().insert(c.clone(), spec.clone());
+        self.synth_cache
+            .borrow_mut()
+            .insert(c.clone(), spec.clone());
         spec
     }
 
     fn compute_synth_spec(&self, c: &ClassRef) -> Option<SynthSpec> {
         let (file, class) = self.class_node(c)?;
         let class_args = class.arguments();
-        let spec = |kind, init, kw_only| SynthSpec { kind, init, kw_only, total: true, inheritable: kind == SynthKind::Transform };
+        let spec = |kind, init, kw_only| SynthSpec {
+            kind,
+            init,
+            kw_only,
+            total: true,
+            inheritable: kind == SynthKind::Transform,
+        };
         // Decorators: @dataclass, attrs, or a dataclass_transform decorator function.
         for d in class.decorators() {
             let Some(expr) = d.expr() else { continue };
@@ -193,18 +234,49 @@ impl<'a> Inferer<'a> {
             let init = bool_kwarg(args.as_ref(), "init").unwrap_or(true);
             let kw_only = bool_kwarg(args.as_ref(), "kw_only").unwrap_or(false);
             let origin = self.symbol_origin(&file, &callee);
-            let (module, name) = origin.clone().unwrap_or_else(|| (String::new(), d.name_text().unwrap_or_default()));
-            let is_attrs_module = module == "attr" || module == "attrs" || module.starts_with("attr.") || module.starts_with("attrs.");
+            let (module, name) = origin
+                .clone()
+                .unwrap_or_else(|| (String::new(), d.name_text().unwrap_or_default()));
+            let is_attrs_module = module == "attr"
+                || module == "attrs"
+                || module.starts_with("attr.")
+                || module.starts_with("attrs.");
             match (module.as_str(), name.as_str()) {
-                ("dataclasses" | "pydantic.dataclasses", "dataclass") | ("", "dataclass") => return Some(spec(SynthKind::Dataclass, init, kw_only)),
-                (_, "s" | "attrs" | "attributes") if is_attrs_module => {
-                    let auto_attribs = Some(bool_kwarg(args.as_ref(), "auto_attribs").unwrap_or(false));
-                    return Some(spec(SynthKind::Attrs { classic: true, auto_attribs }, init, kw_only));
+                ("dataclasses" | "pydantic.dataclasses", "dataclass") | ("", "dataclass") => {
+                    return Some(spec(SynthKind::Dataclass, init, kw_only))
                 }
-                (_, "dataclass") if is_attrs_module => return Some(spec(SynthKind::Attrs { classic: true, auto_attribs: Some(true) }, init, kw_only)),
+                (_, "s" | "attrs" | "attributes") if is_attrs_module => {
+                    let auto_attribs =
+                        Some(bool_kwarg(args.as_ref(), "auto_attribs").unwrap_or(false));
+                    return Some(spec(
+                        SynthKind::Attrs {
+                            classic: true,
+                            auto_attribs,
+                        },
+                        init,
+                        kw_only,
+                    ));
+                }
+                (_, "dataclass") if is_attrs_module => {
+                    return Some(spec(
+                        SynthKind::Attrs {
+                            classic: true,
+                            auto_attribs: Some(true),
+                        },
+                        init,
+                        kw_only,
+                    ))
+                }
                 (_, "define" | "frozen" | "mutable") if is_attrs_module => {
                     let auto_attribs = bool_kwarg(args.as_ref(), "auto_attribs");
-                    return Some(spec(SynthKind::Attrs { classic: false, auto_attribs }, init, kw_only));
+                    return Some(spec(
+                        SynthKind::Attrs {
+                            classic: false,
+                            auto_attribs,
+                        },
+                        init,
+                        kw_only,
+                    ));
                 }
                 _ => {}
             }
@@ -215,13 +287,29 @@ impl<'a> Inferer<'a> {
                 _ => None,
             };
             if let Some(def) = decorator_def {
-                let marker = self.db.file(def.file).and_then(|f| node_with_range(&f.parse.syntax_node(), def.range, |n| n.kind() == SyntaxKind::FUNC_DEF)).and_then(ast::FuncDef::cast).and_then(|f| {
-                    let decorators: Vec<ast::Decorator> = f.decorators().collect();
-                    transform_marker(decorators.iter())
-                });
+                let marker = self
+                    .db
+                    .file(def.file)
+                    .and_then(|f| {
+                        node_with_range(&f.parse.syntax_node(), def.range, |n| {
+                            n.kind() == SyntaxKind::FUNC_DEF
+                        })
+                    })
+                    .and_then(ast::FuncDef::cast)
+                    .and_then(|f| {
+                        let decorators: Vec<ast::Decorator> = f.decorators().collect();
+                        transform_marker(decorators.iter())
+                    });
                 if let Some(kw_default) = marker {
                     // The decorator form transforms only the decorated class.
-                    return Some(SynthSpec { inheritable: false, ..spec(SynthKind::Transform, init, bool_kwarg(args.as_ref(), "kw_only").unwrap_or(kw_default)) });
+                    return Some(SynthSpec {
+                        inheritable: false,
+                        ..spec(
+                            SynthKind::Transform,
+                            init,
+                            bool_kwarg(args.as_ref(), "kw_only").unwrap_or(kw_default),
+                        )
+                    });
                 }
             }
         }
@@ -229,15 +317,42 @@ impl<'a> Inferer<'a> {
         let total = bool_kwarg(class_args.as_ref(), "total").unwrap_or(true);
         for base in class.bases() {
             match self.symbol_origin(&file, &base) {
-                Some((m, n)) if matches!(m.as_str(), "typing" | "typing_extensions") && n == "NamedTuple" => return Some(spec(SynthKind::NamedTuple, true, false)),
-                Some((m, n)) if matches!(m.as_str(), "typing" | "typing_extensions" | "mypy_extensions") && n == "TypedDict" => return Some(SynthSpec { kind: SynthKind::TypedDict, init: true, kw_only: true, total, inheritable: true }),
+                Some((m, n))
+                    if matches!(m.as_str(), "typing" | "typing_extensions")
+                        && n == "NamedTuple" =>
+                {
+                    return Some(spec(SynthKind::NamedTuple, true, false))
+                }
+                Some((m, n))
+                    if matches!(
+                        m.as_str(),
+                        "typing" | "typing_extensions" | "mypy_extensions"
+                    ) && n == "TypedDict" =>
+                {
+                    return Some(SynthSpec {
+                        kind: SynthKind::TypedDict,
+                        init: true,
+                        kw_only: true,
+                        total,
+                        inheritable: true,
+                    })
+                }
                 _ => {}
             }
         }
         let mro = self.mro(c);
         for cls in mro.iter().skip(1) {
-            if self.synth_spec(cls).is_some_and(|s| s.kind == SynthKind::TypedDict) {
-                return Some(SynthSpec { kind: SynthKind::TypedDict, init: true, kw_only: true, total, inheritable: true });
+            if self
+                .synth_spec(cls)
+                .is_some_and(|s| s.kind == SynthKind::TypedDict)
+            {
+                return Some(SynthSpec {
+                    kind: SynthKind::TypedDict,
+                    init: true,
+                    kw_only: true,
+                    total,
+                    inheritable: true,
+                });
             }
         }
         // dataclass_transform through a base class or a metaclass (pydantic, SQLModel).
@@ -248,27 +363,48 @@ impl<'a> Inferer<'a> {
                 // The class itself counts only through its metaclass.
                 let (_, node) = self.class_node(cls)?;
                 let decorators: Vec<ast::Decorator> = node.decorators().collect();
-                if transform_marker(decorators.iter()).is_some() { None } else { self.transform_root(cls) }
+                if transform_marker(decorators.iter()).is_some() {
+                    None
+                } else {
+                    self.transform_root(cls)
+                }
             } else {
                 self.transform_root(cls)
             };
             if let Some(kw_default) = marker {
-                return Some(spec(SynthKind::Transform, init, kw_override.unwrap_or(kw_default)));
+                return Some(spec(
+                    SynthKind::Transform,
+                    init,
+                    kw_override.unwrap_or(kw_default),
+                ));
             }
         }
         // Well-known model bases when their package is not installed.
         for base in class.bases() {
             if let Some((m, n)) = self.symbol_origin(&file, &base) {
                 let root = m.split('.').next().unwrap_or("");
-                if (root == "pydantic" && n == "BaseModel") || (root == "sqlmodel" && n == "SQLModel") {
-                    return Some(spec(SynthKind::Transform, init, kw_override.unwrap_or(true)));
+                if (root == "pydantic" && n == "BaseModel")
+                    || (root == "sqlmodel" && n == "SQLModel")
+                {
+                    return Some(spec(
+                        SynthKind::Transform,
+                        init,
+                        kw_override.unwrap_or(true),
+                    ));
                 }
             }
         }
         // Subclasses of such models.
         for cls in mro.iter().skip(1) {
-            if let Some(parent) = self.synth_spec(cls).filter(|s| s.kind == SynthKind::Transform && s.inheritable) {
-                return Some(spec(SynthKind::Transform, init, kw_override.unwrap_or(parent.kw_only)));
+            if let Some(parent) = self
+                .synth_spec(cls)
+                .filter(|s| s.kind == SynthKind::Transform && s.inheritable)
+            {
+                return Some(spec(
+                    SynthKind::Transform,
+                    init,
+                    kw_override.unwrap_or(parent.kw_only),
+                ));
             }
         }
         None
@@ -278,15 +414,25 @@ impl<'a> Inferer<'a> {
     /// `__new__`, or a generated `__init__` (with its family).
     pub(super) fn find_constructor(&self, c: &ClassRef) -> Option<(Type, Option<SynthKind>)> {
         let receiver = Type::Instance(c.clone(), vec![]);
-        let object_file = self.builtin_class("object").map(|o| o.file).unwrap_or(FileId(u32::MAX));
+        let object_file = self
+            .builtin_class("object")
+            .map(|o| o.file)
+            .unwrap_or(FileId(u32::MAX));
         for (cls, cls_args) in self.mro_with_args(c, &[]) {
             if cls.name == "object" && cls.file == object_file {
                 break;
             }
-            let Some(info) = self.class_info(&cls) else { continue };
+            let Some(info) = self.class_info(&cls) else {
+                continue;
+            };
             let params = info.type_params.clone();
             let args = cls_args.clone();
-            let subst = move |n: &str| params.iter().position(|p| p == n).and_then(|i| args.get(i).cloned());
+            let subst = move |n: &str| {
+                params
+                    .iter()
+                    .position(|p| p == n)
+                    .and_then(|i| args.get(i).cloned())
+            };
             for name in ["__init__", "__new__"] {
                 if let Some(m) = info.members.get(name) {
                     let is_instance = name == "__init__";
@@ -298,7 +444,10 @@ impl<'a> Inferer<'a> {
             if let Some(spec) = self.synth_spec(&cls) {
                 if spec.init {
                     let sig = self.synthesized_init(&cls, &spec);
-                    return Some((Type::BoundMethod(sig, Box::new(receiver.clone())).substitute(&subst), Some(spec.kind)));
+                    return Some((
+                        Type::BoundMethod(sig, Box::new(receiver.clone())).substitute(&subst),
+                        Some(spec.kind),
+                    ));
                 }
             }
         }
@@ -317,7 +466,8 @@ impl<'a> Inferer<'a> {
 
     /// The `__init__` generated for `c` from its fields (and its bases' fields).
     pub fn synthesized_init(&self, c: &ClassRef, spec: &SynthSpec) -> Arc<Signature> {
-        let same_family = |a: SynthKind, b: SynthKind| std::mem::discriminant(&a) == std::mem::discriminant(&b);
+        let same_family =
+            |a: SynthKind, b: SynthKind| std::mem::discriminant(&a) == std::mem::discriminant(&b);
         let mut fields: Vec<Field> = Vec::new();
         if spec.kind == SynthKind::NamedTuple {
             fields = self.own_fields(c, spec);
@@ -325,8 +475,14 @@ impl<'a> Inferer<'a> {
             // Base classes first; a redefined field keeps its original position
             // (attrs moves it to the end).
             for cls in self.mro(c).iter().rev() {
-                let cspec = if cls == c { Some(spec.clone()) } else { self.synth_spec(cls) };
-                let Some(cspec) = cspec.filter(|s| same_family(s.kind, spec.kind)) else { continue };
+                let cspec = if cls == c {
+                    Some(spec.clone())
+                } else {
+                    self.synth_spec(cls)
+                };
+                let Some(cspec) = cspec.filter(|s| same_family(s.kind, spec.kind)) else {
+                    continue;
+                };
                 for f in self.own_fields(cls, &cspec) {
                     match (spec.kind, fields.iter().position(|x| x.name == f.name)) {
                         (SynthKind::Attrs { .. }, Some(i)) => {
@@ -339,18 +495,45 @@ impl<'a> Inferer<'a> {
                 }
             }
         }
-        let mut params: Vec<Param> = fields.iter().filter(|f| !f.kw_only).map(|f| f.param.clone()).collect();
-        params.extend(fields.into_iter().filter(|f| f.kw_only).map(|f| Param { kind: ParamKind::KeywordOnly, ..f.param }));
+        let mut params: Vec<Param> = fields
+            .iter()
+            .filter(|f| !f.kw_only)
+            .map(|f| f.param.clone())
+            .collect();
+        params.extend(fields.into_iter().filter(|f| f.kw_only).map(|f| Param {
+            kind: ParamKind::KeywordOnly,
+            ..f.param
+        }));
         let docstring = self.class_info(c).and_then(|i| i.docstring.clone());
-        Arc::new(Signature { params, ret: Type::None, is_async: false, def: None, docstring, ret_inferred: false })
+        Arc::new(Signature {
+            params,
+            ret: Type::None,
+            is_async: false,
+            def: None,
+            docstring,
+            ret_inferred: false,
+        })
     }
 
     /// What `value` (the right-hand side of a field declaration) says about the field.
     fn field_spec(&self, value: &ast::Expr) -> FieldSpec {
-        let mut spec = FieldSpec { init: true, kw_only: None, default: Some(default_text(value)), alias: None };
-        let ast::Expr::Call(call) = value else { return spec };
-        let callee_name = call.callee().map(|c| c.syntax().text().to_string()).unwrap_or_default();
-        if !matches!(callee_name.rsplit('.').next(), Some("field" | "Field" | "ib" | "attrib")) {
+        let mut spec = FieldSpec {
+            init: true,
+            kw_only: None,
+            default: Some(default_text(value)),
+            alias: None,
+        };
+        let ast::Expr::Call(call) = value else {
+            return spec;
+        };
+        let callee_name = call
+            .callee()
+            .map(|c| c.syntax().text().to_string())
+            .unwrap_or_default();
+        if !matches!(
+            callee_name.rsplit('.').next(),
+            Some("field" | "Field" | "ib" | "attrib")
+        ) {
             return spec;
         }
         spec.default = None;
@@ -383,8 +566,12 @@ impl<'a> Inferer<'a> {
 
     /// Fields declared in `c`'s own body, in order.
     fn own_fields(&self, c: &ClassRef, spec: &SynthSpec) -> Vec<Field> {
-        let Some((file, class)) = self.class_node(c) else { return Vec::new() };
-        let Some(body) = class.body() else { return Vec::new() };
+        let Some((file, class)) = self.class_node(c) else {
+            return Vec::new();
+        };
+        let Some(body) = class.body() else {
+            return Vec::new();
+        };
         let is_field_call = |v: &ast::Expr| matches!(v, ast::Expr::Call(call) if call.callee().is_some_and(|c| matches!(c.syntax().text().to_string().rsplit('.').next(), Some("ib" | "attrib" | "field"))));
         let stmts: Vec<ast::Stmt> = body.statements().collect();
         // attrs `@define` without auto_attribs: annotated attributes win when present.
@@ -408,11 +595,19 @@ impl<'a> Inferer<'a> {
                 }
                 _ => continue,
             };
-            let Some(ast::Expr::Name(target)) = target else { continue };
+            let Some(ast::Expr::Name(target)) = target else {
+                continue;
+            };
             let name = SmolStr::new(target.name_text());
-            let ann_text = annotation.as_ref().map(|x| x.syntax().text().to_string()).unwrap_or_default();
+            let ann_text = annotation
+                .as_ref()
+                .map(|x| x.syntax().text().to_string())
+                .unwrap_or_default();
             let ann_head = match &annotation {
-                Some(ast::Expr::Subscript(s)) => s.object().map(|o| o.syntax().text().to_string()).unwrap_or_default(),
+                Some(ast::Expr::Subscript(s)) => s
+                    .object()
+                    .map(|o| o.syntax().text().to_string())
+                    .unwrap_or_default(),
                 Some(other) => other.syntax().text().to_string(),
                 None => String::new(),
             };
@@ -421,7 +616,10 @@ impl<'a> Inferer<'a> {
                 Some(ast::Expr::Subscript(s)) => s.object(),
                 other => other.clone(),
             };
-            let head = ann_object.as_ref().and_then(|o| self.special_form_name(&file, o)).unwrap_or_else(|| ann_head.rsplit('.').next().unwrap_or("").to_string());
+            let head = ann_object
+                .as_ref()
+                .and_then(|o| self.special_form_name(&file, o))
+                .unwrap_or_else(|| ann_head.rsplit('.').next().unwrap_or("").to_string());
             if head == "ClassVar" {
                 continue;
             }
@@ -433,7 +631,9 @@ impl<'a> Inferer<'a> {
                 SynthKind::Attrs { .. } => {
                     // Fields: `attr.ib()` assignments, or annotations in auto_attribs mode.
                     let explicit = value.as_ref().is_some_and(is_field_call);
-                    if annotation.is_none() && !explicit || annotation.is_some() && !auto_attribs && !explicit {
+                    if annotation.is_none() && !explicit
+                        || annotation.is_some() && !auto_attribs && !explicit
+                    {
                         continue;
                     }
                 }
@@ -441,18 +641,35 @@ impl<'a> Inferer<'a> {
                 _ => {}
             }
             let fs = match (&value, spec.kind) {
-                (_, SynthKind::TypedDict) => FieldSpec { init: true, kw_only: Some(true), default: None, alias: None },
+                (_, SynthKind::TypedDict) => FieldSpec {
+                    init: true,
+                    kw_only: Some(true),
+                    default: None,
+                    alias: None,
+                },
                 (Some(v), _) => self.field_spec(v),
-                (None, _) => FieldSpec { init: true, kw_only: None, default: None, alias: None },
+                (None, _) => FieldSpec {
+                    init: true,
+                    kw_only: None,
+                    default: None,
+                    alias: None,
+                },
             };
             if !fs.init {
                 continue;
             }
-            let mut ty = annotation.as_ref().map(|a| self.annotation_type(&file, a)).unwrap_or(Type::Unknown);
+            let mut ty = annotation
+                .as_ref()
+                .map(|a| self.annotation_type(&file, a))
+                .unwrap_or(Type::Unknown);
             if head == "InitVar" {
                 // `InitVar[T]` is an `__init__` parameter of type `T`.
                 ty = match &annotation {
-                    Some(ast::Expr::Subscript(s)) => self.subscript_args(&file, s).into_iter().next().unwrap_or(Type::Unknown),
+                    Some(ast::Expr::Subscript(s)) => self
+                        .subscript_args(&file, s)
+                        .into_iter()
+                        .next()
+                        .unwrap_or(Type::Unknown),
                     _ => Type::Unknown,
                 };
             }
@@ -468,11 +685,24 @@ impl<'a> Inferer<'a> {
                 _ => (fs.default.is_some(), fs.default.clone()),
             };
             let param_name = match spec.kind {
-                SynthKind::Attrs { .. } => fs.alias.clone().unwrap_or_else(|| SmolStr::new(name.trim_start_matches('_'))),
+                SynthKind::Attrs { .. } => fs
+                    .alias
+                    .clone()
+                    .unwrap_or_else(|| SmolStr::new(name.trim_start_matches('_'))),
                 _ => fs.alias.clone().unwrap_or_else(|| name.clone()),
             };
             let kw_only = fs.kw_only.unwrap_or(kw_only_rest);
-            out.push(Field { name, param: Param { name: param_name, kind: ParamKind::Normal, ty, has_default, default_text }, kw_only });
+            out.push(Field {
+                name,
+                param: Param {
+                    name: param_name,
+                    kind: ParamKind::Normal,
+                    ty,
+                    has_default,
+                    default_text,
+                },
+                kw_only,
+            });
         }
         out
     }
@@ -481,13 +711,20 @@ impl<'a> Inferer<'a> {
 
     /// `sig` after the decorators of `f` that change what calling it returns
     /// (`@contextmanager`, `@asynccontextmanager`); other decorators keep it.
-    pub fn decorated_signature(&self, file: &Arc<FileInfo>, f: &ast::FuncDef, sig: Arc<Signature>) -> Arc<Signature> {
+    pub fn decorated_signature(
+        &self,
+        file: &Arc<FileInfo>,
+        f: &ast::FuncDef,
+        sig: Arc<Signature>,
+    ) -> Arc<Signature> {
         let mut sig = sig;
         // Decorators apply bottom-up.
         let decorators: Vec<ast::Decorator> = f.decorators().collect();
         for d in decorators.iter().rev() {
             let Some(expr) = d.expr() else { continue };
-            let (module, name) = self.symbol_origin(file, &expr).unwrap_or_else(|| (String::new(), d.name_text().unwrap_or_default()));
+            let (module, name) = self
+                .symbol_origin(file, &expr)
+                .unwrap_or_else(|| (String::new(), d.name_text().unwrap_or_default()));
             let class_name = match (module.as_str(), name.as_str()) {
                 ("contextlib" | "", "contextmanager") => "_GeneratorContextManager",
                 ("contextlib" | "", "asynccontextmanager") => "_AsyncGeneratorContextManager",
@@ -495,19 +732,47 @@ impl<'a> Inferer<'a> {
             };
             let Some(cm) = self.db.module("contextlib").and_then(|m| {
                 let scope = m.scopes.module_scope();
-                let id = *m.scopes.bindings_in(scope, class_name).iter().find(|id| matches!(m.scopes.binding(**id).kind, BindingKind::Class))?;
-                Some(ClassRef { file: m.id, range: m.scopes.binding(id).node_range, name: SmolStr::new(class_name) })
+                let id = *m
+                    .scopes
+                    .bindings_in(scope, class_name)
+                    .iter()
+                    .find(|id| matches!(m.scopes.binding(**id).kind, BindingKind::Class))?;
+                Some(ClassRef {
+                    file: m.id,
+                    range: m.scopes.binding(id).node_range,
+                    name: SmolStr::new(class_name),
+                })
             }) else {
                 continue;
             };
             let yielded = match &sig.ret {
-                Type::Instance(c, args) if matches!(c.name.as_str(), "Generator" | "Iterator" | "Iterable" | "AsyncGenerator" | "AsyncIterator" | "AsyncIterable") => args.first().cloned().unwrap_or(Type::Unknown),
+                Type::Instance(c, args)
+                    if matches!(
+                        c.name.as_str(),
+                        "Generator"
+                            | "Iterator"
+                            | "Iterable"
+                            | "AsyncGenerator"
+                            | "AsyncIterator"
+                            | "AsyncIterable"
+                    ) =>
+                {
+                    args.first().cloned().unwrap_or(Type::Unknown)
+                }
                 _ => Type::Unknown,
             };
-            let n_params = self.class_info(&cm).map(|i| i.type_params.len()).unwrap_or(1).max(1);
+            let n_params = self
+                .class_info(&cm)
+                .map(|i| i.type_params.len())
+                .unwrap_or(1)
+                .max(1);
             let mut args = vec![yielded];
             args.resize(n_params, Type::None);
-            sig = Arc::new(Signature { ret: Type::Instance(cm, args), ret_inferred: false, ..(*sig).clone() });
+            sig = Arc::new(Signature {
+                ret: Type::Instance(cm, args),
+                ret_inferred: false,
+                ..(*sig).clone()
+            });
         }
         sig
     }
@@ -517,7 +782,10 @@ impl<'a> Inferer<'a> {
     pub fn function_wrapper(&self, sig: &Signature) -> Option<Type> {
         let def = sig.def.as_ref()?;
         let file = self.db.file(def.file)?;
-        let f = node_with_range(&file.parse.syntax_node(), def.range, |n| n.kind() == SyntaxKind::FUNC_DEF).and_then(ast::FuncDef::cast)?;
+        let f = node_with_range(&file.parse.syntax_node(), def.range, |n| {
+            n.kind() == SyntaxKind::FUNC_DEF
+        })
+        .and_then(ast::FuncDef::cast)?;
         let cached = f.decorators().any(|d| {
             let Some(expr) = d.expr() else { return false };
             let (callee, _) = split_call(expr);

@@ -42,7 +42,13 @@ fn main() -> ExitCode {
     if !rustpy_cli::opens_window(&cli.command) {
         rustpy_cli::attach_parent_console();
         logging::init(cli.global.verbose, logging::Mode::Headless);
-        let code = rustpy_cli::run_headless(&cli.command, &cli.global, &mut std::io::stdout(), &mut std::io::stderr()).unwrap_or(0);
+        let code = rustpy_cli::run_headless(
+            &cli.command,
+            &cli.global,
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        )
+        .unwrap_or(0);
         return exit(code);
     }
     logging::init(cli.global.verbose, logging::Mode::Window);

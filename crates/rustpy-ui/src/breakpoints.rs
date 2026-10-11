@@ -28,7 +28,15 @@ pub struct LineBp {
 
 impl Default for LineBp {
     fn default() -> Self {
-        LineBp { enabled: true, suspend: true, condition: String::new(), log_message: String::new(), log_hit: false, temporary: false, hit_condition: String::new() }
+        LineBp {
+            enabled: true,
+            suspend: true,
+            condition: String::new(),
+            log_message: String::new(),
+            log_hit: false,
+            temporary: false,
+            hit_condition: String::new(),
+        }
     }
 }
 
@@ -75,15 +83,38 @@ impl LineBp {
 
     /// These typed fields (condition, hit count, log message) with the switches of `other`.
     fn with_switches_of(&self, other: &LineBp) -> LineBp {
-        LineBp { condition: self.condition.clone(), hit_condition: self.hit_condition.clone(), log_message: self.log_message.clone(), ..other.clone() }
+        LineBp {
+            condition: self.condition.clone(),
+            hit_condition: self.hit_condition.clone(),
+            log_message: self.log_message.clone(),
+            ..other.clone()
+        }
     }
 
     fn from_state(s: &LineBreakpointState) -> LineBp {
-        LineBp { enabled: s.enabled, suspend: s.suspend, condition: s.condition.clone(), log_message: s.log_message.clone(), log_hit: s.log_hit, temporary: s.temporary, hit_condition: s.hit_condition.clone() }
+        LineBp {
+            enabled: s.enabled,
+            suspend: s.suspend,
+            condition: s.condition.clone(),
+            log_message: s.log_message.clone(),
+            log_hit: s.log_hit,
+            temporary: s.temporary,
+            hit_condition: s.hit_condition.clone(),
+        }
     }
 
     fn to_state(&self, path: &Path, line: usize) -> LineBreakpointState {
-        LineBreakpointState { path: path.to_path_buf(), line, enabled: self.enabled, suspend: self.suspend, condition: self.condition.clone(), log_message: self.log_message.clone(), log_hit: self.log_hit, temporary: self.temporary, hit_condition: self.hit_condition.clone() }
+        LineBreakpointState {
+            path: path.to_path_buf(),
+            line,
+            enabled: self.enabled,
+            suspend: self.suspend,
+            condition: self.condition.clone(),
+            log_message: self.log_message.clone(),
+            log_hit: self.log_hit,
+            temporary: self.temporary,
+            hit_condition: self.hit_condition.clone(),
+        }
     }
 
     /// The debugger's view of this breakpoint at `line` (1-based) of `path`.
@@ -91,14 +122,26 @@ impl LineBp {
         let mut log = Vec::new();
         if self.log_hit {
             // `{`/`}` would be read as expressions in the log template.
-            let file = path.file_name().map(|n| n.to_string_lossy().replace(['{', '}'], "")).unwrap_or_default();
+            let file = path
+                .file_name()
+                .map(|n| n.to_string_lossy().replace(['{', '}'], ""))
+                .unwrap_or_default();
             log.push(format!("Breakpoint reached: {file}:{line}"));
         }
         if !self.log_message.trim().is_empty() {
             log.push(self.log_message.trim_end().to_string());
         }
         let non_blank = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
-        Breakpoint { line, condition: non_blank(&self.condition), log_message: (!log.is_empty()).then(|| log.join("\n")), hit_condition: non_blank(&self.hit_condition), enabled: self.enabled, suspend: self.suspend, temporary: self.temporary, verified: true }
+        Breakpoint {
+            line,
+            condition: non_blank(&self.condition),
+            log_message: (!log.is_empty()).then(|| log.join("\n")),
+            hit_condition: non_blank(&self.hit_condition),
+            enabled: self.enabled,
+            suspend: self.suspend,
+            temporary: self.temporary,
+            verified: true,
+        }
     }
 }
 
@@ -115,7 +158,11 @@ pub struct BreakpointStore {
 impl BreakpointStore {
     /// Reads the workspace: the detailed list, else the plain lines older versions wrote.
     pub fn from_workspace(ws: &Workspace) -> BreakpointStore {
-        let mut store = BreakpointStore { files: HashMap::new(), exceptions: ws.exception_breakpoints.clone(), muted: ws.breakpoints_muted };
+        let mut store = BreakpointStore {
+            files: HashMap::new(),
+            exceptions: ws.exception_breakpoints.clone(),
+            muted: ws.breakpoints_muted,
+        };
         if ws.line_breakpoints.is_empty() {
             for (path, lines) in &ws.breakpoints {
                 for l in lines {
@@ -132,10 +179,31 @@ impl BreakpointStore {
 
     /// Writes into the workspace; `breakpoints` keeps the enabled lines for older versions.
     pub fn write_to(&self, ws: &mut Workspace) {
-        let mut paths: Vec<&PathBuf> = self.files.iter().filter(|(_, m)| !m.is_empty()).map(|(p, _)| p).collect();
+        let mut paths: Vec<&PathBuf> = self
+            .files
+            .iter()
+            .filter(|(_, m)| !m.is_empty())
+            .map(|(p, _)| p)
+            .collect();
         paths.sort();
-        ws.breakpoints = paths.iter().map(|p| ((*p).clone(), self.files[*p].iter().filter(|(_, b)| b.enabled).map(|(l, _)| *l).collect::<Vec<_>>())).filter(|(_, l)| !l.is_empty()).collect();
-        ws.line_breakpoints = paths.iter().flat_map(|p| self.files[*p].iter().map(|(l, b)| b.to_state(p, *l))).collect();
+        ws.breakpoints = paths
+            .iter()
+            .map(|p| {
+                (
+                    (*p).clone(),
+                    self.files[*p]
+                        .iter()
+                        .filter(|(_, b)| b.enabled)
+                        .map(|(l, _)| *l)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .filter(|(_, l)| !l.is_empty())
+            .collect();
+        ws.line_breakpoints = paths
+            .iter()
+            .flat_map(|p| self.files[*p].iter().map(|(l, b)| b.to_state(p, *l)))
+            .collect();
         ws.exception_breakpoints = self.exceptions.clone();
         ws.breakpoints_muted = self.muted;
     }
@@ -145,12 +213,18 @@ impl BreakpointStore {
     }
 
     pub fn set(&mut self, path: &Path, line: usize, bp: LineBp) {
-        self.files.entry(path.to_path_buf()).or_default().insert(line, bp);
+        self.files
+            .entry(path.to_path_buf())
+            .or_default()
+            .insert(line, bp);
     }
 
     /// Removes the breakpoint at `line`; returns whether there was one.
     pub fn remove(&mut self, path: &Path, line: usize) -> bool {
-        let removed = self.files.get_mut(path).is_some_and(|m| m.remove(&line).is_some());
+        let removed = self
+            .files
+            .get_mut(path)
+            .is_some_and(|m| m.remove(&line).is_some());
         if self.files.get(path).is_some_and(|m| m.is_empty()) {
             self.files.remove(path);
         }
@@ -160,8 +234,12 @@ impl BreakpointStore {
     /// Moves the breakpoint at `from` to `to` (where the debugger put it); it
     /// merges into a breakpoint already at `to`. Returns whether it moved.
     pub fn move_line(&mut self, path: &Path, from: usize, to: usize) -> bool {
-        let Some(map) = self.files.get_mut(path) else { return false };
-        let Some(bp) = map.remove(&from) else { return false };
+        let Some(map) = self.files.get_mut(path) else {
+            return false;
+        };
+        let Some(bp) = map.remove(&from) else {
+            return false;
+        };
         map.entry(to).or_insert(bp);
         true
     }
@@ -170,7 +248,11 @@ impl BreakpointStore {
     /// without code, `(path, from, to)`, except in the files `skip` names (see
     /// [`EditedFiles`]). Returns the moves taken over, each with whether the
     /// breakpoint merged into one already at `to`.
-    pub fn adopt_moves(&mut self, moved: &[(PathBuf, usize, usize)], skip: impl Fn(&Path) -> bool) -> Vec<(PathBuf, usize, usize, bool)> {
+    pub fn adopt_moves(
+        &mut self,
+        moved: &[(PathBuf, usize, usize)],
+        skip: impl Fn(&Path) -> bool,
+    ) -> Vec<(PathBuf, usize, usize, bool)> {
         let mut out = Vec::new();
         for (path, from, to) in moved {
             if skip(path) || self.get(path, *from).is_none() {
@@ -197,18 +279,32 @@ impl BreakpointStore {
         if self.remove(path, line) {
             return false;
         }
-        self.set(path, line, LineBp { temporary: true, ..LineBp::default() });
+        self.set(
+            path,
+            line,
+            LineBp {
+                temporary: true,
+                ..LineBp::default()
+            },
+        );
         true
     }
 
     /// 1-based lines with breakpoints in `path`.
     pub fn lines(&self, path: &Path) -> Vec<usize> {
-        self.files.get(path).map(|m| m.keys().copied().collect()).unwrap_or_default()
+        self.files
+            .get(path)
+            .map(|m| m.keys().copied().collect())
+            .unwrap_or_default()
     }
 
     /// Every breakpoint, sorted by file and line.
     pub fn all(&self) -> Vec<(PathBuf, usize, LineBp)> {
-        let mut out: Vec<(PathBuf, usize, LineBp)> = self.files.iter().flat_map(|(p, m)| m.iter().map(move |(l, b)| (p.clone(), *l, b.clone()))).collect();
+        let mut out: Vec<(PathBuf, usize, LineBp)> = self
+            .files
+            .iter()
+            .flat_map(|(p, m)| m.iter().map(move |(l, b)| (p.clone(), *l, b.clone())))
+            .collect();
         out.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
         out
     }
@@ -221,7 +317,9 @@ impl BreakpointStore {
     /// starting at 1-based `first_edit_line`; breakpoints on deleted lines go.
     /// Returns whether anything moved.
     pub fn shift_lines(&mut self, path: &Path, first_edit_line: usize, delta: i64) -> bool {
-        let Some(map) = self.files.get_mut(path) else { return false };
+        let Some(map) = self.files.get_mut(path) else {
+            return false;
+        };
         let shift = |line: usize| -> Option<usize> {
             if line > first_edit_line {
                 let n = line as i64 + delta;
@@ -245,24 +343,54 @@ impl BreakpointStore {
 
     /// Gutter glyphs (0-based lines) for `path`.
     pub fn glyphs(&self, path: &Path, session: Option<&DebugSession>) -> Vec<(usize, BpGlyph)> {
-        let Some(map) = self.files.get(path) else { return Vec::new() };
-        map.iter().map(|(l, b)| (l.saturating_sub(1), b.glyph(self.muted, session.and_then(|s| s.is_verified(path, *l))))).collect()
+        let Some(map) = self.files.get(path) else {
+            return Vec::new();
+        };
+        map.iter()
+            .map(|(l, b)| {
+                (
+                    l.saturating_sub(1),
+                    b.glyph(self.muted, session.and_then(|s| s.is_verified(path, *l))),
+                )
+            })
+            .collect()
     }
 
     /// The breakpoints of `path` as the debugger gets them.
     pub fn to_debug(&self, path: &Path) -> Vec<Breakpoint> {
-        self.files.get(path).map(|m| m.iter().map(|(l, b)| b.to_debug(path, *l)).collect()).unwrap_or_default()
+        self.files
+            .get(path)
+            .map(|m| m.iter().map(|(l, b)| b.to_debug(path, *l)).collect())
+            .unwrap_or_default()
     }
 
     /// All line breakpoints for a new debug session.
     pub fn debug_map(&self) -> HashMap<PathBuf, Vec<Breakpoint>> {
-        self.files.keys().map(|p| (p.clone(), self.to_debug(p))).filter(|(_, l)| !l.is_empty()).collect()
+        self.files
+            .keys()
+            .map(|p| (p.clone(), self.to_debug(p)))
+            .filter(|(_, l)| !l.is_empty())
+            .collect()
     }
 
     /// The exception breakpoints as the debugger gets them.
     pub fn debug_exceptions(&self) -> ExceptionBreakpoints {
         let e = &self.exceptions;
-        ExceptionBreakpoints { on_raise: e.on_raise, on_terminate: e.on_terminate, user_unhandled: e.user_unhandled, classes: e.classes.iter().map(|c| ExceptionClassBreakpoint { name: c.name.clone(), enabled: c.enabled, on_raise: c.on_raise, on_terminate: c.on_terminate }).collect() }
+        ExceptionBreakpoints {
+            on_raise: e.on_raise,
+            on_terminate: e.on_terminate,
+            user_unhandled: e.user_unhandled,
+            classes: e
+                .classes
+                .iter()
+                .map(|c| ExceptionClassBreakpoint {
+                    name: c.name.clone(),
+                    enabled: c.enabled,
+                    on_raise: c.on_raise,
+                    on_terminate: c.on_terminate,
+                })
+                .collect(),
+        }
     }
 
     /// Sends the breakpoints of `path` and the global settings to a live session.
@@ -279,7 +407,16 @@ impl BreakpointStore {
 
     /// Files whose line breakpoints differ between `self` and `other`.
     pub fn paths_differing(&self, other: &BreakpointStore) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = self.files.keys().chain(other.files.keys()).filter(|p| self.files.get(*p).filter(|m| !m.is_empty()) != other.files.get(*p).filter(|m| !m.is_empty())).cloned().collect();
+        let mut paths: Vec<PathBuf> = self
+            .files
+            .keys()
+            .chain(other.files.keys())
+            .filter(|p| {
+                self.files.get(*p).filter(|m| !m.is_empty())
+                    != other.files.get(*p).filter(|m| !m.is_empty())
+            })
+            .cloned()
+            .collect();
         paths.sort();
         paths.dedup();
         paths
@@ -303,7 +440,10 @@ impl EditedFiles {
     /// `session` (a new session starts with nothing edited).
     pub fn observe(&mut self, session: u64, docs: impl IntoIterator<Item = (PathBuf, u64, bool)>) {
         if session != self.session {
-            *self = EditedFiles { session, ..Default::default() };
+            *self = EditedFiles {
+                session,
+                ..Default::default()
+            };
         }
         for (path, version, modified) in docs {
             let first = *self.versions.entry(path.clone()).or_insert(version);
@@ -345,8 +485,19 @@ impl PendingEdits {
     /// What to apply to the breakpoint at `line` of `path` (now `stored`) whose
     /// editors show `shown`: switches at once, typed text only once `complete`.
     /// Typed text not applied stays pending.
-    pub fn apply(&mut self, path: &Path, line: usize, stored: &LineBp, shown: LineBp, complete: bool) -> LineBp {
-        let apply = if complete { shown.clone() } else { stored.with_switches_of(&shown) };
+    pub fn apply(
+        &mut self,
+        path: &Path,
+        line: usize,
+        stored: &LineBp,
+        shown: LineBp,
+        complete: bool,
+    ) -> LineBp {
+        let apply = if complete {
+            shown.clone()
+        } else {
+            stored.with_switches_of(&shown)
+        };
         self.line = (apply != shown).then(|| (path.to_path_buf(), line, shown));
         apply
     }
@@ -361,7 +512,13 @@ impl PendingEdits {
 
     /// The name to apply to exception class `index` (now `stored`) whose field
     /// shows `shown`: once `complete`; until then it stays pending.
-    pub fn apply_exception(&mut self, index: usize, stored: &str, shown: String, complete: bool) -> String {
+    pub fn apply_exception(
+        &mut self,
+        index: usize,
+        stored: &str,
+        shown: String,
+        complete: bool,
+    ) -> String {
         if complete || shown == stored {
             self.exception = None;
             return shown;
@@ -400,10 +557,17 @@ pub struct BreakpointPopup {
 /// Editors for a line breakpoint's properties. Returns whether a text field
 /// lost focus (Enter, Tab or a click elsewhere): what was typed there is
 /// complete (see [`PendingEdits`]).
-pub fn properties_ui(ui: &mut egui::Ui, bp: &mut LineBp, theme: &crate::theme::UiTheme, focus_condition: bool) -> bool {
+pub fn properties_ui(
+    ui: &mut egui::Ui,
+    bp: &mut LineBp,
+    theme: &crate::theme::UiTheme,
+    focus_condition: bool,
+) -> bool {
     let mut left_field = false;
     ui.checkbox(&mut bp.enabled, "Enabled");
-    ui.checkbox(&mut bp.suspend, "Suspend").on_hover_text("Stop the program when the breakpoint is hit. Without it the breakpoint only logs.");
+    ui.checkbox(&mut bp.suspend, "Suspend").on_hover_text(
+        "Stop the program when the breakpoint is hit. Without it the breakpoint only logs.",
+    );
     egui::Grid::new("bp_props").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
         ui.label("Condition:");
         let r = ui.add(egui::TextEdit::singleline(&mut bp.condition).hint_text("Python expression, e.g. i == 3").desired_width(280.0));
@@ -422,10 +586,18 @@ pub fn properties_ui(ui: &mut egui::Ui, bp: &mut LineBp, theme: &crate::theme::U
     ui.checkbox(&mut bp.log_hit, "Log \"Breakpoint hit\" message");
     ui.checkbox(&mut bp.temporary, "Remove once hit");
     if !bp.suspend && !bp.log_hit && bp.log_message.trim().is_empty() {
-        ui.label(egui::RichText::new("Without Suspend or a log message this breakpoint does nothing.").color(theme.warning).small());
+        ui.label(
+            egui::RichText::new("Without Suspend or a log message this breakpoint does nothing.")
+                .color(theme.warning)
+                .small(),
+        );
     }
     if !bp.suspend && bp.temporary {
-        ui.label(egui::RichText::new("Remove once hit applies when the breakpoint suspends.").color(theme.text_dim).small());
+        ui.label(
+            egui::RichText::new("Remove once hit applies when the breakpoint suspends.")
+                .color(theme.text_dim)
+                .small(),
+        );
     }
     left_field
 }
@@ -442,18 +614,33 @@ mod tests {
         assert!(s.toggle_temporary(&p, 5));
         assert!(!s.toggle(&p, 5), "toggling removes whatever is there");
         assert!(s.toggle_temporary(&p, 7));
-        s.set(&p, 9, LineBp { enabled: false, condition: "x > 1".into(), ..LineBp::default() });
+        s.set(
+            &p,
+            9,
+            LineBp {
+                enabled: false,
+                condition: "x > 1".into(),
+                ..LineBp::default()
+            },
+        );
         s.muted = true;
         let mut ws = Workspace::default();
         s.write_to(&mut ws);
-        assert_eq!(ws.breakpoints, vec![(p.clone(), vec![3, 7])], "older versions see the enabled lines");
+        assert_eq!(
+            ws.breakpoints,
+            vec![(p.clone(), vec![3, 7])],
+            "older versions see the enabled lines"
+        );
         assert_eq!(ws.line_breakpoints.len(), 3);
         assert!(ws.breakpoints_muted);
         let back = BreakpointStore::from_workspace(&ws);
         assert_eq!(back, s);
         assert!(back.get(&p, 7).unwrap().temporary);
         // Workspaces written by older versions.
-        let old = Workspace { breakpoints: vec![(p.clone(), vec![2, 4])], ..Workspace::default() };
+        let old = Workspace {
+            breakpoints: vec![(p.clone(), vec![2, 4])],
+            ..Workspace::default()
+        };
         let s = BreakpointStore::from_workspace(&old);
         assert_eq!(s.lines(&p), vec![2, 4]);
         assert_eq!(s.get(&p, 2), Some(&LineBp::default()));
@@ -464,34 +651,106 @@ mod tests {
         let p = PathBuf::from("/p/a.py");
         let mut s = BreakpointStore::default();
         s.set(&p, 1, LineBp::default());
-        s.set(&p, 2, LineBp { enabled: false, ..LineBp::default() });
-        s.set(&p, 3, LineBp { condition: "x".into(), ..LineBp::default() });
-        s.set(&p, 4, LineBp { suspend: false, log_message: "{x}".into(), ..LineBp::default() });
-        s.set(&p, 5, LineBp { temporary: true, ..LineBp::default() });
-        s.set(&p, 6, LineBp { hit_condition: ">= 2".into(), ..LineBp::default() });
-        assert_eq!(s.glyphs(&p, None), vec![(0, BpGlyph::Enabled), (1, BpGlyph::Disabled), (2, BpGlyph::Conditional), (3, BpGlyph::Log), (4, BpGlyph::Temporary), (5, BpGlyph::Conditional)]);
+        s.set(
+            &p,
+            2,
+            LineBp {
+                enabled: false,
+                ..LineBp::default()
+            },
+        );
+        s.set(
+            &p,
+            3,
+            LineBp {
+                condition: "x".into(),
+                ..LineBp::default()
+            },
+        );
+        s.set(
+            &p,
+            4,
+            LineBp {
+                suspend: false,
+                log_message: "{x}".into(),
+                ..LineBp::default()
+            },
+        );
+        s.set(
+            &p,
+            5,
+            LineBp {
+                temporary: true,
+                ..LineBp::default()
+            },
+        );
+        s.set(
+            &p,
+            6,
+            LineBp {
+                hit_condition: ">= 2".into(),
+                ..LineBp::default()
+            },
+        );
+        assert_eq!(
+            s.glyphs(&p, None),
+            vec![
+                (0, BpGlyph::Enabled),
+                (1, BpGlyph::Disabled),
+                (2, BpGlyph::Conditional),
+                (3, BpGlyph::Log),
+                (4, BpGlyph::Temporary),
+                (5, BpGlyph::Conditional)
+            ]
+        );
         s.muted = true;
         assert_eq!(s.glyphs(&p, None)[0], (0, BpGlyph::Muted));
         assert_eq!(s.glyphs(&p, None)[1], (1, BpGlyph::Disabled));
-        assert_eq!(LineBp::default().glyph(false, Some(false)), BpGlyph::Unverified);
+        assert_eq!(
+            LineBp::default().glyph(false, Some(false)),
+            BpGlyph::Unverified
+        );
     }
 
     #[test]
     fn debugger_view_of_breakpoints() {
         let p = PathBuf::from("/p/a.py");
-        let bp = LineBp { suspend: false, log_hit: true, log_message: "x={x}\n".into(), condition: "  ".into(), hit_condition: " 3 ".into(), ..LineBp::default() };
+        let bp = LineBp {
+            suspend: false,
+            log_hit: true,
+            log_message: "x={x}\n".into(),
+            condition: "  ".into(),
+            hit_condition: " 3 ".into(),
+            ..LineBp::default()
+        };
         let d = bp.to_debug(&p, 12);
         assert_eq!(d.line, 12);
         assert_eq!(d.condition, None);
         assert_eq!(d.hit_condition.as_deref(), Some("3"));
-        assert_eq!(d.log_message.as_deref(), Some("Breakpoint reached: a.py:12\nx={x}"));
+        assert_eq!(
+            d.log_message.as_deref(),
+            Some("Breakpoint reached: a.py:12\nx={x}")
+        );
         assert!(!d.suspend);
         assert_eq!(LineBp::default().to_debug(&p, 1), Breakpoint::new(1));
         let mut s = BreakpointStore::default();
-        s.exceptions.classes.push(rustpy_settings::ExceptionClassState { name: "ValueError".into(), ..Default::default() });
+        s.exceptions
+            .classes
+            .push(rustpy_settings::ExceptionClassState {
+                name: "ValueError".into(),
+                ..Default::default()
+            });
         let e = s.debug_exceptions();
         assert!(e.on_terminate && !e.on_raise);
-        assert_eq!(e.classes, vec![ExceptionClassBreakpoint { name: "ValueError".into(), enabled: true, on_raise: false, on_terminate: true }]);
+        assert_eq!(
+            e.classes,
+            vec![ExceptionClassBreakpoint {
+                name: "ValueError".into(),
+                enabled: true,
+                on_raise: false,
+                on_terminate: true
+            }]
+        );
     }
 
     #[test]
@@ -499,16 +758,30 @@ mod tests {
         let p = PathBuf::from("/p/a.py");
         let mut s = BreakpointStore::default();
         s.toggle(&p, 2);
-        s.set(&p, 5, LineBp { condition: "c".into(), ..LineBp::default() });
+        s.set(
+            &p,
+            5,
+            LineBp {
+                condition: "c".into(),
+                ..LineBp::default()
+            },
+        );
         s.toggle(&p, 9);
         // Two lines inserted at line 3.
         assert!(s.shift_lines(&p, 3, 2));
         assert_eq!(s.lines(&p), vec![2, 7, 11]);
-        assert_eq!(s.get(&p, 7).unwrap().condition, "c", "properties move with the line");
+        assert_eq!(
+            s.get(&p, 7).unwrap().condition,
+            "c",
+            "properties move with the line"
+        );
         // Lines 4..=7 deleted: the breakpoint on a deleted line goes.
         assert!(s.shift_lines(&p, 4, -4));
         assert_eq!(s.lines(&p), vec![2, 7]);
-        assert!(!s.shift_lines(&p, 20, 1), "edits below the last breakpoint move nothing");
+        assert!(
+            !s.shift_lines(&p, 20, 1),
+            "edits below the last breakpoint move nothing"
+        );
         assert!(!s.shift_lines(Path::new("/other.py"), 1, 3));
     }
 
@@ -516,12 +789,30 @@ mod tests {
     fn debugger_moves_keep_properties_and_merge() {
         let p = PathBuf::from("/p/a.py");
         let mut s = BreakpointStore::default();
-        s.set(&p, 3, LineBp { condition: "x".into(), ..LineBp::default() });
-        s.set(&p, 8, LineBp { temporary: true, ..LineBp::default() });
+        s.set(
+            &p,
+            3,
+            LineBp {
+                condition: "x".into(),
+                ..LineBp::default()
+            },
+        );
+        s.set(
+            &p,
+            8,
+            LineBp {
+                temporary: true,
+                ..LineBp::default()
+            },
+        );
         s.toggle(&p, 6);
         assert!(s.move_line(&p, 3, 2));
         assert_eq!(s.lines(&p), vec![2, 6, 8]);
-        assert_eq!(s.get(&p, 2).unwrap().condition, "x", "properties move with it");
+        assert_eq!(
+            s.get(&p, 2).unwrap().condition,
+            "x",
+            "properties move with it"
+        );
         // Onto an existing breakpoint: that one stays.
         assert!(s.move_line(&p, 8, 6));
         assert_eq!(s.lines(&p), vec![2, 6]);
@@ -548,12 +839,25 @@ mod tests {
         assert!(s.shift_lines(&a, 1, 2));
         assert_eq!(s.lines(&a), vec![6, 9]);
         let moved = [(a.clone(), 6, 4), (a.clone(), 9, 8), (b.clone(), 3, 2)];
-        assert_eq!(s.adopt_moves(&moved, |p| edited.contains(p)), vec![(b.clone(), 3, 2, false)]);
+        assert_eq!(
+            s.adopt_moves(&moved, |p| edited.contains(p)),
+            vec![(b.clone(), 3, 2, false)]
+        );
         assert_eq!(s.lines(&a), vec![6, 9], "the editor's lines stay");
-        assert_eq!(s.lines(&b), vec![2], "an unedited file follows the debugger");
+        assert_eq!(
+            s.lines(&b),
+            vec![2],
+            "an unedited file follows the debugger"
+        );
         let mut ws = Workspace::default();
         s.write_to(&mut ws);
-        assert_eq!(ws.line_breakpoints.iter().map(|b| (b.path.clone(), b.line)).collect::<Vec<_>>(), vec![(a.clone(), 6), (a.clone(), 9), (b.clone(), 2)]);
+        assert_eq!(
+            ws.line_breakpoints
+                .iter()
+                .map(|b| (b.path.clone(), b.line))
+                .collect::<Vec<_>>(),
+            vec![(a.clone(), 6), (a.clone(), 9), (b.clone(), 2)]
+        );
         // Saved again, a.py still differs from what the program loaded; a new session starts afresh.
         edited.observe(1, [(a.clone(), 11, false)]);
         assert!(edited.contains(&a));
@@ -564,7 +868,10 @@ mod tests {
         assert!(edited.contains(&b));
         // Onto an existing breakpoint it merges; moves of breakpoints that are gone are ignored.
         s.toggle(&b, 5);
-        assert_eq!(s.adopt_moves(&[(b.clone(), 5, 2), (b.clone(), 7, 6)], |_| false), vec![(b.clone(), 5, 2, true)]);
+        assert_eq!(
+            s.adopt_moves(&[(b.clone(), 5, 2), (b.clone(), 7, 6)], |_| false),
+            vec![(b.clone(), 5, 2, true)]
+        );
         assert_eq!(s.lines(&b), vec![2]);
     }
 
@@ -578,19 +885,43 @@ mod tests {
         let mut pending = PendingEdits::default();
         let mut applied = Vec::new();
         for typed in ["i", "i ", "i >", "i > 3", "i > 30"] {
-            let shown = LineBp { condition: typed.into(), ..pending.shown(&p, 4, &stored) };
+            let shown = LineBp {
+                condition: typed.into(),
+                ..pending.shown(&p, 4, &stored)
+            };
             applied.push(pending.apply(&p, 4, &stored, shown, false));
         }
-        assert!(applied.iter().all(|b| *b == stored), "nothing applied while typing: {applied:?}");
+        assert!(
+            applied.iter().all(|b| *b == stored),
+            "nothing applied while typing: {applied:?}"
+        );
         assert_eq!(pending.shown(&p, 4, &stored).condition, "i > 30");
-        assert_eq!(pending.shown(&p, 5, &stored), stored, "only that breakpoint");
+        assert_eq!(
+            pending.shown(&p, 5, &stored),
+            stored,
+            "only that breakpoint"
+        );
         // A switch applies at once, with the old condition; the typed one stays pending.
-        let shown = LineBp { enabled: false, ..pending.shown(&p, 4, &stored) };
+        let shown = LineBp {
+            enabled: false,
+            ..pending.shown(&p, 4, &stored)
+        };
         let now = pending.apply(&p, 4, &stored, shown, false);
         assert_eq!((now.enabled, now.condition.as_str()), (false, ""));
         // Switches changed elsewhere (the dialog's list) win over the draft's.
         let stored = now;
-        assert!(pending.shown(&p, 4, &LineBp { enabled: true, ..stored.clone() }).enabled);
+        assert!(
+            pending
+                .shown(
+                    &p,
+                    4,
+                    &LineBp {
+                        enabled: true,
+                        ..stored.clone()
+                    }
+                )
+                .enabled
+        );
         // Enter, leaving the field or closing completes it.
         let shown = pending.shown(&p, 4, &stored);
         let done = pending.apply(&p, 4, &stored, shown, true);
@@ -600,7 +931,10 @@ mod tests {
         assert_eq!(pending.apply_exception(0, "", "Val".into(), false), "");
         assert_eq!(pending.shown_exception(0, ""), "Val");
         assert_eq!(pending.shown_exception(1, "KeyError"), "KeyError");
-        assert_eq!(pending.apply_exception(0, "", "ValueError".into(), true), "ValueError");
+        assert_eq!(
+            pending.apply_exception(0, "", "ValueError".into(), true),
+            "ValueError"
+        );
         assert_eq!(pending.exception, None);
     }
 
@@ -612,9 +946,19 @@ mod tests {
         s.toggle(&b, 2);
         let mut t = s.clone();
         assert!(s.paths_differing(&t).is_empty());
-        t.set(&b, 2, LineBp { enabled: false, ..LineBp::default() });
+        t.set(
+            &b,
+            2,
+            LineBp {
+                enabled: false,
+                ..LineBp::default()
+            },
+        );
         t.toggle(&PathBuf::from("/p/c.py"), 3);
-        assert_eq!(s.paths_differing(&t), vec![b.clone(), PathBuf::from("/p/c.py")]);
+        assert_eq!(
+            s.paths_differing(&t),
+            vec![b.clone(), PathBuf::from("/p/c.py")]
+        );
         t.toggle(&a, 1);
         assert_eq!(t.paths_differing(&s), vec![a, b, PathBuf::from("/p/c.py")]);
     }

@@ -1,6 +1,8 @@
 //! YAML highlighter: keys, scalars, anchors/aliases/tags, block scalars, comments.
 
-use crate::common::{comment_tag, finish, is_ident_continue, lines, scan_number, scan_quoted, skip_blank, Sink};
+use crate::common::{
+    comment_tag, finish, is_ident_continue, lines, scan_number, scan_quoted, skip_blank, Sink,
+};
 use crate::{HighlightTag, Span};
 
 /// Start of a `#` comment in `from..end` that is not inside quotes.
@@ -17,7 +19,12 @@ fn comment_start(bytes: &[u8], from: usize, end: usize) -> Option<usize> {
                     in_double = !in_double;
                 }
             }
-            b'#' if !in_single && !in_double && (i == from || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') => return Some(i),
+            b'#' if !in_single
+                && !in_double
+                && (i == from || bytes[i - 1] == b' ' || bytes[i - 1] == b'\t') =>
+            {
+                return Some(i)
+            }
             _ => {}
         }
         i += 1;
@@ -71,7 +78,10 @@ fn value(sink: &mut Sink, src: &str, start: usize, end: usize) {
                 sink.push(i, i + 1, HighlightTag::Comma);
                 i += 1;
             }
-            b'|' | b'>' if i + 1 >= end || matches!(bytes[i + 1], b'-' | b'+' | b'0'..=b'9' | b' ' | b'\t') => {
+            b'|' | b'>'
+                if i + 1 >= end
+                    || matches!(bytes[i + 1], b'-' | b'+' | b'0'..=b'9' | b' ' | b'\t') =>
+            {
                 let mut j = i + 1;
                 while j < end && matches!(bytes[j], b'-' | b'+' | b'0'..=b'9') {
                     j += 1;
@@ -82,7 +92,9 @@ fn value(sink: &mut Sink, src: &str, start: usize, end: usize) {
             _ => {
                 // Plain scalar word: a flow key (`word:`), number or literal keyword.
                 let mut j = i;
-                while j < end && !matches!(bytes[j], b' ' | b'\t' | b',' | b'[' | b']' | b'{' | b'}') {
+                while j < end
+                    && !matches!(bytes[j], b' ' | b'\t' | b',' | b'[' | b']' | b'{' | b'}')
+                {
                     j += 1;
                 }
                 let word = &src[i..j];
@@ -100,7 +112,8 @@ fn value(sink: &mut Sink, src: &str, start: usize, end: usize) {
 
 fn scalar_tag(word: &str) -> Option<HighlightTag> {
     match word {
-        "true" | "false" | "True" | "False" | "TRUE" | "FALSE" | "yes" | "no" | "Yes" | "No" | "on" | "off" | "null" | "Null" | "NULL" | "~" => Some(HighlightTag::Keyword),
+        "true" | "false" | "True" | "False" | "TRUE" | "FALSE" | "yes" | "no" | "Yes" | "No"
+        | "on" | "off" | "null" | "Null" | "NULL" | "~" => Some(HighlightTag::Keyword),
         _ => {
             let b = word.as_bytes();
             let first_digit = b.first().is_some_and(|c| c.is_ascii_digit());
@@ -109,7 +122,11 @@ fn scalar_tag(word: &str) -> Option<HighlightTag> {
                 return None;
             }
             let digits_from = if first_digit { 0 } else { 1 };
-            if scan_number(b, digits_from) == b.len() || word.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | ':' | 'T' | 'Z' | '.' | '+')) {
+            if scan_number(b, digits_from) == b.len()
+                || word
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '-' | ':' | 'T' | 'Z' | '.' | '+'))
+            {
                 Some(HighlightTag::Number) // numbers, dates and times
             } else {
                 None
@@ -157,7 +174,10 @@ pub fn highlight_yaml(src: &str) -> Vec<Span> {
         let mut i = content_start;
         // List item markers (possibly several: `- - x`).
         let mut key_indent = indent;
-        while i + 1 < code_end && bytes[i] == b'-' && (bytes[i + 1] == b' ' || bytes[i + 1] == b'\t') {
+        while i + 1 < code_end
+            && bytes[i] == b'-'
+            && (bytes[i + 1] == b' ' || bytes[i + 1] == b'\t')
+        {
             sink.push(i, i + 1, HighlightTag::Punctuation);
             i = skip_blank(bytes, i + 1);
             key_indent = i - start;
@@ -183,7 +203,11 @@ pub fn highlight_yaml(src: &str) -> Vec<Span> {
         };
         let value_start = value_start.min(code_end);
         let trimmed = src[value_start..code_end].trim();
-        let is_block_scalar = (trimmed.starts_with('|') || trimmed.starts_with('>')) && trimmed.trim_start_matches(['|', '>', '-', '+']).chars().all(|c| c.is_ascii_digit());
+        let is_block_scalar = (trimmed.starts_with('|') || trimmed.starts_with('>'))
+            && trimmed
+                .trim_start_matches(['|', '>', '-', '+'])
+                .chars()
+                .all(|c| c.is_ascii_digit());
         if key_end.is_some() && is_block_scalar {
             block_indent = Some(key_indent);
         }

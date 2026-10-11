@@ -72,7 +72,10 @@ impl Group {
     /// Whether this group is exactly one inspection (so a PyCharm profile entry
     /// for it switches the whole group).
     fn single(self) -> bool {
-        !matches!(self, Group::Always | Group::TypeChecker | Group::Security | Group::CodeSmells)
+        !matches!(
+            self,
+            Group::Always | Group::TypeChecker | Group::Security | Group::CodeSmells
+        )
     }
 }
 
@@ -87,9 +90,23 @@ pub fn group_of(id: &str) -> Group {
         "PyCompatibility" => Group::Compatibility,
         "Grammar" => Group::Grammar,
         "SpellCheckingInspection" => Group::Spelling,
-        "PyArgumentList" | "PyTypeChecker" | "PyParameterList" | "PyCallingNonCallable" | "PyTypeHints" => Group::TypeChecker,
+        "PyArgumentList"
+        | "PyTypeChecker"
+        | "PyParameterList"
+        | "PyCallingNonCallable"
+        | "PyTypeHints" => Group::TypeChecker,
         _ if id.starts_with("PySecurity") => Group::Security,
-        "PyUnresolvedReferences" | "PySyntaxError" | "PyDocstring" | "PyRegex" | "PyNonlocalDeclaration" | "PyYieldOutsideFunction" | "PyReturnOutsideFunction" | "PyAwaitOutsideAsync" | "PyLoopControlOutsideLoop" | "PyGlobalUndefined" | "PyFromFutureImport" => Group::Always,
+        "PyUnresolvedReferences"
+        | "PySyntaxError"
+        | "PyDocstring"
+        | "PyRegex"
+        | "PyNonlocalDeclaration"
+        | "PyYieldOutsideFunction"
+        | "PyReturnOutsideFunction"
+        | "PyAwaitOutsideAsync"
+        | "PyLoopControlOutsideLoop"
+        | "PyGlobalUndefined"
+        | "PyFromFutureImport" => Group::Always,
         _ => Group::CodeSmells,
     }
 }
@@ -113,13 +130,25 @@ pub struct Profile {
 
 impl Profile {
     pub fn from_groups(name: &str, source: &str, groups: InspectionSettings) -> Self {
-        Self { name: name.into(), source: source.into(), groups, enabled: HashMap::new(), severity: HashMap::new(), ignored_codes: HashSet::new(), ignored_identifiers: Vec::new() }
+        Self {
+            name: name.into(),
+            source: source.into(),
+            groups,
+            enabled: HashMap::new(),
+            severity: HashMap::new(),
+            ignored_codes: HashSet::new(),
+            ignored_identifiers: Vec::new(),
+        }
     }
 
     /// Whether inspection `id` reports problems.
     pub fn is_enabled(&self, id: &str) -> bool {
         match self.enabled.get(id) {
-            Some(on) => *on && (group_of(id) == Group::Always || !group_of(id).single() || group_of(id).enabled_in(&self.groups)),
+            Some(on) => {
+                *on && (group_of(id) == Group::Always
+                    || !group_of(id).single()
+                    || group_of(id).enabled_in(&self.groups))
+            }
             None => group_of(id).enabled_in(&self.groups),
         }
     }
@@ -132,11 +161,20 @@ impl Profile {
     /// ignore lists.
     pub fn ignores(&self, id: &str, message: &str) -> bool {
         match id {
-            "PyPep8" | "PyPep8Naming" => message.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| self.ignored_codes.contains(w)),
+            "PyPep8" | "PyPep8Naming" => message
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|w| self.ignored_codes.contains(w)),
             "PyUnresolvedReferences" => {
                 let names: Vec<&str> = message.split('\'').skip(1).step_by(2).collect();
-                names.iter().any(|n| self.ignored_identifiers.iter().any(|p| identifier_matches(p, n)))
-                    || (names.len() >= 2 && self.ignored_identifiers.iter().any(|p| identifier_matches(p, &format!("{}.{}", names[1], names[0]))))
+                names.iter().any(|n| {
+                    self.ignored_identifiers
+                        .iter()
+                        .any(|p| identifier_matches(p, n))
+                }) || (names.len() >= 2
+                    && self
+                        .ignored_identifiers
+                        .iter()
+                        .any(|p| identifier_matches(p, &format!("{}.{}", names[1], names[0]))))
             }
             _ => false,
         }
@@ -147,7 +185,9 @@ impl Profile {
 fn identifier_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix(".*") {
         Some(prefix) => name == prefix || name.starts_with(&format!("{prefix}.")),
-        None => pattern == name || name.rsplit('.').next() == Some(pattern) && !pattern.contains('.'),
+        None => {
+            pattern == name || name.rsplit('.').next() == Some(pattern) && !pattern.contains('.')
+        }
     }
 }
 
@@ -170,7 +210,10 @@ fn id_for_class(class: &str) -> String {
         "GrazieInspection" | "LanguageDetectionInspection" => "Grammar".into(),
         "PyIncorrectDocstringInspection" => "PyDocstring".into(),
         "PyUnusedImportsInspection" => "PyUnusedImports".into(),
-        _ => class.strip_suffix("Inspection").unwrap_or(class).to_string(),
+        _ => class
+            .strip_suffix("Inspection")
+            .unwrap_or(class)
+            .to_string(),
     }
 }
 
@@ -189,13 +232,20 @@ pub fn parse_pycharm_profile(xml: &str, source: &str) -> Result<Profile, String>
             Tag::Start { name, empty, .. } => {
                 match name.as_str() {
                     "profile" => found = true,
-                    "option" if depth_stack.last().map(String::as_str) == Some("profile") && tag.attr("name") == Some("myName") => {
+                    "option"
+                        if depth_stack.last().map(String::as_str) == Some("profile")
+                            && tag.attr("name") == Some("myName") =>
+                    {
                         profile.name = tag.attr("value").unwrap_or_default().to_string();
                     }
                     "inspection_tool" => {
-                        let Some(class) = tag.attr("class") else { continue };
+                        let Some(class) = tag.attr("class") else {
+                            continue;
+                        };
                         let id = id_for_class(class);
-                        if let Some(on) = tag.attr("enabled").map(|v| v.eq_ignore_ascii_case("true")) {
+                        if let Some(on) =
+                            tag.attr("enabled").map(|v| v.eq_ignore_ascii_case("true"))
+                        {
                             profile.enabled.insert(id.clone(), on);
                             let group = group_of(&id);
                             if group.single() {
@@ -209,14 +259,18 @@ pub fn parse_pycharm_profile(xml: &str, source: &str) -> Result<Profile, String>
                             tool = Some(id);
                         }
                     }
-                    "option" if tool.is_some() && !empty => list = tag.attr("name").map(str::to_string),
+                    "option" if tool.is_some() && !empty => {
+                        list = tag.attr("name").map(str::to_string)
+                    }
                     "option" if tool.is_some() && list.is_some() => {
                         if let Some(v) = tag.attr("value") {
                             match (tool.as_deref(), list.as_deref()) {
                                 (Some("PyPep8" | "PyPep8Naming"), Some("ignoredErrors")) => {
                                     profile.ignored_codes.insert(v.to_string());
                                 }
-                                (Some("PyUnresolvedReferences"), Some("ignoredIdentifiers")) => profile.ignored_identifiers.push(v.to_string()),
+                                (Some("PyUnresolvedReferences"), Some("ignoredIdentifiers")) => {
+                                    profile.ignored_identifiers.push(v.to_string())
+                                }
                                 _ => {}
                             }
                         }
@@ -255,13 +309,24 @@ pub fn load_profile_file(path: &Path) -> Result<Profile, String> {
     if text.trim_start().starts_with('<') {
         return parse_pycharm_profile(&text, &source).map_err(|e| format!("{source}: {e}"));
     }
-    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{source}: not a PyCharm profile (.xml) or JSON: {e}"))?;
-    let stem = path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
-    if value.get("inspections").is_some() || value.get("format").and_then(|f| f.as_str()) == Some("rustpy-settings") {
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{source}: not a PyCharm profile (.xml) or JSON: {e}"))?;
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().replace('_', " "))
+        .unwrap_or_default();
+    if value.get("inspections").is_some()
+        || value.get("format").and_then(|f| f.as_str()) == Some("rustpy-settings")
+    {
         let settings = crate::style::load_settings_file(path)?;
-        return Ok(Profile::from_groups(PROJECT_DEFAULT, &source, settings.inspections));
+        return Ok(Profile::from_groups(
+            PROJECT_DEFAULT,
+            &source,
+            settings.inspections,
+        ));
     }
-    let groups: InspectionSettings = serde_json::from_value(value).map_err(|e| format!("{source}: not RustPy inspection settings: {e}"))?;
+    let groups: InspectionSettings = serde_json::from_value(value)
+        .map_err(|e| format!("{source}: not RustPy inspection settings: {e}"))?;
     Ok(Profile::from_groups(&stem, &source, groups))
 }
 
@@ -276,13 +341,27 @@ pub fn resolve(spec: &str, project: &Path, ide: &Settings) -> Result<Profile, St
         }
     }
     if spec.eq_ignore_ascii_case(PROJECT_DEFAULT) || spec.eq_ignore_ascii_case("Project_Default") {
-        return Ok(Profile::from_groups(PROJECT_DEFAULT, &format!("{} (Settings › Editor › Inspections)", Settings::settings_path().display()), ide.inspections.clone()));
+        return Ok(Profile::from_groups(
+            PROJECT_DEFAULT,
+            &format!(
+                "{} (Settings › Editor › Inspections)",
+                Settings::settings_path().display()
+            ),
+            ide.inspections.clone(),
+        ));
     }
     if spec.eq_ignore_ascii_case("Default") {
-        return Ok(Profile::from_groups("Default", "built-in defaults", InspectionSettings::default()));
+        return Ok(Profile::from_groups(
+            "Default",
+            "built-in defaults",
+            InspectionSettings::default(),
+        ));
     }
     let file_name = format!("{}.xml", spec.replace(' ', "_"));
-    let idea = project.join(".idea").join("inspectionProfiles").join(&file_name);
+    let idea = project
+        .join(".idea")
+        .join("inspectionProfiles")
+        .join(&file_name);
     if idea.is_file() {
         return load_profile_file(&idea);
     }
@@ -324,18 +403,33 @@ mod tests {
         let p = parse_pycharm_profile(PYCHARM, "x.xml").unwrap();
         assert_eq!(p.name, "Strict");
         assert!(p.is_enabled("PyPep8"));
-        assert_eq!(p.severity_of("PyPep8", Severity::WeakWarning), Severity::Error);
+        assert_eq!(
+            p.severity_of("PyPep8", Severity::WeakWarning),
+            Severity::Error
+        );
         assert!(!p.is_enabled("PyPep8Naming") && !p.groups.naming);
         assert!(!p.is_enabled("PyBroadException"));
         assert!(p.is_enabled("PyRedeclaration"), "other code smells stay on");
-        assert!(p.is_enabled("PyMissingOrEmptyDocstring") && p.groups.missing_docstrings, "enabling a default-off inspection turns its group on");
+        assert!(
+            p.is_enabled("PyMissingOrEmptyDocstring") && p.groups.missing_docstrings,
+            "enabling a default-off inspection turns its group on"
+        );
         assert!(!p.groups.spelling && !p.is_enabled("SpellCheckingInspection"));
-        assert_eq!(p.severity_of("PyUnresolvedReferences", Severity::Error), Severity::Warning);
+        assert_eq!(
+            p.severity_of("PyUnresolvedReferences", Severity::Error),
+            Severity::Warning
+        );
         assert!(p.ignores("PyPep8", "PEP 8: E501 line too long (130 > 120 characters)"));
         assert!(!p.ignores("PyPep8", "PEP 8: E302 expected 2 blank lines, got 1"));
         assert!(p.ignores("PyUnresolvedReferences", "Unresolved reference 'magic'"));
-        assert!(p.ignores("PyUnresolvedReferences", "Cannot find reference 'array' in 'numpy'"));
-        assert!(p.ignores("PyUnresolvedReferences", "Unresolved reference 'numpy.linalg'"));
+        assert!(p.ignores(
+            "PyUnresolvedReferences",
+            "Cannot find reference 'array' in 'numpy'"
+        ));
+        assert!(p.ignores(
+            "PyUnresolvedReferences",
+            "Unresolved reference 'numpy.linalg'"
+        ));
         assert!(!p.ignores("PyUnresolvedReferences", "Unresolved reference 'other'"));
         assert!(parse_pycharm_profile("<code_scheme/>", "x").is_err());
     }
@@ -344,14 +438,21 @@ mod tests {
     fn groups_switch_inspections() {
         let mut groups = InspectionSettings::default();
         let p = Profile::from_groups("p", "s", groups.clone());
-        assert!(p.is_enabled("PyPep8") && p.is_enabled("PyUnresolvedReferences") && p.is_enabled("PySecurityEval"));
+        assert!(
+            p.is_enabled("PyPep8")
+                && p.is_enabled("PyUnresolvedReferences")
+                && p.is_enabled("PySecurityEval")
+        );
         assert!(!p.is_enabled("PyMissingOrEmptyDocstring"), "off by default");
         groups.pep8 = false;
         groups.security = false;
         groups.unresolved_references = false;
         let p = Profile::from_groups("p", "s", groups);
         assert!(!p.is_enabled("PyPep8") && !p.is_enabled("PySecurityEval"));
-        assert!(p.is_enabled("PyUnresolvedReferences") && p.is_enabled("PySyntaxError"), "always on, like the editor");
+        assert!(
+            p.is_enabled("PyUnresolvedReferences") && p.is_enabled("PySyntaxError"),
+            "always on, like the editor"
+        );
     }
 
     #[test]
@@ -363,19 +464,39 @@ mod tests {
         let p = resolve("Project Default", project, &ide).unwrap();
         assert_eq!(p.name, "Project Default");
         assert!(!p.groups.pep8, "the IDE's settings");
-        assert!(resolve("Default", project, &ide).unwrap().groups.pep8, "built-in defaults");
+        assert!(
+            resolve("Default", project, &ide).unwrap().groups.pep8,
+            "built-in defaults"
+        );
         std::fs::create_dir_all(project.join(".idea/inspectionProfiles")).unwrap();
-        std::fs::write(project.join(".idea/inspectionProfiles/My_Strict.xml"), PYCHARM).unwrap();
+        std::fs::write(
+            project.join(".idea/inspectionProfiles/My_Strict.xml"),
+            PYCHARM,
+        )
+        .unwrap();
         assert_eq!(resolve("My Strict", project, &ide).unwrap().name, "Strict");
-        assert_eq!(resolve(".idea/inspectionProfiles/My_Strict.xml", project, &ide).unwrap().name, "Strict", "relative to the project");
+        assert_eq!(
+            resolve(".idea/inspectionProfiles/My_Strict.xml", project, &ide)
+                .unwrap()
+                .name,
+            "Strict",
+            "relative to the project"
+        );
         let json = project.join("groups.json");
         std::fs::write(&json, r#"{"naming": false}"#).unwrap();
         let p = resolve(json.to_str().unwrap(), project, &ide).unwrap();
         assert!(!p.groups.naming && p.groups.pep8);
         let settings = project.join("settings.json");
         std::fs::write(&settings, r#"{"inspections": {"security": false}}"#).unwrap();
-        assert!(!resolve(settings.to_str().unwrap(), project, &ide).unwrap().groups.security);
-        assert!(resolve("Nope", project, &ide).unwrap_err().contains("not found"));
+        assert!(
+            !resolve(settings.to_str().unwrap(), project, &ide)
+                .unwrap()
+                .groups
+                .security
+        );
+        assert!(resolve("Nope", project, &ide)
+            .unwrap_err()
+            .contains("not found"));
         std::fs::write(&json, "[1, 2]").unwrap();
         assert!(resolve(json.to_str().unwrap(), project, &ide).is_err());
     }

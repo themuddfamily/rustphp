@@ -39,13 +39,16 @@ pub fn resolve_locale(setting: &str, system: Option<&str>) -> &'static str {
 
 /// Whether a locale tag (`zh-CN`, `ja_JP.UTF-8`, …) is Chinese, Japanese or Korean.
 pub fn is_cjk(tag: &str) -> bool {
-    rustpy_i18n::parse_posix_locale(tag).is_some_and(|t| matches!(t.split('-').next(), Some("zh" | "ja" | "ko")))
+    rustpy_i18n::parse_posix_locale(tag)
+        .is_some_and(|t| matches!(t.split('-').next(), Some("zh" | "ja" | "ko")))
 }
 
 /// The raw message locale of the environment (`zh_TW.UTF-8` too, which has no catalog but
 /// decides the glyph forms of Chinese text).
 fn system_tag() -> Option<String> {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.trim().is_empty()))
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|v| std::env::var(v).ok().filter(|s| !s.trim().is_empty()))
 }
 
 /// The `appearance.language` value applied last (`None` before [`init`]).
@@ -55,14 +58,21 @@ static APPLIED: Mutex<Option<String>> = Mutex::new(None);
 /// For a Chinese, Japanese or Korean UI the font is read right away: without it the first
 /// frames would show boxes.
 pub fn init(ctx: &egui::Context, setting: &str) {
-    ctx.add_plugin(fonts::CjkFonts::new(Arc::new(fonts::load_system_font), system_tag()));
+    ctx.add_plugin(fonts::CjkFonts::new(
+        Arc::new(fonts::load_system_font),
+        system_tag(),
+    ));
     apply(ctx, setting, true);
 }
 
 /// Applies `appearance.language` when it changed since the last call. Cheap enough for
 /// every frame.
 pub fn sync_language(ctx: &egui::Context, setting: &str) {
-    let changed = APPLIED.lock().unwrap_or_else(PoisonError::into_inner).as_deref() != Some(setting);
+    let changed = APPLIED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_deref()
+        != Some(setting);
     if changed {
         apply(ctx, setting, false);
     }
@@ -73,7 +83,14 @@ fn apply(ctx: &egui::Context, setting: &str, before_first_frame: bool) {
     let locale = resolve_locale(setting, system.as_deref());
     rustpy_i18n::set_locale(locale);
     *APPLIED.lock().unwrap_or_else(PoisonError::into_inner) = Some(setting.to_owned());
-    log::info!("UI language: {locale} ({})", if setting.trim().is_empty() { "system default" } else { setting });
+    log::info!(
+        "UI language: {locale} ({})",
+        if setting.trim().is_empty() {
+            "system default"
+        } else {
+            setting
+        }
+    );
     let cjk = is_cjk(locale).then_some(locale);
     ctx.with_plugin::<fonts::CjkFonts, _>(|f| f.set_ui_locale(ctx, cjk, before_first_frame));
     ctx.request_repaint();
@@ -81,12 +98,16 @@ fn apply(ctx: &egui::Context, setting: &str, before_first_frame: bool) {
 
 /// Whether the UI language is Chinese, Japanese or Korean but the system has no font for it.
 pub fn cjk_font_missing(ctx: &egui::Context) -> bool {
-    ctx.with_plugin::<fonts::CjkFonts, _>(|f| f.ui_font_missing()).unwrap_or(false)
+    ctx.with_plugin::<fonts::CjkFonts, _>(|f| f.ui_font_missing())
+        .unwrap_or(false)
 }
 
 /// Plain-text atoms of `label` passed through `translate`; rich text, layout jobs and
 /// images are kept as they are.
-fn localize_with<'a>(label: impl IntoAtoms<'a>, translate: impl Fn(&str) -> Cow<'static, str>) -> Atoms<'a> {
+fn localize_with<'a>(
+    label: impl IntoAtoms<'a>,
+    translate: impl Fn(&str) -> Cow<'static, str>,
+) -> Atoms<'a> {
     let mut atoms = label.into_atoms();
     atoms.map_texts(|text| match text {
         WidgetText::Text(s) => WidgetText::Text(translate(&s).into_owned()),
@@ -107,12 +128,22 @@ impl<'u> LocalizedUi<'u> {
     }
 
     /// [`egui::Ui::menu_button`] with a translated label; the menu is built on a `LocalizedUi`.
-    pub fn menu_button<'a, R>(&mut self, label: impl IntoAtoms<'a>, add_contents: impl FnOnce(&mut LocalizedUi<'_>) -> R) -> egui::InnerResponse<Option<R>> {
-        self.0.menu_button(localize_with(label, tr), |ui| add_contents(&mut LocalizedUi(ui)))
+    pub fn menu_button<'a, R>(
+        &mut self,
+        label: impl IntoAtoms<'a>,
+        add_contents: impl FnOnce(&mut LocalizedUi<'_>) -> R,
+    ) -> egui::InnerResponse<Option<R>> {
+        self.0.menu_button(localize_with(label, tr), |ui| {
+            add_contents(&mut LocalizedUi(ui))
+        })
     }
 
     /// [`egui::Ui::checkbox`] with a translated label.
-    pub fn checkbox<'a>(&mut self, checked: &'a mut bool, label: impl IntoAtoms<'a>) -> egui::Response {
+    pub fn checkbox<'a>(
+        &mut self,
+        checked: &'a mut bool,
+        label: impl IntoAtoms<'a>,
+    ) -> egui::Response {
         self.0.checkbox(checked, localize_with(label, tr))
     }
 }
@@ -133,7 +164,9 @@ impl DerefMut for LocalizedUi<'_> {
 
 /// Whether a search filter (lower case) matches an English UI string or its translation.
 pub fn matches_filter(english: &str, filter: &str) -> bool {
-    filter.is_empty() || english.to_lowercase().contains(filter) || tr(english).to_lowercase().contains(filter)
+    filter.is_empty()
+        || english.to_lowercase().contains(filter)
+        || tr(english).to_lowercase().contains(filter)
 }
 
 /// The language picker's entry for a locale code: its native name (`ja` → `日本語`), with
@@ -145,14 +178,19 @@ fn language_label(code: &str) -> String {
             .into_iter()
             .map(|(code, name)| {
                 let label = match rustpy_i18n::translation_coverage(code) {
-                    Some((done, total)) if done < total => format!("{name} ({}%)", done * 100 / total.max(1)),
+                    Some((done, total)) if done < total => {
+                        format!("{name} ({}%)", done * 100 / total.max(1))
+                    }
                     _ => name.to_owned(),
                 };
                 (code, label)
             })
             .collect()
     });
-    labels.iter().find(|(c, _)| *c == code).map_or_else(|| code.to_owned(), |(_, label)| label.clone())
+    labels
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or_else(|| code.to_owned(), |(_, label)| label.clone())
 }
 
 /// The "Language and Region" section of Settings › Appearance: a combo box of the UI
@@ -161,31 +199,53 @@ fn language_label(code: &str) -> String {
 pub fn language_section(ui: &mut egui::Ui, setting: &mut String) -> bool {
     ui.heading(tr_static("Language and Region"));
     let system = rustpy_i18n::system_locale();
-    let system_label = format!("{} ({})", tr_static("System default"), language_label(system.as_deref().unwrap_or("en")));
-    let current = Some(setting.trim()).filter(|s| !s.is_empty()).and_then(rustpy_i18n::match_locale);
+    let system_label = format!(
+        "{} ({})",
+        tr_static("System default"),
+        language_label(system.as_deref().unwrap_or("en"))
+    );
+    let current = Some(setting.trim())
+        .filter(|s| !s.is_empty())
+        .and_then(rustpy_i18n::match_locale);
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(tr_static("Language"));
         let selected = current.map_or_else(|| system_label.clone(), language_label);
-        egui::ComboBox::from_id_salt("ui_language").selected_text(selected).height(400.0).show_ui(ui, |ui| {
-            if ui.selectable_label(current.is_none(), system_label.as_str()).clicked() && current.is_some() {
-                setting.clear();
-                changed = true;
-            }
-            for (code, _) in rustpy_i18n::available_locales() {
-                if ui.selectable_label(current == Some(code), language_label(code)).clicked() && current != Some(code) {
-                    *setting = code.to_string();
+        egui::ComboBox::from_id_salt("ui_language")
+            .selected_text(selected)
+            .height(400.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(current.is_none(), system_label.as_str())
+                    .clicked()
+                    && current.is_some()
+                {
+                    setting.clear();
                     changed = true;
                 }
-            }
-        });
+                for (code, _) in rustpy_i18n::available_locales() {
+                    if ui
+                        .selectable_label(current == Some(code), language_label(code))
+                        .clicked()
+                        && current != Some(code)
+                    {
+                        *setting = code.to_string();
+                        changed = true;
+                    }
+                }
+            });
     });
     if changed {
         sync_language(ui.ctx(), setting);
     }
     let effective = resolve_locale(setting, system.as_deref());
     if rustpy_i18n::translation_coverage(effective).is_some_and(|(done, total)| done < total) {
-        ui.label(egui::RichText::new(tr_static("Some texts are not translated yet and appear in English.")).weak());
+        ui.label(
+            egui::RichText::new(tr_static(
+                "Some texts are not translated yet and appear in English.",
+            ))
+            .weak(),
+        );
     }
     if cjk_font_missing(ui.ctx()) {
         // In English: without the font a translated warning would be unreadable too.
@@ -201,19 +261,46 @@ mod tests {
     #[test]
     fn the_setting_wins_then_the_system_then_english() {
         assert_eq!(resolve_locale("ja", Some("de")), "ja");
-        assert_eq!(resolve_locale(" zh_CN.UTF-8 ", None), "zh-CN", "any spelling set_locale accepts");
+        assert_eq!(
+            resolve_locale(" zh_CN.UTF-8 ", None),
+            "zh-CN",
+            "any spelling set_locale accepts"
+        );
         assert_eq!(resolve_locale("pt-PT", None), "pt-BR");
-        assert_eq!(resolve_locale("", Some("de")), "de", "empty = system default");
+        assert_eq!(
+            resolve_locale("", Some("de")),
+            "de",
+            "empty = system default"
+        );
         assert_eq!(resolve_locale("", Some("ko_KR.UTF-8")), "ko");
         assert_eq!(resolve_locale("", None), "en");
-        assert_eq!(resolve_locale("", Some("it")), "en", "a system language without catalog");
-        assert_eq!(resolve_locale("tlh", Some("fr")), "fr", "an unknown setting counts as the system default");
-        assert_eq!(resolve_locale("en", Some("fr")), "en", "English can be chosen over the system language");
+        assert_eq!(
+            resolve_locale("", Some("it")),
+            "en",
+            "a system language without catalog"
+        );
+        assert_eq!(
+            resolve_locale("tlh", Some("fr")),
+            "fr",
+            "an unknown setting counts as the system default"
+        );
+        assert_eq!(
+            resolve_locale("en", Some("fr")),
+            "en",
+            "English can be chosen over the system language"
+        );
     }
 
     #[test]
     fn cjk_tags() {
-        for tag in ["zh-CN", "zh_TW.UTF-8", "ja", "ja_JP.eucJP", "ko-KR", "ZH-hant"] {
+        for tag in [
+            "zh-CN",
+            "zh_TW.UTF-8",
+            "ja",
+            "ja_JP.eucJP",
+            "ko-KR",
+            "ZH-hant",
+        ] {
             assert!(is_cjk(tag), "{tag}");
         }
         for tag in ["en", "de_DE.UTF-8", "ru", "C", "", "pt-BR"] {
@@ -226,19 +313,41 @@ mod tests {
         assert_eq!(language_label("en"), "English");
         assert_eq!(language_label("ja"), "日本語");
         assert_eq!(language_label("zh-CN"), "简体中文");
-        assert!(language_label("ru").starts_with("Русский"), "{}", language_label("ru"));
+        assert!(
+            language_label("ru").starts_with("Русский"),
+            "{}",
+            language_label("ru")
+        );
         assert_eq!(language_label("xx"), "xx");
     }
 
     #[test]
     fn plain_text_labels_are_translated_rich_text_is_kept() {
         let de = |s: &str| rustpy_i18n::tr_in("de", s);
-        let texts = |atoms: Atoms<'_>| atoms.iter_texts().map(|t| t.text().to_string()).collect::<Vec<_>>();
+        let texts = |atoms: Atoms<'_>| {
+            atoms
+                .iter_texts()
+                .map(|t| t.text().to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(texts(localize_with("File", de)), ["Datei"]);
-        assert_eq!(texts(localize_with(String::from("Edit"), de)), ["Bearbeiten"]);
-        assert_eq!(texts(localize_with("not a catalog key", de)), ["not a catalog key"]);
-        assert_eq!(texts(localize_with(egui::RichText::new("File").strong(), de)), ["File"], "explicit rich text is left alone");
-        assert_eq!(texts(localize_with(("View", egui::RichText::new("x")), de)), ["Ansicht", "x"]);
+        assert_eq!(
+            texts(localize_with(String::from("Edit"), de)),
+            ["Bearbeiten"]
+        );
+        assert_eq!(
+            texts(localize_with("not a catalog key", de)),
+            ["not a catalog key"]
+        );
+        assert_eq!(
+            texts(localize_with(egui::RichText::new("File").strong(), de)),
+            ["File"],
+            "explicit rich text is left alone"
+        );
+        assert_eq!(
+            texts(localize_with(("View", egui::RichText::new("x")), de)),
+            ["Ansicht", "x"]
+        );
     }
 
     #[test]
@@ -277,17 +386,29 @@ mod tests {
         // Their labels are English literals that `LocalizedUi` translates: without it they stay English.
         let app = include_str!("app.rs");
         let menu_bar = &app[app.find("    fn menu_bar(").expect("IdeApp::menu_bar")..];
-        let menu_bar = &menu_bar[..menu_bar[1..].find("\n    fn ").map_or(menu_bar.len(), |end| end + 1)];
-        assert!(menu_bar.contains("LocalizedUi::new(ui)"), "IdeApp::menu_bar builds its menus on crate::i18n::LocalizedUi");
+        let menu_bar = &menu_bar[..menu_bar[1..]
+            .find("\n    fn ")
+            .map_or(menu_bar.len(), |end| end + 1)];
+        assert!(
+            menu_bar.contains("LocalizedUi::new(ui)"),
+            "IdeApp::menu_bar builds its menus on crate::i18n::LocalizedUi"
+        );
         let view = include_str!("editor/view.rs");
-        assert!(context_menu_prologue(view).contains("LocalizedUi::new(ui)"), "the editor context menu is built on crate::i18n::LocalizedUi");
+        assert!(
+            context_menu_prologue(view).contains("LocalizedUi::new(ui)"),
+            "the editor context menu is built on crate::i18n::LocalizedUi"
+        );
     }
 
     /// The editor context menu's closure up to its first item (`run(ui, …)`): where its `ui`
     /// has to become a `LocalizedUi` for the submenus to be translated.
     fn context_menu_prologue(view: &str) -> &str {
-        let body = &view[view.find(".context_menu(|ui| {").expect("the editor context menu")..];
-        &body[..body.find("run(ui, ").expect("the context menu adds its items with run(ui, …)")]
+        let body = &view[view
+            .find(".context_menu(|ui| {")
+            .expect("the editor context menu")..];
+        &body[..body
+            .find("run(ui, ")
+            .expect("the context menu adds its items with run(ui, …)")]
     }
 
     #[test]
@@ -297,7 +418,10 @@ mod tests {
         let long = format!(".context_menu(|ui| {{\n    let has_cells = {};\n    let ui = &mut crate::i18n::LocalizedUi::new(ui);\n    let mut run = |ui: &mut egui::Ui, a: Action| {{}};\n    run(ui, Action::Cut);\n", "x".repeat(400));
         assert!(context_menu_prologue(&long).contains("LocalizedUi::new(ui)"));
         let late = ".context_menu(|ui| {\n    run(ui, Action::Cut);\n    let ui = &mut crate::i18n::LocalizedUi::new(ui);\n";
-        assert!(!context_menu_prologue(late).contains("LocalizedUi::new(ui)"), "a wrapper after the first item does not count");
+        assert!(
+            !context_menu_prologue(late).contains("LocalizedUi::new(ui)"),
+            "a wrapper after the first item does not count"
+        );
     }
 
     /// The texts painted by a frame.

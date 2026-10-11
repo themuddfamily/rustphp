@@ -7,7 +7,10 @@ fn main() {
         let src = std::fs::read_to_string(path).expect("read file");
         let parse = rustpy_syntax::parse(&src);
         if show_tree {
-            println!("{}", rustpy_syntax::parser::debug_tree(&parse.syntax_node()));
+            println!(
+                "{}",
+                rustpy_syntax::parser::debug_tree(&parse.syntax_node())
+            );
         }
         for e in parse.errors() {
             let start: usize = e.range.start().into();
@@ -15,7 +18,11 @@ fn main() {
             let line_start = src[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
             let col = start - line_start + 1;
             let line_text = src[line_start..].lines().next().unwrap_or("");
-            println!("{path}:{line}:{col}: {}\n    {}", e.message, line_text.trim_end());
+            println!(
+                "{path}:{line}:{col}: {}\n    {}",
+                e.message,
+                line_text.trim_end()
+            );
         }
         println!("{path}: {} errors", parse.errors().len());
     }

@@ -30,7 +30,11 @@ impl EventBus {
     /// of an `E` is delivered to the returned receiver.
     pub fn subscribe<E: Clone + Send + 'static>(&self) -> Receiver<E> {
         let (tx, rx) = crossbeam_channel::unbounded::<E>();
-        self.subscribers.lock().entry(TypeId::of::<E>()).or_default().push(Box::new(tx));
+        self.subscribers
+            .lock()
+            .entry(TypeId::of::<E>())
+            .or_default()
+            .push(Box::new(tx));
         rx
     }
 
@@ -38,7 +42,9 @@ impl EventBus {
     /// it. Subscribers whose receiver was dropped are removed.
     pub fn publish<E: Clone + Send + 'static>(&self, event: E) -> usize {
         let mut subscribers = self.subscribers.lock();
-        let Some(list) = subscribers.get_mut(&TypeId::of::<E>()) else { return 0 };
+        let Some(list) = subscribers.get_mut(&TypeId::of::<E>()) else {
+            return 0;
+        };
         let mut delivered = 0;
         list.retain(|s| match s.downcast_ref::<Sender<E>>() {
             Some(tx) if tx.send(event.clone()).is_ok() => {
@@ -55,13 +61,18 @@ impl EventBus {
 
     /// Number of subscribers of `E` (including ones dropped since the last publish).
     pub fn subscriber_count<E: 'static>(&self) -> usize {
-        self.subscribers.lock().get(&TypeId::of::<E>()).map_or(0, Vec::len)
+        self.subscribers
+            .lock()
+            .get(&TypeId::of::<E>())
+            .map_or(0, Vec::len)
     }
 }
 
 impl std::fmt::Debug for EventBus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EventBus").field("event_types", &self.subscribers.lock().len()).finish()
+        f.debug_struct("EventBus")
+            .field("event_types", &self.subscribers.lock().len())
+            .finish()
     }
 }
 
@@ -93,7 +104,10 @@ mod tests {
         let bus = EventBus::new();
         assert_eq!(bus.publish(Saved("x")), 0);
         let late = bus.subscribe::<Saved>();
-        assert!(late.try_recv().is_err(), "events are not replayed to late subscribers");
+        assert!(
+            late.try_recv().is_err(),
+            "events are not replayed to late subscribers"
+        );
     }
 
     #[test]

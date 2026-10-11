@@ -219,7 +219,12 @@ fn comment_prose<'t>(text: &str, start: usize, comment: &'t str) -> Option<&'t s
     let content = comment.strip_prefix('#')?;
     let shebang = start == 0 && content.starts_with('!');
     let encoding = (content.contains("coding:") || content.contains("coding="))
-        && text[..start].bytes().filter(|&b| b == b'\n').take(2).count() < 2;
+        && text[..start]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .take(2)
+            .count()
+            < 2;
     if shebang || encoding || vocab::is_directive(content) {
         return None;
     }

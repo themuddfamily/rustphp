@@ -787,12 +787,10 @@ mod tests {
         assert_eq!(app.tabs[0].state.doc.version(), version);
         app.reconcile_document_markers();
         let id = app.tabs[0].state.doc.identity();
-        assert!(
-            app.document_markers.docs[&id]
-                .breakpoints
-                .entries
-                .is_empty()
-        );
+        assert!(app.document_markers.docs[&id]
+            .breakpoints
+            .entries
+            .is_empty());
         assert!(app.document_markers.docs[&id].bookmarks.entries.is_empty());
     }
 
@@ -960,11 +958,9 @@ mod tests {
         app.reconcile_document_markers();
         assert!(app.sticky_highlights_for(0).is_empty());
         assert!(app.tabs[0].state.doc.marker(id).is_err());
-        assert!(
-            app.document_markers.docs[&app.tabs[0].state.doc.identity()]
-                .retired_highlights
-                .is_empty()
-        );
+        assert!(app.document_markers.docs[&app.tabs[0].state.doc.identity()]
+            .retired_highlights
+            .is_empty());
     }
 
     #[test]
@@ -1036,12 +1032,10 @@ mod tests {
             app.reconcile_document_markers();
             assert!(app.tabs[0].state.doc.marker(bp).is_err());
             assert!(app.tabs[0].state.doc.marker(bookmark).is_err());
-            assert!(
-                app.document_markers.docs[&doc]
-                    .breakpoints
-                    .entries
-                    .is_empty()
-            );
+            assert!(app.document_markers.docs[&doc]
+                .breakpoints
+                .entries
+                .is_empty());
             assert!(app.document_markers.docs[&doc].bookmarks.entries.is_empty());
             assert_eq!(
                 app.breakpoints.lines(&path),

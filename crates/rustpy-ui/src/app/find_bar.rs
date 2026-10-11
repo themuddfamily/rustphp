@@ -24,7 +24,10 @@ impl FindHistory {
     }
 
     fn load() -> Self {
-        std::fs::read_to_string(Self::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
     }
 
     fn save(&self) {
@@ -44,7 +47,9 @@ fn take_enter(ui: &egui::Ui) -> Option<egui::Modifiers> {
 
 /// Removes the first press of `key` from `events`; returns its modifiers.
 fn take_key_event(events: &mut Vec<egui::Event>, key: egui::Key) -> Option<egui::Modifiers> {
-    let at = events.iter().position(|e| matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key))?;
+    let at = events
+        .iter()
+        .position(|e| matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key))?;
     match events.remove(at) {
         egui::Event::Key { modifiers, .. } => Some(modifiers),
         _ => None,
@@ -54,19 +59,26 @@ fn take_key_event(events: &mut Vec<egui::Event>, key: egui::Key) -> Option<egui:
 /// Takes this frame's Escape press (closing the bar must not also clear the
 /// editor's selection of the current match).
 fn take_escape(ui: &egui::Ui) -> bool {
-    ui.input_mut(|i| take_key_event(&mut i.events, egui::Key::Escape)).is_some()
+    ui.input_mut(|i| take_key_event(&mut i.events, egui::Key::Escape))
+        .is_some()
 }
 
 /// A small button with an up or down chevron (the UI font has no arrow glyphs).
 fn arrow_button(ui: &mut egui::Ui, up: bool, color: Color32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        ui.painter()
+            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
     }
     let c = rect.center();
     let d = if up { -1.0 } else { 1.0 };
-    let points = vec![Pos2::new(c.x - 4.5, c.y - 2.5 * d), Pos2::new(c.x, c.y + 2.5 * d), Pos2::new(c.x + 4.5, c.y - 2.5 * d)];
-    ui.painter().add(egui::Shape::line(points, Stroke::new(1.5, color)));
+    let points = vec![
+        Pos2::new(c.x - 4.5, c.y - 2.5 * d),
+        Pos2::new(c.x, c.y + 2.5 * d),
+        Pos2::new(c.x + 4.5, c.y - 2.5 * d),
+    ];
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(1.5, color)));
     resp
 }
 
@@ -137,7 +149,13 @@ enum KeyboardOwner {
 /// down or being released it stays as it was: clicking one of the bar's
 /// buttons takes the focus from the field or the editor (egui drops it on a
 /// click elsewhere) that the click then gives back.
-fn keyboard_owner(previous: KeyboardOwner, pointer_busy: bool, query: bool, replacement: bool, editor: bool) -> KeyboardOwner {
+fn keyboard_owner(
+    previous: KeyboardOwner,
+    pointer_busy: bool,
+    query: bool,
+    replacement: bool,
+    editor: bool,
+) -> KeyboardOwner {
     if pointer_busy {
         previous
     } else if query {
@@ -153,7 +171,13 @@ fn keyboard_owner(previous: KeyboardOwner, pointer_busy: bool, query: bool, repl
 
 impl FindBar {
     fn options(&self, scope: Option<TextRange>) -> FindOptions {
-        FindOptions { case_sensitive: self.case_sensitive, whole_words: self.whole_words, regex: self.regex, preserve_case: self.preserve_case && !self.regex, scope }
+        FindOptions {
+            case_sensitive: self.case_sensitive,
+            whole_words: self.whole_words,
+            regex: self.regex,
+            preserve_case: self.preserve_case && !self.regex,
+            scope,
+        }
     }
 
     fn history(&mut self) -> &mut FindHistory {
@@ -161,7 +185,11 @@ impl FindBar {
     }
 
     fn remember_query(&mut self) {
-        let (q, r, replace) = (self.query.clone(), self.replacement.clone(), self.replace_mode);
+        let (q, r, replace) = (
+            self.query.clone(),
+            self.replacement.clone(),
+            self.replace_mode,
+        );
         let h = self.history();
         let mut changed = remember(&mut h.find, &q);
         if replace {
@@ -184,7 +212,11 @@ impl IdeApp {
         self.find.excluded.clear();
         let multi_line = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| {
             let k = t.state.primary();
-            (k.has_selection() && t.state.doc.slice(k.range()).contains('\n')).then(|| FindScope { tab: t.view.id, range: k.range(), version: t.state.doc.version() })
+            (k.has_selection() && t.state.doc.slice(k.range()).contains('\n')).then(|| FindScope {
+                tab: t.view.id,
+                range: k.range(),
+                version: t.state.doc.version(),
+            })
         });
         match multi_line {
             Some(scope) => self.find.scope = Some(scope),
@@ -198,9 +230,21 @@ impl IdeApp {
     pub(super) fn seed_find_query(&mut self) {
         if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
             let k = tab.state.primary();
-            let text = if k.has_selection() { tab.state.doc.slice(k.range()) } else { tab.state.doc.word_range_at(k.head()).map(|r| tab.state.doc.slice(r)).unwrap_or_default() };
+            let text = if k.has_selection() {
+                tab.state.doc.slice(k.range())
+            } else {
+                tab.state
+                    .doc
+                    .word_range_at(k.head())
+                    .map(|r| tab.state.doc.slice(r))
+                    .unwrap_or_default()
+            };
             if !text.is_empty() && !text.contains('\n') {
-                self.find.query = if self.find.regex { regex::escape(&text) } else { text };
+                self.find.query = if self.find.regex {
+                    regex::escape(&text)
+                } else {
+                    text
+                };
             }
         }
     }
@@ -245,9 +289,16 @@ impl IdeApp {
         match tab.state.doc.changes_since(scope.version) {
             Some(changes) => {
                 for edits in changes {
-                    range = TextRange::new(crate::editor::state::map_offset(edits, range.start(), false), crate::editor::state::map_offset(edits, range.end(), true));
+                    range = TextRange::new(
+                        crate::editor::state::map_offset(edits, range.start(), false),
+                        crate::editor::state::map_offset(edits, range.end(), true),
+                    );
                 }
-                self.find.scope = Some(FindScope { range, version, ..scope });
+                self.find.scope = Some(FindScope {
+                    range,
+                    version,
+                    ..scope
+                });
                 Some(range)
             }
             None => {
@@ -266,7 +317,12 @@ impl IdeApp {
             self.find.matches.clear();
             return;
         };
-        let key = (tab.view.id, tab.state.doc.version(), self.find.query.clone(), opts.clone());
+        let key = (
+            tab.view.id,
+            tab.state.doc.version(),
+            self.find.query.clone(),
+            opts.clone(),
+        );
         if self.find.computed.as_ref() == Some(&key) {
             return;
         }
@@ -278,7 +334,10 @@ impl IdeApp {
         match tab.state.find_matches(&self.find.query, &opts) {
             Ok(all) => {
                 self.find.error = None;
-                self.find.matches = all.into_iter().filter(|m| !self.find.excluded.contains(m)).collect();
+                self.find.matches = all
+                    .into_iter()
+                    .filter(|m| !self.find.excluded.contains(m))
+                    .collect();
             }
             Err(e) => {
                 self.find.error = Some(e);
@@ -291,19 +350,32 @@ impl IdeApp {
     /// Keys the focused find bar handles itself (Alt+Enter selects all occurrences).
     pub(super) fn find_bar_owns_key(&self, action: Action) -> bool {
         // Alt+Enter in either field (query or replacement) belongs to the bar.
-        self.find.visible && action == Action::ShowIntentionActions && (self.find.query_focused || self.find.replacement_focused)
+        self.find.visible
+            && action == Action::ShowIntentionActions
+            && (self.find.query_focused || self.find.replacement_focused)
     }
 
     fn update_find_counter(&mut self) {
-        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else {
+            return;
+        };
         if self.find.query.is_empty() {
             self.find.message.clear();
             return;
         }
-        let excluded = if self.find.excluded.is_empty() { String::new() } else { format!(" ({} excluded)", self.find.excluded.len()) };
+        let excluded = if self.find.excluded.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} excluded)", self.find.excluded.len())
+        };
         let n = self.find.matches.len();
         let more = if n >= find::MAX_MATCHES { "+" } else { "" };
-        self.find.message = match self.find.matches.iter().position(|m| *m == tab.state.primary().range()) {
+        self.find.message = match self
+            .find
+            .matches
+            .iter()
+            .position(|m| *m == tab.state.primary().range())
+        {
             _ if n == 0 => "No matches".into(),
             Some(i) => format!("{}/{n}{more}{excluded}", i + 1),
             None => format!("{n}{more} results{excluded}"),
@@ -335,9 +407,18 @@ impl IdeApp {
         // A click on one of the bar's buttons gives the keyboard back to its owner.
         let mut bar_click = false;
         let (mut query_id, mut replacement_id) = (None, None);
-        let editor_focused = self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| t.view.focused);
+        let editor_focused = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .is_some_and(|t| t.view.focused);
         let pointer_busy = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
-        self.find.owner = keyboard_owner(self.find.owner, pointer_busy, self.find.query_focused, self.find.replacement_focused, editor_focused);
+        self.find.owner = keyboard_owner(
+            self.find.owner,
+            pointer_busy,
+            self.find.query_focused,
+            self.find.replacement_focused,
+            editor_focused,
+        );
         let theme = self.theme.clone();
         let options_before = self.find.options(None);
         let scope_before = self.find.scope.is_some();
@@ -484,7 +565,11 @@ impl IdeApp {
             self.find_replace(replace_all);
         }
         if exclude {
-            if let Some(cur) = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.state.primary().range()) {
+            if let Some(cur) = self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .map(|t| t.state.primary().range())
+            {
                 if self.find.matches.contains(&cur) {
                     self.find.excluded.push(cur);
                     self.find.excluded_for = self.find.computed.take();
@@ -544,11 +629,23 @@ impl IdeApp {
         let opts = self.find.options(scope);
         let (q, r) = (self.find.query.clone(), self.find.replacement.clone());
         let excluded = self.find.excluded.clone();
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
         let version = tab.state.doc.version();
-        let result = if all { tab.state.replace_all_with(&q, &r, &opts, &excluded).map(Some) } else { tab.state.replace_current_with(&q, &r, &opts).map(|_| None) };
+        let result = if all {
+            tab.state
+                .replace_all_with(&q, &r, &opts, &excluded)
+                .map(Some)
+        } else {
+            tab.state.replace_current_with(&q, &r, &opts).map(|_| None)
+        };
         // A single Replace keeps the other occurrences excluded (moved by its edit).
-        let still_excluded = if all { None } else { moved_ranges(&tab.state.doc, version, &excluded) };
+        let still_excluded = if all {
+            None
+        } else {
+            moved_ranges(&tab.state.doc, version, &excluded)
+        };
         match result {
             Ok(Some(n)) => {
                 self.find.message = format!("{n} replaced");
@@ -564,7 +661,12 @@ impl IdeApp {
             let scope = self.current_find_scope();
             let opts = self.find.options(scope);
             if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
-                self.find.excluded_for = Some((tab.view.id, tab.state.doc.version(), self.find.query.clone(), opts));
+                self.find.excluded_for = Some((
+                    tab.view.id,
+                    tab.state.doc.version(),
+                    self.find.query.clone(),
+                    opts,
+                ));
             }
         }
         self.find.computed = None;
@@ -573,10 +675,26 @@ impl IdeApp {
 
 /// `ranges` (matches) moved through the edits made to `doc` since `version`;
 /// `None` when the change log no longer reaches back that far.
-fn moved_ranges(doc: &rustpy_text::Document, version: u64, ranges: &[TextRange]) -> Option<Vec<TextRange>> {
+fn moved_ranges(
+    doc: &rustpy_text::Document,
+    version: u64,
+    ranges: &[TextRange],
+) -> Option<Vec<TextRange>> {
     use crate::editor::state::map_offset;
     let changes = doc.changes_since(version)?;
-    Some(ranges.iter().map(|r| changes.iter().fold(*r, |r, edits| TextRange::new(map_offset(edits, r.start(), true), map_offset(edits, r.end(), false)))).collect())
+    Some(
+        ranges
+            .iter()
+            .map(|r| {
+                changes.iter().fold(*r, |r, edits| {
+                    TextRange::new(
+                        map_offset(edits, r.start(), true),
+                        map_offset(edits, r.end(), false),
+                    )
+                })
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -600,19 +718,33 @@ mod tests {
     #[test]
     fn exclusions_follow_a_single_replacement() {
         use crate::editor::find::FindOptions;
-        let mut state = crate::editor::EditorState::from_text("foo foo foo foo", crate::editor::Language::PlainText);
+        let mut state = crate::editor::EditorState::from_text(
+            "foo foo foo foo",
+            crate::editor::Language::PlainText,
+        );
         let opts = FindOptions::default();
         let all = state.find_matches("foo", &opts).unwrap();
         // Exclude the 2nd and 4th, then Replace the 1st with a longer text.
         let excluded = vec![all[1], all[3]];
-        state.set_carets(vec![crate::editor::Caret::new(all[0].start(), all[0].end())]);
+        state.set_carets(vec![crate::editor::Caret::new(
+            all[0].start(),
+            all[0].end(),
+        )]);
         let version = state.doc.version();
         assert!(state.replace_current_with("foo", "barbaz", &opts).unwrap());
         let moved = moved_ranges(&state.doc, version, &excluded).unwrap();
         let text = state.doc.text();
-        assert!(moved.iter().all(|r| &text[usize::from(r.start())..usize::from(r.end())] == "foo"), "{moved:?} in {text:?}");
+        assert!(
+            moved
+                .iter()
+                .all(|r| &text[usize::from(r.start())..usize::from(r.end())] == "foo"),
+            "{moved:?} in {text:?}"
+        );
         // Replace All leaves the excluded occurrences alone.
-        assert_eq!(state.replace_all_with("foo", "x", &opts, &moved).unwrap(), 1);
+        assert_eq!(
+            state.replace_all_with("foo", "x", &opts, &moved).unwrap(),
+            1
+        );
         assert_eq!(state.doc.text(), "barbaz foo x foo");
     }
 
@@ -623,22 +755,52 @@ mod tests {
         // (egui drops it on a click elsewhere) but the owner stays the query ...
         let owner = keyboard_owner(Elsewhere, false, true, false, false);
         assert_eq!(owner, Query);
-        assert_eq!(keyboard_owner(owner, true, false, false, false), Query, "while the button is held and released");
+        assert_eq!(
+            keyboard_owner(owner, true, false, false, false),
+            Query,
+            "while the button is held and released"
+        );
         // ... same for the replacement field and the editor (Next Occurrence clicked from the editor).
-        assert_eq!(keyboard_owner(Replacement, true, false, false, false), Replacement);
+        assert_eq!(
+            keyboard_owner(Replacement, true, false, false, false),
+            Replacement
+        );
         assert_eq!(keyboard_owner(Query, false, false, false, true), Editor);
         assert_eq!(keyboard_owner(Editor, true, false, false, false), Editor);
         // Once the pointer is up, the owner follows the focus again.
-        assert_eq!(keyboard_owner(Editor, false, false, true, false), Replacement);
+        assert_eq!(
+            keyboard_owner(Editor, false, false, true, false),
+            Replacement
+        );
         assert_eq!(keyboard_owner(Query, false, false, false, false), Elsewhere);
     }
 
     #[test]
     fn handled_keys_are_taken_out_of_the_frame() {
-        let press = |key, alt| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers { alt, ..Default::default() } };
-        let mut events = vec![egui::Event::Text("x".into()), press(egui::Key::Enter, true), press(egui::Key::Escape, false)];
-        assert_eq!(take_key_event(&mut events, egui::Key::Enter).map(|m| m.alt), Some(true));
-        assert_eq!(events.len(), 2, "the editor, focused again in the same frame, must not see Alt+Enter");
+        let press = |key, alt| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                alt,
+                ..Default::default()
+            },
+        };
+        let mut events = vec![
+            egui::Event::Text("x".into()),
+            press(egui::Key::Enter, true),
+            press(egui::Key::Escape, false),
+        ];
+        assert_eq!(
+            take_key_event(&mut events, egui::Key::Enter).map(|m| m.alt),
+            Some(true)
+        );
+        assert_eq!(
+            events.len(),
+            2,
+            "the editor, focused again in the same frame, must not see Alt+Enter"
+        );
         assert_eq!(take_key_event(&mut events, egui::Key::Enter), None);
         assert!(take_key_event(&mut events, egui::Key::Escape).is_some());
         assert_eq!(events, vec![egui::Event::Text("x".into())]);

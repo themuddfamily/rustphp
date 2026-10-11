@@ -12,9 +12,22 @@ use serde_json::{json, Value};
 /// An incoming protocol message.
 #[derive(Clone, Debug)]
 pub enum Message {
-    Event { event: String, body: Value },
-    Response { request_seq: u64, command: String, success: bool, message: Option<String>, body: Value },
-    Request { seq: u64, command: String, arguments: Value },
+    Event {
+        event: String,
+        body: Value,
+    },
+    Response {
+        request_seq: u64,
+        command: String,
+        success: bool,
+        message: Option<String>,
+        body: Value,
+    },
+    Request {
+        seq: u64,
+        command: String,
+        arguments: Value,
+    },
     /// The adapter could not be reached; nothing else arrives.
     ConnectFailed(String),
 }
@@ -41,32 +54,46 @@ impl DapClient {
         let connected = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
         let (addr, up, stop) = (addr.to_string(), connected.clone(), closed.clone());
-        std::thread::Builder::new().name("dap-connect".into()).spawn(move || {
-            let stream = match connect_until(&addr, timeout, &stop) {
-                Ok(s) => s,
-                Err(e) => {
-                    let _ = in_tx.send(Message::ConnectFailed(e));
-                    return;
-                }
-            };
-            let mut writer = match stream.try_clone() {
-                Ok(w) => w,
-                Err(e) => {
-                    let _ = in_tx.send(Message::ConnectFailed(format!("cannot use the debug adapter connection: {e}")));
-                    return;
-                }
-            };
-            up.store(true, Ordering::SeqCst);
-            std::thread::spawn(move || {
-                for frame in out_rx {
-                    if writer.write_all(&frame).and_then(|_| writer.flush()).is_err() {
+        std::thread::Builder::new()
+            .name("dap-connect".into())
+            .spawn(move || {
+                let stream = match connect_until(&addr, timeout, &stop) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = in_tx.send(Message::ConnectFailed(e));
                         return;
                     }
-                }
-            });
-            read_messages(stream, &in_tx);
-        })?;
-        Ok(DapClient { seq: 0, outgoing, incoming, connected, closed })
+                };
+                let mut writer = match stream.try_clone() {
+                    Ok(w) => w,
+                    Err(e) => {
+                        let _ = in_tx.send(Message::ConnectFailed(format!(
+                            "cannot use the debug adapter connection: {e}"
+                        )));
+                        return;
+                    }
+                };
+                up.store(true, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    for frame in out_rx {
+                        if writer
+                            .write_all(&frame)
+                            .and_then(|_| writer.flush())
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+                read_messages(stream, &in_tx);
+            })?;
+        Ok(DapClient {
+            seq: 0,
+            outgoing,
+            incoming,
+            connected,
+            closed,
+        })
     }
 
     /// Whether the connection to the adapter is up.
@@ -78,13 +105,20 @@ impl DapClient {
     pub fn request(&mut self, command: &str, arguments: Value) -> anyhow::Result<u64> {
         self.seq += 1;
         let seq = self.seq;
-        let msg = json!({ "seq": seq, "type": "request", "command": command, "arguments": arguments });
+        let msg =
+            json!({ "seq": seq, "type": "request", "command": command, "arguments": arguments });
         self.send(&msg)?;
         Ok(seq)
     }
 
     /// Replies to a reverse request (e.g. `runInTerminal`).
-    pub fn respond(&mut self, request_seq: u64, command: &str, success: bool, body: Value) -> anyhow::Result<()> {
+    pub fn respond(
+        &mut self,
+        request_seq: u64,
+        command: &str,
+        success: bool,
+        body: Value,
+    ) -> anyhow::Result<()> {
         self.seq += 1;
         let msg = json!({ "seq": self.seq, "type": "response", "request_seq": request_seq, "command": command, "success": success, "body": body });
         self.send(&msg)
@@ -94,7 +128,9 @@ impl DapClient {
         let body = serde_json::to_vec(msg)?;
         let mut frame = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
         frame.extend_from_slice(&body);
-        self.outgoing.send(frame).map_err(|_| anyhow::anyhow!("the connection to the debug adapter is closed"))
+        self.outgoing
+            .send(frame)
+            .map_err(|_| anyhow::anyhow!("the connection to the debug adapter is closed"))
     }
 }
 
@@ -151,11 +187,26 @@ fn read_messages(stream: TcpStream, tx: &Sender<Message>) {
         if reader.read_exact(&mut body).is_err() {
             return;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(&body) else { continue };
+        let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+            continue;
+        };
         let msg = match v.get("type").and_then(Value::as_str) {
-            Some("event") => Message::Event { event: v["event"].as_str().unwrap_or("").to_string(), body: v.get("body").cloned().unwrap_or(Value::Null) },
-            Some("response") => Message::Response { request_seq: v["request_seq"].as_u64().unwrap_or(0), command: v["command"].as_str().unwrap_or("").to_string(), success: v["success"].as_bool().unwrap_or(false), message: v.get("message").and_then(Value::as_str).map(str::to_owned), body: v.get("body").cloned().unwrap_or(Value::Null) },
-            Some("request") => Message::Request { seq: v["seq"].as_u64().unwrap_or(0), command: v["command"].as_str().unwrap_or("").to_string(), arguments: v.get("arguments").cloned().unwrap_or(Value::Null) },
+            Some("event") => Message::Event {
+                event: v["event"].as_str().unwrap_or("").to_string(),
+                body: v.get("body").cloned().unwrap_or(Value::Null),
+            },
+            Some("response") => Message::Response {
+                request_seq: v["request_seq"].as_u64().unwrap_or(0),
+                command: v["command"].as_str().unwrap_or("").to_string(),
+                success: v["success"].as_bool().unwrap_or(false),
+                message: v.get("message").and_then(Value::as_str).map(str::to_owned),
+                body: v.get("body").cloned().unwrap_or(Value::Null),
+            },
+            Some("request") => Message::Request {
+                seq: v["seq"].as_u64().unwrap_or(0),
+                command: v["command"].as_str().unwrap_or("").to_string(),
+                arguments: v.get("arguments").cloned().unwrap_or(Value::Null),
+            },
             _ => continue,
         };
         if tx.send(msg).is_err() {
@@ -170,7 +221,11 @@ mod tests {
     use std::net::TcpListener;
 
     fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
     }
 
     /// Reads one framed message from `stream`.
@@ -198,26 +253,52 @@ mod tests {
     fn connect_returns_at_once_and_queues_requests_until_the_adapter_listens() {
         let port = free_port();
         let start = Instant::now();
-        let mut client = DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(20)).unwrap();
-        assert!(start.elapsed() < Duration::from_secs(1), "connect waited for the adapter: {:?}", start.elapsed());
+        let mut client =
+            DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(20)).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "connect waited for the adapter: {:?}",
+            start.elapsed()
+        );
         assert!(!client.is_connected());
-        assert_eq!(client.request("initialize", json!({ "adapterID": "debugpy" })).unwrap(), 1);
+        assert_eq!(
+            client
+                .request("initialize", json!({ "adapterID": "debugpy" }))
+                .unwrap(),
+            1
+        );
         assert_eq!(client.request("attach", json!({})).unwrap(), 2);
         std::thread::sleep(Duration::from_millis(300));
         let listener = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
         let (stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let first = read_frame(&mut reader);
-        assert_eq!((first["command"].as_str(), first["seq"].as_u64()), (Some("initialize"), Some(1)));
+        assert_eq!(
+            (first["command"].as_str(), first["seq"].as_u64()),
+            (Some("initialize"), Some(1))
+        );
         assert_eq!(read_frame(&mut reader)["command"], "attach");
         assert!(client.is_connected());
         // Messages from the adapter arrive on `incoming`.
         let body = serde_json::to_vec(&json!({ "type": "response", "request_seq": 1, "command": "initialize", "success": true, "body": {} })).unwrap();
         let mut w = stream;
-        w.write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes()).unwrap();
+        w.write_all(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes())
+            .unwrap();
         w.write_all(&body).unwrap();
-        match client.incoming.recv_timeout(Duration::from_secs(10)).unwrap() {
-            Message::Response { request_seq, command, success, .. } => assert_eq!((request_seq, command.as_str(), success), (1, "initialize", true)),
+        match client
+            .incoming
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
+            Message::Response {
+                request_seq,
+                command,
+                success,
+                ..
+            } => assert_eq!(
+                (request_seq, command.as_str(), success),
+                (1, "initialize", true)
+            ),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -226,9 +307,14 @@ mod tests {
     fn an_adapter_that_never_listens_is_reported_as_a_message() {
         let port = free_port();
         let start = Instant::now();
-        let client = DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_millis(200)).unwrap();
+        let client =
+            DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_millis(200)).unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
-        match client.incoming.recv_timeout(Duration::from_secs(10)).unwrap() {
+        match client
+            .incoming
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+        {
             Message::ConnectFailed(e) => assert!(e.contains(&format!("127.0.0.1:{port}")), "{e}"),
             other => panic!("unexpected {other:?}"),
         }
@@ -238,7 +324,8 @@ mod tests {
     #[test]
     fn dropping_the_client_stops_connecting() {
         let port = free_port();
-        let client = DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(60)).unwrap();
+        let client =
+            DapClient::connect(&format!("127.0.0.1:{port}"), Duration::from_secs(60)).unwrap();
         let incoming = client.incoming.clone();
         drop(client);
         // The attempts end long before the 60 s timeout.

@@ -16,7 +16,11 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{Receiver, TryRecvError};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
-use rustpy_index::{refresh, walk_library_roots, BuildOptions, IndexError, IndexKind, IndexMeta, IndexStore, Progress, RefreshStats, RootKind, RootSpec, SearchOptions, SourceFile, StoredIndex, SymbolHit, SymbolIndex, SymbolKind};
+use rustpy_index::{
+    refresh, walk_library_roots, BuildOptions, IndexError, IndexKind, IndexMeta, IndexStore,
+    Progress, RefreshStats, RootKind, RootSpec, SearchOptions, SourceFile, StoredIndex, SymbolHit,
+    SymbolIndex, SymbolKind,
+};
 use rustpy_project::Interpreter;
 use rustpy_semantic::completion2::ImportableName;
 use rustpy_semantic::features::CompletionKind;
@@ -38,7 +42,12 @@ pub fn index_dir() -> PathBuf {
 
 /// Shared index bundles installed with RustPy: `shared-indexes/` next to the executable.
 pub fn builtin_bundle_dirs() -> Vec<PathBuf> {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("shared-indexes"))).filter(|d| d.is_dir()).into_iter().collect()
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("shared-indexes")))
+        .filter(|d| d.is_dir())
+        .into_iter()
+        .collect()
 }
 
 /// A burst of file changes in the project is indexed this long after its last change.
@@ -60,7 +69,12 @@ pub struct LibraryTarget {
 
 impl LibraryTarget {
     pub fn of(i: &Interpreter) -> LibraryTarget {
-        LibraryTarget { interpreter: i.path.clone(), label: i.label(), version: i.version.clone(), sys_path: i.sys_path.clone() }
+        LibraryTarget {
+            interpreter: i.path.clone(),
+            label: i.label(),
+            version: i.version.clone(),
+            sys_path: i.sys_path.clone(),
+        }
     }
 
     fn is_for(&self, i: &Interpreter) -> bool {
@@ -84,7 +98,10 @@ pub struct ProjectData {
 
 impl ProjectData {
     pub fn of(index: &SymbolIndex) -> ProjectData {
-        ProjectData { files: Arc::new(index.file_paths()), symbols: Arc::new(project_symbol_list(index)) }
+        ProjectData {
+            files: Arc::new(index.file_paths()),
+            symbols: Arc::new(project_symbol_list(index)),
+        }
     }
 }
 
@@ -116,11 +133,15 @@ impl Retired {
         if self.0.is_empty() {
             return;
         }
-        let (free, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.0).into_iter().partition(|a| Arc::strong_count(a) == 1);
+        let (free, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.0)
+            .into_iter()
+            .partition(|a| Arc::strong_count(a) == 1);
         self.0 = keep;
         if !free.is_empty() {
             // Should no thread start, they are freed here.
-            let _ = std::thread::Builder::new().name("rustpy-index-free".into()).spawn(move || drop(free));
+            let _ = std::thread::Builder::new()
+                .name("rustpy-index-free".into())
+                .spawn(move || drop(free));
         }
     }
 }
@@ -165,7 +186,17 @@ struct Slot<T> {
 
 impl<T> Default for Slot<T> {
     fn default() -> Self {
-        Slot { target: None, index: None, data: None, job: None, refreshed: None, queued: None, stats: None, error: None, suppressed: false }
+        Slot {
+            target: None,
+            index: None,
+            data: None,
+            job: None,
+            refreshed: None,
+            queued: None,
+            stats: None,
+            error: None,
+            suppressed: false,
+        }
     }
 }
 
@@ -175,7 +206,9 @@ impl<T> Slot<T> {
             job.progress.cancel();
             // A completed result may already be queued and exclusively own
             // large tables. Disconnect/free the queue off the UI thread.
-            let _ = std::thread::Builder::new().name("rustpy-index-cancel".into()).spawn(move || drop(job));
+            let _ = std::thread::Builder::new()
+                .name("rustpy-index-cancel".into())
+                .spawn(move || drop(job));
         }
         self.queued = None;
     }
@@ -184,7 +217,10 @@ impl<T> Slot<T> {
         self.cancel();
         retired.index(self.index.take());
         retired.data(self.data.take());
-        *self = Slot { target, ..Slot::default() };
+        *self = Slot {
+            target,
+            ..Slot::default()
+        };
     }
 
     /// Collects messages from the running job; true when `index` changed.
@@ -206,7 +242,11 @@ impl<T> Slot<T> {
                 Ok(JobMsg::Done(result)) => {
                     match result {
                         Ok((Some(loaded), stats, warning)) => {
-                            log::info!("index: {} — {}", loaded.index.meta().label, stats.summary());
+                            log::info!(
+                                "index: {} — {}",
+                                loaded.index.meta().label,
+                                stats.summary()
+                            );
                             retired.index(self.index.replace(loaded.index));
                             retired.data(std::mem::replace(&mut self.data, loaded.data));
                             self.stats = Some(stats);
@@ -217,7 +257,9 @@ impl<T> Slot<T> {
                             self.stats = Some(stats);
                             // A no-change refresh did not save the index: retain
                             // any previous persistence failure until a save succeeds.
-                            if warning.is_some() { self.error = warning; }
+                            if warning.is_some() {
+                                self.error = warning;
+                            }
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -314,19 +356,51 @@ impl IndexSnapshot {
     /// Go to Class (`classes_only`) / Go to Symbol / Search Everywhere: project
     /// symbols and, with `include_libraries`, library symbols matching `query`
     /// by `score`, best first (project symbols first among equal scores).
-    pub fn search(&self, query: &str, classes_only: bool, include_libraries: bool, limit: usize, score: &dyn Fn(&str, &str) -> Option<i32>) -> Vec<FoundSymbol> {
+    pub fn search(
+        &self,
+        query: &str,
+        classes_only: bool,
+        include_libraries: bool,
+        limit: usize,
+        score: &dyn Fn(&str, &str) -> Option<i32>,
+    ) -> Vec<FoundSymbol> {
         let mut out: Vec<FoundSymbol> = Vec::new();
         if let Some(p) = &self.project {
-            let opts = SearchOptions { classes_only, limit, ..Default::default() };
-            out.extend(p.search(query, &opts, score).into_iter().map(|hit| FoundSymbol { hit, library: false }));
+            let opts = SearchOptions {
+                classes_only,
+                limit,
+                ..Default::default()
+            };
+            out.extend(
+                p.search(query, &opts, score)
+                    .into_iter()
+                    .map(|hit| FoundSymbol {
+                        hit,
+                        library: false,
+                    }),
+            );
         }
         if include_libraries {
             if let Some(l) = &self.library {
-                let opts = SearchOptions { classes_only, limit, exclude_files: self.project_files.clone(), ..Default::default() };
-                out.extend(l.search(query, &opts, score).into_iter().map(|hit| FoundSymbol { hit, library: true }));
+                let opts = SearchOptions {
+                    classes_only,
+                    limit,
+                    exclude_files: self.project_files.clone(),
+                    ..Default::default()
+                };
+                out.extend(
+                    l.search(query, &opts, score)
+                        .into_iter()
+                        .map(|hit| FoundSymbol { hit, library: true }),
+                );
             }
         }
-        out.sort_by(|a, b| b.hit.score.cmp(&a.hit.score).then(a.library.cmp(&b.library)));
+        out.sort_by(|a, b| {
+            b.hit
+                .score
+                .cmp(&a.hit.score)
+                .then(a.library.cmp(&b.library))
+        });
         out.truncate(limit);
         out
     }
@@ -335,15 +409,33 @@ impl IndexSnapshot {
     /// match the typed `prefix` (as completion matches: prefix, substring,
     /// word starts), best first.
     pub fn import_names(&self, prefix: &str, limit: usize) -> Vec<ImportableName> {
-        let Some(library) = &self.library else { return Vec::new() };
+        let Some(library) = &self.library else {
+            return Vec::new();
+        };
         let lower = prefix.to_lowercase();
         let matches = |name: &str| rustpy_semantic::features::matches_prefix(name, &lower);
-        library.import_candidates(&lower, &matches, limit).into_iter().map(|c| ImportableName { module: c.module, name: c.name, kind: completion_kind(c.kind) }).collect()
+        library
+            .import_candidates(&lower, &matches, limit)
+            .into_iter()
+            .map(|c| ImportableName {
+                module: c.module,
+                name: c.name,
+                kind: completion_kind(c.kind),
+            })
+            .collect()
     }
 
     /// Modules of the interpreter's libraries to import exactly `name` from.
     pub fn import_modules(&self, name: &str, limit: usize) -> Vec<String> {
-        self.library.as_ref().map(|l| l.exact_import_candidates(name, limit).into_iter().map(|c| c.module).collect()).unwrap_or_default()
+        self.library
+            .as_ref()
+            .map(|l| {
+                l.exact_import_candidates(name, limit)
+                    .into_iter()
+                    .map(|c| c.module)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -359,7 +451,14 @@ fn completion_kind(kind: SymbolKind) -> CompletionKind {
 
 /// Modification times of `dirs` (a package installed or removed changes its directory's).
 fn dir_stamps(dirs: &[PathBuf]) -> Vec<(PathBuf, Option<SystemTime>)> {
-    dirs.iter().map(|d| (d.clone(), std::fs::metadata(d).and_then(|m| m.modified()).ok())).collect()
+    dirs.iter()
+        .map(|d| {
+            (
+                d.clone(),
+                std::fs::metadata(d).and_then(|m| m.modified()).ok(),
+            )
+        })
+        .collect()
 }
 
 /// Shared bundles loaded for jobs. The lock is only held to read or replace
@@ -383,7 +482,9 @@ impl BundleCache {
         // The cache may own the last references to large bundle tables.
         // Invalidating from Settings must not free them on the UI thread.
         if let Some(retired) = retired {
-            let _ = std::thread::Builder::new().name("rustpy-bundle-free".into()).spawn(move || drop(retired));
+            let _ = std::thread::Builder::new()
+                .name("rustpy-bundle-free".into())
+                .spawn(move || drop(retired));
         }
     }
 
@@ -393,7 +494,10 @@ impl BundleCache {
     }
 
     /// [`Self::get`] with `load` reading the bundles.
-    fn get_with(cache: &Mutex<BundleCache>, load: impl FnOnce() -> Vec<Arc<SymbolIndex>>) -> Vec<Arc<SymbolIndex>> {
+    fn get_with(
+        cache: &Mutex<BundleCache>,
+        load: impl FnOnce() -> Vec<Arc<SymbolIndex>>,
+    ) -> Vec<Arc<SymbolIndex>> {
         let epoch = {
             let c = cache.lock();
             if let Some(b) = &c.loaded {
@@ -520,23 +624,35 @@ impl SymbolIndexes {
     }
 
     pub fn library_file(&self) -> Option<PathBuf> {
-        self.library.target.as_ref().map(|t| self.store.library_path(&t.interpreter))
+        self.library
+            .target
+            .as_ref()
+            .map(|t| self.store.library_path(&t.interpreter))
     }
 
     pub fn project_file(&self) -> Option<PathBuf> {
-        self.project.target.as_ref().map(|r| self.store.project_path(r))
+        self.project
+            .target
+            .as_ref()
+            .map(|r| self.store.project_path(r))
     }
 
     /// The library index's state for Settings.
     pub fn library_view(&self) -> Option<IndexView> {
         let t = self.library.target.as_ref()?;
-        Some(self.library.view(format!("{} — {}", t.label, t.interpreter.display()), self.library_file()))
+        Some(self.library.view(
+            format!("{} — {}", t.label, t.interpreter.display()),
+            self.library_file(),
+        ))
     }
 
     /// The project index's state for Settings.
     pub fn project_view(&self) -> Option<IndexView> {
         let root = self.project.target.as_ref()?;
-        Some(self.project.view(root.display().to_string(), self.project_file()))
+        Some(
+            self.project
+                .view(root.display().to_string(), self.project_file()),
+        )
     }
 
     /// Follows the open project and its interpreter; cheap when neither changed
@@ -557,7 +673,8 @@ impl SymbolIndexes {
         if same {
             return;
         }
-        self.library.reset(interpreter.map(LibraryTarget::of), &mut self.retired);
+        self.library
+            .reset(interpreter.map(LibraryTarget::of), &mut self.retired);
         self.library_roots.clear();
         self.generation += 1;
         if self.library.target.is_some() {
@@ -570,7 +687,8 @@ impl SymbolIndexes {
         if self.project.target.as_deref() == root {
             return;
         }
-        self.project.reset(root.map(Path::to_path_buf), &mut self.retired);
+        self.project
+            .reset(root.map(Path::to_path_buf), &mut self.retired);
         self.project_changed_at = None;
         self.project_excluded_changed = false;
         self.generation += 1;
@@ -582,8 +700,14 @@ impl SymbolIndexes {
     /// Follows the folders marked *Excluded* in the Project view (call it
     /// before [`Self::sync`]; cheap when they did not change): their files are
     /// not indexed, and a change refreshes the project index.
-    pub fn set_project_excluded<'a>(&mut self, excluded: impl ExactSizeIterator<Item = &'a PathBuf> + Clone) {
-        let same = excluded.len() == self.project_excluded.len() && excluded.clone().all(|p| self.project_excluded.binary_search(p).is_ok());
+    pub fn set_project_excluded<'a>(
+        &mut self,
+        excluded: impl ExactSizeIterator<Item = &'a PathBuf> + Clone,
+    ) {
+        let same = excluded.len() == self.project_excluded.len()
+            && excluded
+                .clone()
+                .all(|p| self.project_excluded.binary_search(p).is_ok());
         if same {
             return;
         }
@@ -607,11 +731,17 @@ impl SymbolIndexes {
         if std::mem::take(&mut self.project_excluded_changed) {
             self.refresh_project(Duration::ZERO);
         }
-        if self.project_changed_at.is_some_and(|t| t.elapsed() >= PROJECT_DEBOUNCE) {
+        if self
+            .project_changed_at
+            .is_some_and(|t| t.elapsed() >= PROJECT_DEBOUNCE)
+        {
             self.project_changed_at = None;
             self.refresh_project(Duration::ZERO);
         }
-        if self.roots_checked.is_some_and(|t| t.elapsed() < ROOT_CHECK_INTERVAL) {
+        if self
+            .roots_checked
+            .is_some_and(|t| t.elapsed() < ROOT_CHECK_INTERVAL)
+        {
             return;
         }
         self.roots_checked = Some(Instant::now());
@@ -629,7 +759,14 @@ impl SymbolIndexes {
 
     /// Refreshes the library index unless that happened less than `min_age` ago.
     pub fn refresh_library(&mut self, min_age: Duration) {
-        if self.library.target.is_none() || self.library.suppressed || self.library.job.is_some() || self.library.refreshed.is_some_and(|t| t.elapsed() < min_age) {
+        if self.library.target.is_none()
+            || self.library.suppressed
+            || self.library.job.is_some()
+            || self
+                .library
+                .refreshed
+                .is_some_and(|t| t.elapsed() < min_age)
+        {
             return;
         }
         self.start_library(false);
@@ -638,7 +775,13 @@ impl SymbolIndexes {
     /// Refreshes the project index unless that happened less than `min_age`
     /// ago (queued behind a running refresh).
     pub fn refresh_project(&mut self, min_age: Duration) {
-        if self.project.target.is_none() || self.project.suppressed || self.project.refreshed.is_some_and(|t| t.elapsed() < min_age) {
+        if self.project.target.is_none()
+            || self.project.suppressed
+            || self
+                .project
+                .refreshed
+                .is_some_and(|t| t.elapsed() < min_age)
+        {
             return;
         }
         if self.project.job.is_some() {
@@ -734,43 +877,84 @@ impl SymbolIndexes {
     }
 
     fn start_library(&mut self, rebuild: bool) {
-        let Some(target) = self.library.target.clone() else { return };
-        let dirs: Vec<PathBuf> = target.sys_path.iter().filter(|p| p.is_dir()).cloned().collect();
+        let Some(target) = self.library.target.clone() else {
+            return;
+        };
+        let dirs: Vec<PathBuf> = target
+            .sys_path
+            .iter()
+            .filter(|p| p.is_dir())
+            .cloned()
+            .collect();
         self.library_roots = dir_stamps(&dirs);
-        let roots: Vec<RootSpec> = dirs.into_iter().map(|p| RootSpec { kind: RootKind::classify(&p), path: p }).collect();
-        let (store, bundles, list_roots) = (self.store.clone(), self.bundles.clone(), roots.clone());
+        let roots: Vec<RootSpec> = dirs
+            .into_iter()
+            .map(|p| RootSpec {
+                kind: RootKind::classify(&p),
+                path: p,
+            })
+            .collect();
+        let (store, bundles, list_roots) =
+            (self.store.clone(), self.bundles.clone(), roots.clone());
         let spec = JobSpec {
             name: format!("{} libraries", target.label),
             path: self.store.library_path(&target.interpreter),
-            meta: IndexMeta { kind: IndexKind::Libraries, label: target.label.clone(), owner: target.interpreter.display().to_string(), python_version: target.version.clone(), ..Default::default() },
+            meta: IndexMeta {
+                kind: IndexKind::Libraries,
+                label: target.label.clone(),
+                owner: target.interpreter.display().to_string(),
+                python_version: target.version.clone(),
+                ..Default::default()
+            },
             roots,
             list: Box::new(move |progress: &Progress| walk_library_roots(&list_roots, progress)),
             shared: Box::new(move || BundleCache::get(&bundles, &store)),
             derive: false,
             save_lock: self.save_lock.clone(),
         };
-        let old = if rebuild { None } else { self.library.index.clone() };
+        let old = if rebuild {
+            None
+        } else {
+            self.library.index.clone()
+        };
         self.library.job = Some(spawn_job(spec, rebuild, old));
         self.library.refreshed = Some(Instant::now());
         self.listing = None;
     }
 
     fn start_project(&mut self, rebuild: bool) {
-        let Some(root) = self.project.target.clone() else { return };
-        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
+        let Some(root) = self.project.target.clone() else {
+            return;
+        };
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.display().to_string());
         let list_root = root.clone();
         let excluded = self.project_excluded.clone();
         let spec = JobSpec {
             name: format!("project {name}"),
             path: self.store.project_path(&root),
-            meta: IndexMeta { kind: IndexKind::Project, label: name, owner: root.display().to_string(), ..Default::default() },
-            roots: vec![RootSpec { path: root, kind: RootKind::Project }],
+            meta: IndexMeta {
+                kind: IndexKind::Project,
+                label: name,
+                owner: root.display().to_string(),
+                ..Default::default()
+            },
+            roots: vec![RootSpec {
+                path: root,
+                kind: RootKind::Project,
+            }],
             list: Box::new(move |_: &Progress| project_sources(&list_root, &excluded)),
             shared: Box::new(Vec::new),
             derive: true,
             save_lock: self.save_lock.clone(),
         };
-        let old = if rebuild { None } else { self.project.index.clone() };
+        let old = if rebuild {
+            None
+        } else {
+            self.project.index.clone()
+        };
         self.project.job = Some(spawn_job(spec, rebuild, old));
         self.project.refreshed = Some(Instant::now());
         self.listing = None;
@@ -781,7 +965,8 @@ impl SymbolIndexes {
     /// indexes nothing holds any more (in the background).
     pub fn poll(&mut self) -> bool {
         self.retired.collect();
-        let mut changed = self.library.poll(&mut self.retired) | self.project.poll(&mut self.retired);
+        let mut changed =
+            self.library.poll(&mut self.retired) | self.project.poll(&mut self.retired);
         if self.library.job.is_none() {
             if let Some(rebuild) = self.library.queued.take() {
                 self.start_library(rebuild);
@@ -831,7 +1016,11 @@ impl SymbolIndexes {
         let describe = |job: &Job, what: String| {
             let (done, total) = job.progress.counts();
             let fraction = job.progress.fraction();
-            let text = if fraction.is_some() { format!("Indexing {what}… {done}/{total}") } else { format!("Scanning {what}…") };
+            let text = if fraction.is_some() {
+                format!("Indexing {what}… {done}/{total}")
+            } else {
+                format!("Scanning {what}…")
+            };
             IndexStatus { text, fraction }
         };
         let quiet = Duration::from_millis(400);
@@ -842,7 +1031,10 @@ impl SymbolIndexes {
         }
         if let (Some(job), Some(root)) = (&self.project.job, &self.project.target) {
             if job.started.elapsed() > quiet || job.rebuild {
-                let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 return Some(describe(job, format!("project {name}")));
             }
         }
@@ -865,11 +1057,17 @@ impl SymbolIndexes {
 
     /// Index files on disk (read at most every two seconds).
     pub fn listing(&mut self) -> &[StoredIndex] {
-        let stale = self.listing.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(2));
+        let stale = self
+            .listing
+            .as_ref()
+            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(2));
         if stale {
             self.listing = Some((Instant::now(), self.store.list()));
         }
-        self.listing.as_ref().map(|(_, l)| l.as_slice()).unwrap_or_default()
+        self.listing
+            .as_ref()
+            .map(|(_, l)| l.as_slice())
+            .unwrap_or_default()
     }
 
     /// Exports the standard library part of the library index (with
@@ -887,14 +1085,36 @@ impl SymbolIndexes {
             // editable installs (the user's own projects) and PYTHONPATH.
             let kinds = bundle_root_kinds(include_packages);
             let meta = index.meta();
-            let what = if include_packages { "libraries" } else { "stdlib" };
+            let what = if include_packages {
+                "libraries"
+            } else {
+                "stdlib"
+            };
             let label = format!("Python {} {what}", meta.python_version);
             let now = rustpy_index::build::now_unix();
-            let bundle = index.to_bundle(kinds, IndexMeta { label, python_version: meta.python_version.clone(), created: now, updated: now, ..Default::default() });
+            let bundle = index.to_bundle(
+                kinds,
+                IndexMeta {
+                    label,
+                    python_version: meta.python_version.clone(),
+                    created: now,
+                    updated: now,
+                    ..Default::default()
+                },
+            );
             let result = if bundle.file_count() == 0 {
                 Err("Nothing to export: no standard library directory was indexed".to_string())
             } else {
-                IndexStore::export_bundle(&bundle, &dest).map(|size| format!("Exported {} files ({}) to {}", bundle.file_count(), format_size(size), dest.display())).map_err(|e| format!("Cannot export to {}: {e}", dest.display()))
+                IndexStore::export_bundle(&bundle, &dest)
+                    .map(|size| {
+                        format!(
+                            "Exported {} files ({}) to {}",
+                            bundle.file_count(),
+                            format_size(size),
+                            dest.display()
+                        )
+                    })
+                    .map_err(|e| format!("Cannot export to {}: {e}", dest.display()))
             };
             let _ = tx.send(result);
         });
@@ -908,7 +1128,10 @@ impl SymbolIndexes {
         let (tx, rx) = crossbeam_channel::bounded(1);
         std::thread::spawn(move || {
             let result = match store.import_bundle(&src) {
-                Ok(s) => Ok(format!("Imported shared index “{}” ({} files)", s.meta.label, s.meta.files)),
+                Ok(s) => Ok(format!(
+                    "Imported shared index “{}” ({} files)",
+                    s.meta.label, s.meta.files
+                )),
                 Err(e) => Err(format!("Cannot import {}: {e}", src.display())),
             };
             let _ = tx.send(result);
@@ -954,72 +1177,119 @@ fn spawn_job(spec: JobSpec, rebuild: bool, old: Option<Arc<SymbolIndex>>) -> Job
     let (tx, rx) = crossbeam_channel::unbounded();
     let job_progress = progress.clone();
     let thread_name = format!("rustpy-index {}", spec.name);
-    let spawned = std::thread::Builder::new().name(thread_name).spawn(move || {
-        let JobSpec { name, path, meta, roots, list, shared, derive, save_lock } = spec;
-        let progress = job_progress;
-        let loaded = |index: Arc<SymbolIndex>| Loaded { data: derive.then(|| Arc::new(ProjectData::of(&index))), index };
-        let mut old = if rebuild { None } else { old };
-        if old.is_none() && !rebuild {
-            match IndexStore::load(&path) {
-                Ok(idx) if idx.meta().kind == meta.kind => {
-                    let idx = Arc::new(idx);
-                    let _ = tx.send(JobMsg::Loaded(loaded(idx.clone())));
-                    old = Some(idx);
-                }
-                Ok(_) => log::warn!("index: {} is not a {:?} index; rebuilding", path.display(), meta.kind),
-                Err(IndexError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => log::warn!("index: cannot load {} ({e}); rebuilding", path.display()),
-            }
-        }
-        let files = list(&progress);
-        if progress.is_cancelled() {
-            let _ = tx.send(JobMsg::Done(Err("cancelled".into())));
-            return;
-        }
-        // Bundles only help when something has to be read.
-        let bundles = if old.is_none() || files.len() != old.as_ref().map_or(0, |o| o.file_count()) || rebuild { shared() } else { Vec::new() };
-        let result = match refresh(old.as_deref(), meta, &roots, files, &bundles, &BuildOptions::default(), &progress) {
-            Ok((Some(index), stats)) => {
-                log::debug!("index: {name}: {}", stats.summary());
-                // Written aside, then put in place unless the job was
-                // cancelled meanwhile (the index deleted in Settings).
-                let warning = match IndexStore::stage(&path, &index) {
-                    Ok(staged) => {
-                        let _saving = save_lock.lock();
-                        if progress.is_cancelled() {
-                            staged.discard();
-                            None
-                        } else {
-                            staged.finish().err().map(|e| format!("Cannot save {}: {e}", path.display()))
-                        }
+    let spawned = std::thread::Builder::new()
+        .name(thread_name)
+        .spawn(move || {
+            let JobSpec {
+                name,
+                path,
+                meta,
+                roots,
+                list,
+                shared,
+                derive,
+                save_lock,
+            } = spec;
+            let progress = job_progress;
+            let loaded = |index: Arc<SymbolIndex>| Loaded {
+                data: derive.then(|| Arc::new(ProjectData::of(&index))),
+                index,
+            };
+            let mut old = if rebuild { None } else { old };
+            if old.is_none() && !rebuild {
+                match IndexStore::load(&path) {
+                    Ok(idx) if idx.meta().kind == meta.kind => {
+                        let idx = Arc::new(idx);
+                        let _ = tx.send(JobMsg::Loaded(loaded(idx.clone())));
+                        old = Some(idx);
                     }
-                    Err(e) => Some(format!("Cannot save {}: {e}", path.display())),
-                };
-                if progress.is_cancelled() {
-                    Err("cancelled".to_string())
-                } else {
-                    Ok((Some(loaded(Arc::new(index))), stats, warning))
+                    Ok(_) => log::warn!(
+                        "index: {} is not a {:?} index; rebuilding",
+                        path.display(),
+                        meta.kind
+                    ),
+                    Err(IndexError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => log::warn!("index: cannot load {} ({e}); rebuilding", path.display()),
                 }
             }
-            Ok((None, stats)) => Ok((None, stats, None)),
-            Err(_) => Err("cancelled".to_string()),
-        };
-        let _ = tx.send(JobMsg::Done(result));
-    });
+            let files = list(&progress);
+            if progress.is_cancelled() {
+                let _ = tx.send(JobMsg::Done(Err("cancelled".into())));
+                return;
+            }
+            // Bundles only help when something has to be read.
+            let bundles = if old.is_none()
+                || files.len() != old.as_ref().map_or(0, |o| o.file_count())
+                || rebuild
+            {
+                shared()
+            } else {
+                Vec::new()
+            };
+            let result = match refresh(
+                old.as_deref(),
+                meta,
+                &roots,
+                files,
+                &bundles,
+                &BuildOptions::default(),
+                &progress,
+            ) {
+                Ok((Some(index), stats)) => {
+                    log::debug!("index: {name}: {}", stats.summary());
+                    // Written aside, then put in place unless the job was
+                    // cancelled meanwhile (the index deleted in Settings).
+                    let warning = match IndexStore::stage(&path, &index) {
+                        Ok(staged) => {
+                            let _saving = save_lock.lock();
+                            if progress.is_cancelled() {
+                                staged.discard();
+                                None
+                            } else {
+                                staged
+                                    .finish()
+                                    .err()
+                                    .map(|e| format!("Cannot save {}: {e}", path.display()))
+                            }
+                        }
+                        Err(e) => Some(format!("Cannot save {}: {e}", path.display())),
+                    };
+                    if progress.is_cancelled() {
+                        Err("cancelled".to_string())
+                    } else {
+                        Ok((Some(loaded(Arc::new(index))), stats, warning))
+                    }
+                }
+                Ok((None, stats)) => Ok((None, stats, None)),
+                Err(_) => Err("cancelled".to_string()),
+            };
+            let _ = tx.send(JobMsg::Done(result));
+        });
     if let Err(e) = spawned {
         log::warn!("index: cannot start a background thread: {e}");
     }
-    Job { progress, rx, started: Instant::now(), rebuild }
+    Job {
+        progress,
+        rx,
+        started: Instant::now(),
+        rebuild,
+    }
 }
 
 /// The project's Python files, as Find in Files and Go to File see them
 /// (`.gitignore`d files, virtual environments, build output and folders
 /// marked *Excluded* left out).
 fn project_sources(root: &Path, excluded: &[PathBuf]) -> Vec<SourceFile> {
-    let mut files: Vec<PathBuf> = rustpy_search::project_files_excluding(root, excluded).into_iter().filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi"))).collect();
+    let mut files: Vec<PathBuf> = rustpy_search::project_files_excluding(root, excluded)
+        .into_iter()
+        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")))
+        .collect();
     // A stable order keeps results (and the index file) the same between refreshes.
     files.sort();
-    files.into_iter().map(|path| SourceFile { root: 0, path }).collect()
+    files
+        .into_iter()
+        .map(|path| SourceFile { root: 0, path })
+        .collect()
 }
 
 /// `(name, detail, path, line)` of the project's module-level classes,
@@ -1027,7 +1297,15 @@ fn project_sources(root: &Path, excluded: &[PathBuf]) -> Vec<SourceFile> {
 /// reference offers from project modules (the list `search_ui::scan_symbols`
 /// produces when there is no index).
 pub fn project_symbol_list(index: &SymbolIndex) -> Vec<ProjectSymbol> {
-    index.top_level_declarations(&[SymbolKind::Class, SymbolKind::Function, SymbolKind::Constant]).into_iter().map(|d| (d.name, d.detail, d.path, d.line as usize)).collect()
+    index
+        .top_level_declarations(&[
+            SymbolKind::Class,
+            SymbolKind::Function,
+            SymbolKind::Constant,
+        ])
+        .into_iter()
+        .map(|d| (d.name, d.detail, d.path, d.line as usize))
+        .collect()
 }
 
 /// `1.2 MB`-style sizes.
@@ -1062,9 +1340,21 @@ pub fn format_age(unix_secs: u64, now_secs: u64) -> String {
 
 /// `rustpy-python-3.12-stdlib.rpidx` in the home directory: where Export suggests writing a bundle.
 pub fn default_bundle_path(python_version: &str, include_packages: bool) -> PathBuf {
-    let short: String = python_version.split('.').take(2).collect::<Vec<_>>().join(".");
-    let what = if include_packages { "libraries" } else { "stdlib" };
-    let name = if short.is_empty() { format!("rustpy-python-{what}.rpidx") } else { format!("rustpy-python-{short}-{what}.rpidx") };
+    let short: String = python_version
+        .split('.')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(".");
+    let what = if include_packages {
+        "libraries"
+    } else {
+        "stdlib"
+    };
+    let name = if short.is_empty() {
+        format!("rustpy-python-{what}.rpidx")
+    } else {
+        format!("rustpy-python-{short}-{what}.rpidx")
+    };
     dirs::home_dir().unwrap_or_default().join(name)
 }
 
@@ -1082,7 +1372,15 @@ mod tests {
     }
 
     fn interpreter(sys_path: Vec<PathBuf>) -> Interpreter {
-        Interpreter { path: PathBuf::from("/fake/bin/python3"), version: "3.12.3".into(), prefix: PathBuf::from("/fake"), sys_path, is_venv: false, platform: "linux".into(), kind: "system".into() }
+        Interpreter {
+            path: PathBuf::from("/fake/bin/python3"),
+            version: "3.12.3".into(),
+            prefix: PathBuf::from("/fake"),
+            sys_path,
+            is_venv: false,
+            platform: "linux".into(),
+            kind: "system".into(),
+        }
     }
 
     fn contains_score(name: &str, q: &str) -> Option<i32> {
@@ -1100,7 +1398,11 @@ mod tests {
         let proj = dir.path().join("proj");
         std::fs::create_dir_all(proj.join("pkg")).unwrap();
         std::fs::write(proj.join("main.py"), "def main():\n    pass\n").unwrap();
-        std::fs::write(proj.join("pkg/models.py"), "class Order:\n    def total(self):\n        return 0\n\nLIMIT = 3\nvalue = 1\n").unwrap();
+        std::fs::write(
+            proj.join("pkg/models.py"),
+            "class Order:\n    def total(self):\n        return 0\n\nLIMIT = 3\nvalue = 1\n",
+        )
+        .unwrap();
         let site = dir.path().join("site-packages");
         std::fs::create_dir_all(site.join("lib")).unwrap();
         std::fs::write(site.join("lib/__init__.py"), "from .core import Engine\n").unwrap();
@@ -1109,16 +1411,29 @@ mod tests {
         let mut idx = SymbolIndexes::new(store.clone());
         let interp = interpreter(vec![site.clone(), dir.path().join("missing")]);
         idx.sync(Some(&proj), Some(&interp));
-        assert!(idx.snapshot().library_pending, "the library is being indexed");
+        assert!(
+            idx.snapshot().library_pending,
+            "the library is being indexed"
+        );
         wait(&mut idx);
         let project = idx.project().expect("project index");
         assert_eq!(project.file_count(), 2);
         // Module-level classes, functions and constants (importable), not methods or plain variables.
-        let symbols: Vec<String> = project_symbol_list(&project).into_iter().map(|(n, ..)| n).collect();
+        let symbols: Vec<String> = project_symbol_list(&project)
+            .into_iter()
+            .map(|(n, ..)| n)
+            .collect();
         assert_eq!(symbols, vec!["main", "Order", "LIMIT"]);
         let library = idx.library().expect("library index");
-        let found = library.import_candidates("eng", &|n: &str| n.to_lowercase().contains("eng"), 10);
-        assert_eq!(found.iter().map(|c| (c.module.as_str(), c.name.as_str())).collect::<Vec<_>>(), vec![("lib", "Engine")]);
+        let found =
+            library.import_candidates("eng", &|n: &str| n.to_lowercase().contains("eng"), 10);
+        assert_eq!(
+            found
+                .iter()
+                .map(|c| (c.module.as_str(), c.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("lib", "Engine")]
+        );
         assert!(store.project_path(&proj).is_file() && store.library_path(&interp.path).is_file());
         assert_eq!(idx.listing().len(), 2);
         let snap = idx.snapshot();
@@ -1133,10 +1448,17 @@ mod tests {
         again.sync(Some(&proj), Some(&interp));
         wait(&mut again);
         assert_eq!(again.last_stats().0.map(|s| s.parsed), Some(0));
-        assert_eq!(again.last_stats().1.map(|s| (s.parsed, s.unchanged)), Some((0, 2)));
+        assert_eq!(
+            again.last_stats().1.map(|s| (s.parsed, s.unchanged)),
+            Some((0, 2))
+        );
         assert!(again.library().is_some() && again.project().is_some());
         // Edits reported by the file watcher are picked up once they settle.
-        std::fs::write(proj.join("main.py"), "def main():\n    pass\n\ndef helper():\n    pass\n").unwrap();
+        std::fs::write(
+            proj.join("main.py"),
+            "def main():\n    pass\n\ndef helper():\n    pass\n",
+        )
+        .unwrap();
         again.files_changed();
         again.maintain();
         assert!(!again.busy(), "debounced");
@@ -1145,7 +1467,9 @@ mod tests {
         assert!(again.busy());
         wait(&mut again);
         assert_eq!(again.last_stats().1.map(|s| s.parsed), Some(1));
-        assert!(project_symbol_list(&again.project().unwrap()).iter().any(|(n, ..)| n == "helper"));
+        assert!(project_symbol_list(&again.project().unwrap())
+            .iter()
+            .any(|(n, ..)| n == "helper"));
         // Deleting the library index drops it until rebuilt.
         let lib_file = again.library_file().unwrap();
         again.delete(&lib_file).unwrap();
@@ -1180,7 +1504,14 @@ mod tests {
         idx.maintain();
         assert!(idx.busy(), "the changed directory is noticed");
         wait(&mut idx);
-        assert_eq!(idx.snapshot().import_names("two", 10), vec![ImportableName { module: "second".into(), name: "Two".into(), kind: CompletionKind::Class }]);
+        assert_eq!(
+            idx.snapshot().import_names("two", 10),
+            vec![ImportableName {
+                module: "second".into(),
+                name: "Two".into(),
+                kind: CompletionKind::Class
+            }]
+        );
     }
 
     #[test]
@@ -1189,7 +1520,11 @@ mod tests {
         let proj = dir.path().join("proj");
         std::fs::create_dir_all(proj.join("src/app")).unwrap();
         std::fs::write(proj.join("src/app/__init__.py"), "").unwrap();
-        std::fs::write(proj.join("src/app/engine.py"), "class Engine:\n    def start(self):\n        pass\n").unwrap();
+        std::fs::write(
+            proj.join("src/app/engine.py"),
+            "class Engine:\n    def start(self):\n        pass\n",
+        )
+        .unwrap();
         let site = dir.path().join("site-packages");
         std::fs::create_dir_all(site.join("motor")).unwrap();
         std::fs::write(site.join("motor/__init__.py"), "class Engine:\n    pass\n\nclass EngineError(Exception):\n    pass\n\ndef engine_version():\n    pass\n").unwrap();
@@ -1199,20 +1534,62 @@ mod tests {
         idx.sync(Some(&proj), Some(&interp));
         wait(&mut idx);
         let snap = idx.snapshot();
-        let names = |found: &[FoundSymbol]| found.iter().map(|f| format!("{}{}:{}", if f.library { "lib " } else { "" }, f.hit.module, f.hit.name)).collect::<Vec<_>>();
+        let names = |found: &[FoundSymbol]| {
+            found
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{}{}:{}",
+                        if f.library { "lib " } else { "" },
+                        f.hit.module,
+                        f.hit.name
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         // Project only.
-        assert_eq!(names(&snap.search("engine", true, false, 10, &contains_score)), vec!["src.app.engine:Engine"]);
+        assert_eq!(
+            names(&snap.search("engine", true, false, 10, &contains_score)),
+            vec!["src.app.engine:Engine"]
+        );
         // With non-project items: the project's own class is not listed again from `src` on sys.path.
         let all = snap.search("engine", true, true, 10, &contains_score);
-        assert_eq!(names(&all), vec!["src.app.engine:Engine", "lib motor:Engine", "lib motor:EngineError"]);
+        assert_eq!(
+            names(&all),
+            vec![
+                "src.app.engine:Engine",
+                "lib motor:Engine",
+                "lib motor:EngineError"
+            ]
+        );
         let symbols = snap.search("engine", false, true, 10, &contains_score);
-        assert!(names(&symbols).contains(&"lib motor:engine_version".to_string()), "{:?}", names(&symbols));
-        assert_eq!(snap.search("engine", true, true, 2, &contains_score).len(), 2);
+        assert!(
+            names(&symbols).contains(&"lib motor:engine_version".to_string()),
+            "{:?}",
+            names(&symbols)
+        );
+        assert_eq!(
+            snap.search("engine", true, true, 2, &contains_score).len(),
+            2
+        );
         // Import candidates and exact modules for quick fixes come from the libraries.
-        let names: Vec<String> = snap.import_names("engine", 10).into_iter().map(|c| format!("{}.{}", c.module, c.name)).collect();
-        assert!(names.contains(&"motor.Engine".to_string()) && names.contains(&"motor.engine_version".to_string()), "{names:?}");
-        assert_eq!(snap.import_modules("EngineError", 5), vec!["motor".to_string()]);
-        assert!(IndexSnapshot::default().search("engine", false, true, 10, &contains_score).is_empty());
+        let names: Vec<String> = snap
+            .import_names("engine", 10)
+            .into_iter()
+            .map(|c| format!("{}.{}", c.module, c.name))
+            .collect();
+        assert!(
+            names.contains(&"motor.Engine".to_string())
+                && names.contains(&"motor.engine_version".to_string()),
+            "{names:?}"
+        );
+        assert_eq!(
+            snap.import_modules("EngineError", 5),
+            vec!["motor".to_string()]
+        );
+        assert!(IndexSnapshot::default()
+            .search("engine", false, true, 10, &contains_score)
+            .is_empty());
     }
 
     #[test]
@@ -1231,25 +1608,54 @@ mod tests {
         idx.export_bundle(dest.clone(), false);
         wait(&mut idx);
         assert!(dest.is_file(), "{:?}", idx.messages);
-        assert!(idx.messages.last().unwrap().starts_with("Exported 3 files"), "{:?}", idx.messages);
+        assert!(
+            idx.messages.last().unwrap().starts_with("Exported 3 files"),
+            "{:?}",
+            idx.messages
+        );
         assert!(matches!(&idx.last_message, Some(Ok(m)) if m.starts_with("Exported")));
         // A fresh install imports it and builds without parsing.
         let mut fresh = SymbolIndexes::new(IndexStore::new(dir.path().join("index2")));
         fresh.export_bundle(dir.path().join("nothing.rpidx"), false);
-        assert!(matches!(&fresh.last_message, Some(Err(_))), "nothing indexed yet");
+        assert!(
+            matches!(&fresh.last_message, Some(Err(_))),
+            "nothing indexed yet"
+        );
         fresh.import_bundle(dest);
         wait(&mut fresh);
-        assert!(fresh.messages.last().unwrap().starts_with("Imported shared index"), "{:?}", fresh.messages);
+        assert!(
+            fresh
+                .messages
+                .last()
+                .unwrap()
+                .starts_with("Imported shared index"),
+            "{:?}",
+            fresh.messages
+        );
         fresh.set_library_interpreter(Some(&interpreter(vec![stdlib])));
         wait(&mut fresh);
-        assert_eq!(fresh.last_stats().0.map(|s| (s.parsed, s.from_shared)), Some((0, 3)));
-        assert_eq!(fresh.listing().iter().filter(|s| s.meta.kind == IndexKind::Bundle).count(), 1);
+        assert_eq!(
+            fresh.last_stats().0.map(|s| (s.parsed, s.from_shared)),
+            Some((0, 3))
+        );
+        assert_eq!(
+            fresh
+                .listing()
+                .iter()
+                .filter(|s| s.meta.kind == IndexKind::Bundle)
+                .count(),
+            1
+        );
         // A damaged file is refused.
         let junk = dir.path().join("junk.rpidx");
         std::fs::write(&junk, b"junk").unwrap();
         fresh.import_bundle(junk);
         wait(&mut fresh);
-        assert!(matches!(&fresh.last_message, Some(Err(m)) if m.contains("not a RustPy index")), "{:?}", fresh.last_message);
+        assert!(
+            matches!(&fresh.last_message, Some(Err(m)) if m.contains("not a RustPy index")),
+            "{:?}",
+            fresh.last_message
+        );
     }
 
     /// Waits (at most 30 s) until `done` holds.
@@ -1266,7 +1672,13 @@ mod tests {
 
     /// Files of a save that has not been put in place (or discarded) yet.
     fn staged_files(dir: &Path) -> usize {
-        std::fs::read_dir(dir).map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().contains(".rpidx.tmp-")).count()).unwrap_or(0)
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_name().to_string_lossy().contains(".rpidx.tmp-"))
+                    .count()
+            })
+            .unwrap_or(0)
     }
 
     #[test]
@@ -1287,14 +1699,26 @@ mod tests {
         let save_lock = idx.save_lock.clone();
         let held = save_lock.lock();
         idx.refresh_project(Duration::ZERO);
-        let progress = idx.project.job.as_ref().expect("a refresh").progress.clone();
-        assert!(wait_until(|| staged_files(&saves) == 1), "the refresh wrote its index aside and waits");
+        let progress = idx
+            .project
+            .job
+            .as_ref()
+            .expect("a refresh")
+            .progress
+            .clone();
+        assert!(
+            wait_until(|| staged_files(&saves) == 1),
+            "the refresh wrote its index aside and waits"
+        );
         // Delete in Settings lands now: it cancels the refresh and deletes
         // the file under the lock (held here, so done by hand).
         idx.project.cancel();
         idx.store.delete(&file).unwrap();
         drop(held);
-        assert!(wait_until(|| staged_files(&saves) == 0), "the cancelled refresh dropped what it wrote");
+        assert!(
+            wait_until(|| staged_files(&saves) == 0),
+            "the cancelled refresh dropped what it wrote"
+        );
         assert!(progress.is_cancelled());
         assert!(!file.exists(), "the deleted index was written back");
         // `delete` itself cancels a running refresh before it deletes.
@@ -1303,12 +1727,20 @@ mod tests {
         assert!(file.is_file());
         std::fs::write(proj.join("third.py"), "THIRD = 3\n").unwrap();
         idx.refresh_project(Duration::ZERO);
-        let progress = idx.project.job.as_ref().expect("a refresh").progress.clone();
+        let progress = idx
+            .project
+            .job
+            .as_ref()
+            .expect("a refresh")
+            .progress
+            .clone();
         idx.delete(&file).unwrap();
         assert!(progress.is_cancelled() && idx.project.job.is_none());
         assert!(wait_until(|| staged_files(&saves) == 0));
         std::thread::sleep(Duration::from_millis(100));
-        assert!(!file.exists() && idx.project().is_none() && idx.project_view().unwrap().suppressed);
+        assert!(
+            !file.exists() && idx.project().is_none() && idx.project_view().unwrap().suppressed
+        );
     }
 
     #[test]
@@ -1392,8 +1824,10 @@ mod tests {
         // Restart before completion sees no artifact, or the newly rebuilt
         // one if the worker has already finished, never the invalidated one.
         match IndexStore::load(&path) {
-            Err(IndexError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {},
-            Ok(index) => assert!(index.search("Old", &SearchOptions::default(), &contains_score).is_empty()),
+            Err(IndexError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(index) => assert!(index
+                .search("Old", &SearchOptions::default(), &contains_score)
+                .is_empty()),
             other => panic!("unexpected load: {other:?}"),
         }
         wait(&mut idx);
@@ -1403,7 +1837,10 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         idx.rebuild_project();
-        assert!(idx.errors().1.is_some_and(|e| e.starts_with("Cannot invalidate")));
+        assert!(idx
+            .errors()
+            .1
+            .is_some_and(|e| e.starts_with("Cannot invalidate")));
         assert!(matches!(idx.last_message, Some(Err(_))));
         wait(&mut idx);
         assert!(idx.errors().1.is_some_and(|e| e.starts_with("Cannot save")));
@@ -1434,12 +1871,18 @@ mod tests {
         let got = BundleCache::get_with(&cache, || {
             // Decoding takes seconds for large bundles: meanwhile the UI
             // thread finishing an import or a delete takes the lock at once.
-            assert!(cache.try_lock().is_some(), "the lock is free while bundles load");
+            assert!(
+                cache.try_lock().is_some(),
+                "the lock is free while bundles load"
+            );
             BundleCache::invalidate(&cache);
             vec![bundle.clone()]
         });
         assert_eq!(got.len(), 1, "the job uses what it loaded");
-        assert!(cache.lock().loaded.is_none(), "a load overtaken by an import or delete is not kept");
+        assert!(
+            cache.lock().loaded.is_none(),
+            "a load overtaken by an import or delete is not kept"
+        );
         // A load nothing overtook is kept: later jobs do not decode again.
         let first = BundleCache::get_with(&cache, || vec![bundle.clone()]);
         let again = BundleCache::get_with(&cache, || panic!("loaded twice"));
@@ -1460,20 +1903,42 @@ mod tests {
         // `pip install -e secretproj` put the project's sources on sys.path.
         let src = dir.path().join("secretproj/src");
         std::fs::create_dir_all(src.join("acme_billing")).unwrap();
-        std::fs::write(src.join("acme_billing/__init__.py"), "def connect(host='db.internal.acme.example', password='hunter2'):\n    pass\n").unwrap();
+        std::fs::write(
+            src.join("acme_billing/__init__.py"),
+            "def connect(host='db.internal.acme.example', password='hunter2'):\n    pass\n",
+        )
+        .unwrap();
         let mut idx = SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
         idx.set_library_interpreter(Some(&interpreter(vec![stdlib, site, src])));
         wait(&mut idx);
-        assert_eq!(idx.snapshot().import_modules("connect", 5), vec!["acme_billing".to_string()], "found in the IDE");
+        assert_eq!(
+            idx.snapshot().import_modules("connect", 5),
+            vec!["acme_billing".to_string()],
+            "found in the IDE"
+        );
         let dest = dir.path().join("libraries.rpidx");
         idx.export_bundle(dest.clone(), true);
         wait(&mut idx);
-        assert!(matches!(&idx.last_message, Some(Ok(m)) if m.starts_with("Exported 3 files")), "{:?}", idx.last_message);
+        assert!(
+            matches!(&idx.last_message, Some(Ok(m)) if m.starts_with("Exported 3 files")),
+            "{:?}",
+            idx.last_message
+        );
         let bundle = IndexStore::load(&dest).unwrap();
         let modules: Vec<String> = bundle.files().map(|(_, m, _)| m.to_string()).collect();
         assert_eq!(modules, vec!["encodings", "os", "lib"]);
-        assert!(bundle.exact_import_candidates("connect", 5).is_empty() && bundle.exact_import_candidates("install", 5).is_empty());
-        assert!(bundle.roots().iter().all(|r| r.path.to_string_lossy().starts_with('<')), "{:?}", bundle.roots());
+        assert!(
+            bundle.exact_import_candidates("connect", 5).is_empty()
+                && bundle.exact_import_candidates("install", 5).is_empty()
+        );
+        assert!(
+            bundle
+                .roots()
+                .iter()
+                .all(|r| r.path.to_string_lossy().starts_with('<')),
+            "{:?}",
+            bundle.roots()
+        );
         let header = std::fs::read(&dest).unwrap();
         assert!(!String::from_utf8_lossy(&header).contains("secretproj"));
     }
@@ -1490,7 +1955,12 @@ mod tests {
         idx.set_project_excluded(excluded.iter());
         idx.sync(Some(&proj), None);
         wait(&mut idx);
-        let names = |idx: &SymbolIndexes| project_symbol_list(&idx.project().unwrap()).into_iter().map(|(n, ..)| n).collect::<Vec<_>>();
+        let names = |idx: &SymbolIndexes| {
+            project_symbol_list(&idx.project().unwrap())
+                .into_iter()
+                .map(|(n, ..)| n)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names(&idx), vec!["main"]);
         // Marked as not excluded in the Project view: indexed again.
         idx.set_project_excluded([].iter());
@@ -1510,15 +1980,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let proj = dir.path().join("proj");
         std::fs::create_dir_all(&proj).unwrap();
-        std::fs::write(proj.join("models.py"), "LIMIT = 3\n\nclass Order(Base):\n    def total(self):\n        pass\n\nvalue = 1\n").unwrap();
+        std::fs::write(
+            proj.join("models.py"),
+            "LIMIT = 3\n\nclass Order(Base):\n    def total(self):\n        pass\n\nvalue = 1\n",
+        )
+        .unwrap();
         let store = IndexStore::new(dir.path().join("index"));
         let mut idx = SymbolIndexes::new(store.clone());
         idx.sync(Some(&proj), None);
         wait(&mut idx);
         // The job sent the index together with what consumers derive from it.
         let data = idx.project.data.clone().expect("derived by the job");
-        let symbols: Vec<(String, String)> = data.symbols.iter().map(|(n, d, ..)| (n.clone(), d.clone())).collect();
-        assert_eq!(symbols, vec![("LIMIT".to_string(), String::new()), ("Order".to_string(), "(Base)".to_string())]);
+        let symbols: Vec<(String, String)> = data
+            .symbols
+            .iter()
+            .map(|(n, d, ..)| (n.clone(), d.clone()))
+            .collect();
+        assert_eq!(
+            symbols,
+            vec![
+                ("LIMIT".to_string(), String::new()),
+                ("Order".to_string(), "(Base)".to_string())
+            ]
+        );
         // Snapshots share it: nothing is rebuilt when they are taken, also
         // after other changes (here the interpreter) bump the generation.
         let first = idx.snapshot();
@@ -1527,8 +2011,14 @@ mod tests {
         let second = idx.snapshot();
         assert_ne!(first.generation, second.generation);
         for snap in [&first, &second] {
-            assert!(Arc::ptr_eq(snap.project_symbols.as_ref().unwrap(), &data.symbols));
-            assert!(Arc::ptr_eq(snap.project_files.as_ref().unwrap(), &data.files));
+            assert!(Arc::ptr_eq(
+                snap.project_symbols.as_ref().unwrap(),
+                &data.symbols
+            ));
+            assert!(Arc::ptr_eq(
+                snap.project_files.as_ref().unwrap(),
+                &data.files
+            ));
         }
         // An index loaded from disk comes with its data too (before its refresh ends).
         let mut again = SymbolIndexes::new(store);
@@ -1560,7 +2050,10 @@ mod tests {
         retired.collect();
         assert_eq!(retired.0.len(), 1);
         drop(held);
-        assert!(dropped_on.lock().is_none(), "releasing the last other holder does not free it there");
+        assert!(
+            dropped_on.lock().is_none(),
+            "releasing the last other holder does not free it there"
+        );
         retired.collect();
         assert!(retired.0.is_empty());
         assert!(wait_until(|| dropped_on.lock().is_some()));
@@ -1583,15 +2076,28 @@ mod tests {
         std::fs::write(proj.join("other.py"), "class Other:\n    pass\n").unwrap();
         idx.refresh_project(Duration::ZERO);
         wait(&mut idx);
-        assert!(idx.project().unwrap().symbols_of(&proj.join("other.py")).len() == 1, "refreshed");
+        assert!(
+            idx.project()
+                .unwrap()
+                .symbols_of(&proj.join("other.py"))
+                .len()
+                == 1,
+            "refreshed"
+        );
         let fresh = idx.snapshot();
-        assert!(!Arc::ptr_eq(fresh.project.as_ref().unwrap(), held.project.as_ref().unwrap()));
+        assert!(!Arc::ptr_eq(
+            fresh.project.as_ref().unwrap(),
+            held.project.as_ref().unwrap()
+        ));
         // The UI thread lets go of the last snapshot with the old index: it
         // is not freed there, but by a later poll in the background.
         drop(held);
         assert!(old_index.upgrade().is_some() && old_files.upgrade().is_some());
         idx.poll();
-        assert!(wait_until(|| old_index.upgrade().is_none() && old_files.upgrade().is_none()), "freed");
+        assert!(
+            wait_until(|| old_index.upgrade().is_none() && old_files.upgrade().is_none()),
+            "freed"
+        );
         assert!(idx.retired.0.is_empty());
         // Closing the project: the same (each frame polls, then takes a snapshot).
         let current = Arc::downgrade(&idx.project().unwrap());
@@ -1615,6 +2121,9 @@ mod tests {
         assert_eq!(format_age(1000, 1000 + 3 * 86_400), "3 days ago");
         assert!(default_bundle_path("3.12.3", false).ends_with("rustpy-python-3.12-stdlib.rpidx"));
         assert!(default_bundle_path("", true).ends_with("rustpy-python-libraries.rpidx"));
-        assert_eq!(completion_kind(SymbolKind::Constant), CompletionKind::Constant);
+        assert_eq!(
+            completion_kind(SymbolKind::Constant),
+            CompletionKind::Constant
+        );
     }
 }

@@ -52,13 +52,34 @@ pub struct FileTemplate {
 
 impl Default for FileTemplate {
     fn default() -> Self {
-        Self { name: String::new(), extension: String::new(), file_name: String::new(), body: String::new(), enabled: true, reformat: false, description: String::new() }
+        Self {
+            name: String::new(),
+            extension: String::new(),
+            file_name: String::new(),
+            body: String::new(),
+            enabled: true,
+            reformat: false,
+            description: String::new(),
+        }
     }
 }
 
 impl FileTemplate {
-    pub fn new(name: &str, extension: &str, file_name: &str, body: &str, description: &str) -> Self {
-        Self { name: name.into(), extension: extension.into(), file_name: file_name.into(), body: body.into(), description: description.into(), ..Default::default() }
+    pub fn new(
+        name: &str,
+        extension: &str,
+        file_name: &str,
+        body: &str,
+        description: &str,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            extension: extension.into(),
+            file_name: file_name.into(),
+            body: body.into(),
+            description: description.into(),
+            ..Default::default()
+        }
     }
 
     /// `name.extension` ("File Header.py"), or the name without an extension.
@@ -72,7 +93,11 @@ impl FileTemplate {
 
     /// The file name the *New* dialog proposes ("script.py", "Dockerfile").
     pub fn default_file_name(&self) -> String {
-        let base = if self.file_name.trim().is_empty() { "untitled" } else { self.file_name.trim() };
+        let base = if self.file_name.trim().is_empty() {
+            "untitled"
+        } else {
+            self.file_name.trim()
+        };
         self.file_name_for(base)
     }
 
@@ -92,12 +117,20 @@ impl FileTemplate {
     /// (a `py` template also makes `.pyw` scripts). Python boilerplate must
     /// not end up in `notes.txt`.
     pub fn accepts(&self, file_name: &str) -> bool {
-        let ext = self.extension.trim().trim_start_matches('.').to_ascii_lowercase();
+        let ext = self
+            .extension
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
         if ext.is_empty() {
             return true;
         }
         let name = file_name.trim();
-        let last = name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
+        let last = name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(name)
+            .to_ascii_lowercase();
         // Spellings of the same type: `ci.yml` is a YAML file, `index.htm` an HTML file.
         let alias: &[&str] = match ext.as_str() {
             "py" => &["pyw"],
@@ -169,7 +202,12 @@ pub struct TemplateSet {
     pub includes: Vec<(FileTemplate, Origin)>,
 }
 
-fn merge_into(list: &mut Vec<(FileTemplate, Origin)>, extra: &[FileTemplate], replaced: Origin, added: Origin) {
+fn merge_into(
+    list: &mut Vec<(FileTemplate, Origin)>,
+    extra: &[FileTemplate],
+    replaced: Origin,
+    added: Origin,
+) {
     for t in extra.iter().filter(|t| !t.name.trim().is_empty()) {
         match list.iter_mut().find(|(x, _)| x.name == t.name) {
             Some(slot) => *slot = (t.clone(), replaced),
@@ -181,41 +219,87 @@ fn merge_into(list: &mut Vec<(FileTemplate, Origin)>, extra: &[FileTemplate], re
 impl TemplateSet {
     /// Builtins, then the IDE-level store, then the project store (the last one wins).
     pub fn merged(ide: &TemplateStore, project: Option<&TemplateStore>) -> TemplateSet {
-        let mut set = TemplateSet { templates: builtin_templates().into_iter().map(|t| (t, Origin::Builtin)).collect(), includes: builtin_includes().into_iter().map(|t| (t, Origin::Builtin)).collect() };
-        merge_into(&mut set.templates, &ide.templates, Origin::Modified, Origin::Custom);
-        merge_into(&mut set.includes, &ide.includes, Origin::Modified, Origin::Custom);
+        let mut set = TemplateSet {
+            templates: builtin_templates()
+                .into_iter()
+                .map(|t| (t, Origin::Builtin))
+                .collect(),
+            includes: builtin_includes()
+                .into_iter()
+                .map(|t| (t, Origin::Builtin))
+                .collect(),
+        };
+        merge_into(
+            &mut set.templates,
+            &ide.templates,
+            Origin::Modified,
+            Origin::Custom,
+        );
+        merge_into(
+            &mut set.includes,
+            &ide.includes,
+            Origin::Modified,
+            Origin::Custom,
+        );
         if let Some(p) = project {
-            merge_into(&mut set.templates, &p.templates, Origin::Project, Origin::Project);
-            merge_into(&mut set.includes, &p.includes, Origin::Project, Origin::Project);
+            merge_into(
+                &mut set.templates,
+                &p.templates,
+                Origin::Project,
+                Origin::Project,
+            );
+            merge_into(
+                &mut set.includes,
+                &p.includes,
+                Origin::Project,
+                Origin::Project,
+            );
         }
         set
     }
 
     pub fn template(&self, name: &str) -> Option<&FileTemplate> {
-        self.templates.iter().map(|(t, _)| t).find(|t| t.name == name)
+        self.templates
+            .iter()
+            .map(|(t, _)| t)
+            .find(|t| t.name == name)
     }
 
     /// The include `#parse` names: by `name.extension` or by `name`.
     pub fn include(&self, name: &str) -> Option<&FileTemplate> {
         let name = name.trim();
         let includes = || self.includes.iter().map(|(t, _)| t);
-        includes().find(|t| t.full_name() == name).or_else(|| includes().find(|t| t.name == name))
+        includes()
+            .find(|t| t.full_name() == name)
+            .or_else(|| includes().find(|t| t.name == name))
     }
 
     /// Template names for the *New* menu, in order.
     pub fn new_menu(&self) -> Vec<String> {
-        self.templates.iter().filter(|(t, _)| t.enabled && !t.name.trim().is_empty()).map(|(t, _)| t.name.clone()).collect()
+        self.templates
+            .iter()
+            .filter(|(t, _)| t.enabled && !t.name.trim().is_empty())
+            .map(|(t, _)| t.name.clone())
+            .collect()
     }
 
     /// Renders `template` with `vars`, resolving `#parse` against the includes
     /// (cut short at the limits, see [`try_render`]).
     pub fn render(&self, template: &FileTemplate, vars: &BTreeMap<String, String>) -> String {
-        render(&template.body, vars, &|name| self.include(name).map(|t| t.body.clone()))
+        render(&template.body, vars, &|name| {
+            self.include(name).map(|t| t.body.clone())
+        })
     }
 
     /// [`TemplateSet::render`], or [`TooLarge`] when the template runs away.
-    pub fn try_render(&self, template: &FileTemplate, vars: &BTreeMap<String, String>) -> Result<String, TooLarge> {
-        try_render(&template.body, vars, &|name| self.include(name).map(|t| t.body.clone()))
+    pub fn try_render(
+        &self,
+        template: &FileTemplate,
+        vars: &BTreeMap<String, String>,
+    ) -> Result<String, TooLarge> {
+        try_render(&template.body, vars, &|name| {
+            self.include(name).map(|t| t.body.clone())
+        })
     }
 }
 
@@ -238,7 +322,10 @@ pub fn generation() -> u64 {
 
 /// Loads a store (empty when the file is missing or invalid).
 pub fn load_store(path: &Path) -> TemplateStore {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 /// Saves a store as pretty JSON, creating the parent directory.
@@ -272,7 +359,9 @@ pub const GITIGNORE_RUSTPY: &str = "# RustPy: personal state only; run configura
 
 /// The builtin templates, in *New* menu order.
 pub fn builtin_templates() -> Vec<FileTemplate> {
-    let py = |name: &str, file: &str, body: &str, desc: &str| FileTemplate::new(name, "py", file, &format!("{HEADER_LINE}{body}"), desc);
+    let py = |name: &str, file: &str, body: &str, desc: &str| {
+        FileTemplate::new(name, "py", file, &format!("{HEADER_LINE}{body}"), desc)
+    };
     vec![
         py("Python File", "script", "\"\"\"${NAME}.\n\nCreated on ${DATE}.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n", "A Python module with a main() function"),
         py("Python Unit Test", "test_something", "import unittest\n\n\nclass ${CLASS_NAME}(unittest.TestCase):\n    def test_something(self) -> None:\n        self.assertEqual(True, True)  # add assertion here\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n", "A unittest.TestCase"),
@@ -296,15 +385,27 @@ pub fn builtin_templates() -> Vec<FileTemplate> {
 /// The builtin includes: *File Header* (the copyright notice when Settings ›
 /// Editor › Code Style › "Add to new Python files" is on).
 pub fn builtin_includes() -> Vec<FileTemplate> {
-    vec![FileTemplate::new(FILE_HEADER, "py", "", "#if (${COPYRIGHT})\n${COPYRIGHT}\n\n#end\n", "Included by #parse(\"File Header.py\") at the top of new files")]
+    vec![FileTemplate::new(
+        FILE_HEADER,
+        "py",
+        "",
+        "#if (${COPYRIGHT})\n${COPYRIGHT}\n\n#end\n",
+        "Included by #parse(\"File Header.py\") at the top of new files",
+    )]
 }
 
 /// Variables offered to templates: `(name, description)`.
 pub const VARIABLES: &[(&str, &str)] = &[
     ("NAME", "File name without the extension"),
     ("FILE_NAME", "File name with the extension"),
-    ("CLASS_NAME", "NAME in CamelCase (test_user_api → TestUserApi)"),
-    ("PACKAGE_NAME", "Dotted package of the directory (pkg.sub; empty at the project root)"),
+    (
+        "CLASS_NAME",
+        "NAME in CamelCase (test_user_api → TestUserApi)",
+    ),
+    (
+        "PACKAGE_NAME",
+        "Dotted package of the directory (pkg.sub; empty at the project root)",
+    ),
     ("DIR_PATH", "Directory relative to the project root"),
     ("PROJECT_NAME", "Name of the project"),
     ("USER", "Login name of the current user"),
@@ -320,7 +421,10 @@ pub const VARIABLES: &[(&str, &str)] = &[
     ("HOUR", "Hour (00-23)"),
     ("MINUTE", "Minute (00-59)"),
     ("SECOND", "Second (00-59)"),
-    ("COPYRIGHT", "Copyright notice as a comment (empty unless Code Style › Add to new files is on)"),
+    (
+        "COPYRIGHT",
+        "Copyright notice as a comment (empty unless Code Style › Add to new files is on)",
+    ),
     ("DS", "A dollar sign"),
 ];
 
@@ -342,7 +446,9 @@ pub fn camel_case(stem: &str) -> String {
     stem.split(['_', '-', ' ', '.'])
         .map(|p| {
             let mut c = p.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
         })
         .collect()
 }
@@ -350,11 +456,19 @@ pub fn camel_case(stem: &str) -> String {
 /// The dotted package of a directory relative to the project root, when every
 /// part is a Python identifier ("pkg/sub" → "pkg.sub").
 pub fn package_name(dir: &Path) -> String {
-    let parts: Vec<String> = dir.components().filter_map(|c| match c {
-        std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-        _ => None,
-    }).collect();
-    let ident = |s: &str| s.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let parts: Vec<String> = dir
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    let ident = |s: &str| {
+        s.chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+    };
     if parts.iter().all(|p| ident(p)) {
         parts.join(".")
     } else {
@@ -364,7 +478,10 @@ pub fn package_name(dir: &Path) -> String {
 
 /// The template variables for a new file created at `now`.
 pub fn variables(file: &NewFile, now: chrono::NaiveDateTime) -> BTreeMap<String, String> {
-    let name = Path::new(&file.file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = Path::new(&file.file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut v = BTreeMap::new();
     let mut set = |k: &str, val: String| {
         v.insert(k.to_string(), val);
@@ -376,7 +493,20 @@ pub fn variables(file: &NewFile, now: chrono::NaiveDateTime) -> BTreeMap<String,
     set("DIR_PATH", file.dir.to_string_lossy().replace('\\', "/"));
     set("PROJECT_NAME", file.project_name.clone());
     set("USER", file.user.clone());
-    for (k, f) in [("DATE", "%Y-%m-%d"), ("TIME", "%H:%M"), ("YEAR", "%Y"), ("MONTH", "%m"), ("MONTH_NAME_SHORT", "%b"), ("MONTH_NAME_FULL", "%B"), ("DAY", "%d"), ("DAY_NAME_SHORT", "%a"), ("DAY_NAME_FULL", "%A"), ("HOUR", "%H"), ("MINUTE", "%M"), ("SECOND", "%S")] {
+    for (k, f) in [
+        ("DATE", "%Y-%m-%d"),
+        ("TIME", "%H:%M"),
+        ("YEAR", "%Y"),
+        ("MONTH", "%m"),
+        ("MONTH_NAME_SHORT", "%b"),
+        ("MONTH_NAME_FULL", "%B"),
+        ("DAY", "%d"),
+        ("DAY_NAME_SHORT", "%a"),
+        ("DAY_NAME_FULL", "%A"),
+        ("HOUR", "%H"),
+        ("MINUTE", "%M"),
+        ("SECOND", "%S"),
+    ] {
         set(k, now.format(f).to_string());
     }
     set("COPYRIGHT", file.copyright.clone().unwrap_or_default());
@@ -386,8 +516,19 @@ pub fn variables(file: &NewFile, now: chrono::NaiveDateTime) -> BTreeMap<String,
 
 /// Expands the copyright notice's own variables (`$today.year`, `$today.date`,
 /// `$project`, `$user`, `$file`), as Code › Update Copyright does.
-pub fn expand_copyright(notice: &str, now: chrono::NaiveDateTime, project: &str, user: &str, file: &str) -> String {
-    notice.replace("$today.year", &now.format("%Y").to_string()).replace("$today.date", &now.format("%Y-%m-%d").to_string()).replace("$project", project).replace("$user", user).replace("$file", file)
+pub fn expand_copyright(
+    notice: &str,
+    now: chrono::NaiveDateTime,
+    project: &str,
+    user: &str,
+    file: &str,
+) -> String {
+    notice
+        .replace("$today.year", &now.format("%Y").to_string())
+        .replace("$today.date", &now.format("%Y-%m-%d").to_string())
+        .replace("$project", project)
+        .replace("$user", user)
+        .replace("$file", file)
 }
 
 /// The notice as a comment for a file named `file_name`; `None` when that
@@ -398,17 +539,79 @@ pub fn copyright_comment(notice: &str, file_name: &str) -> Option<String> {
         return None;
     }
     let lower = file_name.to_ascii_lowercase();
-    let ext = Path::new(&lower).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = Path::new(&lower)
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let lines = || notice.lines();
-    let hash = || Some(lines().map(|l| if l.is_empty() { "#".to_string() } else { format!("# {l}") }).collect::<Vec<_>>().join("\n"));
+    let hash = || {
+        Some(
+            lines()
+                .map(|l| {
+                    if l.is_empty() {
+                        "#".to_string()
+                    } else {
+                        format!("# {l}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    };
     match ext.as_str() {
-        "py" | "pyi" | "pyw" | "pyx" | "toml" | "yaml" | "yml" | "cfg" | "ini" | "sh" | "bash" | "zsh" | "r" | "rb" | "pl" | "conf" | "env" | "properties" | "in" => hash(),
+        "py" | "pyi" | "pyw" | "pyx" | "toml" | "yaml" | "yml" | "cfg" | "ini" | "sh" | "bash"
+        | "zsh" | "r" | "rb" | "pl" | "conf" | "env" | "properties" | "in" => hash(),
         "txt" if lower.starts_with("requirements") || lower.starts_with("constraints") => hash(),
-        "html" | "htm" | "xml" | "svg" | "md" | "markdown" | "vue" => Some(format!("<!--\n{}\n-->", lines().map(|l| format!("  {l}").trim_end().to_string()).collect::<Vec<_>>().join("\n"))),
-        "css" | "scss" | "less" | "js" | "mjs" | "ts" | "jsx" | "tsx" | "java" | "c" | "h" | "cpp" | "hpp" | "rs" | "go" | "kt" | "swift" => Some(format!("/*\n{}\n */", lines().map(|l| format!(" * {l}").trim_end().to_string()).collect::<Vec<_>>().join("\n"))),
-        "sql" | "lua" => Some(lines().map(|l| format!("-- {l}").trim_end().to_string()).collect::<Vec<_>>().join("\n")),
-        "rst" => Some(lines().enumerate().map(|(i, l)| if i == 0 { format!(".. {l}") } else { format!("   {l}") }.trim_end().to_string()).collect::<Vec<_>>().join("\n")),
-        "" if matches!(lower.as_str(), "dockerfile" | "makefile" | ".gitignore" | ".dockerignore" | ".editorconfig" | ".env" | ".flake8" | ".pylintrc") || lower.starts_with("dockerfile") => hash(),
+        "html" | "htm" | "xml" | "svg" | "md" | "markdown" | "vue" => Some(format!(
+            "<!--\n{}\n-->",
+            lines()
+                .map(|l| format!("  {l}").trim_end().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+        "css" | "scss" | "less" | "js" | "mjs" | "ts" | "jsx" | "tsx" | "java" | "c" | "h"
+        | "cpp" | "hpp" | "rs" | "go" | "kt" | "swift" => Some(format!(
+            "/*\n{}\n */",
+            lines()
+                .map(|l| format!(" * {l}").trim_end().to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+        "sql" | "lua" => Some(
+            lines()
+                .map(|l| format!("-- {l}").trim_end().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        "rst" => Some(
+            lines()
+                .enumerate()
+                .map(|(i, l)| {
+                    if i == 0 {
+                        format!(".. {l}")
+                    } else {
+                        format!("   {l}")
+                    }
+                    .trim_end()
+                    .to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        "" if matches!(
+            lower.as_str(),
+            "dockerfile"
+                | "makefile"
+                | ".gitignore"
+                | ".dockerignore"
+                | ".editorconfig"
+                | ".env"
+                | ".flake8"
+                | ".pylintrc"
+        ) || lower.starts_with("dockerfile") =>
+        {
+            hash()
+        }
         _ => None,
     }
 }
@@ -422,7 +625,13 @@ pub fn escape_literal(text: &str) -> String {
     for (i, c) in text.char_indices() {
         match c {
             '$' => out.push_str("\\$"),
-            '#' if text[..i].ends_with('\\') || directive_at(&text[i..], &mut 0).is_some() || text[i + 1..].starts_with('#') || text[i + 1..].starts_with('*') => out.push_str("\\#"),
+            '#' if text[..i].ends_with('\\')
+                || directive_at(&text[i..], &mut 0).is_some()
+                || text[i + 1..].starts_with('#')
+                || text[i + 1..].starts_with('*') =>
+            {
+                out.push_str("\\#")
+            }
             _ => out.push(c),
         }
     }
@@ -515,17 +724,25 @@ fn directive_at(s: &str, work: &mut usize) -> Option<(Directive, usize)> {
 /// [`directive_at`]; `close_paren_ahead` false means the line has no `)` after
 /// this `#`, so a directive with an argument cannot be complete (it is text,
 /// found without scanning: text full of `#if(` stays linear to tokenize).
-fn directive_in_line(s: &str, work: &mut usize, close_paren_ahead: bool) -> Option<(Directive, usize)> {
+fn directive_in_line(
+    s: &str,
+    work: &mut usize,
+    close_paren_ahead: bool,
+) -> Option<(Directive, usize)> {
     let body = s.strip_prefix('#')?;
     let (word, used) = if let Some(rest) = body.strip_prefix('{') {
         // `#{else}`: only letters up to the brace (no scan for a far-away `}`).
-        let end = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
         if !rest[end..].starts_with('}') {
             return None;
         }
         (&rest[..end], end + 2)
     } else {
-        let end = body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len());
+        let end = body
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(body.len());
         (&body[..end], end)
     };
     let after = &body[used..];
@@ -598,7 +815,10 @@ fn tokenize_counted(src: &str) -> (Vec<Token>, usize) {
     };
     let mut pos = 0;
     while pos < src.len() {
-        let line_end = src[pos..].find('\n').map(|i| pos + i + 1).unwrap_or(src.len());
+        let line_end = src[pos..]
+            .find('\n')
+            .map(|i| pos + i + 1)
+            .unwrap_or(src.len());
         let line = &src[pos..line_end];
         // Where this line's last `)` is: openers after it cannot close.
         let last_close = line.rfind(')').map(|k| pos + k);
@@ -610,7 +830,9 @@ fn tokenize_counted(src: &str) -> (Vec<Token>, usize) {
         }
         if trimmed.starts_with('#') {
             let at = line_end - trimmed.len();
-            if let Some((d, n)) = directive_in_line(trimmed, &mut work, last_close.is_some_and(|c| c > at)) {
+            if let Some((d, n)) =
+                directive_in_line(trimmed, &mut work, last_close.is_some_and(|c| c > at))
+            {
                 let rest = trimmed[n..].trim_end_matches(['\n', '\r']);
                 let rest = rest.trim_start_matches([' ', '\t']);
                 if rest.is_empty() || rest.starts_with("##") {
@@ -649,7 +871,10 @@ fn tokenize_counted(src: &str) -> (Vec<Token>, usize) {
                 let end = rest.find('\n').map(|e| i + e).unwrap_or(src.len());
                 i = end;
             } else if c == '#' && rest[1..].starts_with('*') {
-                let end = rest[2..].find("*#").map(|e| i + 2 + e + 2).unwrap_or(src.len());
+                let end = rest[2..]
+                    .find("*#")
+                    .map(|e| i + 2 + e + 2)
+                    .unwrap_or(src.len());
                 i = end;
             } else if c == '#' {
                 match directive_in_line(rest, &mut work, last_close.is_some_and(|c| c > i)) {
@@ -742,8 +967,12 @@ fn build_checked(tokens: Vec<Token>) -> (Vec<Node>, bool) {
                 }
                 None => current(&mut root, &mut stack).push(Node::Text("#end".into())),
             },
-            Token::Directive(Directive::Set(e)) => current(&mut root, &mut stack).push(Node::Set(e)),
-            Token::Directive(Directive::Parse(e)) => current(&mut root, &mut stack).push(Node::Parse(e)),
+            Token::Directive(Directive::Set(e)) => {
+                current(&mut root, &mut stack).push(Node::Set(e))
+            }
+            Token::Directive(Directive::Parse(e)) => {
+                current(&mut root, &mut stack).push(Node::Parse(e))
+            }
         }
     }
     while let Some((mut branches, cond, body)) = stack.pop() {
@@ -906,7 +1135,8 @@ impl Ctx<'_> {
                 return !self.condition(inner, depth + 1);
             }
         }
-        if e.starts_with('(') && e.ends_with(')') && paren_arg(e).is_some_and(|(_, n)| n == e.len()) {
+        if e.starts_with('(') && e.ends_with(')') && paren_arg(e).is_some_and(|(_, n)| n == e.len())
+        {
             return self.condition(&e[1..e.len() - 1], depth + 1);
         }
         for (op, eq) in [("==", true), ("!=", false)] {
@@ -917,7 +1147,8 @@ impl Ctx<'_> {
                 return (a == b) == eq;
             }
         }
-        self.operand(e).is_some_and(|v| !v.is_empty() && v != "false")
+        self.operand(e)
+            .is_some_and(|v| !v.is_empty() && v != "false")
     }
 
     /// `"text with ${VAR}"` inside a `#set` or a condition.
@@ -957,7 +1188,9 @@ impl Ctx<'_> {
                 Node::Set(expr) => {
                     if let Some((lhs, rhs)) = expr.split_once('=') {
                         let lhs = lhs.trim();
-                        if let Some((name, _, _)) = reference_at(lhs).filter(|(_, _, n)| *n == lhs.len()) {
+                        if let Some((name, _, _)) =
+                            reference_at(lhs).filter(|(_, _, n)| *n == lhs.len())
+                        {
                             let value = self.operand(rhs).unwrap_or_default();
                             self.vars.insert(name, value);
                         }
@@ -968,7 +1201,9 @@ impl Ctx<'_> {
                     if self.depth >= MAX_PARSE_DEPTH {
                         continue;
                     }
-                    let Some(name) = self.operand(expr) else { continue };
+                    let Some(name) = self.operand(expr) else {
+                        continue;
+                    };
                     if let Some(body) = (self.includes)(&name) {
                         // Reading an include is work too (scanning included), and their
                         // number and nesting are bounded.
@@ -997,10 +1232,21 @@ impl Ctx<'_> {
 }
 
 /// Renders `body` with `vars`: `(text, whether a limit stopped it early)`.
-fn render_bounded(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn(&str) -> Option<String>) -> (String, bool) {
+fn render_bounded(
+    body: &str,
+    vars: &BTreeMap<String, String>,
+    includes: &dyn Fn(&str) -> Option<String>,
+) -> (String, bool) {
     let (tokens, work) = tokenize_counted(body);
     let (nodes, too_deep) = build_checked(tokens);
-    let mut ctx = Ctx { vars: vars.clone(), includes, depth: 0, budget: MAX_RENDER_BYTES, includes_left: MAX_INCLUDES, stopped: too_deep };
+    let mut ctx = Ctx {
+        vars: vars.clone(),
+        includes,
+        depth: 0,
+        budget: MAX_RENDER_BYTES,
+        includes_left: MAX_INCLUDES,
+        stopped: too_deep,
+    };
     let mut out = String::new();
     if ctx.charge(work) {
         ctx.eval(&nodes, &mut out);
@@ -1011,14 +1257,22 @@ fn render_bounded(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn
 /// Renders a template body. `includes` returns an include's body by the name
 /// `#parse` gives. A template that reaches a limit of [`try_render`] is cut
 /// short there.
-pub fn render(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn(&str) -> Option<String>) -> String {
+pub fn render(
+    body: &str,
+    vars: &BTreeMap<String, String>,
+    includes: &dyn Fn(&str) -> Option<String>,
+) -> String {
     render_bounded(body, vars, includes).0
 }
 
 /// [`render`], or [`TooLarge`] when the template does too much work: more than
 /// [`MAX_RENDER_BYTES`] of output, `#set` values, includes and conditions,
 /// more than [`MAX_INCLUDES`] includes, or conditions nested too deeply.
-pub fn try_render(body: &str, vars: &BTreeMap<String, String>, includes: &dyn Fn(&str) -> Option<String>) -> Result<String, TooLarge> {
+pub fn try_render(
+    body: &str,
+    vars: &BTreeMap<String, String>,
+    includes: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, TooLarge> {
     match render_bounded(body, vars, includes) {
         (out, false) => Ok(out),
         (_, true) => Err(TooLarge),
@@ -1030,7 +1284,10 @@ mod tests {
     use super::*;
 
     fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     fn r(body: &str, v: &[(&str, &str)]) -> String {
@@ -1038,15 +1295,24 @@ mod tests {
     }
 
     fn now() -> chrono::NaiveDateTime {
-        chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap().and_hms_opt(14, 5, 9).unwrap()
+        chrono::NaiveDate::from_ymd_opt(2026, 10, 10)
+            .unwrap()
+            .and_hms_opt(14, 5, 9)
+            .unwrap()
     }
 
     #[test]
     fn references() {
         let v = [("NAME", "api"), ("USER", "jane"), ("DS", "$")];
         assert_eq!(r("${NAME}.py by $USER", &v), "api.py by jane");
-        assert_eq!(r("[${UNKNOWN}] [$UNKNOWN] [$!{UNKNOWN}] [$!UNKNOWN]", &v), "[${UNKNOWN}] [$UNKNOWN] [] []");
-        assert_eq!(r("cost: ${DS}5, $$5, \\$5, 5$, $ 5, ${ NAME }", &v), "cost: $5, $5, $5, 5$, $ 5, ${ NAME }");
+        assert_eq!(
+            r("[${UNKNOWN}] [$UNKNOWN] [$!{UNKNOWN}] [$!UNKNOWN]", &v),
+            "[${UNKNOWN}] [$UNKNOWN] [] []"
+        );
+        assert_eq!(
+            r("cost: ${DS}5, $$5, \\$5, 5$, $ 5, ${ NAME }", &v),
+            "cost: $5, $5, $5, 5$, $ 5, ${ NAME }"
+        );
         assert_eq!(r("$NAME-test $NAME.upper()", &v), "api-test api.upper()");
     }
 
@@ -1069,7 +1335,10 @@ mod tests {
         assert_eq!(c("!$X", &[]), "yes");
         assert_eq!(c("$A && $B", &[("A", "1")]), "no");
         assert_eq!(c("$A || $B", &[("A", "1")]), "yes");
-        assert_eq!(c("$A != 'x' && ($B || $C)", &[("A", "y"), ("C", "1")]), "yes");
+        assert_eq!(
+            c("$A != 'x' && ($B || $C)", &[("A", "y"), ("C", "1")]),
+            "yes"
+        );
         assert_eq!(c("${NAME} == \"api\"", &[("NAME", "api")]), "yes");
         // Nesting, inline blocks, an unclosed #if and a stray #end.
         assert_eq!(r("#if($A)a#if($B)b#end!#end.", &[("A", "1")]), "a!.");
@@ -1092,56 +1361,160 @@ mod tests {
     #[test]
     fn builtin_python_file_renders_as_before() {
         let set = TemplateSet::merged(&TemplateStore::default(), None);
-        let file = NewFile { file_name: "script.py".into(), dir: PathBuf::new(), project_name: "proj".into(), user: "jane".into(), copyright: None };
+        let file = NewFile {
+            file_name: "script.py".into(),
+            dir: PathBuf::new(),
+            project_name: "proj".into(),
+            user: "jane".into(),
+            copyright: None,
+        };
         let v = variables(&file, now());
         let t = set.template("Python File").unwrap();
         assert_eq!(set.render(t, &v), "\"\"\"script.\n\nCreated on 2026-10-10.\n\"\"\"\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == \"__main__\":\n    main()\n");
-        let test = NewFile { file_name: "test_user_api.py".into(), ..file.clone() };
-        let ut = set.render(set.template("Python Unit Test").unwrap(), &variables(&test, now()));
-        assert!(ut.starts_with("import unittest\n\n\nclass TestUserApi(unittest.TestCase):\n"), "{ut}");
-        assert_eq!(set.render(set.template("Markdown File").unwrap(), &variables(&NewFile { file_name: "README.md".into(), ..file.clone() }, now())), "# README\n\n");
-        assert!(set.render(set.template("setup.py").unwrap(), &v).contains("name=\"proj\","));
+        let test = NewFile {
+            file_name: "test_user_api.py".into(),
+            ..file.clone()
+        };
+        let ut = set.render(
+            set.template("Python Unit Test").unwrap(),
+            &variables(&test, now()),
+        );
+        assert!(
+            ut.starts_with("import unittest\n\n\nclass TestUserApi(unittest.TestCase):\n"),
+            "{ut}"
+        );
+        assert_eq!(
+            set.render(
+                set.template("Markdown File").unwrap(),
+                &variables(
+                    &NewFile {
+                        file_name: "README.md".into(),
+                        ..file.clone()
+                    },
+                    now()
+                )
+            ),
+            "# README\n\n"
+        );
+        assert!(set
+            .render(set.template("setup.py").unwrap(), &v)
+            .contains("name=\"proj\","));
         // Every builtin renders without leftovers.
         for (t, _) in &set.templates {
             let out = set.render(t, &v);
-            assert!(!out.contains("#parse") && !out.contains("${"), "{}: {out}", t.name);
+            assert!(
+                !out.contains("#parse") && !out.contains("${"),
+                "{}: {out}",
+                t.name
+            );
         }
     }
 
     #[test]
     fn file_header_adds_the_copyright_notice() {
         let set = TemplateSet::merged(&TemplateStore::default(), None);
-        let notice = expand_copyright("Copyright (c) $today.year $user.\nAll rights reserved.", now(), "proj", "jane", "a.py");
-        let file = NewFile { file_name: "a.py".into(), copyright: copyright_comment(&notice, "a.py"), ..Default::default() };
-        let out = set.render(set.template("Python pytest").unwrap(), &variables(&file, now()));
-        assert!(out.starts_with("# Copyright (c) 2026 jane.\n# All rights reserved.\n\nimport pytest\n"), "{out}");
-        let docker = NewFile { file_name: "Dockerfile".into(), copyright: copyright_comment(&notice, "Dockerfile"), ..Default::default() };
-        assert!(set.render(set.template("Dockerfile").unwrap(), &variables(&docker, now())).starts_with("# Copyright (c) 2026 jane.\n"));
+        let notice = expand_copyright(
+            "Copyright (c) $today.year $user.\nAll rights reserved.",
+            now(),
+            "proj",
+            "jane",
+            "a.py",
+        );
+        let file = NewFile {
+            file_name: "a.py".into(),
+            copyright: copyright_comment(&notice, "a.py"),
+            ..Default::default()
+        };
+        let out = set.render(
+            set.template("Python pytest").unwrap(),
+            &variables(&file, now()),
+        );
+        assert!(
+            out.starts_with(
+                "# Copyright (c) 2026 jane.\n# All rights reserved.\n\nimport pytest\n"
+            ),
+            "{out}"
+        );
+        let docker = NewFile {
+            file_name: "Dockerfile".into(),
+            copyright: copyright_comment(&notice, "Dockerfile"),
+            ..Default::default()
+        };
+        assert!(set
+            .render(
+                set.template("Dockerfile").unwrap(),
+                &variables(&docker, now())
+            )
+            .starts_with("# Copyright (c) 2026 jane.\n"));
         assert_eq!(copyright_comment(&notice, "data.json"), None);
-        assert_eq!(copyright_comment("(c) me", "index.html").as_deref(), Some("<!--\n  (c) me\n-->"));
-        assert_eq!(copyright_comment("(c) me", "app.js").as_deref(), Some("/*\n * (c) me\n */"));
-        assert_eq!(copyright_comment("(c) me\n\nmore", "requirements-dev.txt").as_deref(), Some("# (c) me\n#\n# more"));
+        assert_eq!(
+            copyright_comment("(c) me", "index.html").as_deref(),
+            Some("<!--\n  (c) me\n-->")
+        );
+        assert_eq!(
+            copyright_comment("(c) me", "app.js").as_deref(),
+            Some("/*\n * (c) me\n */")
+        );
+        assert_eq!(
+            copyright_comment("(c) me\n\nmore", "requirements-dev.txt").as_deref(),
+            Some("# (c) me\n#\n# more")
+        );
         assert_eq!(copyright_comment("  ", "a.py"), None);
     }
 
     #[test]
     fn project_templates_win_over_ide_templates_over_builtins() {
         let mut ide = TemplateStore::default();
-        ide.upsert(false, FileTemplate::new("Python File", "py", "module", "# ide\n", ""));
-        ide.upsert(false, FileTemplate::new("Django Model", "py", "models", "from django.db import models\n", ""));
-        ide.upsert(true, FileTemplate::new(FILE_HEADER, "py", "", "# header by ${USER}\n", ""));
+        ide.upsert(
+            false,
+            FileTemplate::new("Python File", "py", "module", "# ide\n", ""),
+        );
+        ide.upsert(
+            false,
+            FileTemplate::new(
+                "Django Model",
+                "py",
+                "models",
+                "from django.db import models\n",
+                "",
+            ),
+        );
+        ide.upsert(
+            true,
+            FileTemplate::new(FILE_HEADER, "py", "", "# header by ${USER}\n", ""),
+        );
         let mut project = TemplateStore::default();
-        project.upsert(false, FileTemplate::new("Django Model", "py", "models", "# project model\n", ""));
-        project.upsert(false, FileTemplate::new("Fixture", "json", "fixture", "[]\n", ""));
+        project.upsert(
+            false,
+            FileTemplate::new("Django Model", "py", "models", "# project model\n", ""),
+        );
+        project.upsert(
+            false,
+            FileTemplate::new("Fixture", "json", "fixture", "[]\n", ""),
+        );
         let set = TemplateSet::merged(&ide, Some(&project));
-        let origin = |n: &str| set.templates.iter().find(|(t, _)| t.name == n).map(|(_, o)| *o);
+        let origin = |n: &str| {
+            set.templates
+                .iter()
+                .find(|(t, _)| t.name == n)
+                .map(|(_, o)| *o)
+        };
         assert_eq!(origin("Python File"), Some(Origin::Modified));
         assert_eq!(origin("Django Model"), Some(Origin::Project));
         assert_eq!(origin("Fixture"), Some(Origin::Project));
         assert_eq!(origin("Python pytest"), Some(Origin::Builtin));
-        assert_eq!(set.template("Django Model").unwrap().body, "# project model\n");
-        assert_eq!(set.include("File Header.py").unwrap().body, "# header by ${USER}\n");
-        assert_eq!(set.include("File Header").unwrap().body, "# header by ${USER}\n");
+        assert_eq!(
+            set.template("Django Model").unwrap().body,
+            "# project model\n"
+        );
+        assert_eq!(
+            set.include("File Header.py").unwrap().body,
+            "# header by ${USER}\n"
+        );
+        assert_eq!(
+            set.include("File Header").unwrap().body,
+            "# header by ${USER}\n"
+        );
         let menu = set.new_menu();
         assert_eq!(menu.first().map(String::as_str), Some("Python File"));
         assert!(menu.contains(&"Fixture".to_string()));
@@ -1150,7 +1523,9 @@ mod tests {
         let mut t = set.template(".gitignore").unwrap().clone();
         t.enabled = false;
         hidden.upsert(false, t);
-        assert!(!TemplateSet::merged(&hidden, None).new_menu().contains(&".gitignore".to_string()));
+        assert!(!TemplateSet::merged(&hidden, None)
+            .new_menu()
+            .contains(&".gitignore".to_string()));
         assert!(hidden.remove(false, "Django Model") && !hidden.remove(false, "Django Model"));
     }
 
@@ -1160,7 +1535,10 @@ mod tests {
         let path = project_store_path(dir.path());
         assert_eq!(load_store(&path), TemplateStore::default());
         let mut store = TemplateStore::default();
-        store.upsert(false, FileTemplate::new("Fixture", "json", "fixture", "[]\n", "test data"));
+        store.upsert(
+            false,
+            FileTemplate::new("Fixture", "json", "fixture", "[]\n", "test data"),
+        );
         let before = generation();
         save_store(&path, &store).unwrap();
         assert!(generation() > before);
@@ -1180,13 +1558,34 @@ mod tests {
         assert_eq!(py.file_name_for("sub.dir/tool"), "sub.dir/tool.py");
         let docker = FileTemplate::new("Dockerfile", "", "Dockerfile", "", "");
         assert_eq!(docker.default_file_name(), "Dockerfile");
-        assert_eq!(FileTemplate::new("x", "md", "", "", "").default_file_name(), "untitled.md");
-        let v = variables(&NewFile { file_name: "test_api.py".into(), dir: PathBuf::from("pkg").join("sub"), project_name: "proj".into(), user: "jane".into(), copyright: None }, now());
+        assert_eq!(
+            FileTemplate::new("x", "md", "", "", "").default_file_name(),
+            "untitled.md"
+        );
+        let v = variables(
+            &NewFile {
+                file_name: "test_api.py".into(),
+                dir: PathBuf::from("pkg").join("sub"),
+                project_name: "proj".into(),
+                user: "jane".into(),
+                copyright: None,
+            },
+            now(),
+        );
         assert_eq!(v["NAME"], "test_api");
         assert_eq!(v["CLASS_NAME"], "TestApi");
         assert_eq!(v["PACKAGE_NAME"], "pkg.sub");
         assert_eq!(v["DIR_PATH"], "pkg/sub");
-        assert_eq!((v["DATE"].as_str(), v["TIME"].as_str(), v["YEAR"].as_str(), v["MONTH_NAME_SHORT"].as_str(), v["DAY_NAME_FULL"].as_str()), ("2026-10-10", "14:05", "2026", "Oct", "Saturday"));
+        assert_eq!(
+            (
+                v["DATE"].as_str(),
+                v["TIME"].as_str(),
+                v["YEAR"].as_str(),
+                v["MONTH_NAME_SHORT"].as_str(),
+                v["DAY_NAME_FULL"].as_str()
+            ),
+            ("2026-10-10", "14:05", "2026", "Oct", "Saturday")
+        );
         assert_eq!(v["COPYRIGHT"], "");
         assert_eq!(package_name(Path::new("my dir/pkg")), "");
         for (name, _) in VARIABLES {
@@ -1204,16 +1603,35 @@ mod tests {
     #[test]
     fn a_backslash_before_a_plain_hash_survives_save_as_template() {
         // `\#` reads as an escaped `#`, so the backslash used to be lost.
-        for text in ["pattern = re.compile(r\"\\#\")\n", "echo \\# x\n", "x = '\\#'\n", "a\\\\#b \\#if(x) \\\\$y \\$z\n", "\\#\n#\\#\\\n"] {
+        for text in [
+            "pattern = re.compile(r\"\\#\")\n",
+            "echo \\# x\n",
+            "x = '\\#'\n",
+            "a\\\\#b \\#if(x) \\\\$y \\$z\n",
+            "\\#\n#\\#\\\n",
+        ] {
             let escaped = escape_literal(text);
-            assert_eq!(try_render(&escaped, &vars(&[("x", "X"), ("y", "Y"), ("z", "Z")]), &|_| Some("INCLUDED".into())).as_deref(), Ok(text), "escaped as {escaped:?}");
+            assert_eq!(
+                try_render(
+                    &escaped,
+                    &vars(&[("x", "X"), ("y", "Y"), ("z", "Z")]),
+                    &|_| Some("INCLUDED".into())
+                )
+                .as_deref(),
+                Ok(text),
+                "escaped as {escaped:?}"
+            );
         }
     }
 
     #[test]
     fn any_text_survives_save_as_template() {
         // Random text made of the renderer's special characters and words.
-        const PIECES: &[&str] = &["#", "$", "\\", "!", "{", "}", "*", "(", ")", "\"", "'", "=", "==", "&&", "||", "if", "elseif", "else", "end", "set", "parse", "X", "NAME", "_", "1", " ", "\t", "\n", "##", "#*", "*#", "$!", "${", "#{", "\\#", "\\$", "$$", "é"];
+        const PIECES: &[&str] = &[
+            "#", "$", "\\", "!", "{", "}", "*", "(", ")", "\"", "'", "=", "==", "&&", "||", "if",
+            "elseif", "else", "end", "set", "parse", "X", "NAME", "_", "1", " ", "\t", "\n", "##",
+            "#*", "*#", "$!", "${", "#{", "\\#", "\\$", "$$", "é",
+        ];
         let vars = vars(&[("X", "1"), ("NAME", "api"), ("if", "IF"), ("set", "SET")]);
         let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
         let mut next = |n: usize| {
@@ -1226,7 +1644,11 @@ mod tests {
             let len = 1 + next(30);
             let text: String = (0..len).map(|_| PIECES[next(PIECES.len())]).collect();
             let escaped = escape_literal(&text);
-            assert_eq!(try_render(&escaped, &vars, &|_| Some("INCLUDED".into())).as_deref(), Ok(text.as_str()), "escaped as {escaped:?}");
+            assert_eq!(
+                try_render(&escaped, &vars, &|_| Some("INCLUDED".into())).as_deref(),
+                Ok(text.as_str()),
+                "escaped as {escaped:?}"
+            );
         }
     }
 
@@ -1239,27 +1661,74 @@ mod tests {
         let includes = |name: &str| (name == "A").then(|| bomb.clone());
         assert_eq!(try_render("#parse(\"A\")", &none, &includes), Err(TooLarge));
         assert!(render("#parse(\"A\")", &none, &includes).len() <= MAX_RENDER_BYTES);
-        let set = TemplateSet { templates: vec![(FileTemplate::new("Bomb", "py", "bomb", "#parse(\"A\")", ""), Origin::Project)], includes: vec![(FileTemplate::new("A", "", "", &bomb, ""), Origin::Project)] };
-        assert_eq!(set.try_render(set.template("Bomb").unwrap(), &none), Err(TooLarge));
+        let set = TemplateSet {
+            templates: vec![(
+                FileTemplate::new("Bomb", "py", "bomb", "#parse(\"A\")", ""),
+                Origin::Project,
+            )],
+            includes: vec![(FileTemplate::new("A", "", "", &bomb, ""), Origin::Project)],
+        };
+        assert_eq!(
+            set.try_render(set.template("Bomb").unwrap(), &none),
+            Err(TooLarge)
+        );
         // A #set that doubles its value, and copies of a long value.
-        let doubling = format!("#set ($A = \"ab\")\n{}${{A}}\n", "#set ($A = \"$A$A\")\n".repeat(64));
+        let doubling = format!(
+            "#set ($A = \"ab\")\n{}${{A}}\n",
+            "#set ($A = \"$A$A\")\n".repeat(64)
+        );
         assert_eq!(try_render(&doubling, &none, &|_| None), Err(TooLarge));
         let long = vars(&[("B", &"b".repeat(1 << 20))]);
-        assert_eq!(try_render(&"#set ($A = $B)\n".repeat(100), &long, &|_| None), Err(TooLarge));
-        assert_eq!(try_render(&"#if ($B == $B)y#end".repeat(100), &long, &|_| None), Err(TooLarge));
+        assert_eq!(
+            try_render(&"#set ($A = $B)\n".repeat(100), &long, &|_| None),
+            Err(TooLarge)
+        );
+        assert_eq!(
+            try_render(&"#if ($B == $B)y#end".repeat(100), &long, &|_| None),
+            Err(TooLarge)
+        );
         // Conditions nested too deeply (they used to recurse once per level).
         let x = vars(&[("X", "1")]);
-        assert_eq!(try_render(&format!("#if ({}$X{})y#end", "(".repeat(200), ")".repeat(200)), &x, &|_| None), Err(TooLarge));
-        assert_eq!(try_render(&format!("#if ({}$X)y#end", "!".repeat(500)), &x, &|_| None), Err(TooLarge));
+        assert_eq!(
+            try_render(
+                &format!("#if ({}$X{})y#end", "(".repeat(200), ")".repeat(200)),
+                &x,
+                &|_| None
+            ),
+            Err(TooLarge)
+        );
+        assert_eq!(
+            try_render(&format!("#if ({}$X)y#end", "!".repeat(500)), &x, &|_| None),
+            Err(TooLarge)
+        );
         // Openers that never close are not scanned to the end of the text once each.
-        for src in ["#if(".repeat(50_000), "#set (\"".repeat(50_000), "${".repeat(300_000), "$!{".repeat(200_000), "#{".repeat(300_000)] {
-            assert_eq!(try_render(&src, &none, &|_| None).as_deref(), Ok(src.as_str()));
+        for src in [
+            "#if(".repeat(50_000),
+            "#set (\"".repeat(50_000),
+            "${".repeat(300_000),
+            "$!{".repeat(200_000),
+            "#{".repeat(300_000),
+        ] {
+            assert_eq!(
+                try_render(&src, &none, &|_| None).as_deref(),
+                Ok(src.as_str())
+            );
         }
         // Normal templates are not affected, nor is an include parsed once per level.
-        assert_eq!(try_render("#if (((($X))) && !(!$X))yes#end", &x, &|_| None).as_deref(), Ok("yes"));
+        assert_eq!(
+            try_render("#if (((($X))) && !(!$X))yes#end", &x, &|_| None).as_deref(),
+            Ok("yes")
+        );
         let loop_once = |name: &str| (name == "Loop").then(|| "#parse(\"Loop\")x".to_string());
-        assert_eq!(try_render("#parse(\"Loop\")", &none, &loop_once).as_deref(), Ok("xxxxxxxx"));
-        assert!(start.elapsed() < std::time::Duration::from_secs(20), "took {:?}", start.elapsed());
+        assert_eq!(
+            try_render("#parse(\"Loop\")", &none, &loop_once).as_deref(),
+            Ok("xxxxxxxx")
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "took {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
@@ -1270,22 +1739,45 @@ mod tests {
         // Personal state is ignored, but not the whole directory: a negated pattern
         // only works when the directory itself is not excluded.
         // `**/` matches at any depth: a nested project's personal state stays out too.
-        assert!(lines.contains(&"**/.rustpy/*") && !lines.contains(&".rustpy/") && !lines.contains(&".rustpy"), "{text}");
-        for shared in ["runConfigurations.json", "dataSources.json", "fileTemplates.json"] {
-            assert!(lines.contains(&format!("!**/.rustpy/{shared}").as_str()), "{shared}: {text}");
+        assert!(
+            lines.contains(&"**/.rustpy/*")
+                && !lines.contains(&".rustpy/")
+                && !lines.contains(&".rustpy"),
+            "{text}"
+        );
+        for shared in [
+            "runConfigurations.json",
+            "dataSources.json",
+            "fileTemplates.json",
+        ] {
+            assert!(
+                lines.contains(&format!("!**/.rustpy/{shared}").as_str()),
+                "{shared}: {text}"
+            );
         }
-        assert!(lines.contains(&"__pycache__/") && lines.contains(&".venv/"), "{text}");
+        assert!(
+            lines.contains(&"__pycache__/") && lines.contains(&".venv/"),
+            "{text}"
+        );
     }
 
     #[test]
     fn templates_accept_only_names_with_their_extension() {
         let py = FileTemplate::new("Python File", "py", "script", "", "");
         assert!(py.accepts("tool.py") && py.accepts("pkg/Tool.PY") && py.accepts("gui.pyw"));
-        assert!(!py.accepts("notes.txt") && !py.accepts("Makefile") && !py.accepts("archive.py.bak"));
-        assert!(py.accepts(&py.file_name_for("Makefile")), "the extension is added to a bare name");
+        assert!(
+            !py.accepts("notes.txt") && !py.accepts("Makefile") && !py.accepts("archive.py.bak")
+        );
+        assert!(
+            py.accepts(&py.file_name_for("Makefile")),
+            "the extension is added to a bare name"
+        );
         let docker = FileTemplate::new("Dockerfile", "", "Dockerfile", "", "");
         assert!(docker.accepts("Dockerfile") && docker.accepts("Dockerfile.dev"));
-        assert!(FileTemplate::new("Stub", "pyi", "m", "", "").accepts("m.pyi") && !FileTemplate::new("Stub", "pyi", "m", "", "").accepts("m.py"));
+        assert!(
+            FileTemplate::new("Stub", "pyi", "m", "", "").accepts("m.pyi")
+                && !FileTemplate::new("Stub", "pyi", "m", "", "").accepts("m.py")
+        );
     }
 
     #[test]
@@ -1308,28 +1800,42 @@ mod tests {
         // what the byte budget charged; 64 includes of such text froze the UI.
         let openers = "#if(".repeat(250) + "\n";
         let (_, work) = tokenize_counted(&openers);
-        assert!(work < openers.len() * 2, "no `)` ahead: nothing to scan ({work} for {} bytes)", openers.len());
+        assert!(
+            work < openers.len() * 2,
+            "no `)` ahead: nothing to scan ({work} for {} bytes)",
+            openers.len()
+        );
         // With a `)` at the end of the line, every opener scans (up to its limit): charged.
         let closing = "#if(".repeat(250) + ")\n";
         let (_, work) = tokenize_counted(&closing);
-        assert!(work > closing.len() * 100, "work {work} for {} bytes", closing.len());
+        assert!(
+            work > closing.len() * 100,
+            "work {work} for {} bytes",
+            closing.len()
+        );
         let body = closing.repeat(64);
         let includes = |name: &str| (name == "A").then(|| body.clone());
         let start = std::time::Instant::now();
         let r = try_render(&"#parse(\"A\")\n".repeat(64), &BTreeMap::new(), &includes);
         assert!(r.is_err(), "the work budget stops it");
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
     }
-
 
     #[test]
     fn file_types_accept_their_other_spellings() {
         let yaml = FileTemplate::new("YAML File", "yaml", "config", "", "");
-        assert!(yaml.accepts("ci.yml") && yaml.accepts("docker-compose.yaml") && !yaml.accepts("notes.txt"));
+        assert!(
+            yaml.accepts("ci.yml")
+                && yaml.accepts("docker-compose.yaml")
+                && !yaml.accepts("notes.txt")
+        );
         let html = FileTemplate::new("HTML File", "html", "index", "", "");
         assert!(html.accepts("index.htm") && html.accepts("page.HTML"));
         let py = FileTemplate::new("Python File", "py", "main", "", "");
         assert!(py.accepts("tool.pyw") && !py.accepts("README.md"));
     }
-
 }

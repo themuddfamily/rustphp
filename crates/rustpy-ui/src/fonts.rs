@@ -27,10 +27,18 @@ const BUNDLED_EMOJI: &str = "NotoEmoji-Outline";
 /// Adds outline emoji usable by egui's glyph rasterizer, even before the
 /// installed-font scan. Bitmap-only system emoji fonts cannot be drawn here.
 pub fn install_emoji_fallback(defs: &mut FontDefinitions) {
-    defs.font_data.insert(BUNDLED_EMOJI.into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/NotoEmoji-Variable.ttf"))));
+    defs.font_data.insert(
+        BUNDLED_EMOJI.into(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/NotoEmoji-Variable.ttf"
+        ))),
+    );
     for fonts in defs.families.values_mut() {
         fonts.retain(|name| name != BUNDLED_EMOJI);
-        let at = fonts.iter().position(|name| name == "NotoEmoji-Regular" || name == "emoji-icon-font").unwrap_or(fonts.len());
+        let at = fonts
+            .iter()
+            .position(|name| name == "NotoEmoji-Regular" || name == "emoji-icon-font")
+            .unwrap_or(fonts.len());
         fonts.insert(at, BUNDLED_EMOJI.into());
     }
 }
@@ -58,7 +66,13 @@ impl Family {
     /// style; a face of the other style only when the family has none.
     pub fn face(&self, bold: bool, italic: bool) -> Option<&Face> {
         let target: i32 = if bold { 700 } else { 400 };
-        self.faces.iter().min_by_key(|f| (f.italic != italic, (i32::from(f.weight) - target).unsigned_abs(), f.weight))
+        self.faces.iter().min_by_key(|f| {
+            (
+                f.italic != italic,
+                (i32::from(f.weight) - target).unsigned_abs(),
+                f.weight,
+            )
+        })
     }
 }
 
@@ -69,15 +83,100 @@ pub const FALLBACKS: &[(&str, Option<char>, &[&str])] = &[
         "Chinese, Japanese, Korean",
         Some('中'),
         &[
-            "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK TC", "Noto Sans SC", "Noto Sans JP", "Source Han Sans SC", "Source Han Sans", "Microsoft YaHei UI", "Microsoft YaHei", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Malgun Gothic", "PingFang SC",
-            "Hiragino Sans GB", "Hiragino Sans", "Apple SD Gothic Neo", "WenQuanYi Zen Hei", "WenQuanYi Micro Hei", "Droid Sans Fallback", "IPAGothic", "IPAexGothic", "MS Gothic", "SimSun", "Arial Unicode MS",
+            "Noto Sans CJK SC",
+            "Noto Sans CJK JP",
+            "Noto Sans CJK KR",
+            "Noto Sans CJK TC",
+            "Noto Sans SC",
+            "Noto Sans JP",
+            "Source Han Sans SC",
+            "Source Han Sans",
+            "Microsoft YaHei UI",
+            "Microsoft YaHei",
+            "Yu Gothic UI",
+            "Yu Gothic",
+            "Meiryo",
+            "Malgun Gothic",
+            "PingFang SC",
+            "Hiragino Sans GB",
+            "Hiragino Sans",
+            "Apple SD Gothic Neo",
+            "WenQuanYi Zen Hei",
+            "WenQuanYi Micro Hei",
+            "Droid Sans Fallback",
+            "IPAGothic",
+            "IPAexGothic",
+            "MS Gothic",
+            "SimSun",
+            "Arial Unicode MS",
         ],
     ),
-    ("Arabic", Some('ع'), &["Noto Sans Arabic", "Noto Naskh Arabic", "Segoe UI", "Geeza Pro", "DejaVu Sans", "Tahoma", "Arial", "FreeSerif"]),
-    ("Hebrew", Some('א'), &["Noto Sans Hebrew", "Segoe UI", "Arial Hebrew", "DejaVu Sans", "Arial", "Tahoma", "FreeSans"]),
-    ("Thai", Some('ก'), &["Noto Sans Thai", "Leelawadee UI", "Thonburi", "Tahoma", "Loma", "Garuda", "Norasi", "FreeSerif"]),
-    ("Devanagari", Some('क'), &["Noto Sans Devanagari", "Nirmala UI", "Kohinoor Devanagari", "Mangal", "Lohit Devanagari", "FreeSans"]),
-    ("Other scripts and symbols", None, &["Noto Sans", "DejaVu Sans", "Segoe UI Symbol", "Segoe UI", "Arial Unicode MS", "FreeSans", "Symbola"]),
+    (
+        "Arabic",
+        Some('ع'),
+        &[
+            "Noto Sans Arabic",
+            "Noto Naskh Arabic",
+            "Segoe UI",
+            "Geeza Pro",
+            "DejaVu Sans",
+            "Tahoma",
+            "Arial",
+            "FreeSerif",
+        ],
+    ),
+    (
+        "Hebrew",
+        Some('א'),
+        &[
+            "Noto Sans Hebrew",
+            "Segoe UI",
+            "Arial Hebrew",
+            "DejaVu Sans",
+            "Arial",
+            "Tahoma",
+            "FreeSans",
+        ],
+    ),
+    (
+        "Thai",
+        Some('ก'),
+        &[
+            "Noto Sans Thai",
+            "Leelawadee UI",
+            "Thonburi",
+            "Tahoma",
+            "Loma",
+            "Garuda",
+            "Norasi",
+            "FreeSerif",
+        ],
+    ),
+    (
+        "Devanagari",
+        Some('क'),
+        &[
+            "Noto Sans Devanagari",
+            "Nirmala UI",
+            "Kohinoor Devanagari",
+            "Mangal",
+            "Lohit Devanagari",
+            "FreeSans",
+        ],
+    ),
+    (
+        "Other scripts and symbols",
+        None,
+        &[
+            "Noto Sans",
+            "DejaVu Sans",
+            "Segoe UI Symbol",
+            "Segoe UI",
+            "Arial Unicode MS",
+            "FreeSans",
+            "Symbola",
+        ],
+    ),
 ];
 
 /// The installed font families (sorted by name) and the fallbacks chosen among them.
@@ -92,7 +191,17 @@ pub struct SystemFonts {
 /// Monospaced families whose files do not say so (FreeMono).
 fn looks_monospaced(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    ["mono", "code", "courier", "consol", "terminal", "fixed", "typewriter"].iter().any(|w| n.contains(w))
+    [
+        "mono",
+        "code",
+        "courier",
+        "consol",
+        "terminal",
+        "fixed",
+        "typewriter",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
 }
 
 impl SystemFonts {
@@ -110,12 +219,25 @@ impl SystemFonts {
                 };
                 let name = f.families.first()?.0.clone();
                 ids.insert((path.clone(), f.index), f.id);
-                Some((name, f.monospaced, Face { path, index: f.index, weight: f.weight.0, italic: f.style != fontdb::Style::Normal }))
+                Some((
+                    name,
+                    f.monospaced,
+                    Face {
+                        path,
+                        index: f.index,
+                        weight: f.weight.0,
+                        italic: f.style != fontdb::Style::Normal,
+                    },
+                ))
             })
             .collect();
         let mut fonts = Self::from_faces(faces);
         // Coverage is read through fontdb's memory map: no candidate file is read whole.
-        fonts.fallbacks = fonts.pick_fallbacks(|face, c| ids.get(&(face.path.clone(), face.index)).and_then(|id| db.with_face_data(*id, |data, index| has_char(data, index, c))).unwrap_or(false));
+        fonts.fallbacks = fonts.pick_fallbacks(|face, c| {
+            ids.get(&(face.path.clone(), face.index))
+                .and_then(|id| db.with_face_data(*id, |data, index| has_char(data, index, c)))
+                .unwrap_or(false)
+        });
         fonts
     }
 
@@ -128,13 +250,26 @@ impl SystemFonts {
             if name.is_empty() || name.starts_with('.') {
                 continue;
             }
-            let family = by_name.entry(name.to_lowercase()).or_insert_with(|| Family { name: name.clone(), monospace: false, faces: Vec::new() });
+            let family = by_name
+                .entry(name.to_lowercase())
+                .or_insert_with(|| Family {
+                    name: name.clone(),
+                    monospace: false,
+                    faces: Vec::new(),
+                });
             family.monospace |= mono || looks_monospaced(&name);
-            if !family.faces.iter().any(|f| f.weight == face.weight && f.italic == face.italic) {
+            if !family
+                .faces
+                .iter()
+                .any(|f| f.weight == face.weight && f.italic == face.italic)
+            {
                 family.faces.push(face);
             }
         }
-        SystemFonts { families: by_name.into_values().collect(), fallbacks: Vec::new() }
+        SystemFonts {
+            families: by_name.into_values().collect(),
+            fallbacks: Vec::new(),
+        }
     }
 
     /// The family called `name` (any case).
@@ -146,7 +281,13 @@ impl SystemFonts {
     /// Family names for a font chooser: only monospaced ones with `monospace_only`.
     /// Emoji fonts (color bitmaps, no letters) are left out.
     pub fn names(&self, monospace_only: bool) -> Vec<String> {
-        self.families.iter().filter(|f| (!monospace_only || f.monospace) && !f.name.to_ascii_lowercase().contains("emoji")).map(|f| f.name.clone()).collect()
+        self.families
+            .iter()
+            .filter(|f| {
+                (!monospace_only || f.monospace) && !f.name.to_ascii_lowercase().contains("emoji")
+            })
+            .map(|f| f.name.clone())
+            .collect()
     }
 
     /// For each group of [`FALLBACKS`], the regular face of the first
@@ -154,10 +295,15 @@ impl SystemFonts {
     pub fn pick_fallbacks(&self, covers: impl Fn(&Face, char) -> bool) -> Vec<(String, Face)> {
         let mut out: Vec<(String, Face)> = Vec::new();
         for (_, sample, candidates) in FALLBACKS {
-            let found = candidates.iter().filter_map(|c| self.family(c)).find_map(|family| {
-                let face = family.face(false, false)?;
-                sample.is_none_or(|c| covers(face, c)).then(|| (family.name.clone(), face.clone()))
-            });
+            let found = candidates
+                .iter()
+                .filter_map(|c| self.family(c))
+                .find_map(|family| {
+                    let face = family.face(false, false)?;
+                    sample
+                        .is_none_or(|c| covers(face, c))
+                        .then(|| (family.name.clone(), face.clone()))
+                });
             if let Some((name, face)) = found {
                 if !out.iter().any(|(n, _)| *n == name) {
                     out.push((name, face));
@@ -182,8 +328,14 @@ const LIGATURE_FEATURES: [&[u8; 4]; 4] = [b"liga", b"clig", b"dlig", b"calt"];
 
 /// Byte offsets of the feature tags in the GSUB feature list of face `index`.
 fn gsub_feature_tags(font: &[u8], index: u32) -> Option<Vec<usize>> {
-    let u16_at = |o: usize| font.get(o..o + 2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])));
-    let u32_at = |o: usize| font.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let u16_at = |o: usize| {
+        font.get(o..o + 2)
+            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+    };
+    let u32_at = |o: usize| {
+        font.get(o..o + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
     let dir = if font.get(0..4)? == b"ttcf" {
         if index as usize >= u32_at(8)? {
             return None;
@@ -193,7 +345,9 @@ fn gsub_feature_tags(font: &[u8], index: u32) -> Option<Vec<usize>> {
         0
     };
     let tables = u16_at(dir + 4)?;
-    let record = (0..tables).map(|i| dir + 12 + 16 * i).find(|&r| font.get(r..r + 4) == Some(&b"GSUB"[..]))?;
+    let record = (0..tables)
+        .map(|i| dir + 12 + 16 * i)
+        .find(|&r| font.get(r..r + 4) == Some(&b"GSUB"[..]))?;
     let gsub = u32_at(record + 8)?;
     let list = gsub + u16_at(gsub + 6)?;
     let count = u16_at(list)?;
@@ -203,7 +357,11 @@ fn gsub_feature_tags(font: &[u8], index: u32) -> Option<Vec<usize>> {
 
 /// The tags of the GSUB features of face `index` (for tests and diagnostics).
 pub fn gsub_features(font: &[u8], index: u32) -> Vec<String> {
-    gsub_feature_tags(font, index).unwrap_or_default().into_iter().map(|t| String::from_utf8_lossy(&font[t..t + 4]).into_owned()).collect()
+    gsub_feature_tags(font, index)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| String::from_utf8_lossy(&font[t..t + 4]).into_owned())
+        .collect()
 }
 
 /// The font with its ligature features switched off: their tags in the GSUB
@@ -228,7 +386,12 @@ pub fn without_ligatures(font: &[u8], index: u32) -> Option<Vec<u8>> {
 static LOADED: Mutex<Option<HashMap<String, &'static [u8]>>> = Mutex::new(None);
 
 fn cached(key: String, make: impl FnOnce() -> Option<Vec<u8>>) -> Option<&'static [u8]> {
-    if let Some(bytes) = LOADED.lock().ok()?.get_or_insert_with(HashMap::new).get(&key) {
+    if let Some(bytes) = LOADED
+        .lock()
+        .ok()?
+        .get_or_insert_with(HashMap::new)
+        .get(&key)
+    {
         return Some(bytes);
     }
     // Made without the lock: reading a big font file takes a while.
@@ -250,7 +413,10 @@ fn font_bytes(path: &Path) -> Option<&'static [u8]> {
 
 /// `bytes` (known as `key`) without ligatures; `bytes` itself when it has none.
 fn no_ligatures(key: &str, bytes: &'static [u8], index: u32) -> &'static [u8] {
-    cached(format!("{key}#{index}#no-ligatures"), || without_ligatures(bytes, index)).unwrap_or(bytes)
+    cached(format!("{key}#{index}#no-ligatures"), || {
+        without_ligatures(bytes, index)
+    })
+    .unwrap_or(bytes)
 }
 
 /// egui font data for `face` (as bold, ligatures on or off); `None` when the
@@ -258,7 +424,11 @@ fn no_ligatures(key: &str, bytes: &'static [u8], index: u32) -> &'static [u8] {
 fn face_data(face: &Face, bold: bool, ligatures: bool) -> Option<FontData> {
     let mut bytes = font_bytes(&face.path)?;
     if skrifa::FontRef::from_index(bytes, face.index).is_err() {
-        log::warn!("font {} (face {}) cannot be read", face.path.display(), face.index);
+        log::warn!(
+            "font {} (face {}) cannot be read",
+            face.path.display(),
+            face.index
+        );
         return None;
     }
     if !ligatures {
@@ -270,7 +440,10 @@ fn face_data(face: &Face, bold: bool, ligatures: bool) -> Option<FontData> {
     if bold && face.weight < 600 {
         let wght = egui::epaint::text::Tag::new(b"wght");
         if let Some(axis) = data.variation_axes().into_iter().find(|a| a.tag == wght) {
-            data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", 700.0_f32.clamp(axis.range.min, axis.range.max))]);
+            data.tweak.coords = egui::epaint::text::VariationCoords::new([(
+                b"wght",
+                700.0_f32.clamp(axis.range.min, axis.range.max),
+            )]);
         }
     }
     Some(data)
@@ -288,7 +461,11 @@ pub struct FontChoice {
 
 impl FontChoice {
     pub fn from_settings(settings: &rustpy_settings::Settings) -> Self {
-        Self { editor_family: settings.editor.font_family.trim().to_string(), ui_family: settings.appearance.ui_font_family.trim().to_string(), ligatures: settings.editor.enable_ligatures }
+        Self {
+            editor_family: settings.editor.font_family.trim().to_string(),
+            ui_family: settings.appearance.ui_font_family.trim().to_string(),
+            ligatures: settings.editor.enable_ligatures,
+        }
     }
 }
 
@@ -300,15 +477,27 @@ pub fn is_bundled_editor_font(family: &str) -> bool {
 /// The font definitions for `choice`: the bundled fonts, the chosen editor
 /// and UI families when installed, and (with `fallbacks`) the fallback fonts
 /// after every family's own fonts.
-pub fn definitions(choice: &FontChoice, system: Option<&SystemFonts>, fallbacks: bool) -> FontDefinitions {
+pub fn definitions(
+    choice: &FontChoice,
+    system: Option<&SystemFonts>,
+    fallbacks: bool,
+) -> FontDefinitions {
     let mut defs = theme::bundled_font_definitions();
-    let editor = system.filter(|_| !is_bundled_editor_font(&choice.editor_family)).and_then(|s| s.family(&choice.editor_family));
+    let editor = system
+        .filter(|_| !is_bundled_editor_font(&choice.editor_family))
+        .and_then(|s| s.family(&choice.editor_family));
     for (slot, bold, italic, bundled) in theme::BUNDLED_MONO_FACES {
         if !choice.ligatures {
             let bytes = no_ligatures(slot, bundled, 0);
-            defs.font_data.insert(slot.to_string(), Arc::new(FontData::from_static(bytes)));
+            defs.font_data
+                .insert(slot.to_string(), Arc::new(FontData::from_static(bytes)));
         }
-        let Some(data) = editor.and_then(|f| f.face(bold, italic)).and_then(|face| face_data(face, bold, choice.ligatures)) else { continue };
+        let Some(data) = editor
+            .and_then(|f| f.face(bold, italic))
+            .and_then(|face| face_data(face, bold, choice.ligatures))
+        else {
+            continue;
+        };
         // The chosen font first; rustphp Mono stays for the characters it lacks.
         let key = format!("editor: {slot}");
         defs.font_data.insert(key.clone(), Arc::new(data));
@@ -321,7 +510,10 @@ pub fn definitions(choice: &FontChoice, system: Option<&SystemFonts>, fallbacks:
             }
         }
     }
-    let ui = system.filter(|_| !choice.ui_family.is_empty()).and_then(|s| s.family(&choice.ui_family)).and_then(|f| f.face(false, false));
+    let ui = system
+        .filter(|_| !choice.ui_family.is_empty())
+        .and_then(|s| s.family(&choice.ui_family))
+        .and_then(|f| f.face(false, false));
     if let Some(data) = ui.and_then(|face| face_data(face, false, true)) {
         defs.font_data.insert("ui".into(), Arc::new(data));
         if let Some(list) = defs.families.get_mut(&FontFamily::Proportional) {
@@ -330,7 +522,9 @@ pub fn definitions(choice: &FontChoice, system: Option<&SystemFonts>, fallbacks:
     }
     if fallbacks {
         for (name, face) in system.map(|s| s.fallbacks.as_slice()).unwrap_or_default() {
-            let Some(data) = face_data(face, false, true) else { continue };
+            let Some(data) = face_data(face, false, true) else {
+                continue;
+            };
             let key = format!("fallback: {name}");
             defs.font_data.insert(key.clone(), Arc::new(data));
             for list in defs.families.values_mut() {
@@ -355,7 +549,13 @@ struct State {
     generation: u64,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { system: None, scan: None, scanned: false, applied: None, generation: 0 });
+static STATE: Mutex<State> = Mutex::new(State {
+    system: None,
+    scan: None,
+    scanned: false,
+    applied: None,
+    generation: 0,
+});
 
 fn cache_path() -> PathBuf {
     rustpy_settings::Settings::config_dir().join("font_cache.json")
@@ -393,16 +593,18 @@ pub fn start(ctx: &egui::Context, choice: &FontChoice) {
     let (tx, rx) = channel();
     st.scan = Some(rx);
     let ctx = ctx.clone();
-    let spawned = std::thread::Builder::new().name("font-scan".into()).spawn(move || {
-        let fonts = SystemFonts::scan();
-        // Read the fallback files here rather than on the UI thread.
-        for (_, face) in &fonts.fallbacks {
-            let _ = font_bytes(&face.path);
-        }
-        save_cache(&fonts);
-        let _ = tx.send(fonts);
-        ctx.request_repaint();
-    });
+    let spawned = std::thread::Builder::new()
+        .name("font-scan".into())
+        .spawn(move || {
+            let fonts = SystemFonts::scan();
+            // Read the fallback files here rather than on the UI thread.
+            for (_, face) in &fonts.fallbacks {
+                let _ = font_bytes(&face.path);
+            }
+            save_cache(&fonts);
+            let _ = tx.send(fonts);
+            ctx.request_repaint();
+        });
     if let Err(e) = spawned {
         log::warn!("cannot scan the installed fonts: {e}");
         st.scan = None;
@@ -414,7 +616,16 @@ pub fn start(ctx: &egui::Context, choice: &FontChoice) {
 pub fn update(ctx: &egui::Context, choice: &FontChoice) {
     let Ok(mut st) = STATE.lock() else { return };
     if let Some(fonts) = st.scan.as_ref().and_then(|rx| rx.try_recv().ok()) {
-        log::info!("fonts: {} installed families, fallbacks: {}", fonts.families.len(), fonts.fallbacks.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "));
+        log::info!(
+            "fonts: {} installed families, fallbacks: {}",
+            fonts.families.len(),
+            fonts
+                .fallbacks
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         st.system = Some(Arc::new(fonts));
         st.scan = None;
         st.scanned = true;
@@ -449,7 +660,16 @@ pub fn is_installed(family: &str) -> Option<bool> {
 
 /// The fallback families in use (empty until the scan finished).
 pub fn fallback_names() -> Vec<String> {
-    STATE.lock().ok().filter(|st| st.scanned).and_then(|st| st.system.as_ref().map(|s| s.fallbacks.iter().map(|(n, _)| n.clone()).collect())).unwrap_or_default()
+    STATE
+        .lock()
+        .ok()
+        .filter(|st| st.scanned)
+        .and_then(|st| {
+            st.system
+                .as_ref()
+                .map(|s| s.fallbacks.iter().map(|(n, _)| n.clone()).collect())
+        })
+        .unwrap_or_default()
 }
 
 /// Whether the installed fonts are still being scanned.
@@ -462,37 +682,106 @@ mod tests {
     use super::*;
 
     fn face(path: &str, weight: u16, italic: bool) -> Face {
-        Face { path: PathBuf::from(path), index: 0, weight, italic }
+        Face {
+            path: PathBuf::from(path),
+            index: 0,
+            weight,
+            italic,
+        }
     }
 
     fn fonts() -> SystemFonts {
         SystemFonts::from_faces([
-            ("Fira Code".to_string(), true, face("/f/FiraCode-Regular.ttf", 400, false)),
-            ("Fira Code".to_string(), true, face("/f/FiraCode-Bold.ttf", 700, false)),
-            ("Fira Code".to_string(), true, face("/f/FiraCode-Light.ttf", 300, false)),
-            ("fira code".to_string(), true, face("/f/FiraCode-Regular-dup.ttf", 400, false)),
-            ("DejaVu Sans".to_string(), false, face("/f/DejaVuSans.ttf", 400, false)),
-            ("DejaVu Sans".to_string(), false, face("/f/DejaVuSans-Oblique.ttf", 400, true)),
-            ("FreeMono".to_string(), false, face("/f/FreeMono.ttf", 400, false)),
-            ("WenQuanYi Zen Hei".to_string(), false, face("/f/wqy-zenhei.ttc", 500, false)),
-            ("Noto Color Emoji".to_string(), true, face("/f/NotoColorEmoji.ttf", 400, false)),
-            (".SF NS".to_string(), false, face("/f/hidden.ttf", 400, false)),
+            (
+                "Fira Code".to_string(),
+                true,
+                face("/f/FiraCode-Regular.ttf", 400, false),
+            ),
+            (
+                "Fira Code".to_string(),
+                true,
+                face("/f/FiraCode-Bold.ttf", 700, false),
+            ),
+            (
+                "Fira Code".to_string(),
+                true,
+                face("/f/FiraCode-Light.ttf", 300, false),
+            ),
+            (
+                "fira code".to_string(),
+                true,
+                face("/f/FiraCode-Regular-dup.ttf", 400, false),
+            ),
+            (
+                "DejaVu Sans".to_string(),
+                false,
+                face("/f/DejaVuSans.ttf", 400, false),
+            ),
+            (
+                "DejaVu Sans".to_string(),
+                false,
+                face("/f/DejaVuSans-Oblique.ttf", 400, true),
+            ),
+            (
+                "FreeMono".to_string(),
+                false,
+                face("/f/FreeMono.ttf", 400, false),
+            ),
+            (
+                "WenQuanYi Zen Hei".to_string(),
+                false,
+                face("/f/wqy-zenhei.ttc", 500, false),
+            ),
+            (
+                "Noto Color Emoji".to_string(),
+                true,
+                face("/f/NotoColorEmoji.ttf", 400, false),
+            ),
+            (
+                ".SF NS".to_string(),
+                false,
+                face("/f/hidden.ttf", 400, false),
+            ),
         ])
     }
 
     #[test]
     fn families_group_faces_and_pick_the_nearest_face() {
         let f = fonts();
-        assert_eq!(f.families.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["DejaVu Sans", "Fira Code", "FreeMono", "Noto Color Emoji", "WenQuanYi Zen Hei"]);
+        assert_eq!(
+            f.families
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "DejaVu Sans",
+                "Fira Code",
+                "FreeMono",
+                "Noto Color Emoji",
+                "WenQuanYi Zen Hei"
+            ]
+        );
         let fira = f.family("FIRA CODE").unwrap();
-        assert_eq!(fira.faces.len(), 3, "a second face with the same weight and style is dropped");
+        assert_eq!(
+            fira.faces.len(),
+            3,
+            "a second face with the same weight and style is dropped"
+        );
         assert_eq!(fira.face(false, false).unwrap().weight, 400);
         assert_eq!(fira.face(true, false).unwrap().weight, 700);
-        assert_eq!(fira.face(true, true).unwrap().weight, 700, "no italic: the upright bold face");
+        assert_eq!(
+            fira.face(true, true).unwrap().weight,
+            700,
+            "no italic: the upright bold face"
+        );
         let dejavu = f.family("DejaVu Sans").unwrap();
         assert!(dejavu.face(false, true).unwrap().italic);
         assert!(!dejavu.face(false, false).unwrap().italic);
-        assert_eq!(f.names(true), ["Fira Code", "FreeMono"], "FreeMono is monospaced by its name; no emoji font");
+        assert_eq!(
+            f.names(true),
+            ["Fira Code", "FreeMono"],
+            "FreeMono is monospaced by its name; no emoji font"
+        );
         assert_eq!(f.names(false).len(), 4);
         assert!(f.family("Comic Sans").is_none());
     }
@@ -506,11 +795,19 @@ mod tests {
             'ع' | 'א' => face.path.ends_with("DejaVuSans.ttf"),
             _ => false,
         };
-        let names: Vec<String> = f.pick_fallbacks(covers).into_iter().map(|(n, _)| n).collect();
+        let names: Vec<String> = f
+            .pick_fallbacks(covers)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         assert_eq!(names, ["WenQuanYi Zen Hei", "DejaVu Sans"]);
         // A family that lacks the script is skipped for the next one.
         let none = f.pick_fallbacks(|_, _| false);
-        assert_eq!(none.into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["DejaVu Sans"], "only the group without a sample character");
+        assert_eq!(
+            none.into_iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            ["DejaVu Sans"],
+            "only the group without a sample character"
+        );
     }
 
     #[test]
@@ -522,7 +819,10 @@ mod tests {
             assert!(f.family(&family.name.to_uppercase()).is_some());
         }
         for (name, face) in &f.fallbacks {
-            assert!(f.family(name).is_some_and(|fam| fam.faces.contains(face)), "{name}");
+            assert!(
+                f.family(name).is_some_and(|fam| fam.faces.contains(face)),
+                "{name}"
+            );
         }
     }
 
@@ -538,7 +838,10 @@ mod tests {
     fn ligature_features_can_be_switched_off() {
         let (_, _, _, regular) = theme::BUNDLED_MONO_FACES[0];
         let before = gsub_features(regular, 0);
-        assert!(before.iter().any(|t| t == "calt"), "rustphp Mono has its ligatures in calt: {before:?}");
+        assert!(
+            before.iter().any(|t| t == "calt"),
+            "rustphp Mono has its ligatures in calt: {before:?}"
+        );
         let patched = without_ligatures(regular, 0).expect("has ligatures");
         let after = gsub_features(&patched, 0);
         assert_eq!(before.len(), after.len());
@@ -552,9 +855,15 @@ mod tests {
         let mut sorted = after.clone();
         sorted.sort();
         assert_eq!(sorted, after, "the feature list stays sorted");
-        assert!(without_ligatures(&patched, 0).is_none(), "nothing left to switch off");
+        assert!(
+            without_ligatures(&patched, 0).is_none(),
+            "nothing left to switch off"
+        );
         assert!(without_ligatures(b"not a font", 0).is_none());
-        assert!(gsub_features(&regular[..100], 0).is_empty(), "a truncated file is no font");
+        assert!(
+            gsub_features(&regular[..100], 0).is_empty(),
+            "a truncated file is no font"
+        );
     }
 
     /// The glyphs egui draws for each of `texts` in a family made of `font`
@@ -564,9 +873,16 @@ mod tests {
         let ctx = egui::Context::default();
         let mut defs = FontDefinitions::empty();
         // Without subpixel binning a glyph has one place whatever its x position.
-        let data = FontData::from_static(font).tweak(egui::FontTweak { subpixel_binning: Some(false), ..Default::default() });
+        let data = FontData::from_static(font).tweak(egui::FontTweak {
+            subpixel_binning: Some(false),
+            ..Default::default()
+        });
         defs.font_data.insert("t".into(), Arc::new(data));
-        for family in [FontFamily::Name("t".into()), FontFamily::Proportional, FontFamily::Monospace] {
+        for family in [
+            FontFamily::Name("t".into()),
+            FontFamily::Proportional,
+            FontFamily::Monospace,
+        ] {
             defs.families.insert(family, vec!["t".into()]);
         }
         ctx.set_fonts(defs);
@@ -576,8 +892,16 @@ mod tests {
                 out = texts
                     .iter()
                     .map(|text| {
-                        let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::new(14.0, FontFamily::Name("t".into())), egui::Color32::WHITE);
-                        galley.rows.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.uv_rect.min, g.uv_rect.max))).collect()
+                        let galley = ui.painter().layout_no_wrap(
+                            text.to_string(),
+                            egui::FontId::new(14.0, FontFamily::Name("t".into())),
+                            egui::Color32::WHITE,
+                        );
+                        galley
+                            .rows
+                            .iter()
+                            .flat_map(|r| r.glyphs.iter().map(|g| (g.uv_rect.min, g.uv_rect.max)))
+                            .collect()
                     })
                     .collect();
             });
@@ -590,10 +914,19 @@ mod tests {
     fn without_ligatures_the_shaper_draws_plain_glyphs() {
         let (_, _, _, regular) = theme::BUNDLED_MONO_FACES[0];
         let g = glyphs(regular, &["-", ">", "->"]);
-        assert_ne!((g[2][0], g[2][1]), (g[0][0], g[1][0]), "with ligatures, '->' is drawn as an arrow");
-        let patched: &'static [u8] = Box::leak(without_ligatures(regular, 0).unwrap().into_boxed_slice());
+        assert_ne!(
+            (g[2][0], g[2][1]),
+            (g[0][0], g[1][0]),
+            "with ligatures, '->' is drawn as an arrow"
+        );
+        let patched: &'static [u8] =
+            Box::leak(without_ligatures(regular, 0).unwrap().into_boxed_slice());
         let g = glyphs(patched, &["-", ">", "->"]);
-        assert_eq!((g[2][0], g[2][1]), (g[0][0], g[1][0]), "without them it is a plain '-' and '>'");
+        assert_eq!(
+            (g[2][0], g[2][1]),
+            (g[0][0], g[1][0]),
+            "without them it is a plain '-' and '>'"
+        );
     }
 
     /// Check rasterized glyphs, not just character maps: bitmap emoji fonts
@@ -608,22 +941,47 @@ mod tests {
             let mut full = ctx.run_ui(Default::default(), |ui| {
                 for (name, _, _, _) in theme::BUNDLED_MONO_FACES {
                     let id = egui::FontId::new(16.0, FontFamily::Name(name.into()));
-                    let layout = |text: &str| ui.painter().layout_no_wrap(text.into(), id.clone(), egui::Color32::WHITE);
+                    let layout = |text: &str| {
+                        ui.painter()
+                            .layout_no_wrap(text.into(), id.clone(), egui::Color32::WHITE)
+                    };
                     let atlas = |galley: &egui::Galley| {
-                        galley.rows.iter().flat_map(|row| row.glyphs.iter().map(|g| (g.uv_rect.min, g.uv_rect.max))).collect::<Vec<_>>()
+                        galley
+                            .rows
+                            .iter()
+                            .flat_map(|row| {
+                                row.glyphs.iter().map(|g| (g.uv_rect.min, g.uv_rect.max))
+                            })
+                            .collect::<Vec<_>>()
                     };
                     let missing = atlas(&layout("\u{10ffff}"));
                     let cell = layout("M").size().x;
-                    for text in ["🙂", "🫠", "😀", "🚀", "❤", "👍", "👍🏽", "🇬🇧", "👨‍👩‍👧‍👦"] {
+                    for text in ["🙂", "🫠", "😀", "🚀", "❤", "👍", "👍🏽", "🇬🇧", "👨‍👩‍👧‍👦"]
+                    {
                         let galley = layout(text);
                         let drawn = atlas(&galley);
-                        assert_ne!(drawn, missing, "{name}: {text} must not be the missing glyph");
-                        assert!(drawn.iter().any(|(min, max)| max[0] > min[0] && max[1] > min[1]), "{name}: {text} must occupy the atlas");
-                        assert!(galley.size().x > 0.0 && galley.size().x <= 3.0 * cell, "{name}: {text} has usable dimensions: {:?}", galley.size());
+                        assert_ne!(
+                            drawn, missing,
+                            "{name}: {text} must not be the missing glyph"
+                        );
+                        assert!(
+                            drawn
+                                .iter()
+                                .any(|(min, max)| max[0] > min[0] && max[1] > min[1]),
+                            "{name}: {text} must occupy the atlas"
+                        );
+                        assert!(
+                            galley.size().x > 0.0 && galley.size().x <= 3.0 * cell,
+                            "{name}: {text} has usable dimensions: {:?}",
+                            galley.size()
+                        );
                     }
                     let width = layout("iiii").size().x;
                     for text in ["WWWW", "0000"] {
-                        assert!((layout(text).size().x - width).abs() < 0.01, "{name}: Latin remains monospaced");
+                        assert!(
+                            (layout(text).size().x - width).abs() < 0.01,
+                            "{name}: Latin remains monospaced"
+                        );
                     }
                 }
             });
@@ -635,7 +993,14 @@ mod tests {
     fn modern_emoji_draw_with_bundled_editor_fonts_before_the_scan() {
         assert_editor_emoji_drawn(theme::bundled_font_definitions());
         for ligatures in [false, true] {
-            let defs = definitions(&FontChoice { ligatures, ..Default::default() }, None, false);
+            let defs = definitions(
+                &FontChoice {
+                    ligatures,
+                    ..Default::default()
+                },
+                None,
+                false,
+            );
             assert_editor_emoji_drawn(defs);
         }
     }
@@ -648,7 +1013,10 @@ mod tests {
         install_emoji_fallback(&mut defs);
         assert_eq!(defs.families, once);
         for (name, _, _, _) in theme::BUNDLED_MONO_FACES {
-            assert_eq!(defs.families[&FontFamily::Name(name.into())], [name, BUNDLED_EMOJI, "NotoEmoji-Regular", "emoji-icon-font"]);
+            assert_eq!(
+                defs.families[&FontFamily::Name(name.into())],
+                [name, BUNDLED_EMOJI, "NotoEmoji-Regular", "emoji-icon-font"]
+            );
         }
     }
 
@@ -661,36 +1029,115 @@ mod tests {
         for (slot, bold, italic, bytes) in theme::BUNDLED_MONO_FACES {
             let path = dir.join(format!("{slot}.ttf"));
             std::fs::write(&path, bytes).unwrap();
-            faces.push(("Test Mono".to_string(), true, Face { path, index: 0, weight: if bold { 700 } else { 400 }, italic }));
+            faces.push((
+                "Test Mono".to_string(),
+                true,
+                Face {
+                    path,
+                    index: 0,
+                    weight: if bold { 700 } else { 400 },
+                    italic,
+                },
+            ));
         }
         let broken = dir.join("broken.ttf");
         std::fs::write(&broken, b"not a font").unwrap();
-        faces.push(("Broken Sans".to_string(), false, Face { path: broken.clone(), index: 0, weight: 400, italic: false }));
+        faces.push((
+            "Broken Sans".to_string(),
+            false,
+            Face {
+                path: broken.clone(),
+                index: 0,
+                weight: 400,
+                italic: false,
+            },
+        ));
         let mut system = SystemFonts::from_faces(faces);
-        system.fallbacks = vec![("Test Mono".into(), system.family("Test Mono").unwrap().faces[0].clone()), ("Broken Sans".into(), Face { path: broken, index: 0, weight: 400, italic: false })];
-        let choice = FontChoice { editor_family: "test mono".into(), ui_family: "Test Mono".into(), ligatures: true };
+        system.fallbacks = vec![
+            (
+                "Test Mono".into(),
+                system.family("Test Mono").unwrap().faces[0].clone(),
+            ),
+            (
+                "Broken Sans".into(),
+                Face {
+                    path: broken,
+                    index: 0,
+                    weight: 400,
+                    italic: false,
+                },
+            ),
+        ];
+        let choice = FontChoice {
+            editor_family: "test mono".into(),
+            ui_family: "Test Mono".into(),
+            ligatures: true,
+        };
         let defs = definitions(&choice, Some(&system), true);
         assert_editor_emoji_drawn(defs.clone());
-        assert_editor_emoji_drawn(definitions(&FontChoice { ligatures: false, ..choice.clone() }, Some(&system), true));
+        assert_editor_emoji_drawn(definitions(
+            &FontChoice {
+                ligatures: false,
+                ..choice.clone()
+            },
+            Some(&system),
+            true,
+        ));
         let family = |f: FontFamily| defs.families[&f].clone();
-        assert_eq!(family(FontFamily::Name(MONO_REGULAR.into()))[..2], ["editor: rustphpMono".to_string(), MONO_REGULAR.to_string()]);
-        assert_eq!(family(FontFamily::Name(theme::MONO_BOLD.into()))[0], "editor: rustphpMono-Bold");
+        assert_eq!(
+            family(FontFamily::Name(MONO_REGULAR.into()))[..2],
+            [
+                "editor: rustphpMono".to_string(),
+                MONO_REGULAR.to_string()
+            ]
+        );
+        assert_eq!(
+            family(FontFamily::Name(theme::MONO_BOLD.into()))[0],
+            "editor: rustphpMono-Bold"
+        );
         assert_eq!(family(FontFamily::Monospace)[0], "editor: rustphpMono");
         assert_eq!(family(FontFamily::Proportional)[0], "ui");
         // Fallbacks come last in every family; an unreadable font is left out.
         for list in defs.families.values() {
-            assert_eq!(list.last().map(String::as_str), Some("fallback: Test Mono"), "{list:?}");
+            assert_eq!(
+                list.last().map(String::as_str),
+                Some("fallback: Test Mono"),
+                "{list:?}"
+            );
         }
         assert!(!defs.font_data.contains_key("fallback: Broken Sans"));
         // Without the scan's fallbacks, or with the bundled font: no extra fonts.
         let early = definitions(&choice, Some(&system), false);
         assert!(!early.font_data.keys().any(|k| k.starts_with("fallback")));
-        let bundled = definitions(&FontChoice { editor_family: BUNDLED_EDITOR_FONT.into(), ui_family: String::new(), ligatures: true }, Some(&system), false);
-        assert!(!bundled.font_data.keys().any(|k| k.starts_with("editor") || k == "ui"));
-        assert_eq!(bundled.font_data[MONO_REGULAR].font.len(), theme::BUNDLED_MONO_FACES[0].3.len());
+        let bundled = definitions(
+            &FontChoice {
+                editor_family: BUNDLED_EDITOR_FONT.into(),
+                ui_family: String::new(),
+                ligatures: true,
+            },
+            Some(&system),
+            false,
+        );
+        assert!(!bundled
+            .font_data
+            .keys()
+            .any(|k| k.starts_with("editor") || k == "ui"));
+        assert_eq!(
+            bundled.font_data[MONO_REGULAR].font.len(),
+            theme::BUNDLED_MONO_FACES[0].3.len()
+        );
         // Ligatures off: the bundled faces lose their ligature features.
-        let flat = definitions(&FontChoice { ligatures: false, ..Default::default() }, None, false);
-        assert!(!gsub_features(&flat.font_data[MONO_REGULAR].font, 0).iter().any(|t| t == "calt"));
+        let flat = definitions(
+            &FontChoice {
+                ligatures: false,
+                ..Default::default()
+            },
+            None,
+            false,
+        );
+        assert!(!gsub_features(&flat.font_data[MONO_REGULAR].font, 0)
+            .iter()
+            .any(|t| t == "calt"));
         let ctx = egui::Context::default();
         ctx.set_fonts(defs);
         let mut full = ctx.run_ui(Default::default(), |ui| {

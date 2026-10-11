@@ -32,13 +32,21 @@ pub struct DataSource {
 
 impl DataSource {
     pub fn sqlite(name: &str, path: impl Into<PathBuf>) -> Self {
-        Self { name: name.to_string(), kind: DataSourceKind::Sqlite { path: path.into() } }
+        Self {
+            name: name.to_string(),
+            kind: DataSourceKind::Sqlite { path: path.into() },
+        }
     }
 
     /// Short description for lists, e.g. `SQLite · app.db`.
     pub fn label(&self) -> String {
         match &self.kind {
-            DataSourceKind::Sqlite { path } => format!("SQLite · {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())),
+            DataSourceKind::Sqlite { path } => format!(
+                "SQLite · {}",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string())
+            ),
         }
     }
 }
@@ -49,7 +57,10 @@ pub fn data_sources_path(project: &Path) -> PathBuf {
 
 /// Data sources of a project (`<project>/.rustpy/dataSources.json`); missing file → empty.
 pub fn load_data_sources(project: &Path) -> Vec<DataSource> {
-    std::fs::read_to_string(data_sources_path(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(data_sources_path(project))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 pub fn save_data_sources(project: &Path, sources: &[DataSource]) -> anyhow::Result<()> {
@@ -109,7 +120,12 @@ impl Value {
                 return Value::Int(i);
             }
         }
-        if ty.contains("REAL") || ty.contains("FLOA") || ty.contains("DOUB") || ty.contains("NUM") || ty.contains("DEC") {
+        if ty.contains("REAL")
+            || ty.contains("FLOA")
+            || ty.contains("DOUB")
+            || ty.contains("NUM")
+            || ty.contains("DEC")
+        {
             if let Ok(r) = t.parse::<f64>() {
                 return Value::Real(r);
             }
@@ -167,7 +183,11 @@ impl QueryResult {
         let ms = self.elapsed.as_secs_f64() * 1000.0;
         match self.affected {
             Some(n) if self.columns.is_empty() => format!("{n} row(s) affected ({ms:.1} ms)"),
-            _ => format!("{} row(s){} ({ms:.1} ms)", self.rows.len(), if self.truncated { "+" } else { "" }),
+            _ => format!(
+                "{} row(s){} ({ms:.1} ms)",
+                self.rows.len(),
+                if self.truncated { "+" } else { "" }
+            ),
         }
     }
 }
@@ -182,10 +202,23 @@ pub fn export_csv(result: &QueryResult) -> String {
         }
     }
     let mut out = String::new();
-    out.push_str(&result.columns.iter().map(|c| cell(c)).collect::<Vec<_>>().join(","));
+    out.push_str(
+        &result
+            .columns
+            .iter()
+            .map(|c| cell(c))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
     out.push('\n');
     for row in &result.rows {
-        let line: Vec<String> = row.iter().map(|v| match v { Value::Null => String::new(), other => cell(&other.display()) }).collect();
+        let line: Vec<String> = row
+            .iter()
+            .map(|v| match v {
+                Value::Null => String::new(),
+                other => cell(&other.display()),
+            })
+            .collect();
         out.push_str(&line.join(","));
         out.push('\n');
     }
@@ -221,7 +254,10 @@ pub struct TableInfo {
 
 impl TableInfo {
     pub fn primary_key(&self) -> Option<&str> {
-        self.columns.iter().find(|c| c.primary_key).map(|c| c.name.as_str())
+        self.columns
+            .iter()
+            .find(|c| c.primary_key)
+            .map(|c| c.name.as_str())
     }
 }
 
@@ -245,12 +281,16 @@ impl Connection {
                 if path.as_os_str() == ":memory:" {
                     rusqlite::Connection::open_in_memory()?
                 } else {
-                    rusqlite::Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?
+                    rusqlite::Connection::open(path)
+                        .with_context(|| format!("cannot open {}", path.display()))?
                 }
             }
         };
         conn.busy_timeout(Duration::from_secs(5))?;
-        Ok(Connection { conn, source: ds.clone() })
+        Ok(Connection {
+            conn,
+            source: ds.clone(),
+        })
     }
 
     pub fn open_in_memory() -> anyhow::Result<Connection> {
@@ -260,19 +300,41 @@ impl Connection {
     /// Tables and views (excluding SQLite internals) with their columns.
     pub fn tables(&self) -> anyhow::Result<Vec<TableInfo>> {
         let mut stmt = self.conn.prepare("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name")?;
-        let names: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.filter_map(Result::ok).collect();
+        let names: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
         let mut out = Vec::new();
         for (name, ty) in names {
-            let kind = if ty == "view" { TableKind::View } else { TableKind::Table };
+            let kind = if ty == "view" {
+                TableKind::View
+            } else {
+                TableKind::Table
+            };
             let columns = self.columns(&name)?;
-            let row_count = self.conn.query_row(&format!("SELECT COUNT(*) FROM {}", quote_ident(&name)), [], |r| r.get::<_, i64>(0)).ok().map(|n| n.max(0) as u64);
-            out.push(TableInfo { name, kind, columns, row_count });
+            let row_count = self
+                .conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {}", quote_ident(&name)),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .ok()
+                .map(|n| n.max(0) as u64);
+            out.push(TableInfo {
+                name,
+                kind,
+                columns,
+                row_count,
+            });
         }
         Ok(out)
     }
 
     pub fn columns(&self, table: &str) -> anyhow::Result<Vec<ColumnInfo>> {
-        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({})", quote_ident(table)))?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("PRAGMA table_info({})", quote_ident(table)))?;
         let cols = stmt
             .query_map([], |r| {
                 Ok(ColumnInfo {
@@ -293,7 +355,13 @@ impl Connection {
         let mut stmt = self.conn.prepare(sql)?;
         if stmt.column_count() == 0 {
             let affected = stmt.execute([])?;
-            return Ok(QueryResult { columns: Vec::new(), rows: Vec::new(), affected: Some(affected), elapsed: started.elapsed(), truncated: false });
+            return Ok(QueryResult {
+                columns: Vec::new(),
+                rows: Vec::new(),
+                affected: Some(affected),
+                elapsed: started.elapsed(),
+                truncated: false,
+            });
         }
         let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
         let ncols = columns.len();
@@ -311,7 +379,13 @@ impl Connection {
             }
             rows.push(values);
         }
-        Ok(QueryResult { columns, rows, affected: None, elapsed: started.elapsed(), truncated })
+        Ok(QueryResult {
+            columns,
+            rows,
+            affected: None,
+            elapsed: started.elapsed(),
+            truncated,
+        })
     }
 
     /// Runs one or more statements; the result of the last statement is
@@ -326,7 +400,9 @@ impl Connection {
         let mut total_affected: Option<usize> = None;
         let mut last = QueryResult::default();
         for (_, text) in statements {
-            let r = self.run_statement(&text, max_rows).with_context(|| format!("in statement: {}", text.lines().next().unwrap_or("")))?;
+            let r = self
+                .run_statement(&text, max_rows)
+                .with_context(|| format!("in statement: {}", text.lines().next().unwrap_or("")))?;
             if let Some(a) = r.affected {
                 total_affected = Some(total_affected.unwrap_or(0) + a);
             }
@@ -346,19 +422,44 @@ impl Connection {
     }
 
     /// One page of a table, optionally ordered by `(column, ascending)`.
-    pub fn table_data(&self, name: &str, offset: usize, limit: usize, order_by: Option<(String, bool)>) -> anyhow::Result<QueryResult> {
+    pub fn table_data(
+        &self,
+        name: &str,
+        offset: usize,
+        limit: usize,
+        order_by: Option<(String, bool)>,
+    ) -> anyhow::Result<QueryResult> {
         let mut sql = format!("SELECT * FROM {}", quote_ident(name));
         if let Some((col, asc)) = order_by {
-            sql.push_str(&format!(" ORDER BY {} {}", quote_ident(&col), if asc { "ASC" } else { "DESC" }));
+            sql.push_str(&format!(
+                " ORDER BY {} {}",
+                quote_ident(&col),
+                if asc { "ASC" } else { "DESC" }
+            ));
         }
         sql.push_str(&format!(" LIMIT {} OFFSET {}", limit.max(1), offset));
         self.run_statement(&sql, limit.max(1))
     }
 
     /// Updates one cell identified by its primary key value.
-    pub fn update_cell(&self, table: &str, pk_column: &str, pk_value: &Value, column: &str, new_value: &Value) -> anyhow::Result<()> {
-        let sql = format!("UPDATE {} SET {} = ?1 WHERE {} = ?2", quote_ident(table), quote_ident(column), quote_ident(pk_column));
-        let n = self.conn.execute(&sql, rusqlite::params![new_value.to_sql_value()?, pk_value.to_sql_value()?])?;
+    pub fn update_cell(
+        &self,
+        table: &str,
+        pk_column: &str,
+        pk_value: &Value,
+        column: &str,
+        new_value: &Value,
+    ) -> anyhow::Result<()> {
+        let sql = format!(
+            "UPDATE {} SET {} = ?1 WHERE {} = ?2",
+            quote_ident(table),
+            quote_ident(column),
+            quote_ident(pk_column)
+        );
+        let n = self.conn.execute(
+            &sql,
+            rusqlite::params![new_value.to_sql_value()?, pk_value.to_sql_value()?],
+        )?;
         if n == 0 {
             return Err(anyhow!("no row with {pk_column} = {}", pk_value.display()));
         }
@@ -366,44 +467,93 @@ impl Connection {
     }
 
     /// Deletes rows matching a primary key value.
-    pub fn delete_row(&self, table: &str, pk_column: &str, pk_value: &Value) -> anyhow::Result<usize> {
-        let sql = format!("DELETE FROM {} WHERE {} = ?1", quote_ident(table), quote_ident(pk_column));
-        Ok(self.conn.execute(&sql, rusqlite::params![pk_value.to_sql_value()?])?)
+    pub fn delete_row(
+        &self,
+        table: &str,
+        pk_column: &str,
+        pk_value: &Value,
+    ) -> anyhow::Result<usize> {
+        let sql = format!(
+            "DELETE FROM {} WHERE {} = ?1",
+            quote_ident(table),
+            quote_ident(pk_column)
+        );
+        Ok(self
+            .conn
+            .execute(&sql, rusqlite::params![pk_value.to_sql_value()?])?)
     }
 
     /// Inserts a row with the given column values.
     pub fn insert_row(&self, table: &str, values: &[(String, Value)]) -> anyhow::Result<()> {
         if values.is_empty() {
-            self.conn.execute(&format!("INSERT INTO {} DEFAULT VALUES", quote_ident(table)), [])?;
+            self.conn.execute(
+                &format!("INSERT INTO {} DEFAULT VALUES", quote_ident(table)),
+                [],
+            )?;
             return Ok(());
         }
         let cols: Vec<String> = values.iter().map(|(c, _)| quote_ident(c)).collect();
         let marks: Vec<String> = (1..=values.len()).map(|i| format!("?{i}")).collect();
-        let sql = format!("INSERT INTO {} ({}) VALUES ({})", quote_ident(table), cols.join(", "), marks.join(", "));
-        let params: Vec<rusqlite::types::Value> = values.iter().map(|(_, v)| v.to_sql_value()).collect::<anyhow::Result<_>>()?;
-        self.conn.execute(&sql, rusqlite::params_from_iter(params))?;
+        let sql = format!(
+            "INSERT INTO {} ({}) VALUES ({})",
+            quote_ident(table),
+            cols.join(", "),
+            marks.join(", ")
+        );
+        let params: Vec<rusqlite::types::Value> = values
+            .iter()
+            .map(|(_, v)| v.to_sql_value())
+            .collect::<anyhow::Result<_>>()?;
+        self.conn
+            .execute(&sql, rusqlite::params_from_iter(params))?;
         Ok(())
     }
 
     /// `EXPLAIN QUERY PLAN` lines for a statement.
     pub fn explain(&self, sql: &str) -> anyhow::Result<Vec<String>> {
-        let first = split_statements(sql).into_iter().next().map(|(_, s)| s).unwrap_or_else(|| sql.to_string());
+        let first = split_statements(sql)
+            .into_iter()
+            .next()
+            .map(|(_, s)| s)
+            .unwrap_or_else(|| sql.to_string());
         let mut stmt = self.conn.prepare(&format!("EXPLAIN QUERY PLAN {first}"))?;
         let ncols = stmt.column_count();
         let mut out = Vec::new();
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             // id, parent, notused, detail
-            let detail = if ncols >= 4 { row.get::<_, String>(3).unwrap_or_default() } else { (0..ncols).map(|i| Value::from_ref(row.get_ref(i).unwrap_or(ValueRef::Null)).display()).collect::<Vec<_>>().join(" ") };
-            let parent = if ncols >= 2 { row.get::<_, i64>(1).unwrap_or(0) } else { 0 };
-            out.push(if parent > 0 { format!("  {detail}") } else { detail });
+            let detail = if ncols >= 4 {
+                row.get::<_, String>(3).unwrap_or_default()
+            } else {
+                (0..ncols)
+                    .map(|i| Value::from_ref(row.get_ref(i).unwrap_or(ValueRef::Null)).display())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let parent = if ncols >= 2 {
+                row.get::<_, i64>(1).unwrap_or(0)
+            } else {
+                0
+            };
+            out.push(if parent > 0 {
+                format!("  {detail}")
+            } else {
+                detail
+            });
         }
         Ok(out)
     }
 
     /// The DDL that created a table or view.
     pub fn ddl(&self, name: &str) -> anyhow::Result<String> {
-        Ok(self.conn.query_row("SELECT sql FROM sqlite_master WHERE name = ?1", [name], |r| r.get::<_, Option<String>>(0))?.unwrap_or_default())
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = ?1",
+                [name],
+                |r| r.get::<_, Option<String>>(0),
+            )?
+            .unwrap_or_default())
     }
 
     /// Database file path (or `:memory:`).
@@ -452,7 +602,9 @@ mod tests {
     #[test]
     fn queries_and_limits() {
         let c = sample();
-        let r = c.query("SELECT id, name, score, data FROM users ORDER BY id", 10).unwrap();
+        let r = c
+            .query("SELECT id, name, score, data FROM users ORDER BY id", 10)
+            .unwrap();
         assert_eq!(r.columns, vec!["id", "name", "score", "data"]);
         assert_eq!(r.rows.len(), 3);
         assert_eq!(r.rows[0][1], Value::Text("alice".into()));
@@ -463,7 +615,12 @@ mod tests {
         let r = c.query("SELECT * FROM users", 2).unwrap();
         assert_eq!(r.rows.len(), 2);
         assert!(r.truncated);
-        let r = c.query("UPDATE users SET score = 3 WHERE id = 1; UPDATE users SET score = 4 WHERE id = 2", 10).unwrap();
+        let r = c
+            .query(
+                "UPDATE users SET score = 3 WHERE id = 1; UPDATE users SET score = 4 WHERE id = 2",
+                10,
+            )
+            .unwrap();
         assert_eq!(r.affected, Some(2));
         assert!(r.columns.is_empty());
         assert!(r.summary().contains("2 row(s) affected"));
@@ -474,10 +631,14 @@ mod tests {
     #[test]
     fn table_paging_and_order() {
         let c = sample();
-        let page = c.table_data("users", 1, 1, Some(("name".into(), true))).unwrap();
+        let page = c
+            .table_data("users", 1, 1, Some(("name".into(), true)))
+            .unwrap();
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0][1], Value::Text("bob".into()));
-        let desc = c.table_data("users", 0, 10, Some(("id".into(), false))).unwrap();
+        let desc = c
+            .table_data("users", 0, 10, Some(("id".into(), false)))
+            .unwrap();
         assert_eq!(desc.rows[0][0], Value::Int(3));
         assert_eq!(desc.rows.len(), 3);
     }
@@ -485,23 +646,48 @@ mod tests {
     #[test]
     fn edit_rows() {
         let c = sample();
-        c.update_cell("users", "id", &Value::Int(2), "name", &Value::Text("robert".into())).unwrap();
+        c.update_cell(
+            "users",
+            "id",
+            &Value::Int(2),
+            "name",
+            &Value::Text("robert".into()),
+        )
+        .unwrap();
         let r = c.query("SELECT name FROM users WHERE id = 2", 1).unwrap();
         assert_eq!(r.rows[0][0], Value::Text("robert".into()));
-        assert!(c.update_cell("users", "id", &Value::Int(99), "name", &Value::Null).is_err());
-        c.insert_row("users", &[("name".into(), Value::Text("dave".into())), ("score".into(), Value::Real(9.0))]).unwrap();
-        assert_eq!(c.delete_row("users", "name", &Value::Text("dave".into())).unwrap(), 1);
+        assert!(c
+            .update_cell("users", "id", &Value::Int(99), "name", &Value::Null)
+            .is_err());
+        c.insert_row(
+            "users",
+            &[
+                ("name".into(), Value::Text("dave".into())),
+                ("score".into(), Value::Real(9.0)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            c.delete_row("users", "name", &Value::Text("dave".into()))
+                .unwrap(),
+            1
+        );
         assert_eq!(c.tables().unwrap()[0].row_count, Some(3));
         assert_eq!(Value::parse_literal("42", "INTEGER"), Value::Int(42));
         assert_eq!(Value::parse_literal("null", "TEXT"), Value::Null);
         assert_eq!(Value::parse_literal("1.5", "REAL"), Value::Real(1.5));
-        assert_eq!(Value::parse_literal("x", "INTEGER"), Value::Text("x".into()));
+        assert_eq!(
+            Value::parse_literal("x", "INTEGER"),
+            Value::Text("x".into())
+        );
     }
 
     #[test]
     fn csv_export_and_explain() {
         let c = sample();
-        let r = c.query("SELECT id, name, score FROM users ORDER BY id", 10).unwrap();
+        let r = c
+            .query("SELECT id, name, score FROM users ORDER BY id", 10)
+            .unwrap();
         let csv = export_csv(&r);
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines[0], "id,name,score");
@@ -516,7 +702,10 @@ mod tests {
     fn data_source_persistence() {
         let dir = tempfile::tempdir().unwrap();
         assert!(load_data_sources(dir.path()).is_empty());
-        let sources = vec![DataSource::sqlite("app", dir.path().join("app.db")), DataSource::sqlite("mem", ":memory:")];
+        let sources = vec![
+            DataSource::sqlite("app", dir.path().join("app.db")),
+            DataSource::sqlite("mem", ":memory:"),
+        ];
         save_data_sources(dir.path(), &sources).unwrap();
         assert_eq!(load_data_sources(dir.path()), sources);
         assert_eq!(sources[0].label(), "SQLite · app.db");

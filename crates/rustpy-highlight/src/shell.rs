@@ -3,12 +3,27 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::common::{comment_tag, finish, is_ident_continue, is_ident_start, line_end, scan_ident, skip_blank, Sink};
+use crate::common::{
+    comment_tag, finish, is_ident_continue, is_ident_start, line_end, scan_ident, skip_blank, Sink,
+};
 use crate::{HighlightTag, Span};
 
-static KEYWORDS: &[&str] = &["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "select", "time", "coproc", "return", "break", "continue", "exit", "export", "local", "readonly", "declare", "typeset", "unset", "shift", "source", "alias", "unalias", "set"];
+static KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
+    "in", "function", "select", "time", "coproc", "return", "break", "continue", "exit", "export",
+    "local", "readonly", "declare", "typeset", "unset", "shift", "source", "alias", "unalias",
+    "set",
+];
 
-static BUILTINS: &[&str] = &["echo", "cd", "pwd", "printf", "read", "test", "eval", "exec", "true", "false", "pushd", "popd", "dirs", "trap", "wait", "kill", "jobs", "fg", "bg", "let", "getopts", "command", "type", "hash", "ulimit", "umask", "sudo", "ls", "cat", "grep", "sed", "awk", "find", "xargs", "mkdir", "rm", "cp", "mv", "touch", "chmod", "chown", "tar", "curl", "wget", "git", "python", "python3", "pip", "make", "cargo", "docker", "ssh", "env", "which", "sort", "uniq", "head", "tail", "wc", "tr", "cut", "tee", "sleep", "date", "basename", "dirname", "realpath", "rmdir", "ln", "mktemp"];
+static BUILTINS: &[&str] = &[
+    "echo", "cd", "pwd", "printf", "read", "test", "eval", "exec", "true", "false", "pushd",
+    "popd", "dirs", "trap", "wait", "kill", "jobs", "fg", "bg", "let", "getopts", "command",
+    "type", "hash", "ulimit", "umask", "sudo", "ls", "cat", "grep", "sed", "awk", "find", "xargs",
+    "mkdir", "rm", "cp", "mv", "touch", "chmod", "chown", "tar", "curl", "wget", "git", "python",
+    "python3", "pip", "make", "cargo", "docker", "ssh", "env", "which", "sort", "uniq", "head",
+    "tail", "wc", "tr", "cut", "tee", "sleep", "date", "basename", "dirname", "realpath", "rmdir",
+    "ln", "mktemp",
+];
 
 fn keyword_set() -> &'static FxHashSet<&'static str> {
     static SET: std::sync::OnceLock<FxHashSet<&'static str>> = std::sync::OnceLock::new();
@@ -106,7 +121,11 @@ pub fn highlight_shell(src: &str) -> Vec<Span> {
                     while k <= end {
                         let le = line_end(bytes, k);
                         let line = &src[k..le];
-                        let candidate = if strip { line.trim_start_matches('\t') } else { line };
+                        let candidate = if strip {
+                            line.trim_start_matches('\t')
+                        } else {
+                            line
+                        };
                         if candidate == delim {
                             term = Some((k, le));
                             break;
@@ -131,7 +150,12 @@ pub fn highlight_shell(src: &str) -> Vec<Span> {
                 }
             }
             b' ' | b'\t' | b'\r' => i += 1,
-            b'#' if i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n' | b';' | b'(' | b'&' | b'|') => {
+            b'#' if i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b'\n' | b';' | b'(' | b'&' | b'|'
+                ) =>
+            {
                 let e = line_end(bytes, i);
                 sink.push(i, e, comment_tag(&src[i..e]));
                 i = e;
@@ -169,7 +193,11 @@ pub fn highlight_shell(src: &str) -> Vec<Span> {
                 command_start = false;
             }
             b'$' if i + 1 < end && bytes[i + 1] == b'(' => {
-                let n = if i + 2 < end && bytes[i + 2] == b'(' { 3 } else { 2 };
+                let n = if i + 2 < end && bytes[i + 2] == b'(' {
+                    3
+                } else {
+                    2
+                };
                 sink.push(i, i + n, HighlightTag::Parenthesis);
                 i += n;
                 command_start = true;
@@ -189,7 +217,10 @@ pub fn highlight_shell(src: &str) -> Vec<Span> {
                 i += 1;
                 command_start = true;
             }
-            b'<' if i + 1 < end && bytes[i + 1] == b'<' && !(i + 2 < end && bytes[i + 2] == b'<') => {
+            b'<' if i + 1 < end
+                && bytes[i + 1] == b'<'
+                && !(i + 2 < end && bytes[i + 2] == b'<') =>
+            {
                 // Heredoc operator.
                 let mut j = i + 2;
                 let strip = j < end && bytes[j] == b'-';
@@ -200,7 +231,12 @@ pub fn highlight_shell(src: &str) -> Vec<Span> {
                 let quoted = j < end && (bytes[j] == b'\'' || bytes[j] == b'"');
                 let ds = if quoted { j + 1 } else { j };
                 let mut de = ds;
-                while de < end && !matches!(bytes[de], b' ' | b'\t' | b'\n' | b';' | b'\'' | b'"' | b'|' | b'&' | b'<' | b'>') {
+                while de < end
+                    && !matches!(
+                        bytes[de],
+                        b' ' | b'\t' | b'\n' | b';' | b'\'' | b'"' | b'|' | b'&' | b'<' | b'>'
+                    )
+                {
                     de += 1;
                 }
                 let delim = src[ds..de].to_string();
@@ -235,12 +271,19 @@ pub fn highlight_shell(src: &str) -> Vec<Span> {
                 i += 1;
             }
             b'[' | b']' => {
-                let n = if i + 1 < end && bytes[i + 1] == b { 2 } else { 1 };
+                let n = if i + 1 < end && bytes[i + 1] == b {
+                    2
+                } else {
+                    1
+                };
                 sink.push(i, i + n, HighlightTag::Bracket);
                 i += n;
                 command_start = false;
             }
-            b'-' if i + 1 < end && (bytes[i + 1] == b'-' || bytes[i + 1].is_ascii_alphanumeric()) && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n')) => {
+            b'-' if i + 1 < end
+                && (bytes[i + 1] == b'-' || bytes[i + 1].is_ascii_alphanumeric())
+                && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'\n')) =>
+            {
                 let mut j = i + 1;
                 while j < end && (is_ident_continue(bytes[j]) || bytes[j] == b'-') {
                     j += 1;
@@ -274,7 +317,18 @@ pub fn highlight_shell(src: &str) -> Vec<Span> {
                             continue;
                         }
                     }
-                    command_start = matches!(word, "if" | "then" | "else" | "elif" | "do" | "while" | "until" | "time" | "exec" | "in");
+                    command_start = matches!(
+                        word,
+                        "if" | "then"
+                            | "else"
+                            | "elif"
+                            | "do"
+                            | "while"
+                            | "until"
+                            | "time"
+                            | "exec"
+                            | "in"
+                    );
                     i = e;
                     continue;
                 } else if command_start && builtin_set().contains(word) {
@@ -294,7 +348,12 @@ pub fn highlight_shell(src: &str) -> Vec<Span> {
                         j += 1;
                     }
                     sink.push(i, j, HighlightTag::Operator);
-                } else if j >= end || matches!(bytes[j], b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b')' | b']') {
+                } else if j >= end
+                    || matches!(
+                        bytes[j],
+                        b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b')' | b']'
+                    )
+                {
                     sink.push(i, j, HighlightTag::Number);
                 }
                 i = j;

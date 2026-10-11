@@ -75,20 +75,42 @@ fn html_to_text(html: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ")
+    out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
 }
 
-fn highlight_job(text: &str, scheme: &ColorScheme, font: &egui::FontId, wrap: f32) -> egui::text::LayoutJob {
+fn highlight_job(
+    text: &str,
+    scheme: &ColorScheme,
+    font: &egui::FontId,
+    wrap: f32,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let spans = rustpy_highlight::highlight_python(text);
-    let default = egui::TextFormat { font_id: font.clone(), color: rgb(scheme.editor.foreground), ..Default::default() };
+    let default = egui::TextFormat {
+        font_id: font.clone(),
+        color: rgb(scheme.editor.foreground),
+        ..Default::default()
+    };
     let fmt = |tag: HighlightTag| {
         let st = scheme.style(tag);
-        egui::TextFormat { font_id: font.clone(), color: st.fg.map(rgb).unwrap_or(default.color), italics: st.italic, ..Default::default() }
+        egui::TextFormat {
+            font_id: font.clone(),
+            color: st.fg.map(rgb).unwrap_or(default.color),
+            italics: st.italic,
+            ..Default::default()
+        }
     };
     let mut pos = 0;
     for s in spans {
-        let (a, b) = (usize::from(s.range.start()).min(text.len()), usize::from(s.range.end()).min(text.len()));
+        let (a, b) = (
+            usize::from(s.range.start()).min(text.len()),
+            usize::from(s.range.end()).min(text.len()),
+        );
         if a < pos || b <= a {
             continue;
         }
@@ -124,7 +146,20 @@ impl NotebookTab {
     }
 
     pub fn from_notebook(nb: Notebook) -> NotebookTab {
-        NotebookTab { nb, selected: 0, editing: None, focus_cell: None, kernel: None, kernel_error: None, dirty: false, textures: HashMap::new(), pending_d: false, scroll_to_selected: false, keys_enabled: true, synced_version: None }
+        NotebookTab {
+            nb,
+            selected: 0,
+            editing: None,
+            focus_cell: None,
+            kernel: None,
+            kernel_error: None,
+            dirty: false,
+            textures: HashMap::new(),
+            pending_d: false,
+            scroll_to_selected: false,
+            keys_enabled: true,
+            synced_version: None,
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -133,7 +168,9 @@ impl NotebookTab {
 
     /// Drains kernel events into the model; returns true when cells changed.
     pub fn poll(&mut self) -> bool {
-        let Some(k) = &mut self.kernel else { return false };
+        let Some(k) = &mut self.kernel else {
+            return false;
+        };
         let changed = k.poll(&mut self.nb);
         if !changed.is_empty() {
             self.dirty = true;
@@ -204,26 +241,49 @@ impl NotebookTab {
         }
     }
 
-    fn image_texture(&mut self, ctx: &egui::Context, key: (String, usize), b64: &str) -> Option<egui::TextureHandle> {
+    fn image_texture(
+        &mut self,
+        ctx: &egui::Context,
+        key: (String, usize),
+        b64: &str,
+    ) -> Option<egui::TextureHandle> {
         if let Some(t) = self.textures.get(&key) {
             return Some(t.clone());
         }
         let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
-        let bytes = base64::engine::general_purpose::STANDARD.decode(clean).ok()?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(clean)
+            .ok()?;
         let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
         let size = [img.width() as usize, img.height() as usize];
         let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-        let tex = ctx.load_texture(format!("nb-img-{}-{}", key.0, key.1), color, egui::TextureOptions::LINEAR);
+        let tex = ctx.load_texture(
+            format!("nb-img-{}-{}", key.0, key.1),
+            color,
+            egui::TextureOptions::LINEAR,
+        );
         self.textures.insert(key, tex.clone());
         Some(tex)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, scheme: &ColorScheme, mono: egui::FontId, interpreter: Option<&Path>, cwd: &Path, path: &Path) -> Vec<NotebookEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        scheme: &ColorScheme,
+        mono: egui::FontId,
+        interpreter: Option<&Path>,
+        cwd: &Path,
+        path: &Path,
+    ) -> Vec<NotebookEvent> {
         let mut events = Vec::new();
-        let python: PathBuf = interpreter.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
+        let python: PathBuf = interpreter
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         if self.is_busy() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
         }
         let n = self.nb.cells.len();
         self.selected = self.selected.min(n.saturating_sub(1));
@@ -256,7 +316,10 @@ impl NotebookTab {
         // Command-mode keys only when no text field anywhere has the keyboard
         // (another tool window's input or a dialog must keep its typing).
         let any_focus = ui.ctx().memory(|m| m.focused()).is_some();
-        if self.keys_enabled && self.editing.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if self.keys_enabled
+            && self.editing.is_some()
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
             self.editing = None;
             if let Some(focused) = ui.ctx().memory(|m| m.focused()) {
                 ui.ctx().memory_mut(|m| m.surrender_focus(focused));
@@ -295,7 +358,11 @@ impl NotebookTab {
         // ---- toolbar -----------------------------------------------------------
         let state = self.kernel.as_ref().map(|k| k.state());
         ui.horizontal(|ui| {
-            if ui.button(RichText::new("▶ Run").color(theme.success)).on_hover_text("Run the selected cell (Shift+Enter runs and advances)").clicked() {
+            if ui
+                .button(RichText::new("▶ Run").color(theme.success))
+                .on_hover_text("Run the selected cell (Shift+Enter runs and advances)")
+                .clicked()
+            {
                 let i = self.selected;
                 if self.nb.cells.get(i).is_some_and(|c| c.is_code()) {
                     self.run(vec![i], &python, cwd);
@@ -313,12 +380,19 @@ impl NotebookTab {
                 let below: Vec<usize> = (self.selected..self.nb.cells.len()).collect();
                 self.run(below, &python, cwd);
             }
-            if ui.add_enabled(self.is_busy(), egui::Button::new("Interrupt")).clicked() {
+            if ui
+                .add_enabled(self.is_busy(), egui::Button::new("Interrupt"))
+                .clicked()
+            {
                 if let Some(k) = &mut self.kernel {
                     k.interrupt();
                 }
             }
-            if ui.button("Restart").on_hover_text("Restart the kernel (variables are lost)").clicked() {
+            if ui
+                .button("Restart")
+                .on_hover_text("Restart the kernel (variables are lost)")
+                .clicked()
+            {
                 if let Some(k) = &mut self.kernel {
                     k.restart();
                     events.push(NotebookEvent::Status("Kernel restarted".into()));
@@ -349,23 +423,43 @@ impl NotebookTab {
                 self.selected += 1;
                 self.dirty = true;
             }
-            let cur = self.nb.cells.get(self.selected).map(|c| c.kind).unwrap_or(CellKind::Code);
-            egui::ComboBox::from_id_salt(("nb_kind", path)).selected_text(match cur {
-                CellKind::Code => "Code",
-                CellKind::Markdown => "Markdown",
-                CellKind::Raw => "Raw",
-            }).show_ui(ui, |ui| {
-                for (label, k) in [("Code", CellKind::Code), ("Markdown", CellKind::Markdown), ("Raw", CellKind::Raw)] {
-                    if ui.selectable_label(cur == k, label).clicked() {
-                        self.set_kind(k);
+            let cur = self
+                .nb
+                .cells
+                .get(self.selected)
+                .map(|c| c.kind)
+                .unwrap_or(CellKind::Code);
+            egui::ComboBox::from_id_salt(("nb_kind", path))
+                .selected_text(match cur {
+                    CellKind::Code => "Code",
+                    CellKind::Markdown => "Markdown",
+                    CellKind::Raw => "Raw",
+                })
+                .show_ui(ui, |ui| {
+                    for (label, k) in [
+                        ("Code", CellKind::Code),
+                        ("Markdown", CellKind::Markdown),
+                        ("Raw", CellKind::Raw),
+                    ] {
+                        if ui.selectable_label(cur == k, label).clicked() {
+                            self.set_kind(k);
+                        }
                     }
-                }
-            });
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, color) = match state {
                     None => ("Kernel: not started".to_string(), theme.text_dim),
                     Some(KernelState::Starting) => ("Kernel: starting…".to_string(), theme.warning),
-                    Some(KernelState::Idle) => (format!("Kernel: idle · {}", self.kernel.as_ref().and_then(|k| k.kernel_version()).unwrap_or("Python")), theme.success),
+                    Some(KernelState::Idle) => (
+                        format!(
+                            "Kernel: idle · {}",
+                            self.kernel
+                                .as_ref()
+                                .and_then(|k| k.kernel_version())
+                                .unwrap_or("Python")
+                        ),
+                        theme.success,
+                    ),
                     Some(KernelState::Busy) => ("Kernel: busy".to_string(), theme.warning),
                     Some(KernelState::Dead) => ("Kernel: stopped".to_string(), theme.error),
                 };
@@ -543,8 +637,14 @@ mod tests {
 
     #[test]
     fn ansi_and_html_helpers() {
-        assert_eq!(strip_ansi("\u{1b}[0;31mValueError\u{1b}[0m: bad"), "ValueError: bad");
-        assert_eq!(html_to_text("<table><tr><td>1 &amp; 2</td></tr></table>"), "1 & 2");
+        assert_eq!(
+            strip_ansi("\u{1b}[0;31mValueError\u{1b}[0m: bad"),
+            "ValueError: bad"
+        );
+        assert_eq!(
+            html_to_text("<table><tr><td>1 &amp; 2</td></tr></table>"),
+            "1 & 2"
+        );
     }
 
     #[test]

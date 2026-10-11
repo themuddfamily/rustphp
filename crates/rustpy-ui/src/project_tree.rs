@@ -134,7 +134,12 @@ pub fn speed_search_matches(name: &str, pattern: &str) -> bool {
     if n.windows(p.len()).any(|w| w == p.as_slice()) {
         return true;
     }
-    let word_start = |i: usize| i == 0 || !chars[i - 1].is_alphanumeric() || (chars[i].is_uppercase() && chars[i - 1].is_lowercase()) || (chars[i].is_ascii_digit() && !chars[i - 1].is_ascii_digit());
+    let word_start = |i: usize| {
+        i == 0
+            || !chars[i - 1].is_alphanumeric()
+            || (chars[i].is_uppercase() && chars[i - 1].is_lowercase())
+            || (chars[i].is_ascii_digit() && !chars[i - 1].is_ascii_digit())
+    };
     // rest[i]: p[j..] matches with p[j] at i (continuing the fragment) or at a later word start.
     let mut rest = vec![true; n.len() + 1];
     for j in (0..p.len()).rev() {
@@ -188,7 +193,15 @@ pub struct ProjectTree {
     page_rows: usize,
 }
 
-const HIDDEN_DIRS: &[&str] = &[".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "node_modules", ".rustpy"];
+const HIDDEN_DIRS: &[&str] = &[
+    ".git",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "node_modules",
+    ".rustpy",
+];
 
 impl ProjectTree {
     pub fn new(root: PathBuf) -> Self {
@@ -232,7 +245,9 @@ impl ProjectTree {
 
     /// How a directory is marked (Mark Directory as).
     pub fn kind_of(&self, dir: &Path) -> Option<RootKind> {
-        RootKind::ALL.into_iter().find(|k| self.marks(*k).contains(dir))
+        RootKind::ALL
+            .into_iter()
+            .find(|k| self.marks(*k).contains(dir))
     }
 
     /// Takes the content roots and folder marks of a project model.
@@ -254,7 +269,15 @@ impl ProjectTree {
             v.sort();
             v
         };
-        ProjectModel { content_roots: self.content_roots.clone(), source_roots: list(&self.source_roots), test_roots: list(&self.test_roots), resource_roots: list(&self.resource_roots), template_dirs: list(&self.template_dirs), namespace_packages: list(&self.namespace_packages), excluded: list(&self.excluded) }
+        ProjectModel {
+            content_roots: self.content_roots.clone(),
+            source_roots: list(&self.source_roots),
+            test_roots: list(&self.test_roots),
+            resource_roots: list(&self.resource_roots),
+            template_dirs: list(&self.template_dirs),
+            namespace_packages: list(&self.namespace_packages),
+            excluded: list(&self.excluded),
+        }
     }
 
     /// Directories imports resolve from: the root, content roots, Sources and Test Sources roots.
@@ -272,7 +295,11 @@ impl ProjectTree {
 
     /// The top-level node `path` is under: the project root or an extra content root.
     fn top_of(&self, path: &Path) -> Option<PathBuf> {
-        std::iter::once(&self.root).chain(self.content_roots.iter()).filter(|r| path.starts_with(r)).max_by_key(|r| r.components().count()).cloned()
+        std::iter::once(&self.root)
+            .chain(self.content_roots.iter())
+            .filter(|r| path.starts_with(r))
+            .max_by_key(|r| r.components().count())
+            .cloned()
     }
 
     pub fn reveal(&mut self, path: &Path) {
@@ -302,16 +329,29 @@ impl ProjectTree {
                 .filter_map(|e| e.ok())
                 .filter_map(|e| {
                     let name = e.file_name().to_string_lossy().into_owned();
-                    let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false) || (e.file_type().map(|t| t.is_symlink()).unwrap_or(false) && e.path().is_dir());
-                    if !self.show_hidden && (HIDDEN_DIRS.contains(&name.as_str()) || (name.starts_with('.') && is_dir && name != ".github")) {
+                    let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                        || (e.file_type().map(|t| t.is_symlink()).unwrap_or(false)
+                            && e.path().is_dir());
+                    if !self.show_hidden
+                        && (HIDDEN_DIRS.contains(&name.as_str())
+                            || (name.starts_with('.') && is_dir && name != ".github"))
+                    {
                         return None;
                     }
-                    Some(Entry { path: e.path(), name, is_dir })
+                    Some(Entry {
+                        path: e.path(),
+                        name,
+                        is_dir,
+                    })
                 })
                 .collect(),
             Err(_) => Vec::new(),
         };
-        entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
         self.cache.insert(dir.to_path_buf(), entries.clone());
         entries
     }
@@ -337,12 +377,24 @@ impl ProjectTree {
     }
 
     fn root_entry(&self) -> Entry {
-        let name = self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.root.display().to_string());
-        Entry { path: self.root.clone(), name, is_dir: true }
+        let name = self
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.root.display().to_string());
+        Entry {
+            path: self.root.clone(),
+            name,
+            is_dir: true,
+        }
     }
 
     fn scratches_entry(&self) -> Option<Entry> {
-        self.scratches_dir.clone().map(|path| Entry { path, name: "Scratches and Consoles".into(), is_dir: true })
+        self.scratches_dir.clone().map(|path| Entry {
+            path,
+            name: "Scratches and Consoles".into(),
+            is_dir: true,
+        })
     }
 
     /// The rows as shown, top to bottom.
@@ -356,8 +408,20 @@ impl ProjectTree {
         rows
     }
 
-    fn collect_rows(&mut self, entry: &Entry, depth: usize, is_root: bool, rows: &mut Vec<VisibleRow>) {
-        rows.push(VisibleRow { path: entry.path.clone(), name: entry.name.clone(), is_dir: entry.is_dir, is_root, depth });
+    fn collect_rows(
+        &mut self,
+        entry: &Entry,
+        depth: usize,
+        is_root: bool,
+        rows: &mut Vec<VisibleRow>,
+    ) {
+        rows.push(VisibleRow {
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            is_dir: entry.is_dir,
+            is_root,
+            depth,
+        });
         if entry.is_dir && self.expanded.contains(&entry.path) {
             for child in self.children(&entry.path) {
                 self.collect_rows(&child, depth + 1, false, rows);
@@ -376,13 +440,23 @@ impl ProjectTree {
         if rows.is_empty() {
             return None;
         }
-        let cur = self.selected.as_ref().and_then(|s| rows.iter().position(|r| &r.path == s));
+        let cur = self
+            .selected
+            .as_ref()
+            .and_then(|s| rows.iter().position(|r| &r.path == s));
         if let Some(pattern) = self.speed_search.clone() {
             match key {
                 // Up/Down step through the rows the speed search matches.
                 TreeKey::Up | TreeKey::Down => {
                     let from = cur.unwrap_or(0);
-                    let hit = if key == TreeKey::Down { (from + 1..rows.len()).find(|&i| speed_search_matches(&rows[i].name, &pattern)) } else { (0..from).rev().find(|&i| speed_search_matches(&rows[i].name, &pattern)) };
+                    let hit = if key == TreeKey::Down {
+                        (from + 1..rows.len())
+                            .find(|&i| speed_search_matches(&rows[i].name, &pattern))
+                    } else {
+                        (0..from)
+                            .rev()
+                            .find(|&i| speed_search_matches(&rows[i].name, &pattern))
+                    };
                     if let Some(i) = hit {
                         self.select_row(&rows[i]);
                     }
@@ -411,7 +485,13 @@ impl ProjectTree {
             // Nothing selected yet: a navigation key selects the first (End: last) row.
             match key {
                 TreeKey::End => self.select_row(&rows[last]),
-                TreeKey::Up | TreeKey::Down | TreeKey::Home | TreeKey::PageUp | TreeKey::PageDown | TreeKey::Left | TreeKey::Right => self.select_row(&rows[0]),
+                TreeKey::Up
+                | TreeKey::Down
+                | TreeKey::Home
+                | TreeKey::PageUp
+                | TreeKey::PageDown
+                | TreeKey::Left
+                | TreeKey::Right => self.select_row(&rows[0]),
                 TreeKey::Escape => return Some(TreeAction::FocusEditor),
                 _ => {}
             }
@@ -429,7 +509,9 @@ impl ProjectTree {
             TreeKey::Left => {
                 if row.is_dir && self.expanded.contains(&row.path) {
                     self.expanded.remove(&row.path);
-                } else if let Some(parent) = rows[..i].iter().rposition(|r| r.depth + 1 == row.depth) {
+                } else if let Some(parent) =
+                    rows[..i].iter().rposition(|r| r.depth + 1 == row.depth)
+                {
                     self.select_row(&rows[parent]);
                 }
             }
@@ -437,12 +519,15 @@ impl ProjectTree {
                 if row.is_dir {
                     if !self.expanded.contains(&row.path) {
                         self.expanded.insert(row.path.clone());
-                    } else if let Some(child) = rows.get(i + 1).filter(|c| c.depth == row.depth + 1) {
+                    } else if let Some(child) = rows.get(i + 1).filter(|c| c.depth == row.depth + 1)
+                    {
                         self.select_row(child);
                     }
                 }
             }
-            TreeKey::Open if !row.is_dir => return Some(TreeAction::OpenFileDoubleClick(row.path.clone())),
+            TreeKey::Open if !row.is_dir => {
+                return Some(TreeAction::OpenFileDoubleClick(row.path.clone()))
+            }
             TreeKey::Open => {
                 if !self.expanded.remove(&row.path) {
                     self.expanded.insert(row.path.clone());
@@ -467,15 +552,23 @@ impl ProjectTree {
         let pattern = format!("{}{text}", self.speed_search.as_deref().unwrap_or(""));
         self.speed_search = Some(pattern);
         let rows = self.visible_rows();
-        let cur = self.selected.as_ref().and_then(|s| rows.iter().position(|r| &r.path == s)).unwrap_or(0);
+        let cur = self
+            .selected
+            .as_ref()
+            .and_then(|s| rows.iter().position(|r| &r.path == s))
+            .unwrap_or(0);
         self.find_match(&rows, cur);
     }
 
     /// Selects the first row the speed search matches at or after `from`,
     /// wrapping around; the selection stays when nothing matches.
     fn find_match(&mut self, rows: &[VisibleRow], from: usize) {
-        let Some(pattern) = self.speed_search.clone() else { return };
-        let hit = (0..rows.len()).map(|k| (from + k) % rows.len()).find(|&i| speed_search_matches(&rows[i].name, &pattern));
+        let Some(pattern) = self.speed_search.clone() else {
+            return;
+        };
+        let hit = (0..rows.len())
+            .map(|k| (from + k) % rows.len())
+            .find(|&i| speed_search_matches(&rows[i].name, &pattern));
         self.speed_search_miss = hit.is_none();
         if let Some(i) = hit {
             self.select_row(&rows[i]);
@@ -484,7 +577,13 @@ impl ProjectTree {
 
     /// Draws the tree. `keyboard` is false while a dialog or popup owns the
     /// keyboard; `keymap` tells which chords mean Rename and Safe Delete.
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, keymap: &Keymap, keyboard: bool) -> Option<TreeAction> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        keymap: &Keymap,
+        keyboard: bool,
+    ) -> Option<TreeAction> {
         let mut action = None;
         let area = ui.available_rect_before_wrap();
         let focus = ui.interact(area, Self::focus_id(), Sense::focusable_noninteractive());
@@ -492,7 +591,8 @@ impl ProjectTree {
             // A click anywhere in the tree (a row, the empty space below) gives it the keyboard.
             // egui drops the focus of a widget when the pointer is pressed or clicked outside
             // it, and this one covers the tree without sensing the pointer: take it back.
-            let clicked_here = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_click()) && ui.rect_contains_pointer(area);
+            let clicked_here = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_click())
+                && ui.rect_contains_pointer(area);
             if std::mem::take(&mut self.focus_requested) || clicked_here {
                 focus.request_focus();
             }
@@ -503,7 +603,17 @@ impl ProjectTree {
         // (`Response::has_focus` is false then: that must not end a speed search).
         let focused = keyboard && Self::has_focus(ui.ctx());
         if focused {
-            ui.memory_mut(|m| m.set_focus_lock_filter(Self::focus_id(), egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    Self::focus_id(),
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                )
+            });
             for input in take_tree_input(ui, keymap) {
                 match input {
                     TreeInput::Key(k) => {
@@ -521,39 +631,79 @@ impl ProjectTree {
         self.page_rows = ((area.height() / 22.0) as usize).saturating_sub(1).max(1);
         let root = self.root_entry();
         let scratches = self.scratches_entry();
-        egui::ScrollArea::both().auto_shrink([false, false]).id_salt("project_tree").show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            self.row(ui, theme, &root, 0, &mut action, true, focused);
-            // Attached content roots outside the project directory are further top-level nodes.
-            for extra in self.content_roots.clone() {
-                if extra.starts_with(&root.path) {
-                    continue;
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .id_salt("project_tree")
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                self.row(ui, theme, &root, 0, &mut action, true, focused);
+                // Attached content roots outside the project directory are further top-level nodes.
+                for extra in self.content_roots.clone() {
+                    if extra.starts_with(&root.path) {
+                        continue;
+                    }
+                    let name = extra
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| extra.display().to_string());
+                    self.row(
+                        ui,
+                        theme,
+                        &Entry {
+                            path: extra,
+                            name,
+                            is_dir: true,
+                        },
+                        0,
+                        &mut action,
+                        true,
+                        focused,
+                    );
                 }
-                let name = extra.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| extra.display().to_string());
-                self.row(ui, theme, &Entry { path: extra, name, is_dir: true }, 0, &mut action, true, focused);
-            }
-            if let Some(entry) = &scratches {
-                self.in_scratches = true;
-                self.row(ui, theme, entry, 0, &mut action, true, focused);
-                self.in_scratches = false;
-            }
-        });
+                if let Some(entry) = &scratches {
+                    self.in_scratches = true;
+                    self.row(ui, theme, entry, 0, &mut action, true, focused);
+                    self.in_scratches = false;
+                }
+            });
         self.reveal = None;
         self.scroll_to = None;
         if let Some(pattern) = &self.speed_search {
             // IntelliJ-style "Search for:" box over the top of the tree.
-            let color = if self.speed_search_miss { theme.error } else { theme.text };
-            let galley = ui.painter().layout_no_wrap(format!("Search for: {pattern}"), egui::FontId::proportional(12.5), color);
-            let rect = Rect::from_min_size(area.left_top() + Vec2::new(4.0, 2.0), galley.size() + Vec2::new(14.0, 8.0));
+            let color = if self.speed_search_miss {
+                theme.error
+            } else {
+                theme.text
+            };
+            let galley = ui.painter().layout_no_wrap(
+                format!("Search for: {pattern}"),
+                egui::FontId::proportional(12.5),
+                color,
+            );
+            let rect = Rect::from_min_size(
+                area.left_top() + Vec2::new(4.0, 2.0),
+                galley.size() + Vec2::new(14.0, 8.0),
+            );
             ui.painter().rect_filled(rect, 3.0, theme.header_bg);
-            ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, theme.border), egui::StrokeKind::Inside);
-            ui.painter().galley(rect.min + Vec2::new(7.0, 4.0), galley, color);
+            ui.painter().rect_stroke(
+                rect,
+                3.0,
+                Stroke::new(1.0, theme.border),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter()
+                .galley(rect.min + Vec2::new(7.0, 4.0), galley, color);
         }
         action
     }
 
     /// Context menu of the scratches node and of scratch files.
-    fn scratch_menu(ui: &mut egui::Ui, entry: &Entry, is_root: bool, action: &mut Option<TreeAction>) {
+    fn scratch_menu(
+        ui: &mut egui::Ui,
+        entry: &Entry,
+        is_root: bool,
+        action: &mut Option<TreeAction>,
+    ) {
         if is_root || entry.is_dir {
             if ui.button("New Scratch File…").clicked() {
                 *action = Some(TreeAction::NewScratch);
@@ -569,7 +719,11 @@ impl ProjectTree {
                 ui.close();
             }
             ui.menu_button("Change Language", |ui| {
-                let current = entry.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                let current = entry
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("");
                 for (name, ext) in crate::scratches::LANGUAGES {
                     if ui.selectable_label(current == *ext, *name).clicked() {
                         *action = Some(TreeAction::ChangeScratchLanguage(entry.path.clone(), ext));
@@ -594,16 +748,36 @@ impl ProjectTree {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn row(&mut self, ui: &mut egui::Ui, theme: &UiTheme, entry: &Entry, depth: usize, action: &mut Option<TreeAction>, is_root: bool, focused: bool) {
+    fn row(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        entry: &Entry,
+        depth: usize,
+        action: &mut Option<TreeAction>,
+        is_root: bool,
+        focused: bool,
+    ) {
         let row_h = 22.0;
         let indent = 14.0 * depth as f32 + 6.0;
         // Rows are not focus targets themselves: the tree as a whole holds the keyboard.
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(100.0), row_h), Sense::CLICK);
+        let (rect, resp) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width().max(100.0), row_h),
+            Sense::CLICK,
+        );
         let selected = self.selected.as_deref() == Some(entry.path.as_path());
         let expanded = entry.is_dir && self.expanded.contains(&entry.path);
         if selected {
             // The selection is highlighted like the focused list it is (IntelliJ).
-            ui.painter().rect_filled(rect, 0.0, if focused { theme.selection_bg } else { theme.selection_inactive_bg });
+            ui.painter().rect_filled(
+                rect,
+                0.0,
+                if focused {
+                    theme.selection_bg
+                } else {
+                    theme.selection_inactive_bg
+                },
+            );
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, 0.0, theme.hover_bg);
         }
@@ -616,16 +790,49 @@ impl ProjectTree {
         let cy = rect.center().y;
         if entry.is_dir {
             // Expand/collapse triangle.
-            let tri = if expanded { [Pos2::new(x, cy - 2.0), Pos2::new(x + 8.0, cy - 2.0), Pos2::new(x + 4.0, cy + 3.0)] } else { [Pos2::new(x + 1.0, cy - 4.0), Pos2::new(x + 6.0, cy), Pos2::new(x + 1.0, cy + 4.0)] };
-            ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), theme.text_dim, Stroke::NONE));
+            let tri = if expanded {
+                [
+                    Pos2::new(x, cy - 2.0),
+                    Pos2::new(x + 8.0, cy - 2.0),
+                    Pos2::new(x + 4.0, cy + 3.0),
+                ]
+            } else {
+                [
+                    Pos2::new(x + 1.0, cy - 4.0),
+                    Pos2::new(x + 6.0, cy),
+                    Pos2::new(x + 1.0, cy + 4.0),
+                ]
+            };
+            ui.painter().add(egui::Shape::convex_polygon(
+                tri.to_vec(),
+                theme.text_dim,
+                Stroke::NONE,
+            ));
         }
         x += 14.0;
         // Icon (a marked folder is tinted with its root color).
-        let kind = if entry.is_dir { self.kind_of(&entry.path) } else { None };
+        let kind = if entry.is_dir {
+            self.kind_of(&entry.path)
+        } else {
+            None
+        };
         let icon_rect = Rect::from_center_size(Pos2::new(x + 7.0, cy), Vec2::splat(13.0));
-        paint_icon(ui.painter(), icon_rect, entry, is_root, theme, kind.and_then(|k| root_kind_color(k, theme)));
+        paint_icon(
+            ui.painter(),
+            icon_rect,
+            entry,
+            is_root,
+            theme,
+            kind.and_then(|k| root_kind_color(k, theme)),
+        );
         x += 20.0;
-        let mut color = if selected && focused { Color32::WHITE } else if selected && !theme.dark { Color32::BLACK } else { theme.text };
+        let mut color = if selected && focused {
+            Color32::WHITE
+        } else if selected && !theme.dark {
+            Color32::BLACK
+        } else {
+            theme.text
+        };
         if let Some(c) = kind.map(|k| root_kind_color(k, theme).unwrap_or(theme.text_disabled)) {
             color = c;
         }
@@ -634,7 +841,13 @@ impl ProjectTree {
                 color = c;
             }
         }
-        ui.painter().text(Pos2::new(x, cy), egui::Align2::LEFT_CENTER, &entry.name, egui::FontId::proportional(13.0), color);
+        ui.painter().text(
+            Pos2::new(x, cy),
+            egui::Align2::LEFT_CENTER,
+            &entry.name,
+            egui::FontId::proportional(13.0),
+            color,
+        );
 
         if resp.clicked() {
             self.selected = Some(entry.path.clone());
@@ -653,7 +866,15 @@ impl ProjectTree {
         if resp.double_clicked() && !entry.is_dir {
             *action = Some(TreeAction::OpenFileDoubleClick(entry.path.clone()));
         }
-        let dir_for_new = if entry.is_dir { entry.path.clone() } else { entry.path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone()) };
+        let dir_for_new = if entry.is_dir {
+            entry.path.clone()
+        } else {
+            entry
+                .path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.root.clone())
+        };
         let in_scratches = self.in_scratches;
         resp.context_menu(|ui| {
             self.selected = Some(entry.path.clone());
@@ -662,7 +883,16 @@ impl ProjectTree {
                 return;
             }
             ui.menu_button("New", |ui| {
-                for (label, kind) in [("Python File", "python"), ("Python Unit Test", "unittest"), ("Python pytest", "pytest"), ("Python Stub (.pyi)", "stub"), ("File", "file"), ("Markdown File", "markdown"), ("JSON File", "json"), ("requirements.txt", "requirements")] {
+                for (label, kind) in [
+                    ("Python File", "python"),
+                    ("Python Unit Test", "unittest"),
+                    ("Python pytest", "pytest"),
+                    ("Python Stub (.pyi)", "stub"),
+                    ("File", "file"),
+                    ("Markdown File", "markdown"),
+                    ("JSON File", "json"),
+                    ("requirements.txt", "requirements"),
+                ] {
                     if ui.button(label).clicked() {
                         *action = Some(TreeAction::NewFile(dir_for_new.clone(), kind));
                         ui.close();
@@ -692,12 +922,15 @@ impl ProjectTree {
             if entry.is_dir || entry.name.ends_with(".py") {
                 // Scripts run as scripts; test files and directories run their tests.
                 // The label parses the file: keep it while the menu is open (per file version).
-                let modified = std::fs::metadata(&entry.path).and_then(|m| m.modified()).ok();
+                let modified = std::fs::metadata(&entry.path)
+                    .and_then(|m| m.modified())
+                    .ok();
                 let label_id = egui::Id::new(("run_menu_label", &entry.path, modified));
                 let name = match ui.data(|d| d.get_temp::<String>(label_id)) {
                     Some(name) => name,
                     None => {
-                        let name = crate::run_context::config_for_path(&self.root, &entry.path).name;
+                        let name =
+                            crate::run_context::config_for_path(&self.root, &entry.path).name;
                         ui.data_mut(|d| d.insert_temp(label_id, name.clone()));
                         name
                     }
@@ -750,7 +983,11 @@ impl ProjectTree {
                 ui.close();
             }
             ui.menu_button("Local History", |ui| {
-                let hint = if entry.is_dir { "Snapshots of the files in this folder, including deleted ones" } else { "Snapshots of this file" };
+                let hint = if entry.is_dir {
+                    "Snapshots of the files in this folder, including deleted ones"
+                } else {
+                    "Snapshots of this file"
+                };
                 if ui.button("Show History").on_hover_text(hint).clicked() {
                     *action = Some(TreeAction::LocalHistory(entry.path.clone()));
                     ui.close();
@@ -761,8 +998,15 @@ impl ProjectTree {
                     let current = self.kind_of(&entry.path);
                     for kind in RootKind::ALL {
                         let on = current == Some(kind);
-                        if ui.selectable_label(on, kind.label()).on_hover_text(root_kind_hint(kind)).clicked() {
-                            *action = Some(TreeAction::MarkAs(entry.path.clone(), if on { None } else { Some(kind) }));
+                        if ui
+                            .selectable_label(on, kind.label())
+                            .on_hover_text(root_kind_hint(kind))
+                            .clicked()
+                        {
+                            *action = Some(TreeAction::MarkAs(
+                                entry.path.clone(),
+                                if on { None } else { Some(kind) },
+                            ));
                             ui.close();
                         }
                     }
@@ -803,7 +1047,17 @@ fn take_tree_input(ui: &egui::Ui, keymap: &Keymap) -> Vec<TreeInput> {
     ui.input_mut(|i| {
         let mut out = Vec::new();
         i.events.retain(|e| match e {
-            egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => match TreeKey::from_key(*key, *modifiers, keymap.lookup_key(*key, *physical_key, *modifiers)) {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                modifiers,
+                ..
+            } => match TreeKey::from_key(
+                *key,
+                *modifiers,
+                keymap.lookup_key(*key, *physical_key, *modifiers),
+            ) {
                 Some(k) => {
                     out.push(TreeInput::Key(k));
                     false
@@ -846,31 +1100,70 @@ pub fn root_kind_hint(kind: RootKind) -> &'static str {
     }
 }
 
-fn paint_icon(p: &egui::Painter, r: Rect, entry: &Entry, is_root: bool, theme: &UiTheme, tint: Option<Color32>) {
+fn paint_icon(
+    p: &egui::Painter,
+    r: Rect,
+    entry: &Entry,
+    is_root: bool,
+    theme: &UiTheme,
+    tint: Option<Color32>,
+) {
     if entry.is_dir {
-        let color = if let Some(c) = tint { c } else if is_root { Color32::from_rgb(0x59, 0xA8, 0x69) } else if theme.dark { Color32::from_rgb(0xAF, 0xB1, 0xB3) } else { Color32::from_rgb(0x6E, 0x6E, 0x6E) };
+        let color = if let Some(c) = tint {
+            c
+        } else if is_root {
+            Color32::from_rgb(0x59, 0xA8, 0x69)
+        } else if theme.dark {
+            Color32::from_rgb(0xAF, 0xB1, 0xB3)
+        } else {
+            Color32::from_rgb(0x6E, 0x6E, 0x6E)
+        };
         let body = Rect::from_min_max(Pos2::new(r.left(), r.top() + 3.0), r.max);
         p.rect_filled(body, 1.5, color);
-        p.rect_filled(Rect::from_min_max(r.min, Pos2::new(r.left() + 6.0, r.top() + 4.0)), 1.0, color);
+        p.rect_filled(
+            Rect::from_min_max(r.min, Pos2::new(r.left() + 6.0, r.top() + 4.0)),
+            1.0,
+            color,
+        );
         return;
     }
-    let ext = entry.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = entry
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let (bg, label) = match ext.as_str() {
         "py" | "pyw" => (Color32::from_rgb(0x3E, 0x7C, 0xB8), "py"),
         "pyi" => (Color32::from_rgb(0x8A, 0x6E, 0xC4), "pi"),
         "md" => (Color32::from_rgb(0x4A, 0x6F, 0xA5), "M"),
-        "json" | "toml" | "yaml" | "yml" | "ini" | "cfg" => (Color32::from_rgb(0xB0, 0x8A, 0x2E), "{}"),
+        "json" | "toml" | "yaml" | "yml" | "ini" | "cfg" => {
+            (Color32::from_rgb(0xB0, 0x8A, 0x2E), "{}")
+        }
         "txt" | "rst" => (Color32::from_rgb(0x80, 0x80, 0x80), "T"),
         "html" | "htm" => (Color32::from_rgb(0xE3, 0x6F, 0x3B), "<>"),
         "css" | "scss" => (Color32::from_rgb(0x2E, 0x6F, 0xB0), "#"),
         "js" | "ts" => (Color32::from_rgb(0xD8, 0xB2, 0x2A), "js"),
         "sh" => (Color32::from_rgb(0x4E, 0xAA, 0x4E), "$"),
         "lock" => (Color32::from_rgb(0x80, 0x80, 0x80), "L"),
-        _ => (if theme.dark { Color32::from_rgb(0x75, 0x75, 0x75) } else { Color32::from_rgb(0x9A, 0x9A, 0x9A) }, ""),
+        _ => (
+            if theme.dark {
+                Color32::from_rgb(0x75, 0x75, 0x75)
+            } else {
+                Color32::from_rgb(0x9A, 0x9A, 0x9A)
+            },
+            "",
+        ),
     };
     p.rect_filled(r, 2.0, bg);
     if !label.is_empty() {
-        p.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(8.0), Color32::WHITE);
+        p.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(8.0),
+            Color32::WHITE,
+        );
     }
 }
 
@@ -884,7 +1177,14 @@ mod tests {
         let root = std::env::temp_dir().join(format!("rustpy-tree-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("pkg")).unwrap();
-        for f in ["pkg/a.py", "pkg/b.py", "dnd.py", "hints.py", "main.py", "shapes.py"] {
+        for f in [
+            "pkg/a.py",
+            "pkg/b.py",
+            "dnd.py",
+            "hints.py",
+            "main.py",
+            "shapes.py",
+        ] {
             std::fs::write(root.join(f), "x = 1\n").unwrap();
         }
         let mut tree = ProjectTree::new(root.clone());
@@ -893,11 +1193,21 @@ mod tests {
     }
 
     fn selected(tree: &ProjectTree) -> String {
-        tree.selected.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        tree.selected
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 
     fn press(key: Key) -> egui::Event {
-        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
     }
 
     #[test]
@@ -905,7 +1215,17 @@ mod tests {
         let (root, mut tree) = project("arrows");
         let names: Vec<String> = tree.visible_rows().into_iter().map(|r| r.name).collect();
         let root_name = root.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(names, [root_name.as_str(), "pkg", "dnd.py", "hints.py", "main.py", "shapes.py"]);
+        assert_eq!(
+            names,
+            [
+                root_name.as_str(),
+                "pkg",
+                "dnd.py",
+                "hints.py",
+                "main.py",
+                "shapes.py"
+            ]
+        );
         // Nothing selected: the first key selects the first row.
         assert_eq!(tree.key(TreeKey::Down), None);
         assert_eq!(tree.selected.as_deref(), Some(root.as_path()));
@@ -937,16 +1257,29 @@ mod tests {
         assert_eq!(selected(&tree), "pkg");
         tree.key(TreeKey::Home);
         assert_eq!(tree.selected.as_deref(), Some(root.as_path()));
-        assert_eq!(tree.scroll_to.as_deref(), Some(root.as_path()), "keyboard moves scroll the row into view");
+        assert_eq!(
+            tree.scroll_to.as_deref(),
+            Some(root.as_path()),
+            "keyboard moves scroll the row into view"
+        );
     }
 
     #[test]
     fn enter_delete_rename_and_escape_act_on_the_selection() {
         let (root, mut tree) = project("actions");
         tree.selected = Some(root.join("hints.py"));
-        assert_eq!(tree.key(TreeKey::Open), Some(TreeAction::OpenFileDoubleClick(root.join("hints.py"))));
-        assert_eq!(tree.key(TreeKey::Delete), Some(TreeAction::Delete(root.join("hints.py"))));
-        assert_eq!(tree.key(TreeKey::Rename), Some(TreeAction::Rename(root.join("hints.py"))));
+        assert_eq!(
+            tree.key(TreeKey::Open),
+            Some(TreeAction::OpenFileDoubleClick(root.join("hints.py")))
+        );
+        assert_eq!(
+            tree.key(TreeKey::Delete),
+            Some(TreeAction::Delete(root.join("hints.py")))
+        );
+        assert_eq!(
+            tree.key(TreeKey::Rename),
+            Some(TreeAction::Rename(root.join("hints.py")))
+        );
         assert_eq!(tree.key(TreeKey::Escape), Some(TreeAction::FocusEditor));
         // Enter on a folder expands or collapses it.
         tree.selected = Some(root.join("pkg"));
@@ -999,7 +1332,10 @@ mod tests {
         assert_eq!(tree.speed_search(), None);
         tree.type_text("mpy");
         assert_eq!(selected(&tree), "main.py");
-        assert_eq!(tree.key(TreeKey::Open), Some(TreeAction::OpenFileDoubleClick(root.join("main.py"))));
+        assert_eq!(
+            tree.key(TreeKey::Open),
+            Some(TreeAction::OpenFileDoubleClick(root.join("main.py")))
+        );
         assert_eq!(tree.speed_search(), None);
     }
 
@@ -1014,7 +1350,10 @@ mod tests {
         assert!(speed_search_matches("anything", ""));
         assert!(!speed_search_matches("dnd.py", "sha"));
         assert!(!speed_search_matches("main.py", "mx"));
-        assert!(!speed_search_matches("main.py", "ap"), "the first fragment starts a word");
+        assert!(
+            !speed_search_matches("main.py", "ap"),
+            "the first fragment starts a word"
+        );
         assert!(!speed_search_matches("", "a"));
         assert!(speed_search_matches("données.py", "DON"));
     }
@@ -1022,39 +1361,108 @@ mod tests {
     #[test]
     fn chords_the_tree_handles() {
         let none = Modifiers::NONE;
-        let shift = Modifiers { shift: true, ..Modifiers::NONE };
-        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
-        let alt = Modifiers { alt: true, ..Modifiers::NONE };
-        assert_eq!(TreeKey::from_key(Key::ArrowDown, none, Some(Action::CaretDown)), Some(TreeKey::Down));
-        assert_eq!(TreeKey::from_key(Key::ArrowUp, shift, Some(Action::SelectUp)), Some(TreeKey::Up));
-        assert_eq!(TreeKey::from_key(Key::Enter, none, Some(Action::Enter)), Some(TreeKey::Open));
-        assert_eq!(TreeKey::from_key(Key::Delete, none, Some(Action::Delete)), Some(TreeKey::Delete));
-        assert_eq!(TreeKey::from_key(Key::Delete, alt, Some(Action::SafeDelete)), Some(TreeKey::Delete));
-        assert_eq!(TreeKey::from_key(Key::F6, shift, Some(Action::Rename)), Some(TreeKey::Rename));
-        assert_eq!(TreeKey::from_key(Key::F2, none, Some(Action::NextError)), Some(TreeKey::Rename));
-        assert_eq!(TreeKey::from_key(Key::Escape, none, Some(Action::Escape)), Some(TreeKey::Escape));
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            TreeKey::from_key(Key::ArrowDown, none, Some(Action::CaretDown)),
+            Some(TreeKey::Down)
+        );
+        assert_eq!(
+            TreeKey::from_key(Key::ArrowUp, shift, Some(Action::SelectUp)),
+            Some(TreeKey::Up)
+        );
+        assert_eq!(
+            TreeKey::from_key(Key::Enter, none, Some(Action::Enter)),
+            Some(TreeKey::Open)
+        );
+        assert_eq!(
+            TreeKey::from_key(Key::Delete, none, Some(Action::Delete)),
+            Some(TreeKey::Delete)
+        );
+        assert_eq!(
+            TreeKey::from_key(Key::Delete, alt, Some(Action::SafeDelete)),
+            Some(TreeKey::Delete)
+        );
+        assert_eq!(
+            TreeKey::from_key(Key::F6, shift, Some(Action::Rename)),
+            Some(TreeKey::Rename)
+        );
+        assert_eq!(
+            TreeKey::from_key(Key::F2, none, Some(Action::NextError)),
+            Some(TreeKey::Rename)
+        );
+        assert_eq!(
+            TreeKey::from_key(Key::Escape, none, Some(Action::Escape)),
+            Some(TreeKey::Escape)
+        );
         // IDE shortcuts and plain letters (typed text) are not tree keys.
         assert_eq!(TreeKey::from_key(Key::S, ctrl, Some(Action::Save)), None);
-        assert_eq!(TreeKey::from_key(Key::ArrowLeft, Modifiers { ctrl: true, alt: true, command: true, ..Modifiers::NONE }, Some(Action::NavigateBack)), None);
-        assert_eq!(TreeKey::from_key(Key::Enter, shift, Some(Action::StartNewLine)), None);
+        assert_eq!(
+            TreeKey::from_key(
+                Key::ArrowLeft,
+                Modifiers {
+                    ctrl: true,
+                    alt: true,
+                    command: true,
+                    ..Modifiers::NONE
+                },
+                Some(Action::NavigateBack)
+            ),
+            None
+        );
+        assert_eq!(
+            TreeKey::from_key(Key::Enter, shift, Some(Action::StartNewLine)),
+            None
+        );
         assert_eq!(TreeKey::from_key(Key::A, none, None), None);
     }
 
     /// One frame of a 600×600 window with the tree in its left 300 px: the
     /// tree's action and the input events left for the rest of the frame.
-    fn frame(ctx: &egui::Context, tree: &mut ProjectTree, events: Vec<egui::Event>, keyboard: bool) -> (Option<TreeAction>, Vec<egui::Event>) {
+    fn frame(
+        ctx: &egui::Context,
+        tree: &mut ProjectTree,
+        events: Vec<egui::Event>,
+        keyboard: bool,
+    ) -> (Option<TreeAction>, Vec<egui::Event>) {
         frame_in(ctx, tree, events, keyboard, true)
     }
 
     /// `frame` with the window in the foreground (`window_focused`) or not.
-    fn frame_in(ctx: &egui::Context, tree: &mut ProjectTree, events: Vec<egui::Event>, keyboard: bool, window_focused: bool) -> (Option<TreeAction>, Vec<egui::Event>) {
+    fn frame_in(
+        ctx: &egui::Context,
+        tree: &mut ProjectTree,
+        events: Vec<egui::Event>,
+        keyboard: bool,
+        window_focused: bool,
+    ) -> (Option<TreeAction>, Vec<egui::Event>) {
         let keymap = Keymap::default_keymap();
         let theme = UiTheme::for_name("Darcula");
-        let input = egui::RawInput { events, focused: window_focused, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0))), ..Default::default() };
+        let input = egui::RawInput {
+            events,
+            focused: window_focused,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0))),
+            ..Default::default()
+        };
         let mut out = (None, Vec::new());
         ctx.run_ui(input, |ui| {
             let left = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0));
-            out.0 = ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| tree.ui(ui, &theme, &keymap, keyboard)).inner;
+            out.0 = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                    tree.ui(ui, &theme, &keymap, keyboard)
+                })
+                .inner;
             out.1 = ui.input(|i| i.events.clone());
         })
         .drop_without_applying_deltas();
@@ -1062,8 +1470,18 @@ mod tests {
     }
 
     fn click(ctx: &egui::Context, tree: &mut ProjectTree, at: Pos2) -> Option<TreeAction> {
-        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-        frame(ctx, tree, vec![egui::Event::PointerMoved(at), button(true)], true);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            ctx,
+            tree,
+            vec![egui::Event::PointerMoved(at), button(true)],
+            true,
+        );
         frame(ctx, tree, vec![button(false)], true).0
     }
 
@@ -1073,10 +1491,21 @@ mod tests {
         let ctx = egui::Context::default();
         frame(&ctx, &mut tree, Vec::new(), true);
         // Rows are 22 px high from the top: the root, pkg, dnd.py, …
-        assert_eq!(click(&ctx, &mut tree, Pos2::new(60.0, 22.0 * 2.5)), Some(TreeAction::OpenFile(root.join("dnd.py"))));
+        assert_eq!(
+            click(&ctx, &mut tree, Pos2::new(60.0, 22.0 * 2.5)),
+            Some(TreeAction::OpenFile(root.join("dnd.py")))
+        );
         frame(&ctx, &mut tree, Vec::new(), true);
-        assert!(ProjectTree::has_focus(&ctx), "the click keeps the keyboard in the tree");
-        let (_, left) = frame(&ctx, &mut tree, vec![press(Key::ArrowDown), egui::Event::Text("x".into())], true);
+        assert!(
+            ProjectTree::has_focus(&ctx),
+            "the click keeps the keyboard in the tree"
+        );
+        let (_, left) = frame(
+            &ctx,
+            &mut tree,
+            vec![press(Key::ArrowDown), egui::Event::Text("x".into())],
+            true,
+        );
         assert!(left.is_empty(), "{left:?}");
         assert_eq!(selected(&tree), "hints.py");
         // The empty space below the rows is the tree too; a click elsewhere takes the keyboard away.
@@ -1102,20 +1531,42 @@ mod tests {
         frame(&ctx, &mut tree, Vec::new(), true);
         assert!(ProjectTree::has_focus(&ctx));
         frame(&ctx, &mut tree, Vec::new(), true);
-        let (action, left) = frame(&ctx, &mut tree, vec![press(Key::ArrowDown), press(Key::Delete)], true);
+        let (action, left) = frame(
+            &ctx,
+            &mut tree,
+            vec![press(Key::ArrowDown), press(Key::Delete)],
+            true,
+        );
         assert!(left.is_empty(), "{left:?}");
         assert_eq!(selected(&tree), "hints.py");
         assert_eq!(action, Some(TreeAction::Delete(root.join("hints.py"))));
         // Typed text is a speed search; it never reaches other widgets.
-        let (_, left) = frame(&ctx, &mut tree, vec![egui::Event::Text("sha".into()), press(Key::S)], true);
-        assert!(left.iter().all(|e| !matches!(e, egui::Event::Text(_))), "{left:?}");
+        let (_, left) = frame(
+            &ctx,
+            &mut tree,
+            vec![egui::Event::Text("sha".into()), press(Key::S)],
+            true,
+        );
+        assert!(
+            left.iter().all(|e| !matches!(e, egui::Event::Text(_))),
+            "{left:?}"
+        );
         assert_eq!(selected(&tree), "shapes.py");
         let (action, _) = frame(&ctx, &mut tree, vec![press(Key::Enter)], true);
-        assert_eq!(action, Some(TreeAction::OpenFileDoubleClick(root.join("shapes.py"))));
-        assert!(ProjectTree::has_focus(&ctx), "arrows and Enter do not move egui's focus away");
+        assert_eq!(
+            action,
+            Some(TreeAction::OpenFileDoubleClick(root.join("shapes.py")))
+        );
+        assert!(
+            ProjectTree::has_focus(&ctx),
+            "arrows and Enter do not move egui's focus away"
+        );
         // The window going to the background keeps the tree's focus and its speed search.
         frame(&ctx, &mut tree, vec![egui::Event::Text("ma".into())], true);
-        assert_eq!((tree.speed_search(), selected(&tree).as_str()), (Some("ma"), "main.py"));
+        assert_eq!(
+            (tree.speed_search(), selected(&tree).as_str()),
+            (Some("ma"), "main.py")
+        );
         frame_in(&ctx, &mut tree, Vec::new(), true, false);
         frame_in(&ctx, &mut tree, Vec::new(), true, false);
         assert_eq!(tree.speed_search(), Some("ma"));
@@ -1143,13 +1594,27 @@ mod tests {
         assert_eq!(t.model(), m);
         assert_eq!(t.kind_of(&root.join("tests")), Some(RootKind::Tests));
         assert_eq!(t.kind_of(&root.join("other")), None);
-        assert_eq!(t.import_roots(), vec![root.clone(), PathBuf::from("/w/shared"), root.join("src"), root.join("tests")]);
+        assert_eq!(
+            t.import_roots(),
+            vec![
+                root.clone(),
+                PathBuf::from("/w/shared"),
+                root.join("src"),
+                root.join("tests")
+            ]
+        );
         // Revealing a file in an attached content root expands that node only.
         t.reveal(Path::new("/w/shared/pkg/mod.py"));
-        assert!(t.expanded.contains(Path::new("/w/shared/pkg")) && t.expanded.contains(Path::new("/w/shared")));
+        assert!(
+            t.expanded.contains(Path::new("/w/shared/pkg"))
+                && t.expanded.contains(Path::new("/w/shared"))
+        );
         assert!(!t.expanded.contains(Path::new("/w")));
         let theme = UiTheme::dark();
         assert!(root_kind_color(RootKind::Excluded, &theme).is_none());
-        assert_ne!(root_kind_color(RootKind::Sources, &theme), root_kind_color(RootKind::Tests, &theme));
+        assert_ne!(
+            root_kind_color(RootKind::Sources, &theme),
+            root_kind_color(RootKind::Tests, &theme)
+        );
     }
 }

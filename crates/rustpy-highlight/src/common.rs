@@ -13,7 +13,10 @@ use crate::{HighlightTag, Span};
 /// Builds a span for `start..end`, or `None` when the range is empty.
 pub(crate) fn span(start: usize, end: usize, tag: HighlightTag) -> Option<Span> {
     if start < end {
-        Some(Span { range: TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)), tag })
+        Some(Span {
+            range: TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32)),
+            tag,
+        })
     } else {
         None
     }
@@ -36,7 +39,10 @@ impl Sink {
     pub(crate) fn push_offset(&mut self, spans: Vec<Span>, base: usize) {
         let off = TextSize::new(base as u32);
         for s in spans {
-            self.spans.push(Span { range: TextRange::new(s.range.start() + off, s.range.end() + off), tag: s.tag });
+            self.spans.push(Span {
+                range: TextRange::new(s.range.start() + off, s.range.end() + off),
+                tag: s.tag,
+            });
         }
     }
 }
@@ -82,7 +88,10 @@ pub(crate) fn scan_ident(bytes: &[u8], mut i: usize) -> usize {
 /// `n`, `L`, `px` or `%`).
 pub(crate) fn scan_number(bytes: &[u8], mut i: usize) -> usize {
     let start = i;
-    if i + 1 < bytes.len() && bytes[i] == b'0' && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O') {
+    if i + 1 < bytes.len()
+        && bytes[i] == b'0'
+        && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
+    {
         i += 2;
         while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
             i += 1;
@@ -91,7 +100,11 @@ pub(crate) fn scan_number(bytes: &[u8], mut i: usize) -> usize {
         while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
             i += 1;
         }
-        if i < bytes.len() && bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+        if i < bytes.len()
+            && bytes[i] == b'.'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_digit()
+        {
             i += 1;
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                 i += 1;
@@ -120,7 +133,13 @@ pub(crate) fn scan_number(bytes: &[u8], mut i: usize) -> usize {
 /// End of the quoted string starting at `i` (which holds the opening quote).
 /// Returns the index just past the closing quote, or the end of the line /
 /// text when unterminated (`multiline` lets the string span lines).
-pub(crate) fn scan_quoted(bytes: &[u8], i: usize, quote: u8, escapes: bool, multiline: bool) -> usize {
+pub(crate) fn scan_quoted(
+    bytes: &[u8],
+    i: usize,
+    quote: u8,
+    escapes: bool,
+    multiline: bool,
+) -> usize {
     let mut j = i + 1;
     while j < bytes.len() {
         let b = bytes[j];
@@ -147,7 +166,11 @@ pub(crate) fn scan_triple(bytes: &[u8], i: usize, quote: u8, escapes: bool) -> u
             j += 2;
             continue;
         }
-        if bytes[j] == quote && j + 2 < bytes.len() && bytes[j + 1] == quote && bytes[j + 2] == quote {
+        if bytes[j] == quote
+            && j + 2 < bytes.len()
+            && bytes[j + 1] == quote
+            && bytes[j + 2] == quote
+        {
             return j + 3;
         }
         j += 1;
@@ -220,7 +243,10 @@ pub(crate) fn find_from(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usiz
     if needle.is_empty() || from >= bytes.len() {
         return None;
     }
-    bytes[from..].windows(needle.len()).position(|w| w == needle).map(|p| from + p)
+    bytes[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| from + p)
 }
 
 /// Tag for a bracket character.
@@ -244,8 +270,14 @@ pub(crate) mod testing {
             let (a, b) = (usize::from(s.range.start()), usize::from(s.range.end()));
             assert!(a < b, "empty span {s:?} in {src:?}");
             assert!(b <= src.len(), "span {s:?} past end of {src:?}");
-            assert!(src.is_char_boundary(a) && src.is_char_boundary(b), "span {s:?} not on char boundary in {src:?}");
-            assert!(a >= last_end, "span {s:?} overlaps previous (ends at {last_end}) in {src:?}");
+            assert!(
+                src.is_char_boundary(a) && src.is_char_boundary(b),
+                "span {s:?} not on char boundary in {src:?}"
+            );
+            assert!(
+                a >= last_end,
+                "span {s:?} overlaps previous (ends at {last_end}) in {src:?}"
+            );
             last_end = b;
         }
     }
@@ -265,7 +297,10 @@ pub(crate) mod testing {
 
     /// `(text, tag)` pairs for assertions.
     pub(crate) fn tagged(src: &str, spans: &[Span]) -> Vec<(String, HighlightTag)> {
-        spans.iter().map(|s| (src[s.range].to_string(), s.tag)).collect()
+        spans
+            .iter()
+            .map(|s| (src[s.range].to_string(), s.tag))
+            .collect()
     }
 
     pub(crate) fn has(t: &[(String, HighlightTag)], text: &str, tag: HighlightTag) -> bool {

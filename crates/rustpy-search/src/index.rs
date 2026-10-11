@@ -71,11 +71,13 @@ impl FileIndex {
         let inner = self.inner.clone();
         inner.building.fetch_add(1, Ordering::SeqCst);
         let worker = inner.clone();
-        let spawned = std::thread::Builder::new().name("rustpy-file-index".into()).spawn(move || {
-            let files = project_files_in(&scope);
-            worker.store(request, scope, files);
-            worker.building.fetch_sub(1, Ordering::SeqCst);
-        });
+        let spawned = std::thread::Builder::new()
+            .name("rustpy-file-index".into())
+            .spawn(move || {
+                let files = project_files_in(&scope);
+                worker.store(request, scope, files);
+                worker.building.fetch_sub(1, Ordering::SeqCst);
+            });
         if spawned.is_err() {
             inner.building.fetch_sub(1, Ordering::SeqCst);
         }
@@ -92,7 +94,11 @@ impl FileIndex {
     pub fn clear(&self) {
         let request = self.inner.next_request();
         let mut st = self.inner.state();
-        *st = State { request, scope: None, files: None };
+        *st = State {
+            request,
+            scope: None,
+            files: None,
+        };
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -120,7 +126,13 @@ impl FileIndex {
             return None;
         }
         let roots = scope.walk_roots();
-        Some(Arc::new(files.iter().filter(|p| roots.iter().any(|r| p.starts_with(r)) && !scope.is_excluded(p)).cloned().collect()))
+        Some(Arc::new(
+            files
+                .iter()
+                .filter(|p| roots.iter().any(|r| p.starts_with(r)) && !scope.is_excluded(p))
+                .cloned()
+                .collect(),
+        ))
     }
 
     /// Changes whenever the stored list changes (popups re-run their query then).
@@ -175,8 +187,14 @@ mod tests {
         index.rebuild(scope.clone());
         assert!(index.wait_idle(Duration::from_secs(10)));
         assert!(index.generation() > g);
-        assert_eq!(index.files().unwrap().as_slice(), &[root.join("src/app.py")]);
-        assert!(Arc::ptr_eq(&index.files_for(&scope).unwrap(), &index.files().unwrap()), "same scope shares the list");
+        assert_eq!(
+            index.files().unwrap().as_slice(),
+            &[root.join("src/app.py")]
+        );
+        assert!(
+            Arc::ptr_eq(&index.files_for(&scope).unwrap(), &index.files().unwrap()),
+            "same scope shares the list"
+        );
         assert!(index.files_for(&ProjectScope::new("/elsewhere")).is_none());
     }
 
@@ -187,8 +205,12 @@ mod tests {
         let index = FileIndex::new();
         let first = index.inner.next_request();
         let second = index.inner.next_request();
-        assert!(index.inner.store(second, ProjectScope::new(&root), vec![root.join("new.py")]));
-        assert!(!index.inner.store(first, ProjectScope::new(&root), vec![root.join("old.py")]));
+        assert!(index
+            .inner
+            .store(second, ProjectScope::new(&root), vec![root.join("new.py")]));
+        assert!(!index
+            .inner
+            .store(first, ProjectScope::new(&root), vec![root.join("old.py")]));
         assert_eq!(index.files().unwrap().as_slice(), &[root.join("new.py")]);
     }
 
@@ -198,7 +220,9 @@ mod tests {
         let index = FileIndex::new();
         let pending = index.inner.next_request();
         index.clear();
-        assert!(!index.inner.store(pending, ProjectScope::new(dir.path()), vec![]));
+        assert!(!index
+            .inner
+            .store(pending, ProjectScope::new(dir.path()), vec![]));
         assert!(index.files().is_none());
         index.rebuild_now(ProjectScope::new(dir.path()));
         assert_eq!(index.files().unwrap().len(), 2);

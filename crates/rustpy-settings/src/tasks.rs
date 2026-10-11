@@ -53,7 +53,10 @@ pub struct TaskStore {
 }
 
 pub fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// "1h 05m", "12m", "40s".
@@ -83,7 +86,10 @@ pub fn branch_name_for(id: &str, summary: &str) -> String {
     }
     let slug = slug.trim_matches('-').to_string();
     let prefix: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    match (prefix.is_empty() || id.starts_with("local-"), slug.is_empty()) {
+    match (
+        prefix.is_empty() || id.starts_with("local-"),
+        slug.is_empty(),
+    ) {
         (true, true) => "task".into(),
         (true, false) => slug,
         (false, true) => prefix,
@@ -97,7 +103,10 @@ impl TaskStore {
     }
 
     pub fn load(project: &Path) -> TaskStore {
-        let mut s: TaskStore = std::fs::read_to_string(Self::path_for(project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut s: TaskStore = std::fs::read_to_string(Self::path_for(project))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         s.ensure_default();
         s
     }
@@ -114,15 +123,30 @@ impl TaskStore {
     fn ensure_default(&mut self) {
         if !self.tasks.iter().any(|t| t.id == DEFAULT_TASK_ID) {
             let now = now_secs();
-            self.tasks.insert(0, Task { id: DEFAULT_TASK_ID.into(), summary: "Default task".into(), created: now, updated: now, ..Default::default() });
+            self.tasks.insert(
+                0,
+                Task {
+                    id: DEFAULT_TASK_ID.into(),
+                    summary: "Default task".into(),
+                    created: now,
+                    updated: now,
+                    ..Default::default()
+                },
+            );
         }
-        if self.active.as_deref().is_none_or(|a| !self.tasks.iter().any(|t| t.id == a)) {
+        if self
+            .active
+            .as_deref()
+            .is_none_or(|a| !self.tasks.iter().any(|t| t.id == a))
+        {
             self.active = Some(DEFAULT_TASK_ID.into());
         }
     }
 
     pub fn active_task(&self) -> Option<&Task> {
-        self.active.as_deref().and_then(|a| self.tasks.iter().find(|t| t.id == a))
+        self.active
+            .as_deref()
+            .and_then(|a| self.tasks.iter().find(|t| t.id == a))
     }
 
     pub fn active_task_mut(&mut self) -> Option<&mut Task> {
@@ -139,7 +163,13 @@ impl TaskStore {
         self.next_local += 1;
         let id = format!("local-{}", self.next_local);
         let now = now_secs();
-        self.tasks.push(Task { id: id.clone(), summary: summary.trim().to_string(), created: now, updated: now, ..Default::default() });
+        self.tasks.push(Task {
+            id: id.clone(),
+            summary: summary.trim().to_string(),
+            created: now,
+            updated: now,
+            ..Default::default()
+        });
         id
     }
 
@@ -153,7 +183,14 @@ impl TaskStore {
                 t.closed = false;
                 t.updated = now;
             }
-            None => self.tasks.push(Task { id: id.into(), summary: summary.into(), url, created: now, updated: now, ..Default::default() }),
+            None => self.tasks.push(Task {
+                id: id.into(),
+                summary: summary.into(),
+                url,
+                created: now,
+                updated: now,
+                ..Default::default()
+            }),
         }
     }
 
@@ -194,14 +231,25 @@ impl TaskStore {
     /// Open tasks, most recently updated first (the active one first).
     pub fn recent_open(&self) -> Vec<&Task> {
         let mut v: Vec<&Task> = self.tasks.iter().filter(|t| !t.closed).collect();
-        v.sort_by(|a, b| (Some(&b.id) == self.active.as_ref()).cmp(&(Some(&a.id) == self.active.as_ref())).then(b.updated.cmp(&a.updated)));
+        v.sort_by(|a, b| {
+            (Some(&b.id) == self.active.as_ref())
+                .cmp(&(Some(&a.id) == self.active.as_ref()))
+                .then(b.updated.cmp(&a.updated))
+        });
         v
     }
 
     pub fn save_context(&mut self, name: &str, ctx: EditorContext) {
         let now = now_secs();
         self.contexts.retain(|c| c.name != name);
-        self.contexts.insert(0, NamedContext { name: name.to_string(), context: ctx, saved: now });
+        self.contexts.insert(
+            0,
+            NamedContext {
+                name: name.to_string(),
+                context: ctx,
+                saved: now,
+            },
+        );
     }
 }
 
@@ -210,7 +258,16 @@ mod tests {
     use super::*;
 
     fn ctx(files: &[&str]) -> EditorContext {
-        EditorContext { open_files: files.iter().map(|f| OpenFileState { path: PathBuf::from(f), ..Default::default() }).collect(), active_file: files.first().map(PathBuf::from) }
+        EditorContext {
+            open_files: files
+                .iter()
+                .map(|f| OpenFileState {
+                    path: PathBuf::from(f),
+                    ..Default::default()
+                })
+                .collect(),
+            active_file: files.first().map(PathBuf::from),
+        }
     }
 
     #[test]
@@ -224,7 +281,10 @@ mod tests {
         assert_eq!(s.get(DEFAULT_TASK_ID).unwrap().context.open_files.len(), 2);
         let back = s.switch_to(DEFAULT_TASK_ID, ctx(&["c.py"])).unwrap();
         assert_eq!(back.open_files.len(), 2);
-        assert_eq!(s.get(&id).unwrap().context.open_files[0].path, PathBuf::from("c.py"));
+        assert_eq!(
+            s.get(&id).unwrap().context.open_files[0].path,
+            PathBuf::from("c.py")
+        );
     }
 
     #[test]
@@ -238,12 +298,18 @@ mod tests {
         s.close_active(ctx(&["x.py"]));
         assert_eq!(s.active.as_deref(), Some(DEFAULT_TASK_ID));
         assert!(s.recent_open().iter().all(|t| t.id != id));
-        assert!(s.close_active(EditorContext::default()).is_none(), "the default task cannot be closed");
+        assert!(
+            s.close_active(EditorContext::default()).is_none(),
+            "the default task cannot be closed"
+        );
     }
 
     #[test]
     fn branch_names_and_durations() {
-        assert_eq!(branch_name_for("#42", "Fix: login crash on Windows!"), "42-fix-login-crash-on-windows");
+        assert_eq!(
+            branch_name_for("#42", "Fix: login crash on Windows!"),
+            "42-fix-login-crash-on-windows"
+        );
         assert_eq!(branch_name_for("local-3", "Add tests"), "add-tests");
         assert_eq!(format_duration(3900), "1h 05m");
         assert_eq!(format_duration(125), "2m");
@@ -255,14 +321,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustpy-tasks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = TaskStore::load(&dir);
-        s.upsert_issue("#7", "Crash on start", Some("https://github.com/o/r/issues/7".into()));
+        s.upsert_issue(
+            "#7",
+            "Crash on start",
+            Some("https://github.com/o/r/issues/7".into()),
+        );
         s.save_context("review", ctx(&["a.py"]));
         s.save_context("review", ctx(&["b.py"]));
         s.save(&dir).unwrap();
         let t = TaskStore::load(&dir);
         assert_eq!(t.contexts.len(), 1);
-        assert_eq!(t.contexts[0].context.open_files[0].path, PathBuf::from("b.py"));
-        assert_eq!(t.get("#7").unwrap().url.as_deref(), Some("https://github.com/o/r/issues/7"));
+        assert_eq!(
+            t.contexts[0].context.open_files[0].path,
+            PathBuf::from("b.py")
+        );
+        assert_eq!(
+            t.get("#7").unwrap().url.as_deref(),
+            Some("https://github.com/o/r/issues/7")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

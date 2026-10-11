@@ -235,7 +235,11 @@ impl Feature {
 
     /// Steps of a scenario as they run: backgrounds first, then its own steps.
     pub fn effective_steps<'a>(&'a self, scenario: &'a Scenario) -> Vec<&'a Step> {
-        let mut out: Vec<&Step> = self.backgrounds_for(scenario).into_iter().flat_map(|b| b.steps.iter()).collect();
+        let mut out: Vec<&Step> = self
+            .backgrounds_for(scenario)
+            .into_iter()
+            .flat_map(|b| b.steps.iter())
+            .collect();
         out.extend(scenario.steps.iter());
         out
     }
@@ -261,6 +265,8 @@ impl Feature {
 
     /// The scenario whose block contains `line` (1-based), if any.
     pub fn scenario_at_line(&self, line: usize) -> Option<&Scenario> {
-        self.scenarios.iter().find(|s| line >= s.line && line <= s.end_line.max(s.line))
+        self.scenarios
+            .iter()
+            .find(|s| line >= s.line && line <= s.end_line.max(s.line))
     }
 }

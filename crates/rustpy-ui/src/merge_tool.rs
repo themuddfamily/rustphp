@@ -50,7 +50,8 @@ pub enum Resolution {
 }
 
 fn is_marker(line: &str, marker: &str) -> bool {
-    line.strip_prefix(marker).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\r', '\n']))
+    line.strip_prefix(marker)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\r', '\n']))
 }
 
 /// The conflict blocks of `text` (Git's markers, optionally with a base section).
@@ -105,7 +106,13 @@ pub fn conflicts(text: &str) -> Vec<Conflict> {
             }
             State::Right => {
                 if is_marker(line, ">>>>>>>") {
-                    out.push(Conflict { range: start..offset, line: start_line, left: left.clone(), base: base.clone(), right: right.clone() });
+                    out.push(Conflict {
+                        range: start..offset,
+                        line: start_line,
+                        left: left.clone(),
+                        base: base.clone(),
+                        right: right.clone(),
+                    });
                     state = State::Outside;
                 } else {
                     right.push_str(line);
@@ -125,7 +132,12 @@ pub fn resolve(text: &str, conflict: &Conflict, how: Resolution) -> String {
         Resolution::Base => conflict.base.clone().unwrap_or_default(),
     };
     let range = conflict.range.start.min(text.len())..conflict.range.end.min(text.len());
-    format!("{}{}{}", &text[..range.start], replacement, &text[range.end..])
+    format!(
+        "{}{}{}",
+        &text[..range.start],
+        replacement,
+        &text[range.end..]
+    )
 }
 
 fn push_side(out: &mut String, lines: &str) {
@@ -174,7 +186,13 @@ pub fn two_way(left: &str, right: &str) -> (String, usize) {
 /// The merge result the window starts with, and its number of conflicts.
 pub fn initial_result(left: &str, right: &str, base: Option<&str>) -> (String, usize) {
     match base {
-        Some(base) => match rustpy_vcs::merge_texts(base, left, right, [LEFT_LABEL, BASE_LABEL, RIGHT_LABEL], true) {
+        Some(base) => match rustpy_vcs::merge_texts(
+            base,
+            left,
+            right,
+            [LEFT_LABEL, BASE_LABEL, RIGHT_LABEL],
+            true,
+        ) {
             Ok((text, _)) => {
                 let n = conflicts(&text).len();
                 (text, n)
@@ -191,25 +209,40 @@ pub fn initial_result(left: &str, right: &str, base: Option<&str>) -> (String, u
 /// A file's text for the diff and merge windows (`None`: binary), with `\n` line breaks.
 fn read_text(path: &Path) -> anyhow::Result<Option<(String, LineEnding, rustpy_text::Encoding)>> {
     if path.is_dir() {
-        anyhow::bail!("{} is a folder; comparing folders is not supported", path.display());
+        anyhow::bail!(
+            "{} is a folder; comparing folders is not supported",
+            path.display()
+        );
     }
     let bytes = std::fs::read(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let utf16 = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
     if !utf16 && bytes[..bytes.len().min(8192)].contains(&0) {
         return Ok(None);
     }
-    let (text, encoding) = rustpy_text::Encoding::decode_with_policy(&bytes, rustpy_text::SourcePolicy::Generic, None).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let (text, encoding) =
+        rustpy_text::Encoding::decode_with_policy(&bytes, rustpy_text::SourcePolicy::Generic, None)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let (ending, _) = LineEnding::detect(&text);
-    Ok(Some((LineEnding::normalize_to_lf(&text).into_owned(), ending, encoding)))
+    Ok(Some((
+        LineEnding::normalize_to_lf(&text).into_owned(),
+        ending,
+        encoding,
+    )))
 }
 
 fn file_title(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 fn native_options(title: &str) -> eframe::NativeOptions {
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(title).with_inner_size([1200.0, 800.0]).with_min_inner_size([600.0, 360.0]).with_app_id("rustpy"),
+        viewport: egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([1200.0, 800.0])
+            .with_min_inner_size([600.0, 360.0])
+            .with_app_id("rustpy"),
         // Their own state file: the IDE's window layout (ui_state) stays untouched.
         persist_window: false,
         persistence_path: Some(rustpy_settings::Settings::config_dir().join("ui_state_tools")),
@@ -232,14 +265,20 @@ struct SmokeShot {
 
 impl SmokeShot {
     fn new(path: Option<PathBuf>) -> Option<Self> {
-        path.map(|path| Self { path, requested: false })
+        path.map(|path| Self {
+            path,
+            requested: false,
+        })
     }
 
     /// Returns true when the window should close.
     fn tick(&mut self, ctx: &egui::Context) -> bool {
         ctx.request_repaint();
         let elapsed = ctx.input(|i| i.time);
-        let delay = std::env::var("RUSTPY_SMOKE_DELAY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(2.5);
+        let delay = std::env::var("RUSTPY_SMOKE_DELAY")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(2.5);
         if elapsed > delay && !self.requested {
             self.requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
@@ -252,8 +291,14 @@ impl SmokeShot {
         });
         if let Some(img) = shot {
             let [w, h] = img.size;
-            let buf: Vec<u8> = img.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b(), 255u8]).collect();
-            match image::RgbaImage::from_raw(w as u32, h as u32, buf).map(|rgba| rgba.save(&self.path)) {
+            let buf: Vec<u8> = img
+                .pixels
+                .iter()
+                .flat_map(|c| [c.r(), c.g(), c.b(), 255u8])
+                .collect();
+            match image::RgbaImage::from_raw(w as u32, h as u32, buf)
+                .map(|rgba| rgba.save(&self.path))
+            {
                 Some(Ok(())) => log::info!("screenshot saved to {}", self.path.display()),
                 Some(Err(e)) => log::error!("cannot save screenshot: {e}"),
                 None => log::error!("screenshot buffer size mismatch"),
@@ -271,7 +316,10 @@ impl SmokeShot {
 fn editor_font() -> (UiTheme, FontId) {
     let settings = rustpy_settings::Settings::load();
     let theme = UiTheme::for_name(&settings.appearance.theme);
-    let mono = FontId::new(settings.editor.font_size.max(10.0), crate::theme::mono_family(false, false));
+    let mono = FontId::new(
+        settings.editor.font_size.max(10.0),
+        crate::theme::mono_family(false, false),
+    );
     (theme, mono)
 }
 
@@ -284,7 +332,12 @@ struct DiffPane {
 }
 
 fn pane(tab: &str, a: (&str, &str), b: (&str, &str)) -> DiffPane {
-    DiffPane { tab: tab.to_string(), left_title: a.0.to_string(), right_title: b.0.to_string(), diff: SideBySide::new(a.1, b.1) }
+    DiffPane {
+        tab: tab.to_string(),
+        left_title: a.0.to_string(),
+        right_title: b.0.to_string(),
+        diff: SideBySide::new(a.1, b.1),
+    }
 }
 
 /// Tab strip for several panes; returns the selected one.
@@ -292,7 +345,10 @@ fn pane_tabs(ui: &mut egui::Ui, panes: &[DiffPane], selected: &mut usize) {
     if panes.len() > 1 {
         ui.horizontal(|ui| {
             for (i, p) in panes.iter().enumerate() {
-                if ui.selectable_label(*selected == i, format!("{} ({})", p.tab, p.diff.changes)).clicked() {
+                if ui
+                    .selectable_label(*selected == i, format!("{} ({})", p.tab, p.diff.changes))
+                    .clicked()
+                {
                     *selected = i;
                 }
             }
@@ -322,18 +378,27 @@ impl eframe::App for DiffApp {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(&self.header).strong());
             if let Some(p) = self.panes.get(self.selected) {
-                let text = if p.diff.changes == 0 { "Contents are identical".to_string() } else { format!("{} changed line(s)", p.diff.changes) };
+                let text = if p.diff.changes == 0 {
+                    "Contents are identical".to_string()
+                } else {
+                    format!("{} changed line(s)", p.diff.changes)
+                };
                 ui.label(egui::RichText::new(text).color(theme.text_dim));
             }
             pane_tabs(ui, &self.panes, &mut self.selected);
             ui.add_space(2.0);
         });
-        egui::CentralPanel::default().show(ui, |ui| match (&self.message, self.panes.get(self.selected)) {
-            (Some(m), _) => {
-                ui.label(m);
+        egui::CentralPanel::default().show(ui, |ui| {
+            match (&self.message, self.panes.get(self.selected)) {
+                (Some(m), _) => {
+                    ui.label(m);
+                }
+                (None, Some(p)) => {
+                    p.diff
+                        .ui(ui, &theme, self.mono.clone(), &p.left_title, &p.right_title)
+                }
+                (None, None) => {}
             }
-            (None, Some(p)) => p.diff.ui(ui, &theme, self.mono.clone(), &p.left_title, &p.right_title),
-            (None, None) => {}
         });
     }
 }
@@ -352,16 +417,48 @@ pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
     let names: Vec<String> = files.iter().map(|(_, p)| p.display().to_string()).collect();
     let (theme, mono) = editor_font();
     let header = match &args.base {
-        Some(_) => format!("Left: {}   Base: {}   Right: {}", names[0], names[2], names[1]),
+        Some(_) => format!(
+            "Left: {}   Base: {}   Right: {}",
+            names[0], names[2], names[1]
+        ),
         None => format!("{}  ↔  {}", names[0], names[1]),
     };
-    let mut app = DiffApp { theme, mono, panes: Vec::new(), selected: 0, message: None, header, shot: SmokeShot::new(args.screenshot.clone()) };
+    let mut app = DiffApp {
+        theme,
+        mono,
+        panes: Vec::new(),
+        selected: 0,
+        message: None,
+        header,
+        shot: SmokeShot::new(args.screenshot.clone()),
+    };
     if texts.iter().any(Option::is_none) {
-        let sizes: Vec<String> = files.iter().map(|(label, p)| format!("{label}: {} bytes", std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))).collect();
-        let same = files.windows(2).all(|w| std::fs::read(&w[0].1).ok() == std::fs::read(&w[1].1).ok());
-        app.message = Some(format!("{} ({})", if same { "Binary files are identical" } else { "Binary files differ" }, sizes.join(", ")));
+        let sizes: Vec<String> = files
+            .iter()
+            .map(|(label, p)| {
+                format!(
+                    "{label}: {} bytes",
+                    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+                )
+            })
+            .collect();
+        let same = files
+            .windows(2)
+            .all(|w| std::fs::read(&w[0].1).ok() == std::fs::read(&w[1].1).ok());
+        app.message = Some(format!(
+            "{} ({})",
+            if same {
+                "Binary files are identical"
+            } else {
+                "Binary files differ"
+            },
+            sizes.join(", ")
+        ));
     } else {
-        let t: Vec<String> = texts.into_iter().map(|t| t.map(|(s, _, _)| s).unwrap_or_default()).collect();
+        let t: Vec<String> = texts
+            .into_iter()
+            .map(|t| t.map(|(s, _, _)| s).unwrap_or_default())
+            .collect();
         let (l, r) = (t[0].as_str(), t[1].as_str());
         let left = (names[0].as_str(), l);
         let right = (names[1].as_str(), r);
@@ -375,7 +472,11 @@ pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
             None => app.panes.push(pane("Left | Right", left, right)),
         }
     }
-    let title = format!("{} vs {} – RustPy Diff", file_title(&args.left), file_title(&args.right));
+    let title = format!(
+        "{} vs {} – RustPy Diff",
+        file_title(&args.left),
+        file_title(&args.right)
+    );
     let theme = app.theme.clone();
     eframe::run_native(
         "RustPy Diff",
@@ -393,9 +494,19 @@ pub fn run_diff(args: DiffArgs) -> anyhow::Result<i32> {
 /// of each side get their own background.
 fn result_layout(text: &str, mono: &FontId, theme: &UiTheme) -> LayoutJob {
     let (left_bg, base_bg, right_bg, marker_bg) = if theme.dark {
-        (Color32::from_rgb(0x2D, 0x3B, 0x52), Color32::from_rgb(0x3A, 0x3A, 0x3A), Color32::from_rgb(0x29, 0x45, 0x2B), Color32::from_rgb(0x4B, 0x2B, 0x2B))
+        (
+            Color32::from_rgb(0x2D, 0x3B, 0x52),
+            Color32::from_rgb(0x3A, 0x3A, 0x3A),
+            Color32::from_rgb(0x29, 0x45, 0x2B),
+            Color32::from_rgb(0x4B, 0x2B, 0x2B),
+        )
     } else {
-        (Color32::from_rgb(0xDD, 0xE8, 0xFA), Color32::from_rgb(0xEE, 0xEE, 0xEE), Color32::from_rgb(0xD8, 0xF5, 0xD8), Color32::from_rgb(0xFF, 0xD8, 0xD8))
+        (
+            Color32::from_rgb(0xDD, 0xE8, 0xFA),
+            Color32::from_rgb(0xEE, 0xEE, 0xEE),
+            Color32::from_rgb(0xD8, 0xF5, 0xD8),
+            Color32::from_rgb(0xFF, 0xD8, 0xD8),
+        )
     };
     let mut job = LayoutJob::default();
     let mut bg: Option<Color32> = None;
@@ -415,10 +526,27 @@ fn result_layout(text: &str, mono: &FontId, theme: &UiTheme) -> LayoutJob {
         } else {
             (bg.unwrap_or(Color32::TRANSPARENT), theme.text)
         };
-        job.append(line, 0.0, TextFormat { font_id: mono.clone(), color, background: format_bg, ..Default::default() });
+        job.append(
+            line,
+            0.0,
+            TextFormat {
+                font_id: mono.clone(),
+                color,
+                background: format_bg,
+                ..Default::default()
+            },
+        );
     }
     if text.is_empty() {
-        job.append("", 0.0, TextFormat { font_id: mono.clone(), color: theme.text, ..Default::default() });
+        job.append(
+            "",
+            0.0,
+            TextFormat {
+                font_id: mono.clone(),
+                color: theme.text,
+                ..Default::default()
+            },
+        );
     }
     job
 }
@@ -445,8 +573,14 @@ struct MergeApp {
     shot: Option<SmokeShot>,
 }
 
-fn write_merge_result(path: &Path, result: &str, ending: LineEnding, encoding: rustpy_text::Encoding) -> anyhow::Result<()> {
-    let bytes = encoding.encode_with_policy(&ending.apply(result), rustpy_text::SourcePolicy::Generic)?;
+fn write_merge_result(
+    path: &Path,
+    result: &str,
+    ending: LineEnding,
+    encoding: rustpy_text::Encoding,
+) -> anyhow::Result<()> {
+    let bytes =
+        encoding.encode_with_policy(&ending.apply(result), rustpy_text::SourcePolicy::Generic)?;
     crate::editor::save_actions::safe_write(path, &bytes)?;
     Ok(())
 }
@@ -481,26 +615,50 @@ impl eframe::App for MergeApp {
         }
         egui::Panel::top("merge_header").show(ui, |ui| {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(format!("Merge Revisions for {}", self.output.display())).strong());
-            ui.label(egui::RichText::new(&self.header).color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new(format!("Merge Revisions for {}", self.output.display()))
+                    .strong(),
+            );
+            ui.label(
+                egui::RichText::new(&self.header)
+                    .color(theme.text_dim)
+                    .small(),
+            );
             ui.add_space(2.0);
         });
         egui::Panel::bottom("merge_buttons").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button("Accept Left").on_hover_text("Use the left file as the result").clicked() {
+                if ui
+                    .button("Accept Left")
+                    .on_hover_text("Use the left file as the result")
+                    .clicked()
+                {
                     self.result = self.left.clone();
                 }
-                if ui.button("Accept Right").on_hover_text("Use the right file as the result").clicked() {
+                if ui
+                    .button("Accept Right")
+                    .on_hover_text("Use the right file as the result")
+                    .clicked()
+                {
                     self.result = self.right.clone();
                 }
-                if ui.button("Reset").on_hover_text("Start over from the automatic merge").clicked() {
+                if ui
+                    .button("Reset")
+                    .on_hover_text("Start over from the automatic merge")
+                    .clicked()
+                {
                     self.result = self.initial.clone();
                 }
                 if found.is_empty() {
-                    ui.label(egui::RichText::new("All conflicts are resolved").color(theme.success));
+                    ui.label(
+                        egui::RichText::new("All conflicts are resolved").color(theme.success),
+                    );
                 } else {
-                    ui.label(egui::RichText::new(format!("{} conflict(s) left", found.len())).color(theme.warning));
+                    ui.label(
+                        egui::RichText::new(format!("{} conflict(s) left", found.len()))
+                            .color(theme.warning),
+                    );
                 }
                 if let Some(e) = &self.error {
                     ui.label(egui::RichText::new(e).color(theme.error));
@@ -521,40 +679,74 @@ impl eframe::App for MergeApp {
             ui.add_space(4.0);
         });
         let h = ui.available_height();
-        egui::Panel::bottom("merge_diff").resizable(true).default_size((h * 0.4).max(120.0)).min_size(80.0).show(ui, |ui| {
-            pane_tabs(ui, &self.panes, &mut self.selected);
-            if let Some(p) = self.panes.get(self.selected) {
-                p.diff.ui(ui, &theme, self.mono.clone(), &p.left_title, &p.right_title);
-            }
-        });
-        let mut resolve_one: Option<(usize, Resolution)> = None;
-        egui::Panel::left("merge_conflicts").resizable(true).default_size(250.0).min_size(160.0).show(ui, |ui| {
-            ui.label(egui::RichText::new("Conflicts").strong());
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt("merge_conflict_list").auto_shrink([false, false]).show(ui, |ui| {
-                if found.is_empty() {
-                    ui.label(egui::RichText::new("No conflicts").color(theme.text_dim));
-                }
-                for (i, c) in found.iter().enumerate() {
-                    ui.label(format!("Line {}: {} | {} line(s)", c.line, c.left.lines().count(), c.right.lines().count()));
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.small_button("Left").on_hover_text("Accept the left side").clicked() {
-                            resolve_one = Some((i, Resolution::Left));
-                        }
-                        if ui.small_button("Right").on_hover_text("Accept the right side").clicked() {
-                            resolve_one = Some((i, Resolution::Right));
-                        }
-                        if ui.small_button("Both").on_hover_text("Left, then right").clicked() {
-                            resolve_one = Some((i, Resolution::Both));
-                        }
-                        if c.base.is_some() && ui.small_button("Base").on_hover_text("Keep the base version").clicked() {
-                            resolve_one = Some((i, Resolution::Base));
-                        }
-                    });
-                    ui.add_space(4.0);
+        egui::Panel::bottom("merge_diff")
+            .resizable(true)
+            .default_size((h * 0.4).max(120.0))
+            .min_size(80.0)
+            .show(ui, |ui| {
+                pane_tabs(ui, &self.panes, &mut self.selected);
+                if let Some(p) = self.panes.get(self.selected) {
+                    p.diff
+                        .ui(ui, &theme, self.mono.clone(), &p.left_title, &p.right_title);
                 }
             });
-        });
+        let mut resolve_one: Option<(usize, Resolution)> = None;
+        egui::Panel::left("merge_conflicts")
+            .resizable(true)
+            .default_size(250.0)
+            .min_size(160.0)
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Conflicts").strong());
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("merge_conflict_list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if found.is_empty() {
+                            ui.label(egui::RichText::new("No conflicts").color(theme.text_dim));
+                        }
+                        for (i, c) in found.iter().enumerate() {
+                            ui.label(format!(
+                                "Line {}: {} | {} line(s)",
+                                c.line,
+                                c.left.lines().count(),
+                                c.right.lines().count()
+                            ));
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .small_button("Left")
+                                    .on_hover_text("Accept the left side")
+                                    .clicked()
+                                {
+                                    resolve_one = Some((i, Resolution::Left));
+                                }
+                                if ui
+                                    .small_button("Right")
+                                    .on_hover_text("Accept the right side")
+                                    .clicked()
+                                {
+                                    resolve_one = Some((i, Resolution::Right));
+                                }
+                                if ui
+                                    .small_button("Both")
+                                    .on_hover_text("Left, then right")
+                                    .clicked()
+                                {
+                                    resolve_one = Some((i, Resolution::Both));
+                                }
+                                if c.base.is_some()
+                                    && ui
+                                        .small_button("Base")
+                                        .on_hover_text("Keep the base version")
+                                        .clicked()
+                                {
+                                    resolve_one = Some((i, Resolution::Base));
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+                    });
+            });
         if let Some((i, how)) = resolve_one {
             if let Some(c) = found.get(i) {
                 self.result = resolve(&self.result, c, how);
@@ -577,9 +769,19 @@ impl eframe::App for MergeApp {
                 job.wrap.max_width = wrap_width;
                 ui.fonts_mut(|f| f.layout_job(job))
             };
-            egui::ScrollArea::both().id_salt("merge_result").auto_shrink([false, false]).show(ui, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut self.result).font(self.mono.clone()).code_editor().desired_width(f32::INFINITY).desired_rows(20).layouter(&mut layouter));
-            });
+            egui::ScrollArea::both()
+                .id_salt("merge_result")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.result)
+                            .font(self.mono.clone())
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(20)
+                            .layouter(&mut layouter),
+                    );
+                });
         });
         if self.confirm_apply {
             let n = found.len();
@@ -606,7 +808,10 @@ impl eframe::App for MergeApp {
 /// `rustpy merge <left> <right> [<base>] <output>`: runs the merge window.
 /// Exit status 0 when the result was written to `output`, 1 when cancelled.
 pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
-    let read = |p: &Path| -> anyhow::Result<(String, LineEnding, rustpy_text::Encoding)> { read_text(p)?.ok_or_else(|| anyhow::anyhow!("{} is a binary file; it cannot be merged", p.display())) };
+    let read = |p: &Path| -> anyhow::Result<(String, LineEnding, rustpy_text::Encoding)> {
+        read_text(p)?
+            .ok_or_else(|| anyhow::anyhow!("{} is a binary file; it cannot be merged", p.display()))
+    };
     let (left, mut ending, mut encoding) = read(&args.left)?;
     let (right, _, _) = read(&args.right)?;
     let base = match &args.base {
@@ -618,10 +823,15 @@ pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
     }
     if args.output.is_file() {
         let (_, output_ending, output_encoding) = read(&args.output)?;
-        ending = output_ending; encoding = output_encoding;
+        ending = output_ending;
+        encoding = output_encoding;
     }
     let (initial, _) = initial_result(&left, &right, base.as_deref());
-    let names = (args.left.display().to_string(), args.right.display().to_string(), args.base.as_ref().map(|b| b.display().to_string()));
+    let names = (
+        args.left.display().to_string(),
+        args.right.display().to_string(),
+        args.base.as_ref().map(|b| b.display().to_string()),
+    );
     let (theme, mono) = editor_font();
     let mut panes = vec![pane("Left | Right", (&names.0, &left), (&names.1, &right))];
     if let (Some(b), Some(bn)) = (&base, &names.2) {
@@ -633,7 +843,25 @@ pub fn run_merge(args: MergeArgs) -> anyhow::Result<i32> {
         None => format!("Left: {}   Right: {}", names.0, names.1),
     };
     let exit = Arc::new(AtomicI32::new(1));
-    let app = MergeApp { theme: theme.clone(), mono, output: args.output.clone(), header, left, right, result: initial.clone(), initial, line_ending: ending, encoding, panes, selected: 0, confirm_apply: false, error: None, exit: exit.clone(), layout_cache: None, shot: SmokeShot::new(args.screenshot.clone()) };
+    let app = MergeApp {
+        theme: theme.clone(),
+        mono,
+        output: args.output.clone(),
+        header,
+        left,
+        right,
+        result: initial.clone(),
+        initial,
+        line_ending: ending,
+        encoding,
+        panes,
+        selected: 0,
+        confirm_apply: false,
+        error: None,
+        exit: exit.clone(),
+        layout_cache: None,
+        shot: SmokeShot::new(args.screenshot.clone()),
+    };
     let title = format!("Merge {} – RustPy", file_title(&args.output));
     eframe::run_native(
         "RustPy Merge",
@@ -653,21 +881,36 @@ mod tests {
 
     #[test]
     fn merge_output_preserves_formats_and_refuses_loss() {
-        let dir = tempfile::tempdir().unwrap(); let path = dir.path().join("result.txt");
-        for encoding in [rustpy_text::Encoding::Latin1, rustpy_text::Encoding::Utf8Bom, rustpy_text::Encoding::Utf16Le, rustpy_text::Encoding::Utf16Be] {
-            let source = if encoding == rustpy_text::Encoding::Latin1 { "# coding: latin-1\r\ns='é'\r\n" } else { "s='é'\r\n" };
-            let original = encoding.encode(source).unwrap(); std::fs::write(&path, &original).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("result.txt");
+        for encoding in [
+            rustpy_text::Encoding::Latin1,
+            rustpy_text::Encoding::Utf8Bom,
+            rustpy_text::Encoding::Utf16Le,
+            rustpy_text::Encoding::Utf16Be,
+        ] {
+            let source = if encoding == rustpy_text::Encoding::Latin1 {
+                "# coding: latin-1\r\ns='é'\r\n"
+            } else {
+                "s='é'\r\n"
+            };
+            let original = encoding.encode(source).unwrap();
+            std::fs::write(&path, &original).unwrap();
             let (text, ending, detected) = read_text(&path).unwrap().unwrap();
             assert_eq!(detected, encoding);
             write_merge_result(&path, &text.replace("é", "à"), ending, detected).unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), encoding.encode(&source.replace("é", "à")).unwrap());
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                encoding.encode(&source.replace("é", "à")).unwrap()
+            );
             if encoding == rustpy_text::Encoding::Latin1 {
                 let bytes = std::fs::read(&path).unwrap();
                 assert!(write_merge_result(&path, &(text + "😀"), ending, detected).is_err());
                 assert_eq!(std::fs::read(&path).unwrap(), bytes);
             }
         }
-        std::fs::write(&path, b"\xff\xfea").unwrap(); assert!(read_text(&path).is_err());
+        std::fs::write(&path, b"\xff\xfea").unwrap();
+        assert!(read_text(&path).is_err());
     }
 
     #[test]
@@ -680,7 +923,10 @@ mod tests {
         assert_eq!(encoding, rustpy_text::Encoding::Utf8);
         assert_eq!(text, "# coding: latin-1\ntext = é😀\n");
         write_merge_result(&path, &text.replace("é", "à"), ending, encoding).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), source.replace("é", "à").as_bytes());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            source.replace("é", "à").as_bytes()
+        );
     }
 
     #[test]
@@ -688,8 +934,19 @@ mod tests {
         let text = "a\n<<<<<<< left\nL1\nL2\n||||||| base\nB\n=======\nR\n>>>>>>> right\nb\n<<<<<<< left\nx\n=======\ny\n>>>>>>> right\n";
         let c = conflicts(text);
         assert_eq!(c.len(), 2);
-        assert_eq!((c[0].line, c[0].left.as_str(), c[0].base.as_deref(), c[0].right.as_str()), (2, "L1\nL2\n", Some("B\n"), "R\n"));
-        assert_eq!(&text[c[0].range.clone()], "<<<<<<< left\nL1\nL2\n||||||| base\nB\n=======\nR\n>>>>>>> right\n");
+        assert_eq!(
+            (
+                c[0].line,
+                c[0].left.as_str(),
+                c[0].base.as_deref(),
+                c[0].right.as_str()
+            ),
+            (2, "L1\nL2\n", Some("B\n"), "R\n")
+        );
+        assert_eq!(
+            &text[c[0].range.clone()],
+            "<<<<<<< left\nL1\nL2\n||||||| base\nB\n=======\nR\n>>>>>>> right\n"
+        );
         assert_eq!((c[1].line, c[1].base.as_deref()), (11, None));
         // A line that only starts like a marker is text.
         assert!(conflicts("<<<<<<<<<< not a marker\n=======\n>>>>>>>>\n").is_empty());
@@ -714,7 +971,11 @@ mod tests {
         assert_eq!(text, "a\n<<<<<<< left\nb\n=======\nB\n>>>>>>> right\nc\n<<<<<<< left\n=======\nd\n>>>>>>> right\n");
         let c = conflicts(&text);
         assert_eq!(c.len(), 2);
-        let resolved = resolve(&resolve(&text, &c[1], Resolution::Right), &c[0], Resolution::Left);
+        let resolved = resolve(
+            &resolve(&text, &c[1], Resolution::Right),
+            &c[0],
+            Resolution::Left,
+        );
         assert_eq!(resolved, "a\nb\nc\nd\n");
         assert_eq!(two_way("same\n", "same\n"), ("same\n".to_string(), 0));
     }
@@ -722,12 +983,23 @@ mod tests {
     #[test]
     fn three_way_merge_keeps_one_sided_changes() {
         let base = "one\ntwo\nthree\nfour\nfive\n";
-        let (text, n) = initial_result("ONE\ntwo\nthree\nfour\nfive\n", "one\ntwo\nthree\nfour\nFIVE\n", Some(base));
+        let (text, n) = initial_result(
+            "ONE\ntwo\nthree\nfour\nfive\n",
+            "one\ntwo\nthree\nfour\nFIVE\n",
+            Some(base),
+        );
         assert_eq!((text.as_str(), n), ("ONE\ntwo\nthree\nfour\nFIVE\n", 0));
-        let (text, n) = initial_result("one\nTWO-left\nthree\nfour\nfive\n", "one\nTWO-right\nthree\nfour\nfive\n", Some(base));
+        let (text, n) = initial_result(
+            "one\nTWO-left\nthree\nfour\nfive\n",
+            "one\nTWO-right\nthree\nfour\nfive\n",
+            Some(base),
+        );
         assert_eq!(n, 1);
         let c = &conflicts(&text)[0];
-        assert_eq!((c.left.as_str(), c.base.as_deref(), c.right.as_str()), ("TWO-left\n", Some("two\n"), "TWO-right\n"));
+        assert_eq!(
+            (c.left.as_str(), c.base.as_deref(), c.right.as_str()),
+            ("TWO-left\n", Some("two\n"), "TWO-right\n")
+        );
     }
 
     #[test]
@@ -735,11 +1007,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let crlf = dir.path().join("crlf.txt");
         std::fs::write(&crlf, "a\r\nb\r\n").unwrap();
-        assert_eq!(read_text(&crlf).unwrap(), Some(("a\nb\n".to_string(), LineEnding::CrLf, rustpy_text::Encoding::Utf8)));
+        assert_eq!(
+            read_text(&crlf).unwrap(),
+            Some((
+                "a\nb\n".to_string(),
+                LineEnding::CrLf,
+                rustpy_text::Encoding::Utf8
+            ))
+        );
         let bin = dir.path().join("x.bin");
         std::fs::write(&bin, [0u8, 1, 2]).unwrap();
         assert_eq!(read_text(&bin).unwrap(), None);
-        assert!(read_text(dir.path()).unwrap_err().to_string().contains("folder"));
+        assert!(read_text(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("folder"));
         assert!(read_text(&dir.path().join("missing")).is_err());
     }
 
@@ -747,10 +1029,20 @@ mod tests {
     fn result_coloring_marks_sections() {
         let theme = UiTheme::dark();
         let mono = FontId::monospace(13.0);
-        let job = result_layout("a\n<<<<<<< left\nL\n=======\nR\n>>>>>>> right\n", &mono, &theme);
+        let job = result_layout(
+            "a\n<<<<<<< left\nL\n=======\nR\n>>>>>>> right\n",
+            &mono,
+            &theme,
+        );
         assert_eq!(job.sections.len(), 6);
         assert_eq!(job.sections[0].format.background, Color32::TRANSPARENT);
-        assert_eq!(job.sections[1].format.color, theme.error, "markers stand out");
-        assert_ne!(job.sections[2].format.background, job.sections[4].format.background, "left and right differ");
+        assert_eq!(
+            job.sections[1].format.color, theme.error,
+            "markers stand out"
+        );
+        assert_ne!(
+            job.sections[2].format.background, job.sections[4].format.background,
+            "left and right differ"
+        );
     }
 }

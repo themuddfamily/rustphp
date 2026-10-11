@@ -6,11 +6,91 @@ use crate::{HighlightTag, Span, TextRange};
 use rustpy_core::TextSize;
 
 const KEYWORDS: &[&str] = &[
-    "if", "elif", "else", "endif", "for", "endfor", "in", "not", "and", "or", "is", "block", "endblock", "extends", "include", "import", "from", "as", "macro", "endmacro", "call", "endcall", "filter", "endfilter", "set", "endset", "with", "endwith", "raw", "endraw", "autoescape", "endautoescape", "trans", "endtrans", "blocktrans", "endblocktrans", "load", "url", "static", "csrf_token", "comment", "endcomment", "empty", "spaceless", "endspaceless", "verbatim", "endverbatim", "now", "cycle", "firstof", "ifchanged", "endifchanged", "regroup", "widthratio", "templatetag", "do", "continue", "break", "recursive", "ignore", "missing", "without", "context", "only", "scoped", "required", "true", "false", "none", "True", "False", "None", "loop", "super", "self", "varargs", "kwargs", "caller",
+    "if",
+    "elif",
+    "else",
+    "endif",
+    "for",
+    "endfor",
+    "in",
+    "not",
+    "and",
+    "or",
+    "is",
+    "block",
+    "endblock",
+    "extends",
+    "include",
+    "import",
+    "from",
+    "as",
+    "macro",
+    "endmacro",
+    "call",
+    "endcall",
+    "filter",
+    "endfilter",
+    "set",
+    "endset",
+    "with",
+    "endwith",
+    "raw",
+    "endraw",
+    "autoescape",
+    "endautoescape",
+    "trans",
+    "endtrans",
+    "blocktrans",
+    "endblocktrans",
+    "load",
+    "url",
+    "static",
+    "csrf_token",
+    "comment",
+    "endcomment",
+    "empty",
+    "spaceless",
+    "endspaceless",
+    "verbatim",
+    "endverbatim",
+    "now",
+    "cycle",
+    "firstof",
+    "ifchanged",
+    "endifchanged",
+    "regroup",
+    "widthratio",
+    "templatetag",
+    "do",
+    "continue",
+    "break",
+    "recursive",
+    "ignore",
+    "missing",
+    "without",
+    "context",
+    "only",
+    "scoped",
+    "required",
+    "true",
+    "false",
+    "none",
+    "True",
+    "False",
+    "None",
+    "loop",
+    "super",
+    "self",
+    "varargs",
+    "kwargs",
+    "caller",
 ];
 
 fn sp(a: usize, b: usize, tag: HighlightTag) -> Span {
-    Span { range: TextRange::new(TextSize::new(a as u32), TextSize::new(b as u32)), tag }
+    Span {
+        range: TextRange::new(TextSize::new(a as u32), TextSize::new(b as u32)),
+        tag,
+    }
 }
 
 /// Template constructs as `(start, end, kind)` with kind `{`, `%` or `#`.
@@ -26,7 +106,11 @@ fn constructs(src: &str) -> Vec<(usize, usize, u8)> {
                 b'%' => b"%}",
                 _ => b"#}",
             };
-            let end = b[i + 2..].windows(2).position(|w| w == close).map(|p| i + 2 + p + 2).unwrap_or(b.len());
+            let end = b[i + 2..]
+                .windows(2)
+                .position(|w| w == close)
+                .map(|p| i + 2 + p + 2)
+                .unwrap_or(b.len());
             out.push((i, end, kind));
             i = end;
         } else {
@@ -66,7 +150,13 @@ fn inner_spans(src: &str, start: usize, end: usize, out: &mut Vec<Span>) {
                 j += 1;
             }
             let word = &src[i..j];
-            let tag = if after_pipe { HighlightTag::FunctionCall } else if KEYWORDS.contains(&word) { HighlightTag::Keyword } else { HighlightTag::Variable };
+            let tag = if after_pipe {
+                HighlightTag::FunctionCall
+            } else if KEYWORDS.contains(&word) {
+                HighlightTag::Keyword
+            } else {
+                HighlightTag::Variable
+            };
             out.push(sp(i, j, tag));
             after_pipe = false;
             i = j;
@@ -76,7 +166,10 @@ fn inner_spans(src: &str, start: usize, end: usize, out: &mut Vec<Span>) {
                 out.push(sp(i, i + 1, HighlightTag::Operator));
             } else if !c.is_ascii_whitespace() {
                 after_pipe = false;
-                if matches!(c, b'=' | b'<' | b'>' | b'!' | b'+' | b'-' | b'*' | b'/' | b'%' | b'~') {
+                if matches!(
+                    c,
+                    b'=' | b'<' | b'>' | b'!' | b'+' | b'-' | b'*' | b'/' | b'%' | b'~'
+                ) {
                     out.push(sp(i, i + 1, HighlightTag::Operator));
                 }
             }
@@ -151,7 +244,11 @@ mod tests {
     use super::*;
 
     fn tagged<'a>(src: &'a str, spans: &[Span], tag: HighlightTag) -> Vec<&'a str> {
-        spans.iter().filter(|s| s.tag == tag).map(|s| &src[usize::from(s.range.start())..usize::from(s.range.end())]).collect()
+        spans
+            .iter()
+            .filter(|s| s.tag == tag)
+            .map(|s| &src[usize::from(s.range.start())..usize::from(s.range.end())])
+            .collect()
     }
 
     #[test]
@@ -159,15 +256,36 @@ mod tests {
         let src = "{% extends \"base.html\" %}\n{# hidden #}\n<a href=\"{{ url_for('x') }}\">{{ user.name|title }}</a>\n{%- for i in items -%}{{ i }}{% endfor %}";
         let spans = highlight_jinja(src);
         let kw = tagged(src, &spans, HighlightTag::Keyword);
-        assert!(kw.contains(&"extends") && kw.contains(&"for") && kw.contains(&"in") && kw.contains(&"endfor"));
-        assert_eq!(tagged(src, &spans, HighlightTag::Comment), vec!["{# hidden #}"]);
-        assert!(tagged(src, &spans, HighlightTag::FunctionCall).contains(&"title"), "filters after | are highlighted");
-        assert!(tagged(src, &spans, HighlightTag::Tag).iter().any(|t| t.contains('a')), "HTML tags still highlighted");
+        assert!(
+            kw.contains(&"extends")
+                && kw.contains(&"for")
+                && kw.contains(&"in")
+                && kw.contains(&"endfor")
+        );
+        assert_eq!(
+            tagged(src, &spans, HighlightTag::Comment),
+            vec!["{# hidden #}"]
+        );
+        assert!(
+            tagged(src, &spans, HighlightTag::FunctionCall).contains(&"title"),
+            "filters after | are highlighted"
+        );
+        assert!(
+            tagged(src, &spans, HighlightTag::Tag)
+                .iter()
+                .any(|t| t.contains('a')),
+            "HTML tags still highlighted"
+        );
         let delims = tagged(src, &spans, HighlightTag::Decorator);
         assert!(delims.contains(&"{%-") && delims.contains(&"-%}"));
         // No overlapping spans.
         for w in spans.windows(2) {
-            assert!(w[0].range.end() <= w[1].range.start(), "overlap: {:?} {:?}", w[0], w[1]);
+            assert!(
+                w[0].range.end() <= w[1].range.start(),
+                "overlap: {:?} {:?}",
+                w[0],
+                w[1]
+            );
         }
     }
 

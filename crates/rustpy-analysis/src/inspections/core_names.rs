@@ -52,7 +52,22 @@ fn meet(a: Flow, b: Flow) -> Flow {
 }
 
 /// Calls that never return although their stubs may not say so.
-const NO_RETURN_CALLS: &[&str] = &["sys.exit", "exit", "quit", "os._exit", "os.abort", "pytest.fail", "pytest.skip", "pytest.exit", "pytest.xfail", "self.fail", "self.skipTest", "assert_never", "typing.assert_never", "typing_extensions.assert_never"];
+const NO_RETURN_CALLS: &[&str] = &[
+    "sys.exit",
+    "exit",
+    "quit",
+    "os._exit",
+    "os.abort",
+    "pytest.fail",
+    "pytest.skip",
+    "pytest.exit",
+    "pytest.xfail",
+    "self.fail",
+    "self.skipTest",
+    "assert_never",
+    "typing.assert_never",
+    "typing_extensions.assert_never",
+];
 
 /// Functions known to never return, by definition (file, range).
 type ExitCache = std::cell::RefCell<HashMap<(rustpy_core::FileId, TextRange), bool>>;
@@ -84,7 +99,9 @@ fn unbound_locals(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, si
     let mut seen: HashSet<TextRange> = HashSet::new();
     let exits = ExitCache::default();
     for f in root.descendants().filter_map(ast::FuncDef::cast) {
-        let Some(scope) = file.scopes.scope_for_node(f.syntax().text_range()) else { continue };
+        let Some(scope) = file.scopes.scope_for_node(f.syntax().text_range()) else {
+            continue;
+        };
         let Some(body) = f.body() else { continue };
         let sc = file.scopes.scope(scope);
         // Names assigned from nested scopes (`nonlocal x`) may be set by a call.
@@ -92,7 +109,10 @@ fn unbound_locals(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, si
         let mut locals: HashMap<SmolStr, usize> = HashMap::new();
         let mut params: Vec<usize> = Vec::new();
         for (name, ids) in &sc.bindings {
-            if sc.globals.contains(name) || sc.nonlocals.contains(name) || assigned_elsewhere.contains(name) {
+            if sc.globals.contains(name)
+                || sc.nonlocals.contains(name)
+                || assigned_elsewhere.contains(name)
+            {
                 continue;
             }
             let bindings: Vec<_> = ids.iter().map(|id| file.scopes.binding(*id)).collect();
@@ -101,7 +121,12 @@ fn unbound_locals(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, si
             }
             let idx = locals.len();
             locals.insert(name.clone(), idx);
-            if bindings.iter().any(|b| matches!(b.kind, BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam)) {
+            if bindings.iter().any(|b| {
+                matches!(
+                    b.kind,
+                    BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam
+                )
+            }) {
                 params.push(idx);
             }
         }
@@ -116,7 +141,18 @@ fn unbound_locals(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, si
         // problems in a quick pass, following the calls cannot find any.
         let mut reports = Vec::new();
         for infer_exits in [false, true] {
-            let mut a = Unbound { inf, file, locals: locals.clone(), loops: Vec::new(), raises: Vec::new(), report: true, reports: Vec::new(), depth: 0, infer_exits, exits: &exits };
+            let mut a = Unbound {
+                inf,
+                file,
+                locals: locals.clone(),
+                loops: Vec::new(),
+                raises: Vec::new(),
+                report: true,
+                reports: Vec::new(),
+                depth: 0,
+                infer_exits,
+                exits: &exits,
+            };
             // The function ends after its body: whether the last statement returns does not matter.
             a.block(Some(body.clone()), Some(state.clone()), false);
             reports = a.reports;
@@ -126,7 +162,13 @@ fn unbound_locals(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, si
         }
         for (range, name) in reports {
             if seen.insert(range) {
-                sink.push(range, Severity::Warning, "PyUnboundLocalVariable", format!("Local variable '{name}' might be referenced before assignment"), Vec::new());
+                sink.push(
+                    range,
+                    Severity::Warning,
+                    "PyUnboundLocalVariable",
+                    format!("Local variable '{name}' might be referenced before assignment"),
+                    Vec::new(),
+                );
             }
         }
     }
@@ -160,8 +202,20 @@ fn is_constant(e: &SyntaxNode) -> bool {
     match e.kind() {
         SyntaxKind::LITERAL_EXPR | SyntaxKind::STRING_EXPR => true,
         SyntaxKind::CONCAT_STRING_EXPR => e.children().all(|c| c.kind() == SyntaxKind::STRING_EXPR),
-        SyntaxKind::UNARY_EXPR => e.children().all(|c| c.kind() == SyntaxKind::LITERAL_EXPR && c.first_token().is_some_and(|t| matches!(t.kind(), SyntaxKind::INT_NUMBER | SyntaxKind::FLOAT_NUMBER | SyntaxKind::COMPLEX_NUMBER))),
-        SyntaxKind::PAREN_EXPR | SyntaxKind::TUPLE_EXPR | SyntaxKind::LIST_EXPR => e.children().all(|c| is_constant(&c)),
+        SyntaxKind::UNARY_EXPR => e.children().all(|c| {
+            c.kind() == SyntaxKind::LITERAL_EXPR
+                && c.first_token().is_some_and(|t| {
+                    matches!(
+                        t.kind(),
+                        SyntaxKind::INT_NUMBER
+                            | SyntaxKind::FLOAT_NUMBER
+                            | SyntaxKind::COMPLEX_NUMBER
+                    )
+                })
+        }),
+        SyntaxKind::PAREN_EXPR | SyntaxKind::TUPLE_EXPR | SyntaxKind::LIST_EXPR => {
+            e.children().all(|c| is_constant(&c))
+        }
         SyntaxKind::DICT_EXPR | SyntaxKind::SET_EXPR => e.children().next().is_none(),
         _ => false,
     }
@@ -173,20 +227,40 @@ fn is_constant(e: &SyntaxNode) -> bool {
 fn may_raise(s: &ast::Stmt) -> bool {
     match s {
         ast::Stmt::Pass(_) | ast::Stmt::Global(_) | ast::Stmt::Nonlocal(_) => false,
-        ast::Stmt::Assign(a) => !(a.targets().iter().all(|t| matches!(t, ast::Expr::Name(_))) && a.value().is_some_and(|v| is_constant(v.syntax()))),
+        ast::Stmt::Assign(a) => {
+            !(a.targets().iter().all(|t| matches!(t, ast::Expr::Name(_)))
+                && a.value().is_some_and(|v| is_constant(v.syntax())))
+        }
         // The annotation of a local variable is not evaluated.
-        ast::Stmt::AnnAssign(a) => !(matches!(a.target(), Some(ast::Expr::Name(_))) && a.value().is_none_or(|v| is_constant(v.syntax()))),
+        ast::Stmt::AnnAssign(a) => {
+            !(matches!(a.target(), Some(ast::Expr::Name(_)))
+                && a.value().is_none_or(|v| is_constant(v.syntax())))
+        }
         _ => true,
     }
 }
 
 /// Last names of the [`NO_RETURN_CALLS`] (a cheap first check).
-const NO_RETURN_NAMES: &[&str] = &["exit", "quit", "_exit", "abort", "fail", "skip", "xfail", "skipTest", "assert_never"];
+const NO_RETURN_NAMES: &[&str] = &[
+    "exit",
+    "quit",
+    "_exit",
+    "abort",
+    "fail",
+    "skip",
+    "xfail",
+    "skipTest",
+    "assert_never",
+];
 
 /// `sys.exit()`, `os._exit()`, `pytest.fail()`, …: known by name never to return.
 fn is_no_return_call(e: &ast::Expr) -> bool {
-    let ast::Expr::Call(call) = e else { return false };
-    let Some(callee) = call.callee() else { return false };
+    let ast::Expr::Call(call) = e else {
+        return false;
+    };
+    let Some(callee) = call.callee() else {
+        return false;
+    };
     let last = match &callee {
         ast::Expr::Name(n) => n.name_text(),
         ast::Expr::Attribute(a) => a.attr_text(),
@@ -195,7 +269,13 @@ fn is_no_return_call(e: &ast::Expr) -> bool {
     if !NO_RETURN_NAMES.contains(&last.as_str()) {
         return false;
     }
-    let text: String = callee.syntax().text().to_string().chars().filter(|c| !c.is_whitespace()).collect();
+    let text: String = callee
+        .syntax()
+        .text()
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     NO_RETURN_CALLS.contains(&text.as_str())
 }
 
@@ -216,7 +296,8 @@ impl Unbound<'_, '_> {
         if let Some(i) = self.locals.get(tok.text()) {
             if !st[*i] {
                 if self.report {
-                    self.reports.push((tok.text_range(), SmolStr::new(tok.text())));
+                    self.reports
+                        .push((tok.text_range(), SmolStr::new(tok.text())));
                 }
                 // Only the first read on a path can fail: past it the name is bound.
                 st[*i] = true;
@@ -241,7 +322,13 @@ impl Unbound<'_, '_> {
             // can change the outcome: some local is still unassigned, or this
             // is the "does it ever return?" analysis of a called function.
             let last = stmts.peek().is_none();
-            if is_no_return_call(&x) || (self.infer_exits && last && tail && (self.depth > 0 || cur.contains(&false)) && self.never_returns(&x)) {
+            if is_no_return_call(&x)
+                || (self.infer_exits
+                    && last
+                    && tail
+                    && (self.depth > 0 || cur.contains(&false))
+                    && self.never_returns(&x))
+            {
                 return None;
             }
         }
@@ -288,7 +375,9 @@ impl Unbound<'_, '_> {
                         self.expr(v.syntax(), &mut cur);
                         self.target(&t, &mut cur);
                     }
-                    (None, Some(t)) if !matches!(t, ast::Expr::Name(_)) => self.expr(t.syntax(), &mut cur),
+                    (None, Some(t)) if !matches!(t, ast::Expr::Name(_)) => {
+                        self.expr(t.syntax(), &mut cur)
+                    }
                     _ => {}
                 }
             }
@@ -361,7 +450,11 @@ impl Unbound<'_, '_> {
                 for d in f.decorators().filter_map(|d| d.expr()) {
                     self.expr(d.syntax(), &mut cur);
                 }
-                for p in f.params().into_iter().flat_map(|p| p.params().collect::<Vec<_>>()) {
+                for p in f
+                    .params()
+                    .into_iter()
+                    .flat_map(|p| p.params().collect::<Vec<_>>())
+                {
                     if let Some(d) = p.default() {
                         self.expr(d.syntax(), &mut cur);
                     }
@@ -392,7 +485,11 @@ impl Unbound<'_, '_> {
             self.expr(c.syntax(), &mut cur);
         }
         let truth = static_truth(i.condition());
-        let mut out: Flow = if truth == Some(false) { None } else { self.block(i.body(), Some(cur.clone()), true) };
+        let mut out: Flow = if truth == Some(false) {
+            None
+        } else {
+            self.block(i.body(), Some(cur.clone()), true)
+        };
         if truth == Some(true) {
             return out;
         }
@@ -473,7 +570,9 @@ impl Unbound<'_, '_> {
         };
         for h in t.except_clauses() {
             // Nothing in the body can raise: the handlers are unreachable.
-            let Some(mut hin) = handler_in.clone() else { break };
+            let Some(mut hin) = handler_in.clone() else {
+                break;
+            };
             if let Some(ty) = h.exception_type() {
                 self.expr(ty.syntax(), &mut hin);
             }
@@ -510,7 +609,11 @@ impl Unbound<'_, '_> {
             let mut cin = cur.clone();
             if let Some(p) = case.pattern() {
                 self.pattern(&p, &mut cin);
-                exhaustive = case.guard().is_none() && matches!(p.kind(), SyntaxKind::MATCH_WILDCARD_PATTERN | SyntaxKind::MATCH_CAPTURE_PATTERN);
+                exhaustive = case.guard().is_none()
+                    && matches!(
+                        p.kind(),
+                        SyntaxKind::MATCH_WILDCARD_PATTERN | SyntaxKind::MATCH_CAPTURE_PATTERN
+                    );
             }
             if let Some(g) = case.guard() {
                 self.expr(g.syntax(), &mut cin);
@@ -528,7 +631,9 @@ impl Unbound<'_, '_> {
 
     fn pattern(&mut self, p: &SyntaxNode, st: &mut Vec<bool>) {
         match p.kind() {
-            SyntaxKind::MATCH_CAPTURE_PATTERN | SyntaxKind::MATCH_STAR_PATTERN | SyntaxKind::MATCH_MAPPING_REST => {
+            SyntaxKind::MATCH_CAPTURE_PATTERN
+            | SyntaxKind::MATCH_STAR_PATTERN
+            | SyntaxKind::MATCH_MAPPING_REST => {
                 if let Some(t) = ast::token(p, SyntaxKind::IDENT) {
                     self.assign(t.text(), st);
                 }
@@ -537,7 +642,12 @@ impl Unbound<'_, '_> {
                 for c in p.children() {
                     self.pattern(&c, st);
                 }
-                if let Some(t) = p.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::IDENT).last() {
+                if let Some(t) = p
+                    .children_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| t.kind() == SyntaxKind::IDENT)
+                    .last()
+                {
                     self.assign(t.text(), st);
                 }
             }
@@ -599,7 +709,9 @@ impl Unbound<'_, '_> {
                 }
             }
             SyntaxKind::NAMED_EXPR => {
-                let Some(n) = ast::NamedExpr::cast(node.clone()) else { return };
+                let Some(n) = ast::NamedExpr::cast(node.clone()) else {
+                    return;
+                };
                 if let Some(v) = n.value() {
                     self.expr(v.syntax(), st);
                 }
@@ -617,7 +729,10 @@ impl Unbound<'_, '_> {
                     }
                 }
             }
-            SyntaxKind::LIST_COMP | SyntaxKind::SET_COMP | SyntaxKind::DICT_COMP | SyntaxKind::GENERATOR_EXPR => self.comprehension(node, st),
+            SyntaxKind::LIST_COMP
+            | SyntaxKind::SET_COMP
+            | SyntaxKind::DICT_COMP
+            | SyntaxKind::GENERATOR_EXPR => self.comprehension(node, st),
             _ => {
                 for c in node.children() {
                     self.expr(&c, st);
@@ -634,7 +749,10 @@ impl Unbound<'_, '_> {
         // The comprehension's own first `for` clause (a child of the node): in
         // `[{t for t in batch} for batch in groups]` that is `groups`, while
         // `batch` belongs to the outer comprehension.
-        let first = node.children().find_map(ast::CompFor::cast).and_then(|c| c.iter());
+        let first = node
+            .children()
+            .find_map(ast::CompFor::cast)
+            .and_then(|c| c.iter());
         if let Some(first) = &first {
             self.expr(first.syntax(), st);
         }
@@ -643,7 +761,14 @@ impl Unbound<'_, '_> {
                 .descendants()
                 .filter_map(ast::CompFor::cast)
                 .filter_map(|c| c.target())
-                .flat_map(|t| t.syntax().descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::IDENT).map(|t| t.text().to_string()).collect::<Vec<_>>())
+                .flat_map(|t| {
+                    t.syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .filter(|t| t.kind() == SyntaxKind::IDENT)
+                        .map(|t| t.text().to_string())
+                        .collect::<Vec<_>>()
+                })
                 .collect();
             let skip = first.as_ref().map(|f| f.syntax().text_range());
             let mut stack: Vec<SyntaxNode> = node.children().collect();
@@ -673,8 +798,12 @@ impl Unbound<'_, '_> {
     /// annotated `-> NoReturn`, or a project function whose every path raises
     /// or exits (`usage()` ending in `sys.exit(2)`).
     fn never_returns(&self, e: &ast::Expr) -> bool {
-        let ast::Expr::Call(call) = e else { return false };
-        let Some(callee) = call.callee() else { return false };
+        let ast::Expr::Call(call) = e else {
+            return false;
+        };
+        let Some(callee) = call.callee() else {
+            return false;
+        };
         if self.depth >= 3 {
             return false;
         }
@@ -685,7 +814,9 @@ impl Unbound<'_, '_> {
         if matches!(sig.ret, Type::Never) {
             return true;
         }
-        let Some(def) = sig.def.clone() else { return false };
+        let Some(def) = sig.def.clone() else {
+            return false;
+        };
         let key = (def.file, def.range);
         if let Some(known) = self.exits.borrow().get(&key) {
             return *known;
@@ -698,24 +829,41 @@ impl Unbound<'_, '_> {
     }
 
     fn function_always_exits(&self, def: &rustpy_semantic::types::FunctionRef) -> bool {
-        let Some(file) = self.inf.db.file(def.file) else { return false };
+        let Some(file) = self.inf.db.file(def.file) else {
+            return false;
+        };
         if file.is_stub {
             return false;
         }
-        let Some(f) = func_def_with_range(&file.parse.syntax_node(), def.range) else { return false };
+        let Some(f) = func_def_with_range(&file.parse.syntax_node(), def.range) else {
+            return false;
+        };
         let Some(body) = f.body() else { return false };
         // `return` (or `yield`) anywhere means it can come back.
         let mut stack: Vec<SyntaxNode> = vec![body.syntax().clone()];
         while let Some(n) = stack.pop() {
             for c in n.children() {
                 match c.kind() {
-                    SyntaxKind::RETURN_STMT | SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR => return false,
+                    SyntaxKind::RETURN_STMT
+                    | SyntaxKind::YIELD_EXPR
+                    | SyntaxKind::YIELD_FROM_EXPR => return false,
                     SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR => {}
                     _ => stack.push(c),
                 }
             }
         }
-        let mut sub = Unbound { inf: self.inf, file: &file, locals: HashMap::new(), loops: Vec::new(), raises: Vec::new(), report: false, reports: Vec::new(), depth: self.depth + 1, infer_exits: true, exits: self.exits };
+        let mut sub = Unbound {
+            inf: self.inf,
+            file: &file,
+            locals: HashMap::new(),
+            loops: Vec::new(),
+            raises: Vec::new(),
+            report: false,
+            reports: Vec::new(),
+            depth: self.depth + 1,
+            infer_exits: true,
+            exits: self.exits,
+        };
         sub.block(Some(body), Some(Vec::new()), true).is_none()
     }
 }
@@ -729,15 +877,38 @@ impl Unbound<'_, '_> {
 fn shadowing_names(file: &Arc<FileInfo>, sink: &mut Sink) {
     let scopes = &file.scopes;
     for scope in scopes.scopes.iter() {
-        if !matches!(scope.kind, ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Comprehension) {
+        if !matches!(
+            scope.kind,
+            ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Comprehension
+        ) {
             continue;
         }
         for (name, ids) in &scope.bindings {
-            if name == "_" || (name.starts_with("__") && name.ends_with("__")) || scope.globals.contains(name) || scope.nonlocals.contains(name) {
+            if name == "_"
+                || (name.starts_with("__") && name.ends_with("__"))
+                || scope.globals.contains(name)
+                || scope.nonlocals.contains(name)
+            {
                 continue;
             }
             let Some(first) = ids.iter().map(|id| scopes.binding(*id)).find(|b| {
-                matches!(b.kind, BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam | BindingKind::Assignment | BindingKind::AugAssignment | BindingKind::Annotation | BindingKind::For | BindingKind::With | BindingKind::Except | BindingKind::Walrus | BindingKind::Function | BindingKind::Class | BindingKind::MatchCapture | BindingKind::CompTarget)
+                matches!(
+                    b.kind,
+                    BindingKind::Param
+                        | BindingKind::StarParam
+                        | BindingKind::StarStarParam
+                        | BindingKind::Assignment
+                        | BindingKind::AugAssignment
+                        | BindingKind::Annotation
+                        | BindingKind::For
+                        | BindingKind::With
+                        | BindingKind::Except
+                        | BindingKind::Walrus
+                        | BindingKind::Function
+                        | BindingKind::Class
+                        | BindingKind::MatchCapture
+                        | BindingKind::CompTarget
+                )
             }) else {
                 continue;
             };
@@ -746,15 +917,31 @@ fn shadowing_names(file: &Arc<FileInfo>, sink: &mut Sink) {
             let mut shadows = false;
             while let Some(p) = cur {
                 let ps = scopes.scope(p);
-                if matches!(ps.kind, ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Module) && ps.bindings.get(name).is_some_and(|ids| ids.iter().any(|id| scopes.binding(*id).is_definition())) {
+                if matches!(
+                    ps.kind,
+                    ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Module
+                ) && ps
+                    .bindings
+                    .get(name)
+                    .is_some_and(|ids| ids.iter().any(|id| scopes.binding(*id).is_definition()))
+                {
                     shadows = true;
                     break;
                 }
                 cur = ps.parent;
             }
             if shadows {
-                let fix = QuickFix { title: RENAME_ELEMENT_FIX.into(), edits: Vec::new() };
-                sink.push(first.range, Severity::WeakWarning, "PyShadowingNames", format!("Shadows name '{name}' from outer scope"), vec![fix]);
+                let fix = QuickFix {
+                    title: RENAME_ELEMENT_FIX.into(),
+                    edits: Vec::new(),
+                };
+                sink.push(
+                    first.range,
+                    Severity::WeakWarning,
+                    "PyShadowingNames",
+                    format!("Shadows name '{name}' from outer scope"),
+                    vec![fix],
+                );
             }
         }
     }
@@ -770,36 +957,64 @@ fn is_protected(name: &str) -> bool {
 }
 
 /// The public API of `collections.namedtuple` classes.
-const NAMEDTUPLE_API: &[&str] = &["_asdict", "_replace", "_make", "_fields", "_field_defaults", "_source"];
+const NAMEDTUPLE_API: &[&str] = &[
+    "_asdict",
+    "_replace",
+    "_make",
+    "_fields",
+    "_field_defaults",
+    "_source",
+];
 
 /// Classes enclosing `node`, innermost first.
 fn enclosing_classes(file: &FileInfo, node: &SyntaxNode) -> Vec<ClassRef> {
-    node.ancestors().skip(1).filter_map(ast::ClassDef::cast).map(|c| ClassRef { file: file.id, range: c.syntax().text_range(), name: SmolStr::new(c.name_text()) }).collect()
+    node.ancestors()
+        .skip(1)
+        .filter_map(ast::ClassDef::cast)
+        .map(|c| ClassRef {
+            file: file.id,
+            range: c.syntax().text_range(),
+            name: SmolStr::new(c.name_text()),
+        })
+        .collect()
 }
 
 /// Whether `node` is test code (a `test*` function, a `Test*` class or a test module).
 fn in_test_code(file: &FileInfo, node: &SyntaxNode) -> bool {
     let stem = file.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    if stem.starts_with("test_") || stem.ends_with("_test") || stem == "conftest" || stem == "tests" {
+    if stem.starts_with("test_") || stem.ends_with("_test") || stem == "conftest" || stem == "tests"
+    {
         return true;
     }
     node.ancestors().any(|a| match a.kind() {
-        SyntaxKind::FUNC_DEF => ast::FuncDef::cast(a).is_some_and(|f| f.name_text().starts_with("test")),
-        SyntaxKind::CLASS_DEF => ast::ClassDef::cast(a).is_some_and(|c| c.name_text().starts_with("Test")),
+        SyntaxKind::FUNC_DEF => {
+            ast::FuncDef::cast(a).is_some_and(|f| f.name_text().starts_with("test"))
+        }
+        SyntaxKind::CLASS_DEF => {
+            ast::ClassDef::cast(a).is_some_and(|c| c.name_text().starts_with("Test"))
+        }
         _ => false,
     })
 }
 
 /// The class in `c`'s MRO that declares `name`.
 fn declaring_class(inf: &Inferer<'_>, c: &ClassRef, name: &str) -> Option<ClassRef> {
-    inf.mro(c).iter().find(|cls| inf.class_info(cls).is_some_and(|i| i.members.contains_key(name))).cloned()
+    inf.mro(c)
+        .iter()
+        .find(|cls| {
+            inf.class_info(cls)
+                .is_some_and(|i| i.members.contains_key(name))
+        })
+        .cloned()
 }
 
 /// Whether `module` belongs to the same top-level package as `file`.
 fn same_package(file: &FileInfo, module: Option<&str>) -> bool {
     let top = |m: &str| m.split('.').next().unwrap_or("").to_string();
     match (file.module_name.as_deref(), module) {
-        (Some(a), Some(b)) => top(a) == top(b) && (a.contains('.') || file.is_package_init() || a == b),
+        (Some(a), Some(b)) => {
+            top(a) == top(b) && (a.contains('.') || file.is_package_init() || a == b)
+        }
         _ => false,
     }
 }
@@ -810,16 +1025,28 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
     for node in root.descendants() {
         match node.kind() {
             SyntaxKind::ATTRIBUTE_EXPR => {
-                let Some(a) = ast::AttributeExpr::cast(node.clone()) else { continue };
-                let (Some(obj), Some(tok)) = (a.object(), a.attr()) else { continue };
+                let Some(a) = ast::AttributeExpr::cast(node.clone()) else {
+                    continue;
+                };
+                let (Some(obj), Some(tok)) = (a.object(), a.attr()) else {
+                    continue;
+                };
                 let name = tok.text();
                 if !is_protected(name) || NAMEDTUPLE_API.contains(&name) {
                     continue;
                 }
                 // The class's own members: `self._x`, `cls._x`, `super()._x`.
                 match &obj {
-                    ast::Expr::Name(n) if matches!(n.name_text().as_str(), "self" | "cls" | "mcs" | "metacls") => continue,
-                    ast::Expr::Call(c) if c.callee().is_some_and(|e| e.syntax().text() == "super") => continue,
+                    ast::Expr::Name(n)
+                        if matches!(n.name_text().as_str(), "self" | "cls" | "mcs" | "metacls") =>
+                    {
+                        continue
+                    }
+                    ast::Expr::Call(c)
+                        if c.callee().is_some_and(|e| e.syntax().text() == "super") =>
+                    {
+                        continue
+                    }
                     _ => {}
                 }
                 if in_test_code(file, &node) {
@@ -854,7 +1081,13 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
                         }
                         // A module that cannot be resolved is still a module.
                         let imported = match &obj {
-                            ast::Expr::Name(n) => n.name_token().and_then(|t| file.scopes.reference_at(t.text_range().start())).and_then(|r| r.resolved).is_some_and(|b| matches!(file.scopes.binding(b).kind, BindingKind::Import(_))),
+                            ast::Expr::Name(n) => n
+                                .name_token()
+                                .and_then(|t| file.scopes.reference_at(t.text_range().start()))
+                                .and_then(|r| r.resolved)
+                                .is_some_and(|b| {
+                                    matches!(file.scopes.binding(b).kind, BindingKind::Import(_))
+                                }),
                             _ => false,
                         };
                         if imported {
@@ -864,10 +1097,18 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
                         }
                     }
                 };
-                sink.push(tok.text_range(), Severity::WeakWarning, "PyProtectedMember", format!("Access to a protected member {name} of a {what}"), Vec::new());
+                sink.push(
+                    tok.text_range(),
+                    Severity::WeakWarning,
+                    "PyProtectedMember",
+                    format!("Access to a protected member {name} of a {what}"),
+                    Vec::new(),
+                );
             }
             SyntaxKind::IMPORT_FROM_STMT => {
-                let Some(imp) = ast::ImportFromStmt::cast(node.clone()) else { continue };
+                let Some(imp) = ast::ImportFromStmt::cast(node.clone()) else {
+                    continue;
+                };
                 if imp.level() > 0 || in_test_code(file, &node) {
                     continue;
                 }
@@ -881,7 +1122,13 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
                         continue;
                     }
                     if let Some(t) = alias.name_token() {
-                        sink.push(t.text_range(), Severity::WeakWarning, "PyProtectedMember", format!("Access to a protected member {name} of a module"), Vec::new());
+                        sink.push(
+                            t.text_range(),
+                            Severity::WeakWarning,
+                            "PyProtectedMember",
+                            format!("Access to a protected member {name} of a module"),
+                            Vec::new(),
+                        );
                     }
                 }
             }
@@ -894,13 +1141,30 @@ fn protected_members(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode,
 // PyAttributeOutsideInit
 
 /// Methods that initialize instances (and test fixtures).
-const INIT_METHODS: &[&str] = &["__init__", "__new__", "__post_init__", "__setstate__", "__init_subclass__", "setUp", "asyncSetUp", "setup_method", "setup", "setUpClass"];
+const INIT_METHODS: &[&str] = &[
+    "__init__",
+    "__new__",
+    "__post_init__",
+    "__setstate__",
+    "__init_subclass__",
+    "setUp",
+    "asyncSetUp",
+    "setup_method",
+    "setup",
+    "setUpClass",
+];
 
 /// The names `f` refers to the instance by: its first parameter, and in
 /// `__new__` (whose first parameter is the class) the locals bound to the new
 /// instance (`self = super().__new__(cls)`, `obj = object.__new__(cls)`).
 fn instance_names(f: &ast::FuncDef) -> Vec<String> {
-    let mut names: Vec<String> = f.params().and_then(|p| p.params().next()).and_then(|p| p.name()).map(|t| t.text().to_string()).into_iter().collect();
+    let mut names: Vec<String> = f
+        .params()
+        .and_then(|p| p.params().next())
+        .and_then(|p| p.name())
+        .map(|t| t.text().to_string())
+        .into_iter()
+        .collect();
     if f.name_text() != "__new__" {
         return names;
     }
@@ -911,7 +1175,9 @@ fn instance_names(f: &ast::FuncDef) -> Vec<String> {
             match c.kind() {
                 SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR => {}
                 SyntaxKind::ASSIGN_STMT => {
-                    let Some(a) = ast::AssignStmt::cast(c.clone()) else { continue };
+                    let Some(a) = ast::AssignStmt::cast(c.clone()) else {
+                        continue;
+                    };
                     let creates_instance = matches!(a.value(), Some(ast::Expr::Call(call)) if matches!(call.callee(), Some(ast::Expr::Attribute(attr)) if attr.attr_text() == "__new__"));
                     if creates_instance {
                         names.extend(a.targets().iter().filter_map(|t| match t {
@@ -933,7 +1199,9 @@ fn self_assignments(f: &ast::FuncDef) -> Vec<SyntaxToken> {
     if self_names.is_empty() {
         return Vec::new();
     }
-    let Some(body) = f.body() else { return Vec::new() };
+    let Some(body) = f.body() else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     let mut stack: Vec<SyntaxNode> = vec![body.syntax().clone()];
     while let Some(n) = stack.pop() {
@@ -983,7 +1251,9 @@ fn self_targets(t: &ast::Expr, self_names: &[String], out: &mut Vec<SyntaxToken>
                 }
             }
         }
-        ast::Expr::Tuple(tu) => tu.elements().for_each(|e| self_targets(&e, self_names, out)),
+        ast::Expr::Tuple(tu) => tu
+            .elements()
+            .for_each(|e| self_targets(&e, self_names, out)),
         ast::Expr::List(l) => l.elements().for_each(|e| self_targets(&e, self_names, out)),
         ast::Expr::Paren(p) => {
             if let Some(i) = p.inner() {
@@ -1002,7 +1272,9 @@ fn self_targets(t: &ast::Expr, self_names: &[String], out: &mut Vec<SyntaxToken>
 /// Names of methods `f` calls as `self.<name>(…)` (on the new instance in `__new__`).
 fn self_method_calls(f: &ast::FuncDef) -> Vec<String> {
     let self_names = instance_names(f);
-    let Some(body) = f.body() else { return Vec::new() };
+    let Some(body) = f.body() else {
+        return Vec::new();
+    };
     body.syntax()
         .descendants()
         .filter_map(ast::CallExpr::cast)
@@ -1017,13 +1289,23 @@ fn self_method_calls(f: &ast::FuncDef) -> Vec<String> {
 }
 
 fn is_instance_method(f: &ast::FuncDef) -> bool {
-    !f.decorators().filter_map(|d| d.name_text()).any(|d| matches!(d.as_str(), "staticmethod" | "classmethod" | "abc.abstractclassmethod" | "abstractclassmethod"))
+    !f.decorators().filter_map(|d| d.name_text()).any(|d| {
+        matches!(
+            d.as_str(),
+            "staticmethod" | "classmethod" | "abc.abstractclassmethod" | "abstractclassmethod"
+        )
+    })
 }
 
 /// `self.x = …` in a method other than `__init__` (or what `__init__`
 /// calls) for an attribute the class body, `__init__` and the base classes
 /// never declare.
-fn attributes_outside_init(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink: &mut Sink) {
+fn attributes_outside_init(
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    root: &SyntaxNode,
+    sink: &mut Sink,
+) {
     let text: &str = &file.text;
     for class in root.descendants().filter_map(ast::ClassDef::cast) {
         let methods: Vec<ast::FuncDef> = class.methods().filter(is_instance_method).collect();
@@ -1035,18 +1317,45 @@ fn attributes_outside_init(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &Synta
         // Cheap checks first: assignments in other methods that neither the
         // class body nor its own initializers declare.
         let own_init = init_methods(std::slice::from_ref(&class));
-        let candidates: Vec<SyntaxToken> = methods.iter().filter(|m| reportable(m, &own_init)).flat_map(self_assignments).collect();
+        let candidates: Vec<SyntaxToken> = methods
+            .iter()
+            .filter(|m| reportable(m, &own_init))
+            .flat_map(self_assignments)
+            .collect();
         if candidates.is_empty() {
             continue;
         }
-        let Some(scope) = file.scopes.scope_for_node(class.syntax().text_range()) else { continue };
+        let Some(scope) = file.scopes.scope_for_node(class.syntax().text_range()) else {
+            continue;
+        };
         // Declared: class-level names (attributes, properties, `__slots__`).
-        let mut declared: HashSet<String> = file.scopes.scope(scope).bindings.keys().map(|k| k.to_string()).collect();
-        if let Some(slots) = class.body().into_iter().flat_map(|b| b.statements().collect::<Vec<_>>()).find_map(|s| match s {
-            ast::Stmt::Assign(a) if a.targets().iter().any(|t| t.syntax().text() == "__slots__") => a.value(),
-            _ => None,
-        }) {
-            declared.extend(slots.syntax().descendants().filter_map(ast::StringExpr::cast).map(|s| s.value()));
+        let mut declared: HashSet<String> = file
+            .scopes
+            .scope(scope)
+            .bindings
+            .keys()
+            .map(|k| k.to_string())
+            .collect();
+        if let Some(slots) = class
+            .body()
+            .into_iter()
+            .flat_map(|b| b.statements().collect::<Vec<_>>())
+            .find_map(|s| match s {
+                ast::Stmt::Assign(a)
+                    if a.targets().iter().any(|t| t.syntax().text() == "__slots__") =>
+                {
+                    a.value()
+                }
+                _ => None,
+            })
+        {
+            declared.extend(
+                slots
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::StringExpr::cast)
+                    .map(|s| s.value()),
+            );
         }
         for m in methods.iter().filter(|m| own_init.contains(&m.name_text())) {
             declared.extend(self_assignments(m).iter().map(|t| t.text().to_string()));
@@ -1057,7 +1366,11 @@ fn attributes_outside_init(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &Synta
         // The base classes: their members, and the methods their initializers
         // call through `self` (template methods such as `_create_option_list()`
         // overridden here). Unknown bases may declare anything.
-        let cref = ClassRef { file: file.id, range: class.syntax().text_range(), name: SmolStr::new(class.name_text()) };
+        let cref = ClassRef {
+            file: file.id,
+            range: class.syntax().text_range(),
+            name: SmolStr::new(class.name_text()),
+        };
         if inf.has_unknown_base(&cref) {
             continue;
         }
@@ -1067,9 +1380,13 @@ fn attributes_outside_init(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &Synta
                 declared.extend(bi.members.keys().map(|k| k.to_string()));
             }
         }
-        let hierarchy: Vec<ast::ClassDef> = mro.iter().filter_map(|c| class_def_of(inf, c)).collect();
+        let hierarchy: Vec<ast::ClassDef> =
+            mro.iter().filter_map(|c| class_def_of(inf, c)).collect();
         let init = init_methods(&hierarchy);
-        for m in methods.iter().filter(|m| init.contains(&m.name_text()) && !own_init.contains(&m.name_text())) {
+        for m in methods
+            .iter()
+            .filter(|m| init.contains(&m.name_text()) && !own_init.contains(&m.name_text()))
+        {
             declared.extend(self_assignments(m).iter().map(|t| t.text().to_string()));
         }
         let init_def = methods.iter().find(|m| m.name_text() == "__init__");
@@ -1080,8 +1397,17 @@ fn attributes_outside_init(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &Synta
                 if declared.contains(&name) || !reported.insert(name.clone()) {
                     continue;
                 }
-                let fixes = init_def.and_then(|f| init_attribute_fix(text, f, &name)).into_iter().collect();
-                sink.push(tok.text_range(), Severity::WeakWarning, "PyAttributeOutsideInit", format!("Instance attribute {name} defined outside __init__"), fixes);
+                let fixes = init_def
+                    .and_then(|f| init_attribute_fix(text, f, &name))
+                    .into_iter()
+                    .collect();
+                sink.push(
+                    tok.text_range(),
+                    Severity::WeakWarning,
+                    "PyAttributeOutsideInit",
+                    format!("Instance attribute {name} defined outside __init__"),
+                    fixes,
+                );
             }
         }
     }
@@ -1094,7 +1420,11 @@ fn init_methods(classes: &[ast::ClassDef]) -> HashSet<String> {
     loop {
         let before = init.len();
         for cd in classes {
-            for m in cd.methods().filter(|m| init.contains(&m.name_text())).collect::<Vec<_>>() {
+            for m in cd
+                .methods()
+                .filter(|m| init.contains(&m.name_text()))
+                .collect::<Vec<_>>()
+            {
                 init.extend(self_method_calls(&m));
             }
         }
@@ -1111,18 +1441,29 @@ fn class_def_of(inf: &Inferer<'_>, c: &ClassRef) -> Option<ast::ClassDef> {
         rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
         rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
     };
-    start.ancestors().filter(|n| n.text_range() == c.range).find_map(ast::ClassDef::cast)
+    start
+        .ancestors()
+        .filter(|n| n.text_range() == c.range)
+        .find_map(ast::ClassDef::cast)
 }
 
 /// "Add 'self.x = None' to __init__": a new last statement of `__init__`.
 fn init_attribute_fix(text: &str, init: &ast::FuncDef, name: &str) -> Option<QuickFix> {
-    let self_name = init.params().and_then(|p| p.params().next()).and_then(|p| p.name())?.text().to_string();
+    let self_name = init
+        .params()
+        .and_then(|p| p.params().next())
+        .and_then(|p| p.name())?
+        .text()
+        .to_string();
     let body = init.body()?;
     let first = body.statements().next()?;
     let last = body.statements().last()?;
     let first_start: usize = first.syntax().text_range().start().into();
     let def_start: usize = init.syntax().text_range().start().into();
-    if text[..first_start].rfind('\n').is_none_or(|nl| nl < def_start) {
+    if text[..first_start]
+        .rfind('\n')
+        .is_none_or(|nl| nl < def_start)
+    {
         // `def __init__(self): pass` on one line.
         return None;
     }
@@ -1133,14 +1474,22 @@ fn init_attribute_fix(text: &str, init: &ast::FuncDef, name: &str) -> Option<Qui
     if at == text.len() && !text.ends_with('\n') {
         insert.insert(0, '\n');
     }
-    Some(QuickFix { title: format!("Add '{self_name}.{name} = None' to __init__"), edits: vec![(TextRange::empty(TextSize::new(at as u32)), insert)] })
+    Some(QuickFix {
+        title: format!("Add '{self_name}.{name} = None' to __init__"),
+        edits: vec![(TextRange::empty(TextSize::new(at as u32)), insert)],
+    })
 }
 
 // ---------------------------------------------------------------------------
 // PyAbstractClass
 
 fn is_abstract_method(f: &ast::FuncDef) -> bool {
-    f.decorators().filter_map(|d| d.name_text()).any(|d| matches!(d.rsplit('.').next().unwrap_or(""), "abstractmethod" | "abstractproperty" | "abstractclassmethod" | "abstractstaticmethod"))
+    f.decorators().filter_map(|d| d.name_text()).any(|d| {
+        matches!(
+            d.rsplit('.').next().unwrap_or(""),
+            "abstractmethod" | "abstractproperty" | "abstractclassmethod" | "abstractstaticmethod"
+        )
+    })
 }
 
 /// Whether the class says it is abstract: an `ABC` / `Protocol` base, an
@@ -1151,42 +1500,89 @@ fn declares_abstract(class: &ast::ClassDef) -> bool {
         let head = t.split('[').next().unwrap_or("");
         matches!(head.rsplit('.').next().unwrap_or(""), "ABC" | "Protocol")
     });
-    let meta = class.arguments().is_some_and(|a| a.keywords().any(|k| k.name_text() == "metaclass" && k.value().is_some_and(|v| v.syntax().text().to_string().ends_with("ABCMeta"))));
+    let meta = class.arguments().is_some_and(|a| {
+        a.keywords().any(|k| {
+            k.name_text() == "metaclass"
+                && k.value()
+                    .is_some_and(|v| v.syntax().text().to_string().ends_with("ABCMeta"))
+        })
+    });
     bases || meta || class.methods().any(|m| is_abstract_method(&m))
 }
 
 /// Resolve Protocol's declaration, including aliases and subscripted bases.
 /// ClassInfo's spelling flag is useful for inference but cannot prove ABCMeta.
 fn protocol_base(inf: &Inferer<'_>, file: &Arc<FileInfo>, expr: &ast::Expr) -> bool {
-    let head = match expr { ast::Expr::Subscript(s) => s.object(), other => Some(other.clone()) };
+    let head = match expr {
+        ast::Expr::Subscript(s) => s.object(),
+        other => Some(other.clone()),
+    };
     let Some(head) = head else { return false };
     let def = match &head {
-        ast::Expr::Name(n) => inf.resolve_name(file, file.scopes.scope_at(n.syntax().text_range().start()), &n.name_text()),
-        ast::Expr::Attribute(a) => a.object().and_then(|object| match inf.type_of_expr(file, &object) {
-            Type::Module(m) => inf.db.file(m).and_then(|m| inf.resolve_in_module(&m, &a.attr_text(), 0)),
-            _ => None,
-        }),
+        ast::Expr::Name(n) => inf.resolve_name(
+            file,
+            file.scopes.scope_at(n.syntax().text_range().start()),
+            &n.name_text(),
+        ),
+        ast::Expr::Attribute(a) => {
+            a.object()
+                .and_then(|object| match inf.type_of_expr(file, &object) {
+                    Type::Module(m) => inf
+                        .db
+                        .file(m)
+                        .and_then(|m| inf.resolve_in_module(&m, &a.attr_text(), 0)),
+                    _ => None,
+                })
+        }
         _ => None,
     };
     def.map(|d| inf.follow_imports(d)).is_some_and(|d| {
-        d.binding().name == "Protocol" && matches!(d.file.module_name.as_deref(), Some("typing" | "typing_extensions"))
+        d.binding().name == "Protocol"
+            && matches!(
+                d.file.module_name.as_deref(),
+                Some("typing" | "typing_extensions")
+            )
             && d.file.path.starts_with("<typeshed>")
     })
 }
 
 fn resolved_protocol_bases(inf: &Inferer<'_>, c: &ClassRef) -> Vec<String> {
-    let (Some(info), Some(file)) = (inf.class_info(c), inf.db.file(c.file)) else { return Vec::new() };
+    let (Some(info), Some(file)) = (inf.class_info(c), inf.db.file(c.file)) else {
+        return Vec::new();
+    };
     let root = file.parse.syntax_node();
-    info.base_exprs.iter().filter_map(|range| {
-        let expr = root.descendants().find(|n| n.text_range() == *range && ast::Expr::can_cast(n.kind())).and_then(ast::Expr::cast)?;
-        if !protocol_base(inf, &file, &expr) { return None; }
-        let head = match expr { ast::Expr::Subscript(s) => s.object()?, other => other };
-        Some(head.syntax().text().to_string().rsplit('.').next()?.to_string())
-    }).collect()
+    info.base_exprs
+        .iter()
+        .filter_map(|range| {
+            let expr = root
+                .descendants()
+                .find(|n| n.text_range() == *range && ast::Expr::can_cast(n.kind()))
+                .and_then(ast::Expr::cast)?;
+            if !protocol_base(inf, &file, &expr) {
+                return None;
+            }
+            let head = match expr {
+                ast::Expr::Subscript(s) => s.object()?,
+                other => other,
+            };
+            Some(
+                head.syntax()
+                    .text()
+                    .to_string()
+                    .rsplit('.')
+                    .next()?
+                    .to_string(),
+            )
+        })
+        .collect()
 }
 
 fn has_unknown_abstract_base(inf: &Inferer<'_>, c: &ClassRef) -> bool {
-    let names: Vec<String> = inf.mro(c).iter().flat_map(|c| resolved_protocol_bases(inf, c)).collect();
+    let names: Vec<String> = inf
+        .mro(c)
+        .iter()
+        .flat_map(|c| resolved_protocol_bases(inf, c))
+        .collect();
     inf.has_unknown_base_ignoring(c, &names.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
@@ -1195,21 +1591,36 @@ fn has_unknown_abstract_base(inf: &Inferer<'_>, c: &ClassRef) -> bool {
 /// metaclass of a class in its MRO.
 fn uses_abc_meta(db: &Analysis, inf: &Inferer<'_>, c: &ClassRef) -> bool {
     let abc_class = |cls: &ClassRef, name: &str| {
-        cls.name == name && db.file(cls.file).is_some_and(|f| {
-            f.module_name.as_deref() == Some("abc")
-                && rustpy_semantic::external_docs::origin_of(db, &f, "abc") == rustpy_semantic::external_docs::Origin::Stdlib
-        })
+        cls.name == name
+            && db.file(cls.file).is_some_and(|f| {
+                f.module_name.as_deref() == Some("abc")
+                    && rustpy_semantic::external_docs::origin_of(db, &f, "abc")
+                        == rustpy_semantic::external_docs::Origin::Stdlib
+            })
     };
     inf.mro(c).iter().any(|cls| {
-        if abc_class(cls, "ABC") { return true; }
-        let (Some(info), Some(f)) = (inf.class_info(cls), db.file(cls.file)) else { return false };
-        if !resolved_protocol_bases(inf, cls).is_empty() { return true; }
+        if abc_class(cls, "ABC") {
+            return true;
+        }
+        let (Some(info), Some(f)) = (inf.class_info(cls), db.file(cls.file)) else {
+            return false;
+        };
+        if !resolved_protocol_bases(inf, cls).is_empty() {
+            return true;
+        }
         let root = f.parse.syntax_node();
         info.keywords.iter().any(|(k, r)| {
-            if k != "metaclass" { return false; }
-            let expr = root.descendants().find(|n| n.text_range() == *r && ast::Expr::can_cast(n.kind())).and_then(ast::Expr::cast);
+            if k != "metaclass" {
+                return false;
+            }
+            let expr = root
+                .descendants()
+                .find(|n| n.text_range() == *r && ast::Expr::can_cast(n.kind()))
+                .and_then(ast::Expr::cast);
             let Some(expr) = expr else { return false };
-            let Type::Class(meta, _) = inf.type_of_expr(&f, &expr) else { return false };
+            let Type::Class(meta, _) = inf.type_of_expr(&f, &expr) else {
+                return false;
+            };
             inf.mro(&meta).iter().any(|base| abc_class(base, "ABCMeta"))
         })
     })
@@ -1219,11 +1630,18 @@ fn uses_abc_meta(db: &Analysis, inf: &Inferer<'_>, c: &ClassRef) -> bool {
 /// only with `own`. A concrete class from a stub implements everything above
 /// it: typeshed derives runtime classes from abstract typing bases
 /// (`io.BytesIO` from `typing.BinaryIO`) without repeating every member.
-fn unimplemented_abstract(db: &Analysis, inf: &Inferer<'_>, c: &ClassRef, own: bool) -> Vec<String> {
+fn unimplemented_abstract(
+    db: &Analysis,
+    inf: &Inferer<'_>,
+    c: &ClassRef,
+    own: bool,
+) -> Vec<String> {
     let mut seen: HashSet<SmolStr> = HashSet::new();
     let mut out = Vec::new();
     for (i, cls) in inf.mro(c).iter().enumerate() {
-        let (Some(info), Some(cfile)) = (inf.class_info(cls), db.file(cls.file)) else { continue };
+        let (Some(info), Some(cfile)) = (inf.class_info(cls), db.file(cls.file)) else {
+            continue;
+        };
         if cfile.is_stub && class_def_of(inf, cls).is_some_and(|d| !declares_abstract(&d)) {
             break;
         }
@@ -1232,7 +1650,9 @@ fn unimplemented_abstract(db: &Analysis, inf: &Inferer<'_>, c: &ClassRef, own: b
             if !seen.insert(name.clone()) {
                 continue;
             }
-            let def = super::token_at(&croot, m.range).and_then(|t| t.parent_ancestors().find_map(ast::FuncDef::cast)).filter(|f| f.name_text() == name.as_str());
+            let def = super::token_at(&croot, m.range)
+                .and_then(|t| t.parent_ancestors().find_map(ast::FuncDef::cast))
+                .filter(|f| f.name_text() == name.as_str());
             if (i > 0 || own) && def.as_ref().is_some_and(is_abstract_method) {
                 out.push(name.to_string());
             }
@@ -1267,17 +1687,43 @@ fn class_like_callee(callee: &ast::Expr) -> Option<String> {
 /// import Request`): which class it is depends on the run, while inference
 /// only sees the last binding.
 fn has_alternative_definitions(file: &FileInfo, expr: &ast::Expr) -> bool {
-    let ast::Expr::Name(n) = expr else { return false };
+    let ast::Expr::Name(n) = expr else {
+        return false;
+    };
     let scope = super::scope_of_node(file, n.syntax());
-    file.scopes.resolve(scope, &n.name_text()).is_some_and(|ids| ids.iter().filter(|id| file.scopes.binding(**id).is_definition()).count() > 1)
+    file.scopes
+        .resolve(scope, &n.name_text())
+        .is_some_and(|ids| {
+            ids.iter()
+                .filter(|id| file.scopes.binding(**id).is_definition())
+                .count()
+                > 1
+        })
 }
 
-fn abstract_classes(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink: &mut Sink) {
+fn abstract_classes(
+    db: &Analysis,
+    inf: &Inferer<'_>,
+    file: &Arc<FileInfo>,
+    root: &SyntaxNode,
+    sink: &mut Sink,
+) {
     // Concrete subclasses that leave abstract methods unimplemented.
     for class in root.descendants().filter_map(ast::ClassDef::cast) {
         let Some(name) = class.name() else { continue };
-        let cref = ClassRef { file: file.id, range: class.syntax().text_range(), name: SmolStr::new(name.text()) };
-        if declares_abstract(&class) || class.bases().iter().any(|b| has_alternative_definitions(file, b)) || has_unknown_abstract_base(inf, &cref) || !uses_abc_meta(db, inf, &cref) {
+        let cref = ClassRef {
+            file: file.id,
+            range: class.syntax().text_range(),
+            name: SmolStr::new(name.text()),
+        };
+        if declares_abstract(&class)
+            || class
+                .bases()
+                .iter()
+                .any(|b| has_alternative_definitions(file, b))
+            || has_unknown_abstract_base(inf, &cref)
+            || !uses_abc_meta(db, inf, &cref)
+        {
             continue;
         }
         let missing = unimplemented_abstract(db, inf, &cref, false);
@@ -1285,26 +1731,48 @@ fn abstract_classes(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, root
             continue;
         }
         let mut fixes = Vec::new();
-        if let Ok(r) = rustpy_refactor::refactor2::implement_abstract_methods(db, file, name.text_range().start()) {
-            fixes.push(QuickFix { title: "Implement abstract methods".into(), edits: r.edits });
+        if let Ok(r) = rustpy_refactor::refactor2::implement_abstract_methods(
+            db,
+            file,
+            name.text_range().start(),
+        ) {
+            fixes.push(QuickFix {
+                title: "Implement abstract methods".into(),
+                edits: r.edits,
+            });
         }
-        sink.push(name.text_range(), Severity::WeakWarning, "PyAbstractClass", format!("Class {} must implement all abstract methods", name.text()), fixes);
+        sink.push(
+            name.text_range(),
+            Severity::WeakWarning,
+            "PyAbstractClass",
+            format!("Class {} must implement all abstract methods", name.text()),
+            fixes,
+        );
     }
     // Instantiating a class with abstract methods.
     let mut known: HashMap<ClassRef, Vec<String>> = HashMap::new();
     for call in root.descendants().filter_map(ast::CallExpr::cast) {
-        let Some(callee) = call.callee() else { continue };
-        let Some(last) = class_like_callee(&callee) else { continue };
+        let Some(callee) = call.callee() else {
+            continue;
+        };
+        let Some(last) = class_like_callee(&callee) else {
+            continue;
+        };
         if has_alternative_definitions(file, &callee) {
             continue;
         }
-        let Type::Class(c, _) = inf.type_of_expr(file, &callee) else { continue };
+        let Type::Class(c, _) = inf.type_of_expr(file, &callee) else {
+            continue;
+        };
         // `cls()` / `factory()` may create a concrete subclass: only the class's own name counts.
         if c.name != last {
             continue;
         }
         let missing = known.entry(c.clone()).or_insert_with(|| {
-            if has_unknown_abstract_base(inf, &c) || !uses_abc_meta(db, inf, &c) || !resolved_protocol_bases(inf, &c).is_empty() {
+            if has_unknown_abstract_base(inf, &c)
+                || !uses_abc_meta(db, inf, &c)
+                || !resolved_protocol_bases(inf, &c).is_empty()
+            {
                 return Vec::new();
             }
             unimplemented_abstract(db, inf, &c, true)
@@ -1312,8 +1780,21 @@ fn abstract_classes(db: &Analysis, inf: &Inferer<'_>, file: &Arc<FileInfo>, root
         if missing.is_empty() {
             continue;
         }
-        let list = missing.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(", ");
-        sink.push(callee.syntax().text_range(), Severity::Warning, "PyAbstractClass", format!("Cannot instantiate abstract class '{}' (abstract methods: {list})", c.name), Vec::new());
+        let list = missing
+            .iter()
+            .map(|m| format!("'{m}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sink.push(
+            callee.syntax().text_range(),
+            Severity::Warning,
+            "PyAbstractClass",
+            format!(
+                "Cannot instantiate abstract class '{}' (abstract methods: {list})",
+                c.name
+            ),
+            Vec::new(),
+        );
     }
 }
 
@@ -1326,15 +1807,23 @@ fn func_def_with_range(root: &SyntaxNode, range: TextRange) -> Option<ast::FuncD
         rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
         rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
     };
-    start.ancestors().filter(|n| n.text_range() == range).find_map(ast::FuncDef::cast)
+    start
+        .ancestors()
+        .filter(|n| n.text_range() == range)
+        .find_map(ast::FuncDef::cast)
 }
 
 /// Whether the function behind `sig` is an async generator (`async def`
 /// with `yield`), whose call returns an async iterator, not a coroutine.
 fn is_async_generator(db: &Analysis, sig: &rustpy_semantic::types::Signature) -> bool {
     let Some(def) = &sig.def else { return false };
-    let Some(f) = db.file(def.file) else { return false };
-    let Some(body) = func_def_with_range(&f.parse.syntax_node(), def.range).and_then(|f| f.body()) else { return false };
+    let Some(f) = db.file(def.file) else {
+        return false;
+    };
+    let Some(body) = func_def_with_range(&f.parse.syntax_node(), def.range).and_then(|f| f.body())
+    else {
+        return false;
+    };
     let mut stack: Vec<SyntaxNode> = vec![body.syntax().clone()];
     while let Some(n) = stack.pop() {
         for c in n.children() {
@@ -1352,12 +1841,26 @@ fn is_async_generator(db: &Analysis, sig: &rustpy_semantic::types::Signature) ->
 /// is created and dropped without running.
 fn async_calls(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink: &mut Sink) {
     for stmt in root.descendants().filter_map(ast::ExprStmt::cast) {
-        let Some(ast::Expr::Call(call)) = stmt.expr() else { continue };
-        let in_async = stmt.syntax().ancestors().find(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF)).and_then(ast::FuncDef::cast).is_some_and(|f| f.is_async());
+        let Some(ast::Expr::Call(call)) = stmt.expr() else {
+            continue;
+        };
+        let in_async = stmt
+            .syntax()
+            .ancestors()
+            .find(|a| {
+                matches!(
+                    a.kind(),
+                    SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF
+                )
+            })
+            .and_then(ast::FuncDef::cast)
+            .is_some_and(|f| f.is_async());
         if !in_async {
             continue;
         }
-        let Some(callee) = call.callee() else { continue };
+        let Some(callee) = call.callee() else {
+            continue;
+        };
         let sig = match inf.type_of_expr(file, &callee) {
             Type::Function(s) | Type::BoundMethod(s, _) => s,
             Type::Overloaded(sigs) => match sigs.first() {
@@ -1375,8 +1878,20 @@ fn async_calls(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink:
             ast::Expr::Attribute(a) => a.attr_text(),
             other => other.syntax().text().to_string(),
         };
-        let fix = QuickFix { title: "Add 'await'".into(), edits: vec![(TextRange::empty(call.syntax().text_range().start()), "await ".into())] };
-        sink.push(call.syntax().text_range(), Severity::Warning, "PyAsyncCall", format!("Coroutine '{name}' is not awaited"), vec![fix]);
+        let fix = QuickFix {
+            title: "Add 'await'".into(),
+            edits: vec![(
+                TextRange::empty(call.syntax().text_range().start()),
+                "await ".into(),
+            )],
+        };
+        sink.push(
+            call.syntax().text_range(),
+            Severity::Warning,
+            "PyAsyncCall",
+            format!("Coroutine '{name}' is not awaited"),
+            vec![fix],
+        );
     }
 }
 
@@ -1384,14 +1899,24 @@ fn async_calls(inf: &Inferer<'_>, file: &Arc<FileInfo>, root: &SyntaxNode, sink:
 mod tests {
     use std::path::Path;
 
-    use rustpy_semantic::db::Analysis;
     use crate::inspections::{inspect, InspectionOptions, Problem};
+    use rustpy_semantic::db::Analysis;
 
     fn run_in(path: &str, src: &str) -> Vec<Problem> {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new(path), src);
         let f = db.file(id).unwrap();
-        let opts = InspectionOptions { pep8: false, unused_imports: false, unused_variables: false, code_smells: false, naming: false, security: false, compatibility: false, type_checker: false, ..Default::default() };
+        let opts = InspectionOptions {
+            pep8: false,
+            unused_imports: false,
+            unused_variables: false,
+            code_smells: false,
+            naming: false,
+            security: false,
+            compatibility: false,
+            type_checker: false,
+            ..Default::default()
+        };
         inspect(&db, &f, &opts)
     }
 
@@ -1401,11 +1926,25 @@ mod tests {
 
     /// `(code, text of the range, message)` of the problems with `code`.
     fn found(src: &str, problems: &[Problem], code: &str) -> Vec<(String, String)> {
-        problems.iter().filter(|p| p.diagnostic.code == code).map(|p| (src[p.diagnostic.range].to_string(), p.diagnostic.message.clone())).collect()
+        problems
+            .iter()
+            .filter(|p| p.diagnostic.code == code)
+            .map(|p| {
+                (
+                    src[p.diagnostic.range].to_string(),
+                    p.diagnostic.message.clone(),
+                )
+            })
+            .collect()
     }
 
     fn apply(src: &str, problems: &[Problem], code: &str, title: &str) -> String {
-        let fix = problems.iter().filter(|p| p.diagnostic.code == code).flat_map(|p| p.fixes.iter()).find(|f| f.title.starts_with(title)).unwrap_or_else(|| panic!("no fix {title}"));
+        let fix = problems
+            .iter()
+            .filter(|p| p.diagnostic.code == code)
+            .flat_map(|p| p.fixes.iter())
+            .find(|f| f.title.starts_with(title))
+            .unwrap_or_else(|| panic!("no fix {title}"));
         rustpy_semantic::edit_helpers::apply_edits(src, &fix.edits)
     }
 
@@ -1415,17 +1954,34 @@ mod tests {
         let p = run(src);
         let names: Vec<(String, String)> = found(src, &p, "PyUnboundLocalVariable");
         let reported: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(reported, vec!["result", "num", "last", "total", "tmp", "conn"], "{names:?}");
-        assert_eq!(names[0].1, "Local variable 'result' might be referenced before assignment");
+        assert_eq!(
+            reported,
+            vec!["result", "num", "last", "total", "tmp", "conn"],
+            "{names:?}"
+        );
+        assert_eq!(
+            names[0].1,
+            "Local variable 'result' might be referenced before assignment"
+        );
     }
 
     #[test]
     fn shadowed_names_from_outer_scopes() {
         let src = "import json\ndata = []\n\n\ndef load(data, _):\n    for json in data:\n        print(json)\n\n\nclass Store:\n    items = 1\n\n    def get(self, items):\n        return items\n\n\ndef outer():\n    count = 0\n\n    def inner():\n        count = 1\n        return count\n    return inner, count\n";
         let p = run(src);
-        let names: Vec<String> = found(src, &p, "PyShadowingNames").into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, vec!["data", "json", "count"], "class attributes are not an outer scope of methods");
-        assert!(p.iter().any(|x| x.diagnostic.message == "Shadows name 'data' from outer scope" && x.fixes.iter().any(|f| f.title == super::RENAME_ELEMENT_FIX)));
+        let names: Vec<String> = found(src, &p, "PyShadowingNames")
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["data", "json", "count"],
+            "class attributes are not an outer scope of methods"
+        );
+        assert!(p.iter().any(
+            |x| x.diagnostic.message == "Shadows name 'data' from outer scope"
+                && x.fixes.iter().any(|f| f.title == super::RENAME_ELEMENT_FIX)
+        ));
     }
 
     #[test]
@@ -1434,7 +1990,16 @@ mod tests {
         let p = run(src);
         let hits = found(src, &p, "PyProtectedMember");
         let msgs: Vec<&str> = hits.iter().map(|(_, m)| m.as_str()).collect();
-        assert_eq!(msgs, vec!["Access to a protected member _exit of a module", "Access to a protected member _value of a class", "Access to a protected member _exit of a module", "Access to a protected member _value of a class"], "{hits:?}");
+        assert_eq!(
+            msgs,
+            vec![
+                "Access to a protected member _exit of a module",
+                "Access to a protected member _value of a class",
+                "Access to a protected member _exit of a module",
+                "Access to a protected member _value of a class"
+            ],
+            "{hits:?}"
+        );
         // Tests may poke at internals.
         assert!(found(src, &run_in("/proj/test_m.py", src), "PyProtectedMember").is_empty());
     }
@@ -1444,9 +2009,24 @@ mod tests {
         let src = "class Base:\n    def __init__(self):\n        self.base_attr = 1\n\n\nclass Thing(Base):\n    declared = None\n\n    def __init__(self):\n        self.size = 0\n        self._setup()\n\n    def _setup(self):\n        self.ready = True\n\n    def grow(self):\n        self.size += 1\n        self.base_attr = 2\n        self.declared = 3\n        self.cache = {}\n        self.cache = {1: 2}\n\n    @property\n    def area(self):\n        return 1\n\n    @area.setter\n    def area(self, v):\n        self.area_value = v\n\n\nclass Container:\n    def __init__(self):\n        self._build()\n\n    def _build(self):\n        pass\n\n\nclass Group(Container):\n    def _build(self):\n        self.options = []\n";
         let p = run(src);
         let hits = found(src, &p, "PyAttributeOutsideInit");
-        assert_eq!(hits, vec![("cache".to_string(), "Instance attribute cache defined outside __init__".to_string()), ("area_value".to_string(), "Instance attribute area_value defined outside __init__".to_string())]);
+        assert_eq!(
+            hits,
+            vec![
+                (
+                    "cache".to_string(),
+                    "Instance attribute cache defined outside __init__".to_string()
+                ),
+                (
+                    "area_value".to_string(),
+                    "Instance attribute area_value defined outside __init__".to_string()
+                )
+            ]
+        );
         let fixed = apply(src, &p, "PyAttributeOutsideInit", "Add 'self.cache = None'");
-        assert!(fixed.contains("        self._setup()\n        self.cache = None\n\n    def _setup"), "{fixed}");
+        assert!(
+            fixed.contains("        self._setup()\n        self.cache = None\n\n    def _setup"),
+            "{fixed}"
+        );
     }
 
     #[test]
@@ -1455,7 +2035,15 @@ mod tests {
         let p = run(src);
         let hits = found(src, &p, "PyAbstractClass");
         let msgs: Vec<&str> = hits.iter().map(|(_, m)| m.as_str()).collect();
-        assert_eq!(msgs, vec!["Class Square must implement all abstract methods", "Cannot instantiate abstract class 'Shape' (abstract methods: 'area', 'name')", "Cannot instantiate abstract class 'Square' (abstract methods: 'name')"], "{hits:?}");
+        assert_eq!(
+            msgs,
+            vec![
+                "Class Square must implement all abstract methods",
+                "Cannot instantiate abstract class 'Shape' (abstract methods: 'area', 'name')",
+                "Cannot instantiate abstract class 'Square' (abstract methods: 'name')"
+            ],
+            "{hits:?}"
+        );
         let fixed = apply(src, &p, "PyAbstractClass", "Implement abstract methods");
         assert!(fixed.contains("class Square(Shape):\n    def area(self) -> float:\n        return 1.0\n\n    def name(self) -> str:\n        raise NotImplementedError\n"), "{fixed}");
     }
@@ -1466,7 +2054,15 @@ mod tests {
         let p = run(src);
         let hits = found(src, &p, "PyAsyncCall");
         let msgs: Vec<&str> = hits.iter().map(|(_, m)| m.as_str()).collect();
-        assert_eq!(msgs, vec!["Coroutine 'fetch' is not awaited", "Coroutine 'close' is not awaited", "Coroutine 'sleep' is not awaited"], "{hits:?}");
+        assert_eq!(
+            msgs,
+            vec![
+                "Coroutine 'fetch' is not awaited",
+                "Coroutine 'close' is not awaited",
+                "Coroutine 'sleep' is not awaited"
+            ],
+            "{hits:?}"
+        );
         let fixed = apply(src, &p, "PyAsyncCall", "Add 'await'");
         assert!(fixed.contains("    await fetch('a')\n"), "{fixed}");
     }
@@ -1475,7 +2071,10 @@ mod tests {
     fn unbound_locals_once_per_path_with_precise_handlers() {
         let src = "def once(flag):\n    if flag:\n        value = 1\n    print(value)\n    print(value)\n    return value\n\n\ndef counter(items):\n    try:\n        i = -1\n        for i, item in enumerate(items):\n            pass\n    except Exception:\n        return i\n    return i\n\n\ndef guarded():\n    try:\n        conn = connect()\n        data = conn.read()\n    except OSError:\n        print(data)\n    finally:\n        print(conn)\n\n\ndef quiet():\n    try:\n        x = 1\n    except Exception:\n        print(x)\n    return x\n\n\ndef comp(items):\n    result = [x * scale for x in items]\n    scale = 2\n    lazy = (y * factor for y in items)\n    factor = 3\n    return result, lazy\n\n\ndef handler_name():\n    try:\n        pass_through()\n    except ValueError as err:\n        pass\n    return err\n";
         let p = run(src);
-        let reported: Vec<String> = found(src, &p, "PyUnboundLocalVariable").into_iter().map(|(n, _)| n).collect();
+        let reported: Vec<String> = found(src, &p, "PyUnboundLocalVariable")
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         // `value` once (a failed read raises), nothing in `counter` (`i = -1`
         // cannot raise), `data` in the handler and `conn` in `finally`, the
         // list comprehension's `scale` (not the generator's `factor`), and the
@@ -1489,7 +2088,10 @@ mod tests {
         // `batch`, not the function's (assigned later by the `for` loop).
         let src = "def match(groups):\n    synonyms = [{t.lower() for t in batch} for batch in groups]\n    for batch in synonyms:\n        print(batch)\n\n\ndef eager(items):\n    out = [[x for x in later] for _ in items]\n    later = []\n    return out\n\n\ndef lazy(items):\n    gen = ((y for y in items) for z in rest)\n    rest = []\n    return gen\n";
         let p = run(src);
-        let reported: Vec<String> = found(src, &p, "PyUnboundLocalVariable").into_iter().map(|(n, _)| n).collect();
+        let reported: Vec<String> = found(src, &p, "PyUnboundLocalVariable")
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         // An inner list comprehension runs while the outer one does; a
         // generator's first iterable is evaluated at once.
         assert_eq!(reported, vec!["later", "rest"]);
@@ -1499,7 +2101,10 @@ mod tests {
     fn attributes_set_on_the_instance_in_new_are_declared() {
         let src = "class Point:\n    def __new__(cls, x):\n        self = super().__new__(cls)\n        self.x = x\n        self._setup()\n        return self\n\n    def _setup(self):\n        self.ready = True\n\n    def move(self, dx):\n        self.x = self.x + dx\n        self.ready = False\n        self.speed = dx\n\n\nclass Token(str):\n    def __new__(cls, value):\n        obj = str.__new__(cls, value)\n        obj.kind = 'word'\n        return obj\n\n    def retag(self):\n        self.kind = 'tag'\n        self.extra = 1\n";
         let p = run(src);
-        let reported: Vec<String> = found(src, &p, "PyAttributeOutsideInit").into_iter().map(|(n, _)| n).collect();
+        let reported: Vec<String> = found(src, &p, "PyAttributeOutsideInit")
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         assert_eq!(reported, vec!["speed", "extra"]);
     }
 
@@ -1513,16 +2118,36 @@ mod tests {
         let f = db.file(id).unwrap();
         let p = inspect(&db, &f, &InspectionOptions::default());
         let hits = found(src, &p, "PyAbstractClass");
-        let expected = vec![("fixtures.FixtureRequest".to_string(), "Cannot instantiate abstract class 'FixtureRequest' (abstract methods: 'node')".to_string()), ("Broken".to_string(), "Class Broken must implement all abstract methods".to_string())];
-        assert_eq!(hits, expected, "only through the unambiguous `fixtures.FixtureRequest`");
+        let expected = vec![
+            (
+                "fixtures.FixtureRequest".to_string(),
+                "Cannot instantiate abstract class 'FixtureRequest' (abstract methods: 'node')"
+                    .to_string(),
+            ),
+            (
+                "Broken".to_string(),
+                "Class Broken must implement all abstract methods".to_string(),
+            ),
+        ];
+        assert_eq!(
+            hits, expected,
+            "only through the unambiguous `fixtures.FixtureRequest`"
+        );
     }
 
     #[test]
     fn sunder_names_and_special_methods_are_not_reported() {
         let src = "import enum\n\n\nclass Color(enum.Enum):\n    RED = 1\n\n\nclass Resource:\n    def __init__(self):\n        self.handle = None\n\n    def __enter__(self):\n        self.entered = True\n        return self\n\n    def reset(self):\n        self.count = 0\n\n\nprint(Color.RED._value_, Color.RED._name_)\n";
         let p = run(src);
-        assert!(found(src, &p, "PyProtectedMember").is_empty(), "{:?}", found(src, &p, "PyProtectedMember"));
-        let outside: Vec<String> = found(src, &p, "PyAttributeOutsideInit").into_iter().map(|(n, _)| n).collect();
+        assert!(
+            found(src, &p, "PyProtectedMember").is_empty(),
+            "{:?}",
+            found(src, &p, "PyProtectedMember")
+        );
+        let outside: Vec<String> = found(src, &p, "PyAttributeOutsideInit")
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         assert_eq!(outside, vec!["count"]);
     }
 
@@ -1530,43 +2155,79 @@ mod tests {
     fn unresolved_modules_are_modules() {
         let src = "import not_installed\n\nnot_installed._internal()\n";
         let p = run(src);
-        let msgs: Vec<String> = found(src, &p, "PyProtectedMember").into_iter().map(|(_, m)| m).collect();
-        assert_eq!(msgs, vec!["Access to a protected member _internal of a module"]);
+        let msgs: Vec<String> = found(src, &p, "PyProtectedMember")
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect();
+        assert_eq!(
+            msgs,
+            vec!["Access to a protected member _internal of a module"]
+        );
     }
 
     #[test]
     fn concrete_stub_classes_implement_their_abstract_bases() {
         let src = "import io\nfrom collections.abc import Mapping\n\n\nclass Buffer(io.BytesIO):\n    pass\n\n\nclass Table(Mapping):\n    pass\n\n\nio.StringIO()\nBuffer()\nTable()\nMapping()\n";
         let p = run(src);
-        let msgs: Vec<String> = found(src, &p, "PyAbstractClass").into_iter().map(|(_, m)| m).collect();
+        let msgs: Vec<String> = found(src, &p, "PyAbstractClass")
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect();
         assert_eq!(msgs.len(), 3, "{msgs:?}");
         assert_eq!(msgs[0], "Class Table must implement all abstract methods");
-        assert!(msgs[1].starts_with("Cannot instantiate abstract class 'Table' (abstract methods: '__getitem__'"), "{msgs:?}");
-        assert!(msgs[2].starts_with("Cannot instantiate abstract class 'Mapping'"), "{msgs:?}");
+        assert!(
+            msgs[1].starts_with(
+                "Cannot instantiate abstract class 'Table' (abstract methods: '__getitem__'"
+            ),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs[2].starts_with("Cannot instantiate abstract class 'Mapping'"),
+            "{msgs:?}"
+        );
     }
 
     #[test]
     fn abstract_metaclasses_require_resolved_abc_identity() {
         let src = "import abc\nclass ABC: pass\nclass ABCMeta(type): pass\nclass Custom(ABC):\n    @abc.abstractmethod\n    def f(self): pass\nclass Other(metaclass=ABCMeta):\n    @abc.abstractmethod\n    def f(self): pass\nCustom()\nOther()\n";
         assert!(found(src, &run(src), "PyAbstractClass").is_empty());
-        let output = std::process::Command::new("python3").args(["-c", src]).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = std::process::Command::new("python3")
+            .args(["-c", src])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let src = "from abc import ABCMeta as Meta\nimport abc as a\nclass DerivedMeta(Meta): pass\nclass Real(metaclass=DerivedMeta):\n    @a.abstractmethod\n    def f(self): pass\nReal()\n";
         let hits = found(src, &run(src), "PyAbstractClass");
         assert_eq!(hits.len(), 1, "{hits:?}");
-        assert!(hits[0].1.starts_with("Cannot instantiate abstract class 'Real'"));
-        let output = std::process::Command::new("python3").args(["-c", src]).output().unwrap();
+        assert!(hits[0]
+            .1
+            .starts_with("Cannot instantiate abstract class 'Real'"));
+        let output = std::process::Command::new("python3")
+            .args(["-c", src])
+            .output()
+            .unwrap();
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("abstract"));
         let src = "from abc import ABC as Base, abstractmethod\nclass Real(Base):\n    @abstractmethod\n    def f(self): pass\nReal()\n";
         assert_eq!(found(src, &run(src), "PyAbstractClass").len(), 1);
         let src = "import abc\nclass Protocol: pass\nclass Custom(Protocol):\n    @abc.abstractmethod\n    def f(self): pass\nclass Derived(Custom): pass\nCustom()\nDerived()\n";
         assert!(found(src, &run(src), "PyAbstractClass").is_empty());
-        assert!(std::process::Command::new("python3").args(["-c", src]).status().unwrap().success());
+        assert!(std::process::Command::new("python3")
+            .args(["-c", src])
+            .status()
+            .unwrap()
+            .success());
         let src = "from typing import Protocol as P\nfrom abc import abstractmethod\nclass Interface(P):\n    @abstractmethod\n    def f(self): pass\nclass Derived(Interface): pass\nDerived()\n";
         let hits = found(src, &run(src), "PyAbstractClass");
         assert_eq!(hits.len(), 2, "{hits:?}");
-        let output = std::process::Command::new("python3").args(["-c", src]).output().unwrap();
+        let output = std::process::Command::new("python3")
+            .args(["-c", src])
+            .output()
+            .unwrap();
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("abstract"));
     }
@@ -1584,7 +2245,10 @@ mod tests {
     fn noinspection_comments_silence_statements_and_definitions() {
         let src = "import json\ndata = 1\n\n\ndef deco(f):\n    return f\n\n\n# noinspection PyShadowingNames\n@deco\ndef load(json):\n    data = 2\n    return json, data\n\n\ndef keep(json):\n    # noinspection PyShadowingNames,PyUnusedLocal\n    data = 3\n    return json, data\n\n\ndef other_code(json):\n    # noinspection PyProtectedMember\n    data = 4\n    return json, data\n\n\ndef same_line(data):  # noinspection PyShadowingNames\n    return data\n\n\n# noinspection ALL\ndef everything(data):\n    return data\n";
         let p = run(src);
-        let names: Vec<String> = found(src, &p, "PyShadowingNames").into_iter().map(|(n, _)| n).collect();
+        let names: Vec<String> = found(src, &p, "PyShadowingNames")
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         // The whole decorated function, one statement, and a comment for
         // another inspection that silences nothing here.
         assert_eq!(names, vec!["json", "json", "data"]);
@@ -1597,8 +2261,19 @@ mod tests {
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let f = db.file(id).unwrap();
         let on = inspect(&db, &f, &InspectionOptions::default());
-        assert!(on.iter().any(|p| p.diagnostic.code == "PyUnboundLocalVariable"));
-        let off = inspect(&db, &f, &InspectionOptions { probable_bugs: false, ..Default::default() });
-        assert!(!off.iter().any(|p| p.diagnostic.code == "PyUnboundLocalVariable"));
+        assert!(on
+            .iter()
+            .any(|p| p.diagnostic.code == "PyUnboundLocalVariable"));
+        let off = inspect(
+            &db,
+            &f,
+            &InspectionOptions {
+                probable_bugs: false,
+                ..Default::default()
+            },
+        );
+        assert!(!off
+            .iter()
+            .any(|p| p.diagnostic.code == "PyUnboundLocalVariable"));
     }
 }

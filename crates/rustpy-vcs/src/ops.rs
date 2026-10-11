@@ -108,15 +108,27 @@ impl GitRepo {
 
     /// Annotates the working-tree content of `path`; lines not in HEAD are flagged uncommitted.
     pub fn blame(&self, path: &Path) -> anyhow::Result<Vec<BlameLine>> {
-        let rel = self.rel(path).ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
+        let rel = self
+            .rel(path)
+            .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
         let content = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let line_count = content.iter().filter(|b| **b == b'\n').count() + usize::from(!content.is_empty() && !content.ends_with(b"\n"));
-        let uncommitted = |line: usize| BlameLine { line, commit: "0000000".into(), author: String::new(), time: 0, summary: "Uncommitted changes".into(), is_uncommitted: true };
+        let line_count = content.iter().filter(|b| **b == b'\n').count()
+            + usize::from(!content.is_empty() && !content.ends_with(b"\n"));
+        let uncommitted = |line: usize| BlameLine {
+            line,
+            commit: "0000000".into(),
+            author: String::new(),
+            time: 0,
+            summary: "Uncommitted changes".into(),
+            is_uncommitted: true,
+        };
         let mut opts = git2::BlameOptions::new();
         opts.track_copies_same_file(false);
         let committed = match self.repo.blame_file(&rel, Some(&mut opts)) {
             Ok(b) => b,
-            Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok((1..=line_count).map(uncommitted).collect()),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => {
+                return Ok((1..=line_count).map(uncommitted).collect())
+            }
             Err(e) => return Err(e.into()),
         };
         let blame = committed.blame_buffer(&content)?;
@@ -134,11 +146,22 @@ impl GitRepo {
                 let (author, time, summary) = cache
                     .entry(oid)
                     .or_insert_with(|| match self.repo.find_commit(oid) {
-                        Ok(c) => (c.author().name().unwrap_or("").to_string(), c.time().seconds(), c.summary().ok().flatten().unwrap_or("").to_string()),
+                        Ok(c) => (
+                            c.author().name().unwrap_or("").to_string(),
+                            c.time().seconds(),
+                            c.summary().ok().flatten().unwrap_or("").to_string(),
+                        ),
                         Err(_) => (String::new(), 0, String::new()),
                     })
                     .clone();
-                out.push(BlameLine { line, commit: short(&oid), author, time, summary, is_uncommitted: false });
+                out.push(BlameLine {
+                    line,
+                    commit: short(&oid),
+                    author,
+                    time,
+                    summary,
+                    is_uncommitted: false,
+                });
             }
         }
         out.sort_by_key(|l| l.line);
@@ -166,7 +189,12 @@ impl GitRepo {
         })?;
         Ok(raw
             .into_iter()
-            .map(|(index, message, oid)| StashEntry { index, message, time: r.find_commit(oid).map(|c| c.time().seconds()).unwrap_or(0), id: oid.to_string() })
+            .map(|(index, message, oid)| StashEntry {
+                index,
+                message,
+                time: r.find_commit(oid).map(|c| c.time().seconds()).unwrap_or(0),
+                id: oid.to_string(),
+            })
             .collect())
     }
 
@@ -174,7 +202,11 @@ impl GitRepo {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git stash push")?;
         let sig = self.signature()?;
         let mut r = self.mutable_handle()?;
-        let flags = if include_untracked { git2::StashFlags::INCLUDE_UNTRACKED } else { git2::StashFlags::DEFAULT };
+        let flags = if include_untracked {
+            git2::StashFlags::INCLUDE_UNTRACKED
+        } else {
+            git2::StashFlags::DEFAULT
+        };
         r.stash_save2(&sig, message, Some(flags))?;
         Ok(())
     }
@@ -215,7 +247,11 @@ impl GitRepo {
                     continue;
                 }
                 // Annotated tags point at a tag object; resolve to the commit.
-                let target = r.target().and_then(|oid| self.repo.find_object(oid, None).ok()).and_then(|o| o.peel_to_commit().ok()).map(|c| c.id());
+                let target = r
+                    .target()
+                    .and_then(|oid| self.repo.find_object(oid, None).ok())
+                    .and_then(|o| o.peel_to_commit().ok())
+                    .map(|c| c.id());
                 if let Some(oid) = target {
                     refs.entry(oid).or_default().push(name.to_string());
                 }
@@ -285,9 +321,18 @@ impl GitRepo {
         for (i, d) in diff.deltas().enumerate() {
             let new_path = d.new_file().path().map(Path::to_path_buf);
             let old_path = d.old_file().path().map(Path::to_path_buf);
-            let path = self.root.join(new_path.clone().or_else(|| old_path.clone()).unwrap_or_default());
+            let path = self.root.join(
+                new_path
+                    .clone()
+                    .or_else(|| old_path.clone())
+                    .unwrap_or_default(),
+            );
             let status = delta_status(d.status());
-            let old_path = if status == FileStatus::Renamed { old_path.map(|p| self.root.join(p)) } else { None };
+            let old_path = if status == FileStatus::Renamed {
+                old_path.map(|p| self.root.join(p))
+            } else {
+                None
+            };
             let (mut additions, mut deletions, mut patch) = (0, 0, String::new());
             if let Ok(Some(mut p)) = git2::Patch::from_diff(diff, i) {
                 if let Ok((_, a, dl)) = p.line_stats() {
@@ -298,13 +343,23 @@ impl GitRepo {
                     patch = String::from_utf8_lossy(&buf).into_owned();
                 }
             }
-            out.push(FileDiff { path, old_path, status, additions, deletions, patch });
+            out.push(FileDiff {
+                path,
+                old_path,
+                status,
+                additions,
+                deletions,
+                patch,
+            });
         }
         out
     }
 
     fn tree_of(&self, spec: &str) -> anyhow::Result<git2::Tree<'_>> {
-        let obj = self.repo.revparse_single(spec).with_context(|| format!("unknown revision {spec}"))?;
+        let obj = self
+            .repo
+            .revparse_single(spec)
+            .with_context(|| format!("unknown revision {spec}"))?;
         Ok(obj.peel_to_tree()?)
     }
 
@@ -312,7 +367,9 @@ impl GitRepo {
     pub fn diff_commits(&self, old: &str, new: &str) -> anyhow::Result<Vec<FileDiff>> {
         let old_tree = self.tree_of(old)?;
         let new_tree = self.tree_of(new)?;
-        let mut diff = self.repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), None)?;
+        let mut diff = self
+            .repo
+            .diff_tree_to_tree(Some(&old_tree), Some(&new_tree), None)?;
         let mut find = git2::DiffFindOptions::new();
         find.renames(true);
         let _ = diff.find_similar(Some(&mut find));
@@ -321,11 +378,18 @@ impl GitRepo {
 
     /// Unified diff of the working-tree file against HEAD.
     pub fn diff_file_to_head(&self, path: &Path) -> anyhow::Result<String> {
-        let rel = self.rel(path).ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
+        let rel = self
+            .rel(path)
+            .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
         let head_tree = self.repo.head().ok().and_then(|h| h.peel_to_tree().ok());
         let mut opts = git2::DiffOptions::new();
-        opts.pathspec(rel).include_untracked(true).recurse_untracked_dirs(true).show_untracked_content(true);
-        let diff = self.repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
+        opts.pathspec(rel)
+            .include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .show_untracked_content(true);
+        let diff = self
+            .repo
+            .diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
         let mut text = String::new();
         diff.print(git2::DiffFormat::Patch, |_, _, line| {
             if matches!(line.origin(), '+' | '-' | ' ') {
@@ -341,7 +405,9 @@ impl GitRepo {
     pub fn file_at_commit(&self, commit: &str, path: &Path) -> anyhow::Result<String> {
         let rel = self.rel(path).unwrap_or_else(|| path.to_path_buf());
         let tree = self.tree_of(commit)?;
-        let entry = tree.get_path(&rel).with_context(|| format!("{} not in {commit}", rel.display()))?;
+        let entry = tree
+            .get_path(&rel)
+            .with_context(|| format!("{} not in {commit}", rel.display()))?;
         let blob = self.repo.find_blob(entry.id())?;
         Ok(String::from_utf8_lossy(blob.content()).into_owned())
     }
@@ -350,12 +416,16 @@ impl GitRepo {
     pub fn diff_working_tree(&self, path: Option<&Path>) -> anyhow::Result<Vec<FileDiff>> {
         let head_tree = self.repo.head().ok().and_then(|h| h.peel_to_tree().ok());
         let mut opts = git2::DiffOptions::new();
-        opts.include_untracked(true).recurse_untracked_dirs(true).show_untracked_content(true);
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .show_untracked_content(true);
         if let Some(p) = path {
             let rel = self.rel(p).unwrap_or_else(|| p.to_path_buf());
             opts.pathspec(rel);
         }
-        let mut diff = self.repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
+        let mut diff = self
+            .repo
+            .diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
         let mut find = git2::DiffFindOptions::new();
         find.renames(true);
         let _ = diff.find_similar(Some(&mut find));
@@ -372,7 +442,9 @@ impl GitRepo {
         let mut out: Vec<PathBuf> = Vec::new();
         for c in index.conflicts()? {
             let c = c?;
-            let Some(e) = c.our.as_ref().or(c.their.as_ref()).or(c.ancestor.as_ref()) else { continue };
+            let Some(e) = c.our.as_ref().or(c.their.as_ref()).or(c.ancestor.as_ref()) else {
+                continue;
+            };
             let p = self.root.join(entry_path(e));
             if !out.contains(&p) {
                 out.push(p);
@@ -383,15 +455,25 @@ impl GitRepo {
 
     /// `(base, ours, theirs)` contents of a conflicted file from the index stages.
     pub fn conflict_sides(&self, path: &Path) -> anyhow::Result<(String, String, String)> {
-        let rel = self.rel(path).ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
+        let rel = self
+            .rel(path)
+            .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
         let mut index = self.repo.index()?;
         index.read(false)?;
         let text = |e: &Option<git2::IndexEntry>| -> String {
-            e.as_ref().and_then(|e| self.repo.find_blob(e.id).ok()).map(|b| String::from_utf8_lossy(b.content()).into_owned()).unwrap_or_default()
+            e.as_ref()
+                .and_then(|e| self.repo.find_blob(e.id).ok())
+                .map(|b| String::from_utf8_lossy(b.content()).into_owned())
+                .unwrap_or_default()
         };
         for c in index.conflicts()? {
             let c = c?;
-            let p = c.our.as_ref().or(c.their.as_ref()).or(c.ancestor.as_ref()).map(entry_path);
+            let p = c
+                .our
+                .as_ref()
+                .or(c.their.as_ref())
+                .or(c.ancestor.as_ref())
+                .map(entry_path);
             if p.as_deref() == Some(rel.as_path()) {
                 return Ok((text(&c.ancestor), text(&c.our), text(&c.their)));
             }
@@ -402,7 +484,9 @@ impl GitRepo {
     /// Writes the resolved content and marks the conflict as resolved in the index.
     pub fn resolve_conflict(&self, path: &Path, content: &str) -> anyhow::Result<()> {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git resolve conflict")?;
-        let rel = self.rel(path).ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
+        let rel = self
+            .rel(path)
+            .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
         std::fs::write(path, content)?;
         let mut index = self.repo.index()?;
         index.read(false)?;
@@ -429,7 +513,9 @@ impl GitRepo {
                 RepositoryState::Revert | RepositoryState::RevertSequence => "revert",
                 RepositoryState::CherryPick | RepositoryState::CherryPickSequence => "cherry-pick",
                 RepositoryState::Bisect => "bisect",
-                RepositoryState::Rebase | RepositoryState::RebaseInteractive | RepositoryState::RebaseMerge => "rebase",
+                RepositoryState::Rebase
+                | RepositoryState::RebaseInteractive
+                | RepositoryState::RebaseMerge => "rebase",
                 RepositoryState::ApplyMailbox | RepositoryState::ApplyMailboxOrRebase => "am",
             }
             .to_string(),
@@ -442,9 +528,15 @@ impl GitRepo {
         let cli: Option<&[&str]> = match self.repo.state() {
             RepositoryState::Clean => return Ok(()),
             RepositoryState::Merge => Some(&["merge", "--abort"]),
-            RepositoryState::CherryPick | RepositoryState::CherryPickSequence => Some(&["cherry-pick", "--abort"]),
-            RepositoryState::Revert | RepositoryState::RevertSequence => Some(&["revert", "--abort"]),
-            RepositoryState::Rebase | RepositoryState::RebaseInteractive | RepositoryState::RebaseMerge => Some(&["rebase", "--abort"]),
+            RepositoryState::CherryPick | RepositoryState::CherryPickSequence => {
+                Some(&["cherry-pick", "--abort"])
+            }
+            RepositoryState::Revert | RepositoryState::RevertSequence => {
+                Some(&["revert", "--abort"])
+            }
+            RepositoryState::Rebase
+            | RepositoryState::RebaseInteractive
+            | RepositoryState::RebaseMerge => Some(&["rebase", "--abort"]),
             _ => None,
         };
         if let Some(args) = cli {
@@ -484,8 +576,15 @@ impl GitRepo {
         let names = self.repo.tag_names(None)?;
         let mut out = Vec::new();
         for name in names.iter().flatten().flatten() {
-            let target = self.repo.revparse_single(&format!("refs/tags/{name}")).ok().map(|o| o.peel_to_commit().map(|c| c.id()).unwrap_or(o.id()));
-            out.push((name.to_string(), target.map(|o| short(&o)).unwrap_or_default()));
+            let target = self
+                .repo
+                .revparse_single(&format!("refs/tags/{name}"))
+                .ok()
+                .map(|o| o.peel_to_commit().map(|c| c.id()).unwrap_or(o.id()));
+            out.push((
+                name.to_string(),
+                target.map(|o| short(&o)).unwrap_or_default(),
+            ));
         }
         Ok(out)
     }
@@ -498,7 +597,12 @@ impl GitRepo {
 
     /// Creates a lightweight tag (no message) or an annotated one at `target`
     /// (a commit id or any revision).
-    pub fn create_tag_at(&self, name: &str, target: &str, message: Option<&str>) -> anyhow::Result<()> {
+    pub fn create_tag_at(
+        &self,
+        name: &str,
+        target: &str,
+        message: Option<&str>,
+    ) -> anyhow::Result<()> {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git create tag at")?;
         let name = name.trim();
         if name.is_empty() {
@@ -507,7 +611,11 @@ impl GitRepo {
         if !git2::Reference::is_valid_name(&format!("refs/tags/{name}")) {
             bail!("'{name}' is not a valid tag name");
         }
-        let target = self.repo.revparse_single(target).with_context(|| format!("unknown revision {target}"))?.peel(git2::ObjectType::Commit)?;
+        let target = self
+            .repo
+            .revparse_single(target)
+            .with_context(|| format!("unknown revision {target}"))?
+            .peel(git2::ObjectType::Commit)?;
         match message.map(str::trim).filter(|m| !m.is_empty()) {
             Some(msg) => {
                 let sig = self.signature()?;
@@ -563,35 +671,74 @@ impl GitRepo {
         let (obj, reference) = self.repo.revparse_ext(&spec)?;
         let annotated = match &reference {
             Some(r) => self.repo.reference_to_annotated_commit(r)?,
-            None => self.repo.find_annotated_commit(obj.peel_to_commit()?.id())?,
+            None => self
+                .repo
+                .find_annotated_commit(obj.peel_to_commit()?.id())?,
         };
         let (analysis, _) = self.repo.merge_analysis(&[&annotated])?;
         if analysis.is_up_to_date() {
-            return Ok(MergeOutcome { fast_forward: false, up_to_date: true, conflicts: Vec::new(), merge_commit: None });
+            return Ok(MergeOutcome {
+                fast_forward: false,
+                up_to_date: true,
+                conflicts: Vec::new(),
+                merge_commit: None,
+            });
         }
         let target = annotated.id();
         if analysis.is_fast_forward() || analysis.is_unborn() {
             let commit_obj = self.repo.find_object(target, None)?;
-            self.repo.checkout_tree(&commit_obj, Some(git2::build::CheckoutBuilder::new().safe()))?;
+            self.repo.checkout_tree(
+                &commit_obj,
+                Some(git2::build::CheckoutBuilder::new().safe()),
+            )?;
             match self.repo.head() {
                 Ok(h) if h.is_branch() => {
                     let refname = h.name().map_err(|_| anyhow!("invalid HEAD"))?.to_string();
-                    self.repo.reference(&refname, target, true, &format!("merge {name}: Fast-forward"))?;
+                    self.repo.reference(
+                        &refname,
+                        target,
+                        true,
+                        &format!("merge {name}: Fast-forward"),
+                    )?;
                 }
                 _ => self.repo.set_head_detached(target)?,
             }
-            return Ok(MergeOutcome { fast_forward: true, up_to_date: false, conflicts: Vec::new(), merge_commit: Some(target.to_string()) });
+            return Ok(MergeOutcome {
+                fast_forward: true,
+                up_to_date: false,
+                conflicts: Vec::new(),
+                merge_commit: Some(target.to_string()),
+            });
         }
-        if let Err(e) = self.repo.merge(&[&annotated], None, Some(git2::build::CheckoutBuilder::new().safe())) {
+        if let Err(e) = self.repo.merge(
+            &[&annotated],
+            None,
+            Some(git2::build::CheckoutBuilder::new().safe()),
+        ) {
             // CLI fallback (e.g. checkout refused by libgit2).
             match self.run_git(&["merge", "--no-edit", &self.branch_cli_arg(name)]) {
                 Ok(_) => {
-                    return Ok(MergeOutcome { fast_forward: false, up_to_date: false, conflicts: Vec::new(), merge_commit: self.repo.head().ok().and_then(|h| h.target()).map(|o| o.to_string()) });
+                    return Ok(MergeOutcome {
+                        fast_forward: false,
+                        up_to_date: false,
+                        conflicts: Vec::new(),
+                        merge_commit: self
+                            .repo
+                            .head()
+                            .ok()
+                            .and_then(|h| h.target())
+                            .map(|o| o.to_string()),
+                    });
                 }
                 Err(cli_err) => {
                     let conflicts = self.conflicts().unwrap_or_default();
                     if !conflicts.is_empty() {
-                        return Ok(MergeOutcome { fast_forward: false, up_to_date: false, conflicts, merge_commit: None });
+                        return Ok(MergeOutcome {
+                            fast_forward: false,
+                            up_to_date: false,
+                            conflicts,
+                            merge_commit: None,
+                        });
                     }
                     bail!("merge failed: {e}; {cli_err}");
                 }
@@ -599,20 +746,36 @@ impl GitRepo {
         }
         let conflicts = self.conflicts()?;
         if !conflicts.is_empty() {
-            return Ok(MergeOutcome { fast_forward: false, up_to_date: false, conflicts, merge_commit: None });
+            return Ok(MergeOutcome {
+                fast_forward: false,
+                up_to_date: false,
+                conflicts,
+                merge_commit: None,
+            });
         }
         let id = self.finish_merge(&format!("Merge branch '{name}'"))?;
-        Ok(MergeOutcome { fast_forward: false, up_to_date: false, conflicts: Vec::new(), merge_commit: Some(id) })
+        Ok(MergeOutcome {
+            fast_forward: false,
+            up_to_date: false,
+            conflicts: Vec::new(),
+            merge_commit: Some(id),
+        })
     }
 
-    fn commit_index_with(&self, message: &str, author: Option<git2::Signature<'_>>) -> anyhow::Result<String> {
+    fn commit_index_with(
+        &self,
+        message: &str,
+        author: Option<git2::Signature<'_>>,
+    ) -> anyhow::Result<String> {
         let mut index = self.repo.index()?;
         let tree_oid = index.write_tree()?;
         let tree = self.repo.find_tree(tree_oid)?;
         let head = self.repo.head()?.peel_to_commit()?;
         let sig = self.signature()?;
         let author = author.unwrap_or_else(|| sig.clone());
-        let oid = self.repo.commit(Some("HEAD"), &author, &sig, message, &tree, &[&head])?;
+        let oid = self
+            .repo
+            .commit(Some("HEAD"), &author, &sig, message, &tree, &[&head])?;
         Ok(oid.to_string())
     }
 
@@ -640,7 +803,11 @@ impl GitRepo {
         if !conflicts.is_empty() {
             return Ok(conflicts);
         }
-        let message = format!("Revert \"{}\"\n\nThis reverts commit {}.\n", c.summary().ok().flatten().unwrap_or(""), c.id());
+        let message = format!(
+            "Revert \"{}\"\n\nThis reverts commit {}.\n",
+            c.summary().ok().flatten().unwrap_or(""),
+            c.id()
+        );
         self.commit_index_with(&message, None)?;
         self.repo.cleanup_state()?;
         Ok(Vec::new())
@@ -663,7 +830,8 @@ impl GitRepo {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git checkout commit")?;
         let obj = self.repo.revparse_single(commit)?;
         let id = obj.peel_to_commit()?.id();
-        self.repo.checkout_tree(&obj, Some(git2::build::CheckoutBuilder::new().safe()))?;
+        self.repo
+            .checkout_tree(&obj, Some(git2::build::CheckoutBuilder::new().safe()))?;
         self.repo.set_head_detached(id)?;
         Ok(())
     }
@@ -672,7 +840,9 @@ impl GitRepo {
 
     /// Commits that changed `path`, newest first, following renames.
     pub fn file_history(&self, path: &Path, limit: usize) -> anyhow::Result<Vec<CommitInfo>> {
-        let mut rel = self.rel(path).ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
+        let mut rel = self
+            .rel(path)
+            .ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
         let mut walk = self.repo.revwalk()?;
         walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
         if walk.push_head().is_err() {
@@ -689,7 +859,9 @@ impl GitRepo {
             let entry = tree.get_path(&rel).ok().map(|e| e.id());
             let parent = c.parent(0).ok();
             let parent_tree = parent.as_ref().and_then(|p| p.tree().ok());
-            let parent_entry = parent_tree.as_ref().and_then(|t| t.get_path(&rel).ok().map(|e| e.id()));
+            let parent_entry = parent_tree
+                .as_ref()
+                .and_then(|t| t.get_path(&rel).ok().map(|e| e.id()));
             if entry == parent_entry {
                 continue;
             }
@@ -703,7 +875,10 @@ impl GitRepo {
                     if diff.find_similar(Some(&mut find)).is_ok() {
                         if let Some(old) = diff
                             .deltas()
-                            .find(|d| d.status() == git2::Delta::Renamed && d.new_file().path() == Some(rel.as_path()))
+                            .find(|d| {
+                                d.status() == git2::Delta::Renamed
+                                    && d.new_file().path() == Some(rel.as_path())
+                            })
                             .and_then(|d| d.old_file().path().map(Path::to_path_buf))
                         {
                             rel = old;
@@ -727,7 +902,12 @@ impl GitRepo {
         let names = self.repo.remotes()?;
         let mut out = Vec::new();
         for name in names.iter().flatten().flatten() {
-            let url = self.repo.find_remote(name).ok().and_then(|r| r.url().ok().map(str::to_owned)).unwrap_or_default();
+            let url = self
+                .repo
+                .find_remote(name)
+                .ok()
+                .and_then(|r| r.url().ok().map(str::to_owned))
+                .unwrap_or_default();
             out.push((name.to_string(), url));
         }
         Ok(out)
@@ -762,10 +942,19 @@ mod tests {
     fn repo() -> (tempfile::TempDir, GitRepo) {
         let dir = tempfile::tempdir().unwrap();
         let r = GitRepo::init(dir.path()).unwrap();
-        r.repo.config().unwrap().set_str("user.name", "Test").unwrap();
-        r.repo.config().unwrap().set_str("user.email", "t@example.com").unwrap();
+        r.repo
+            .config()
+            .unwrap()
+            .set_str("user.name", "Test")
+            .unwrap();
+        r.repo
+            .config()
+            .unwrap()
+            .set_str("user.email", "t@example.com")
+            .unwrap();
         std::fs::write(dir.path().join("a.py"), "line1\nline2\nline3\n").unwrap();
-        r.commit(&[dir.path().join("a.py")], "initial", false).unwrap();
+        r.commit(&[dir.path().join("a.py")], "initial", false)
+            .unwrap();
         (dir, r)
     }
 
@@ -789,7 +978,10 @@ mod tests {
         assert!(b[1].is_uncommitted);
         assert!(!b[2].is_uncommitted);
         assert!(b[3].is_uncommitted);
-        assert_eq!(b.iter().map(|l| l.line).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+        assert_eq!(
+            b.iter().map(|l| l.line).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4]
+        );
         // Untracked file: everything uncommitted.
         let n = write(dir.path(), "new.py", "x\ny\n");
         let b = r.blame(&n).unwrap();
@@ -802,7 +994,10 @@ mod tests {
         let (dir, r) = repo();
         let a = write(dir.path(), "a.py", "line1\nWIP\nline3\n");
         r.stash_push(Some("wip work"), false).unwrap();
-        assert_eq!(std::fs::read_to_string(&a).unwrap(), "line1\nline2\nline3\n");
+        assert_eq!(
+            std::fs::read_to_string(&a).unwrap(),
+            "line1\nline2\nline3\n"
+        );
         let list = r.stash_list().unwrap();
         assert_eq!(list.len(), 1);
         assert!(list[0].message.contains("wip work"));
@@ -826,7 +1021,8 @@ mod tests {
         let (dir, r) = repo();
         let main = r.current_branch().unwrap();
         write(dir.path(), "b.py", "b\n");
-        r.commit(&[dir.path().join("b.py")], "second", false).unwrap();
+        r.commit(&[dir.path().join("b.py")], "second", false)
+            .unwrap();
         let g = r.log_graph(10, false).unwrap();
         assert_eq!(g.len(), 2);
         assert!(g.iter().all(|c| c.lane == 0 && c.lane_count == 1));
@@ -835,16 +1031,25 @@ mod tests {
         // Branch + merge.
         r.create_branch("feature", true).unwrap();
         write(dir.path(), "c.py", "c\n");
-        r.commit(&[dir.path().join("c.py")], "feature work\n\nWith a body.", false).unwrap();
+        r.commit(
+            &[dir.path().join("c.py")],
+            "feature work\n\nWith a body.",
+            false,
+        )
+        .unwrap();
         r.checkout_branch(&main).unwrap();
         write(dir.path(), "d.py", "d\n");
-        r.commit(&[dir.path().join("d.py")], "main work", false).unwrap();
+        r.commit(&[dir.path().join("d.py")], "main work", false)
+            .unwrap();
         // Before the merge the feature-only commit is listed with all branches,
         // with its full message, and the rows come straight from the graph.
         let only_head = r.log_graph(10, false).unwrap();
         assert!(!only_head.iter().any(|c| c.summary == "feature work"));
         let all = r.log_graph(10, true).unwrap();
-        let feature = all.iter().find(|c| c.summary == "feature work").expect("feature-only commit listed");
+        let feature = all
+            .iter()
+            .find(|c| c.summary == "feature work")
+            .expect("feature-only commit listed");
         assert_eq!(feature.to_info().message, "feature work\n\nWith a body.");
         assert_eq!(feature.email, "t@example.com");
         assert_eq!(all.len(), 4);
@@ -872,7 +1077,9 @@ mod tests {
         let main = r.current_branch().unwrap();
         r.create_branch("ff", true).unwrap();
         write(dir.path(), "b.py", "b\n");
-        let id = r.commit(&[dir.path().join("b.py")], "on ff", false).unwrap();
+        let id = r
+            .commit(&[dir.path().join("b.py")], "on ff", false)
+            .unwrap();
         r.checkout_branch(&main).unwrap();
         assert!(!dir.path().join("b.py").exists());
         let out = r.merge_branch("ff").unwrap();
@@ -889,7 +1096,8 @@ mod tests {
         let main = r.current_branch().unwrap();
         r.create_branch("feature", true).unwrap();
         write(dir.path(), "a.py", "line1\ntheirs\nline3\n");
-        r.commit(&[dir.path().join("a.py")], "theirs", false).unwrap();
+        r.commit(&[dir.path().join("a.py")], "theirs", false)
+            .unwrap();
         r.checkout_branch(&main).unwrap();
         write(dir.path(), "a.py", "line1\nours\nline3\n");
         r.commit(&[dir.path().join("a.py")], "ours", false).unwrap();
@@ -902,14 +1110,18 @@ mod tests {
         assert!(base.contains("line2") && ours.contains("ours") && theirs.contains("theirs"));
         let st = r.status().unwrap();
         assert_eq!(st[0].status, FileStatus::Conflicted);
-        r.resolve_conflict(&dir.path().join("a.py"), "line1\nresolved\nline3\n").unwrap();
+        r.resolve_conflict(&dir.path().join("a.py"), "line1\nresolved\nline3\n")
+            .unwrap();
         assert!(r.conflicts().unwrap().is_empty());
         let id = r.finish_merge("merge feature").unwrap();
         assert!(!r.merge_in_progress());
         let log = r.log(1).unwrap();
         assert_eq!(log[0].id, id);
         assert_eq!(log[0].parents.len(), 2);
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.py")).unwrap(), "line1\nresolved\nline3\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "line1\nresolved\nline3\n"
+        );
         // Abort path.
         r.create_branch("feature2", true).unwrap();
         write(dir.path(), "a.py", "line1\nF2\nline3\n");
@@ -922,7 +1134,10 @@ mod tests {
         r.abort_merge().unwrap();
         assert!(!r.merge_in_progress());
         assert!(r.conflicts().unwrap().is_empty());
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.py")).unwrap(), "line1\nM2\nline3\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "line1\nM2\nline3\n"
+        );
     }
 
     #[test]
@@ -940,23 +1155,44 @@ mod tests {
         // Tags at a selected (older) commit, lightweight and annotated.
         let first = r.log(1).unwrap()[0].id.clone();
         write(dir.path(), "n.py", "n\n");
-        r.commit(&[dir.path().join("n.py")], "newer", false).unwrap();
+        r.commit(&[dir.path().join("n.py")], "newer", false)
+            .unwrap();
         r.create_tag_at("v0.9", &first, None).unwrap();
-        r.create_tag_at("v0.9.1", &first[..10], Some("annotated")).unwrap();
+        r.create_tag_at("v0.9.1", &first[..10], Some("annotated"))
+            .unwrap();
         let tags = r.tags().unwrap();
-        assert!(tags.contains(&("v0.9".to_string(), head.clone())), "{tags:?}");
-        assert!(tags.contains(&("v0.9.1".to_string(), head.clone())), "{tags:?}");
-        assert!(!r.log(1).unwrap()[0].refs.iter().any(|x| x.starts_with("v0.9")), "HEAD is not tagged");
+        assert!(
+            tags.contains(&("v0.9".to_string(), head.clone())),
+            "{tags:?}"
+        );
+        assert!(
+            tags.contains(&("v0.9.1".to_string(), head.clone())),
+            "{tags:?}"
+        );
+        assert!(
+            !r.log(1).unwrap()[0]
+                .refs
+                .iter()
+                .any(|x| x.starts_with("v0.9")),
+            "HEAD is not tagged"
+        );
         assert!(r.create_tag_at("bad tag", &first, None).is_err());
         assert!(r.create_tag_at("", &first, None).is_err());
         assert!(r.create_tag_at("v0.9", &first, None).is_err(), "exists");
         let main = r.current_branch().unwrap();
         r.create_branch("topic", true).unwrap();
         write(dir.path(), "t.py", "t\n");
-        r.commit(&[dir.path().join("t.py")], "topic commit", false).unwrap();
-        assert!(r.delete_branch("topic", false).is_err(), "current branch cannot be deleted");
+        r.commit(&[dir.path().join("t.py")], "topic commit", false)
+            .unwrap();
+        assert!(
+            r.delete_branch("topic", false).is_err(),
+            "current branch cannot be deleted"
+        );
         r.checkout_branch(&main).unwrap();
-        assert!(r.delete_branch("topic", false).is_err(), "unmerged branch needs force");
+        assert!(
+            r.delete_branch("topic", false).is_err(),
+            "unmerged branch needs force"
+        );
         r.rename_branch("topic", "topic2").unwrap();
         assert!(r.branches().iter().any(|b| b.name == "topic2"));
         r.delete_branch("topic2", true).unwrap();
@@ -967,17 +1203,34 @@ mod tests {
     fn file_history_follows_renames() {
         let (dir, r) = repo();
         write(dir.path(), "b.py", "b\n");
-        r.commit(&[dir.path().join("b.py")], "add b", false).unwrap();
+        r.commit(&[dir.path().join("b.py")], "add b", false)
+            .unwrap();
         write(dir.path(), "a.py", "line1\nline2\nline3\nline4\n");
-        r.commit(&[dir.path().join("a.py")], "edit a", false).unwrap();
+        r.commit(&[dir.path().join("a.py")], "edit a", false)
+            .unwrap();
         let h = r.file_history(&dir.path().join("a.py"), 10).unwrap();
-        assert_eq!(h.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), vec!["edit a", "initial"]);
+        assert_eq!(
+            h.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(),
+            vec!["edit a", "initial"]
+        );
         // Rename a.py → c.py.
         std::fs::rename(dir.path().join("a.py"), dir.path().join("c.py")).unwrap();
-        r.commit(&[dir.path().join("a.py"), dir.path().join("c.py")], "rename a to c", false).unwrap();
+        r.commit(
+            &[dir.path().join("a.py"), dir.path().join("c.py")],
+            "rename a to c",
+            false,
+        )
+        .unwrap();
         let h = r.file_history(&dir.path().join("c.py"), 10).unwrap();
-        assert_eq!(h.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), vec!["rename a to c", "edit a", "initial"]);
-        assert_eq!(r.file_at_commit("HEAD~1", &dir.path().join("a.py")).unwrap(), "line1\nline2\nline3\nline4\n");
+        assert_eq!(
+            h.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(),
+            vec!["rename a to c", "edit a", "initial"]
+        );
+        assert_eq!(
+            r.file_at_commit("HEAD~1", &dir.path().join("a.py"))
+                .unwrap(),
+            "line1\nline2\nline3\nline4\n"
+        );
         let diffs = r.diff_commits("HEAD~1", "HEAD").unwrap();
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].status, FileStatus::Renamed);
@@ -997,7 +1250,10 @@ mod tests {
         let all = r.diff_working_tree(None).unwrap();
         assert_eq!(all.len(), 2);
         let a = all.iter().find(|d| d.path.ends_with("a.py")).unwrap();
-        assert_eq!((a.status, a.additions, a.deletions), (FileStatus::Modified, 1, 1));
+        assert_eq!(
+            (a.status, a.additions, a.deletions),
+            (FileStatus::Modified, 1, 1)
+        );
         assert!(a.patch.contains("+changed"));
         let n = all.iter().find(|d| d.path.ends_with("n.py")).unwrap();
         assert_eq!(n.status, FileStatus::Untracked);
@@ -1011,22 +1267,36 @@ mod tests {
         let (dir, r) = repo();
         let first = r.log(1).unwrap()[0].id.clone();
         write(dir.path(), "a.py", "line1\nline2\nline3\nmore\n");
-        let second = r.commit(&[dir.path().join("a.py")], "second", false).unwrap();
+        let second = r
+            .commit(&[dir.path().join("a.py")], "second", false)
+            .unwrap();
         r.reset(&first, ResetMode::Soft).unwrap();
         assert_eq!(r.log(1).unwrap()[0].id, first);
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.py")).unwrap(), "line1\nline2\nline3\nmore\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "line1\nline2\nline3\nmore\n"
+        );
         r.reset(&first, ResetMode::Hard).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.py")).unwrap(), "line1\nline2\nline3\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "line1\nline2\nline3\n"
+        );
         // Cherry-pick the orphaned second commit back.
         assert!(r.cherry_pick(&second).unwrap().is_empty());
         let head = r.log(1).unwrap()[0].clone();
         assert_eq!(head.summary, "second");
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.py")).unwrap(), "line1\nline2\nline3\nmore\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "line1\nline2\nline3\nmore\n"
+        );
         assert_eq!(r.current_operation(), None);
         assert!(r.revert_commit(&head.id).unwrap().is_empty());
         let head2 = r.log(1).unwrap()[0].clone();
         assert!(head2.summary.starts_with("Revert \"second\""));
-        assert_eq!(std::fs::read_to_string(dir.path().join("a.py")).unwrap(), "line1\nline2\nline3\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "line1\nline2\nline3\n"
+        );
         r.checkout_commit(&first).unwrap();
         assert!(r.current_branch().unwrap().starts_with("HEAD detached"));
     }
@@ -1038,23 +1308,47 @@ mod tests {
         let p = write(dir.path(), "big.py", &big);
         r.commit(std::slice::from_ref(&p), "big 1", false).unwrap();
         for step in 1..=5 {
-            let text: String = (0..5000).map(|i| if i % 97 == step { format!("edit{step} {i}\n") } else { format!("line {i}\n") }).collect();
+            let text: String = (0..5000)
+                .map(|i| {
+                    if i % 97 == step {
+                        format!("edit{step} {i}\n")
+                    } else {
+                        format!("line {i}\n")
+                    }
+                })
+                .collect();
             write(dir.path(), "big.py", &text);
-            r.commit(std::slice::from_ref(&p), &format!("big {}", step + 1), false).unwrap();
+            r.commit(
+                std::slice::from_ref(&p),
+                &format!("big {}", step + 1),
+                false,
+            )
+            .unwrap();
         }
         let start = std::time::Instant::now();
         let b = r.blame(&p).unwrap();
         assert_eq!(b.len(), 5000);
         assert!(b.iter().all(|l| !l.is_uncommitted));
         assert!(b.iter().any(|l| l.summary == "big 6"));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "blame took {:?}", start.elapsed());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "blame took {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
     fn remotes_and_gitignore() {
         let (dir, r) = repo();
-        r.add_remote("origin", "https://example.com/repo.git").unwrap();
-        assert_eq!(r.remotes_with_urls().unwrap(), vec![("origin".to_string(), "https://example.com/repo.git".to_string())]);
+        r.add_remote("origin", "https://example.com/repo.git")
+            .unwrap();
+        assert_eq!(
+            r.remotes_with_urls().unwrap(),
+            vec![(
+                "origin".to_string(),
+                "https://example.com/repo.git".to_string()
+            )]
+        );
         assert_eq!(r.remotes(), vec!["origin".to_string()]);
         r.remove_remote("origin").unwrap();
         assert!(r.remotes_with_urls().unwrap().is_empty());

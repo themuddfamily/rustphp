@@ -15,7 +15,11 @@ const PATIENCE: Duration = Duration::from_secs(60);
 fn find_in_files_does_not_use_the_global_pool() {
     let dir = tempfile::tempdir().unwrap();
     for i in 0..40 {
-        std::fs::write(dir.path().join(format!("f{i}.py")), format!("needle_{i} = {i}\nother = 0\n")).unwrap();
+        std::fs::write(
+            dir.path().join(format!("f{i}.py")),
+            format!("needle_{i} = {i}\nother = 0\n"),
+        )
+        .unwrap();
     }
     // Every worker of the global pool blocked until the gate opens.
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
@@ -34,7 +38,10 @@ fn find_in_files_does_not_use_the_global_pool() {
     }
     let deadline = Instant::now() + PATIENCE;
     while started.load(Ordering::SeqCst) < threads {
-        assert!(Instant::now() < deadline, "the global pool's workers never all started");
+        assert!(
+            Instant::now() < deadline,
+            "the global pool's workers never all started"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
     let root = dir.path().to_path_buf();
@@ -42,12 +49,23 @@ fn find_in_files_does_not_use_the_global_pool() {
     std::thread::spawn(move || {
         let found = Mutex::new(0usize);
         let sink = |batch: Vec<rustpy_search::SearchMatch>| *found.lock().unwrap() += batch.len();
-        let summary = find_in_files_with(&root, "needle_", &SearchOptions::default(), &SearchSources::default(), &SearchControl::default(), &sink).unwrap();
+        let summary = find_in_files_with(
+            &root,
+            "needle_",
+            &SearchOptions::default(),
+            &SearchSources::default(),
+            &SearchControl::default(),
+            &sink,
+        )
+        .unwrap();
         let _ = tx.send((summary.files_searched, found.into_inner().unwrap()));
     });
     let result = rx.recv_timeout(PATIENCE);
     let (lock, cv) = &*gate;
     *lock.lock().unwrap() = true;
     cv.notify_all();
-    assert_eq!(result.expect("Find in Files waited for the global pool"), (40, 40));
+    assert_eq!(
+        result.expect("Find in Files waited for the global pool"),
+        (40, 40)
+    );
 }

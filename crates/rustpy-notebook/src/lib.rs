@@ -47,6 +47,8 @@ mod model;
 mod percent;
 mod runner;
 
-pub use model::{new_notebook, Cell, CellKind, JsonMap, MimeBundle, Notebook, Output, NBFORMAT, NBFORMAT_MINOR};
+pub use model::{
+    new_notebook, Cell, CellKind, JsonMap, MimeBundle, Notebook, Output, NBFORMAT, NBFORMAT_MINOR,
+};
 pub use runner::{CellRunner, CellStatus, KernelState};
 pub use rustpy_console::ConsoleEvent;

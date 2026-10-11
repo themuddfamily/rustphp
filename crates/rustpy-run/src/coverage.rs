@@ -10,13 +10,19 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 
+use crate::streamed::{run_quiet, PythonCommand, Streamed};
 use rustpy_project::config::{RunConfig, RunConfigKind};
 use rustpy_project::interpreter::Interpreter;
-use crate::streamed::{run_quiet, PythonCommand, Streamed};
 
 /// True when `import coverage` works for the interpreter.
 pub fn coverage_available(interpreter: &Path) -> bool {
-    run_quiet(interpreter, &["-c", "import coverage"], None, Duration::from_secs(15)).is_some()
+    run_quiet(
+        interpreter,
+        &["-c", "import coverage"],
+        None,
+        Duration::from_secs(15),
+    )
+    .is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,17 +111,29 @@ impl CoverageReport {
 
     /// `(covered, statements)` over all files.
     pub fn totals(&self) -> (usize, usize) {
-        self.files.iter().fold((0, 0), |(c, s), f| (c + f.executed.len(), s + f.statements()))
+        self.files.iter().fold((0, 0), |(c, s), f| {
+            (c + f.executed.len(), s + f.statements())
+        })
     }
 
     /// `(covered, total)` branches over all files.
     pub fn branch_totals(&self) -> (usize, usize) {
-        self.files.iter().fold((0, 0), |(c, t), f| (c + f.covered_branches, t + f.num_branches))
+        self.files.iter().fold((0, 0), |(c, t), f| {
+            (c + f.covered_branches, t + f.num_branches)
+        })
     }
 }
 
 fn sorted_lines(v: &serde_json::Value) -> Vec<usize> {
-    let mut out: Vec<usize> = v.as_array().map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
+    let mut out: Vec<usize> = v
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|n| n.as_u64())
+                .map(|n| n as usize)
+                .collect()
+        })
+        .unwrap_or_default();
     out.sort_unstable();
     out.dedup();
     out
@@ -123,7 +141,16 @@ fn sorted_lines(v: &serde_json::Value) -> Vec<usize> {
 
 /// Source lines of the `[from, to]` arcs in a `missing_branches` list.
 fn arc_sources(v: &serde_json::Value) -> Vec<usize> {
-    let mut out: Vec<usize> = v.as_array().map(|a| a.iter().filter_map(|arc| arc.get(0).and_then(|n| n.as_i64())).filter(|n| *n > 0).map(|n| n as usize).collect()).unwrap_or_default();
+    let mut out: Vec<usize> = v
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|arc| arc.get(0).and_then(|n| n.as_i64()))
+                .filter(|n| *n > 0)
+                .map(|n| n as usize)
+                .collect()
+        })
+        .unwrap_or_default();
     out.sort_unstable();
     out.dedup();
     out
@@ -133,56 +160,134 @@ fn arc_sources(v: &serde_json::Value) -> Vec<usize> {
 pub fn load_json(text: &str, root: &Path) -> anyhow::Result<CoverageReport> {
     let v: serde_json::Value = serde_json::from_str(text)?;
     let mut files = Vec::new();
-    let count = |entry: &serde_json::Value, key: &str| entry.pointer(&format!("/summary/{key}")).and_then(|n| n.as_u64()).map(|n| n as usize);
+    let count = |entry: &serde_json::Value, key: &str| {
+        entry
+            .pointer(&format!("/summary/{key}"))
+            .and_then(|n| n.as_u64())
+            .map(|n| n as usize)
+    };
     if let Some(map) = v.get("files").and_then(|f| f.as_object()) {
         for (name, entry) in map {
             let p = PathBuf::from(name);
             let path = if p.is_absolute() { p } else { root.join(p) };
-            let percent = entry.pointer("/summary/percent_covered").and_then(|p| p.as_f64()).unwrap_or(0.0) as f32;
+            let percent = entry
+                .pointer("/summary/percent_covered")
+                .and_then(|p| p.as_f64())
+                .unwrap_or(0.0) as f32;
             let executed = sorted_lines(&entry["executed_lines"]);
             // A partially covered line ran, but one of its branches never did.
-            let partial: Vec<usize> = arc_sources(&entry["missing_branches"]).into_iter().filter(|l| executed.binary_search(l).is_ok()).collect();
-            let arcs = |key: &str| entry.get(key).and_then(|a| a.as_array()).map_or(0, Vec::len);
-            let num_branches = count(entry, "num_branches").unwrap_or_else(|| arcs("executed_branches") + arcs("missing_branches"));
-            let covered_branches = count(entry, "covered_branches").unwrap_or_else(|| arcs("executed_branches"));
-            files.push(FileCoverage { path, executed, missing: sorted_lines(&entry["missing_lines"]), excluded: sorted_lines(&entry["excluded_lines"]), partial, num_branches, covered_branches, percent });
+            let partial: Vec<usize> = arc_sources(&entry["missing_branches"])
+                .into_iter()
+                .filter(|l| executed.binary_search(l).is_ok())
+                .collect();
+            let arcs = |key: &str| {
+                entry
+                    .get(key)
+                    .and_then(|a| a.as_array())
+                    .map_or(0, Vec::len)
+            };
+            let num_branches = count(entry, "num_branches")
+                .unwrap_or_else(|| arcs("executed_branches") + arcs("missing_branches"));
+            let covered_branches =
+                count(entry, "covered_branches").unwrap_or_else(|| arcs("executed_branches"));
+            files.push(FileCoverage {
+                path,
+                executed,
+                missing: sorted_lines(&entry["missing_lines"]),
+                excluded: sorted_lines(&entry["excluded_lines"]),
+                partial,
+                num_branches,
+                covered_branches,
+                percent,
+            });
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let total_percent = v.pointer("/totals/percent_covered").and_then(|p| p.as_f64()).unwrap_or(0.0) as f32;
-    let branch = v.pointer("/meta/branch_coverage").and_then(|b| b.as_bool()).unwrap_or_else(|| files.iter().any(|f| f.num_branches > 0));
-    Ok(CoverageReport { files, total_percent, branch, data_file: None, rcfile: None })
+    let total_percent = v
+        .pointer("/totals/percent_covered")
+        .and_then(|p| p.as_f64())
+        .unwrap_or(0.0) as f32;
+    let branch = v
+        .pointer("/meta/branch_coverage")
+        .and_then(|b| b.as_bool())
+        .unwrap_or_else(|| files.iter().any(|f| f.num_branches > 0));
+    Ok(CoverageReport {
+        files,
+        total_percent,
+        branch,
+        data_file: None,
+        rcfile: None,
+    })
 }
 
 /// Parses a Cobertura XML report (`coverage xml`, `pytest --cov-report=xml`).
 /// File names are resolved against the report's `<source>` directories, then `root`.
 pub fn load_cobertura_xml(text: &str, root: &Path) -> anyhow::Result<CoverageReport> {
     let attr_re = regex::Regex::new(r#"([\w:-]+)\s*=\s*"([^"]*)""#)?;
-    let attr = |tag: &str, name: &str| -> Option<String> { attr_re.captures_iter(tag).find(|c| &c[1] == name).map(|c| unescape_xml(&c[2])) };
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        attr_re
+            .captures_iter(tag)
+            .find(|c| &c[1] == name)
+            .map(|c| unescape_xml(&c[2]))
+    };
     if !text.contains("<coverage") {
         anyhow::bail!("not a Cobertura coverage report");
     }
-    let sources: Vec<PathBuf> = regex::Regex::new(r"<source>([^<]*)</source>")?.captures_iter(text).map(|c| PathBuf::from(unescape_xml(c[1].trim()))).collect();
+    let sources: Vec<PathBuf> = regex::Regex::new(r"<source>([^<]*)</source>")?
+        .captures_iter(text)
+        .map(|c| PathBuf::from(unescape_xml(c[1].trim())))
+        .collect();
     let class_re = regex::Regex::new(r"(?s)<class\b([^>]*)>(.*?)</class>")?;
     let line_re = regex::Regex::new(r"<line\b([^>]*)/?>")?;
     let cond_re = regex::Regex::new(r"\((\d+)/(\d+)\)")?;
-    let mut by_path: std::collections::BTreeMap<PathBuf, FileCoverage> = std::collections::BTreeMap::new();
+    let mut by_path: std::collections::BTreeMap<PathBuf, FileCoverage> =
+        std::collections::BTreeMap::new();
     for class in class_re.captures_iter(text) {
-        let Some(name) = attr(&class[1], "filename") else { continue };
+        let Some(name) = attr(&class[1], "filename") else {
+            continue;
+        };
         let rel = PathBuf::from(&name);
-        let path = if rel.is_absolute() { rel } else { sources.iter().map(|s| s.join(&rel)).find(|p| p.exists()).or_else(|| sources.first().map(|s| s.join(&rel)).filter(|p| p.is_absolute())).unwrap_or_else(|| root.join(&rel)) };
-        let f = by_path.entry(path.clone()).or_insert_with(|| FileCoverage { path, ..Default::default() });
+        let path = if rel.is_absolute() {
+            rel
+        } else {
+            sources
+                .iter()
+                .map(|s| s.join(&rel))
+                .find(|p| p.exists())
+                .or_else(|| {
+                    sources
+                        .first()
+                        .map(|s| s.join(&rel))
+                        .filter(|p| p.is_absolute())
+                })
+                .unwrap_or_else(|| root.join(&rel))
+        };
+        let f = by_path.entry(path.clone()).or_insert_with(|| FileCoverage {
+            path,
+            ..Default::default()
+        });
         for line in line_re.captures_iter(&class[2]) {
             let tag = &line[1];
-            let Some(number) = attr(tag, "number").and_then(|n| n.parse::<usize>().ok()) else { continue };
-            let hits = attr(tag, "hits").and_then(|h| h.parse::<u64>().ok()).unwrap_or(0);
+            let Some(number) = attr(tag, "number").and_then(|n| n.parse::<usize>().ok()) else {
+                continue;
+            };
+            let hits = attr(tag, "hits")
+                .and_then(|h| h.parse::<u64>().ok())
+                .unwrap_or(0);
             if hits > 0 {
                 f.executed.push(number);
             } else {
                 f.missing.push(number);
             }
             if attr(tag, "branch").as_deref() == Some("true") {
-                if let Some(c) = attr(tag, "condition-coverage").and_then(|cc| cond_re.captures(&cc).map(|c| (c[1].parse::<usize>().unwrap_or(0), c[2].parse::<usize>().unwrap_or(0)))) {
+                if let Some(c) = attr(tag, "condition-coverage").and_then(|cc| {
+                    cond_re.captures(&cc).map(|c| {
+                        (
+                            c[1].parse::<usize>().unwrap_or(0),
+                            c[2].parse::<usize>().unwrap_or(0),
+                        )
+                    })
+                }) {
                     f.covered_branches += c.0;
                     f.num_branches += c.1;
                     if hits > 0 && c.0 < c.1 {
@@ -198,17 +303,40 @@ pub fn load_cobertura_xml(text: &str, root: &Path) -> anyhow::Result<CoverageRep
             v.sort_unstable();
             v.dedup();
         }
-        let missing: Vec<usize> = f.missing.iter().copied().filter(|l| f.executed.binary_search(l).is_err()).collect();
+        let missing: Vec<usize> = f
+            .missing
+            .iter()
+            .copied()
+            .filter(|l| f.executed.binary_search(l).is_err())
+            .collect();
         f.missing = missing;
-        f.percent = percent_of(f.executed.len() + f.covered_branches, f.statements() + f.num_branches);
+        f.percent = percent_of(
+            f.executed.len() + f.covered_branches,
+            f.statements() + f.num_branches,
+        );
     }
     let branch = files.iter().any(|f| f.num_branches > 0);
-    let (covered, statements) = files.iter().fold((0, 0), |(c, s), f| (c + f.executed.len() + f.covered_branches, s + f.statements() + f.num_branches));
-    Ok(CoverageReport { total_percent: percent_of(covered, statements), files, branch, data_file: None, rcfile: None })
+    let (covered, statements) = files.iter().fold((0, 0), |(c, s), f| {
+        (
+            c + f.executed.len() + f.covered_branches,
+            s + f.statements() + f.num_branches,
+        )
+    });
+    Ok(CoverageReport {
+        total_percent: percent_of(covered, statements),
+        files,
+        branch,
+        data_file: None,
+        rcfile: None,
+    })
 }
 
 fn unescape_xml(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 /// Loads a coverage report from `path`: `coverage json` output (`.json`),
@@ -216,17 +344,26 @@ fn unescape_xml(s: &str) -> String {
 /// name), which `python -m coverage json` converts. Relative file names are
 /// resolved against `root` (or the report's directory when that fits better).
 pub fn import_report(path: &Path, root: &Path, python: &Path) -> anyhow::Result<CoverageReport> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let base_dir = path.parent().unwrap_or(root);
-    let pick_base = |load: &dyn Fn(&Path) -> anyhow::Result<CoverageReport>| -> anyhow::Result<CoverageReport> {
-        let in_root = load(root)?;
-        if base_dir == root {
-            return Ok(in_root);
-        }
-        let in_dir = load(base_dir)?;
-        let existing = |r: &CoverageReport| r.files.iter().filter(|f| f.path.exists()).count();
-        Ok(if existing(&in_dir) > existing(&in_root) { in_dir } else { in_root })
-    };
+    let pick_base =
+        |load: &dyn Fn(&Path) -> anyhow::Result<CoverageReport>| -> anyhow::Result<CoverageReport> {
+            let in_root = load(root)?;
+            if base_dir == root {
+                return Ok(in_root);
+            }
+            let in_dir = load(base_dir)?;
+            let existing = |r: &CoverageReport| r.files.iter().filter(|f| f.path.exists()).count();
+            Ok(if existing(&in_dir) > existing(&in_root) {
+                in_dir
+            } else {
+                in_root
+            })
+        };
     match ext.as_str() {
         "json" => {
             let text = std::fs::read_to_string(path)?;
@@ -240,11 +377,32 @@ pub fn import_report(path: &Path, root: &Path, python: &Path) -> anyhow::Result<
             if !path.is_file() {
                 anyhow::bail!("{} does not exist", path.display());
             }
-            let json_file = std::env::temp_dir().join(format!("rustpy-coverage-import-{}-{}.json", std::process::id(), IMPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-            let result = run_coverage(python, &["json".into(), format!("--data-file={}", path.display()), "-o".into(), json_file.to_string_lossy().into_owned(), "-q".into(), "--ignore-errors".into()], root, Duration::from_secs(120));
+            let json_file = std::env::temp_dir().join(format!(
+                "rustpy-coverage-import-{}-{}.json",
+                std::process::id(),
+                IMPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let result = run_coverage(
+                python,
+                &[
+                    "json".into(),
+                    format!("--data-file={}", path.display()),
+                    "-o".into(),
+                    json_file.to_string_lossy().into_owned(),
+                    "-q".into(),
+                    "--ignore-errors".into(),
+                ],
+                root,
+                Duration::from_secs(120),
+            );
             let text = std::fs::read_to_string(&json_file);
             let _ = std::fs::remove_file(&json_file);
-            result.map_err(|e| anyhow::anyhow!("{} is not a readable coverage data file: {e}", path.display()))?;
+            result.map_err(|e| {
+                anyhow::anyhow!(
+                    "{} is not a readable coverage data file: {e}",
+                    path.display()
+                )
+            })?;
             let mut report = load_json(&text?, root)?;
             report.data_file = Some(path.to_path_buf());
             Ok(report)
@@ -255,13 +413,27 @@ pub fn import_report(path: &Path, root: &Path, python: &Path) -> anyhow::Result<
 static IMPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Writes coverage.py's HTML report for `data_file` into `out_dir`; returns `index.html`.
-pub fn html_report(python: &Path, data_file: &Path, rcfile: Option<&Path>, out_dir: &Path, cwd: &Path) -> anyhow::Result<PathBuf> {
+pub fn html_report(
+    python: &Path,
+    data_file: &Path,
+    rcfile: Option<&Path>,
+    out_dir: &Path,
+    cwd: &Path,
+) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(out_dir)?;
-    let mut args = vec!["html".to_string(), format!("--data-file={}", data_file.display()), "-d".into(), out_dir.to_string_lossy().into_owned(), "-q".into(), "--ignore-errors".into()];
+    let mut args = vec![
+        "html".to_string(),
+        format!("--data-file={}", data_file.display()),
+        "-d".into(),
+        out_dir.to_string_lossy().into_owned(),
+        "-q".into(),
+        "--ignore-errors".into(),
+    ];
     if let Some(rc) = rcfile {
         args.push(format!("--rcfile={}", rc.display()));
     }
-    run_coverage(python, &args, cwd, Duration::from_secs(300)).map_err(|e| anyhow::anyhow!("coverage html failed: {e}"))?;
+    run_coverage(python, &args, cwd, Duration::from_secs(300))
+        .map_err(|e| anyhow::anyhow!("coverage html failed: {e}"))?;
     let index = out_dir.join("index.html");
     if !index.is_file() {
         anyhow::bail!("coverage html wrote no {}", index.display());
@@ -270,8 +442,22 @@ pub fn html_report(python: &Path, data_file: &Path, rcfile: Option<&Path>, out_d
 }
 
 /// Runs `python -m coverage <args>`; the error carries coverage's message.
-fn run_coverage(python: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<(), String> {
-    let mut child = Command::new(python).arg("-m").arg("coverage").args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot run {}: {e}", python.display()))?;
+fn run_coverage(
+    python: &Path,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut child = Command::new(python)
+        .arg("-m")
+        .arg("coverage")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {}: {e}", python.display()))?;
     let mut stderr = child.stderr.take();
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
@@ -297,8 +483,18 @@ fn run_coverage(python: &Path, args: &[String], cwd: &Path, timeout: Duration) -
     if status.success() {
         Ok(())
     } else {
-        let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-        Err(if msg.is_empty() { format!("exit code {}", status.code().unwrap_or(-1)) } else { msg })
+        let msg = err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        Err(if msg.is_empty() {
+            format!("exit code {}", status.code().unwrap_or(-1))
+        } else {
+            msg
+        })
     }
 }
 
@@ -307,9 +503,20 @@ fn run_coverage(python: &Path, args: &[String], cwd: &Path, timeout: Duration) -
 /// whether it chooses what to measure (`source`, `source_pkgs` or `include`
 /// in its run section).
 pub fn find_config(dir: &Path) -> Option<(PathBuf, bool)> {
-    for (name, run_sections, needs) in [(".coveragerc", &["run", "coverage:run"][..], None), ("setup.cfg", &["coverage:run"][..], Some("[coverage:")), ("tox.ini", &["coverage:run"][..], Some("[coverage:")), ("pyproject.toml", &["tool.coverage.run"][..], Some("[tool.coverage"))] {
+    for (name, run_sections, needs) in [
+        (".coveragerc", &["run", "coverage:run"][..], None),
+        ("setup.cfg", &["coverage:run"][..], Some("[coverage:")),
+        ("tox.ini", &["coverage:run"][..], Some("[coverage:")),
+        (
+            "pyproject.toml",
+            &["tool.coverage.run"][..],
+            Some("[tool.coverage"),
+        ),
+    ] {
         let path = dir.join(name);
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
         if needs.is_some_and(|marker| !text.lines().any(|l| l.trim_start().starts_with(marker))) {
             continue;
         }
@@ -324,7 +531,9 @@ fn config_selects_source(text: &str, run_sections: &[&str], toml: bool) -> bool 
     for line in text.lines() {
         let t = line.trim();
         if let Some(section) = t.strip_prefix('[').and_then(|s| s.split(']').next()) {
-            in_run = run_sections.iter().any(|r| r.eq_ignore_ascii_case(section.trim()));
+            in_run = run_sections
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(section.trim()));
             continue;
         }
         // In INI files an indented line continues the previous value.
@@ -382,15 +591,42 @@ pub struct CoverageRun {
 }
 
 /// Starts `python -m coverage run … <target>` for the configuration (branch coverage on).
-pub fn run_with_coverage(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> anyhow::Result<CoverageRun> {
-    run_with_coverage_opts(id, cfg, interpreter, project_root, &CoverageOptions::default())
+pub fn run_with_coverage(
+    id: u64,
+    cfg: &RunConfig,
+    interpreter: Option<&Interpreter>,
+    project_root: &Path,
+) -> anyhow::Result<CoverageRun> {
+    run_with_coverage_opts(
+        id,
+        cfg,
+        interpreter,
+        project_root,
+        &CoverageOptions::default(),
+    )
 }
 
 /// Where a run's coverage data is kept: `<project>/.rustpy/coverage/<name>.coverage`.
 pub fn kept_data_file(project_root: &Path, config_name: &str) -> PathBuf {
-    let safe: String = config_name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' }).collect();
-    let safe = if safe.trim_matches('.').is_empty() { "coverage".to_string() } else { safe };
-    project_root.join(".rustpy").join("coverage").join(format!("{safe}.coverage"))
+    let safe: String = config_name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = if safe.trim_matches('.').is_empty() {
+        "coverage".to_string()
+    } else {
+        safe
+    };
+    project_root
+        .join(".rustpy")
+        .join("coverage")
+        .join(format!("{safe}.coverage"))
 }
 
 /// [`run_with_coverage`] with explicit options. The project's coverage.py
@@ -398,14 +634,26 @@ pub fn kept_data_file(project_root: &Path, config_name: &str) -> PathBuf {
 /// selects what to measure (`source`, `include`) the run does not force
 /// `--source=<project>`, and a configuration in the project root is passed
 /// with `--rcfile` when the run's working directory is elsewhere.
-pub fn run_with_coverage_opts(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, options: &CoverageOptions) -> anyhow::Result<CoverageRun> {
+pub fn run_with_coverage_opts(
+    id: u64,
+    cfg: &RunConfig,
+    interpreter: Option<&Interpreter>,
+    project_root: &Path,
+    options: &CoverageOptions,
+) -> anyhow::Result<CoverageRun> {
     let cmd = PythonCommand::for_config(cfg, interpreter, project_root, "Run with Coverage")?;
     if !coverage_available(&cmd.python) {
         anyhow::bail!("The 'coverage' package is not installed for {}. Install it with: {} -m pip install coverage", cmd.python.display(), cmd.python.display());
     }
-    let data_file = std::env::temp_dir().join(format!("rustpy-coverage-{}-{}.dat", std::process::id(), id));
+    let data_file =
+        std::env::temp_dir().join(format!("rustpy-coverage-{}-{}.dat", std::process::id(), id));
     let _ = std::fs::remove_file(&data_file);
-    let mut inserted: Vec<String> = vec!["-m".into(), "coverage".into(), "run".into(), format!("--data-file={}", data_file.display())];
+    let mut inserted: Vec<String> = vec![
+        "-m".into(),
+        "coverage".into(),
+        "run".into(),
+        format!("--data-file={}", data_file.display()),
+    ];
     // coverage.py reads its configuration from the working directory only; one in
     // the project root is passed explicitly. Its relative `source` paths would then
     // resolve against the other working directory, so it does not replace
@@ -423,7 +671,9 @@ pub fn run_with_coverage_opts(id: u64, cfg: &RunConfig, interpreter: Option<&Int
     // Restrict measurement to the project when the target lives inside it,
     // unless the configuration says what to measure.
     let in_project = match &cfg.kind {
-        RunConfigKind::Python { script } => script.starts_with(project_root) || !script.is_absolute(),
+        RunConfigKind::Python { script } => {
+            script.starts_with(project_root) || !script.is_absolute()
+        }
         _ => true,
     };
     if in_project && !config_selects {
@@ -433,33 +683,69 @@ pub fn run_with_coverage_opts(id: u64, cfg: &RunConfig, interpreter: Option<&Int
     args.extend(inserted.iter().cloned());
     args.extend(cmd.target.iter().cloned());
     let mut env = cmd.env.clone();
-    env.insert("COVERAGE_FILE".into(), data_file.to_string_lossy().into_owned());
+    env.insert(
+        "COVERAGE_FILE".into(),
+        data_file.to_string_lossy().into_owned(),
+    );
     let command_line = cmd.command_line(&inserted);
     let process = Streamed::spawn(&cmd.python, &args, &cmd.cwd, &env, cmd.stdin())?;
     let (tx, rx) = unbounded();
-    let exporter = Exporter { python: cmd.python.clone(), cwd: cmd.cwd.clone(), data_file, rcfile, keep_as: Some(kept_data_file(project_root, &cfg.name)), tx };
-    Ok(CoverageRun { id, name: cfg.name.clone(), command_line, process, exporter: Some(exporter), outcome_rx: Some(rx), report: None, error: None, exit_code: None })
+    let exporter = Exporter {
+        python: cmd.python.clone(),
+        cwd: cmd.cwd.clone(),
+        data_file,
+        rcfile,
+        keep_as: Some(kept_data_file(project_root, &cfg.name)),
+        tx,
+    };
+    Ok(CoverageRun {
+        id,
+        name: cfg.name.clone(),
+        command_line,
+        process,
+        exporter: Some(exporter),
+        outcome_rx: Some(rx),
+        report: None,
+        error: None,
+        exit_code: None,
+    })
 }
 
 impl Exporter {
     /// `coverage json` on the data file, then keeps the data file for the HTML report.
     fn export(self) {
         let json_file = self.data_file.with_extension("json");
-        let mut args = vec!["json".to_string(), format!("--data-file={}", self.data_file.display()), "-o".to_string(), json_file.to_string_lossy().into_owned(), "-q".to_string(), "--ignore-errors".to_string()];
+        let mut args = vec![
+            "json".to_string(),
+            format!("--data-file={}", self.data_file.display()),
+            "-o".to_string(),
+            json_file.to_string_lossy().into_owned(),
+            "-q".to_string(),
+            "--ignore-errors".to_string(),
+        ];
         if let Some(rc) = &self.rcfile {
             args.push(format!("--rcfile={}", rc.display()));
         }
         let result = match run_coverage(&self.python, &args, &self.cwd, Duration::from_secs(60)) {
             Ok(()) => match std::fs::read_to_string(&json_file) {
-                Ok(text) => load_json(&text, &self.cwd).map(Outcome::Report).unwrap_or_else(|e| Outcome::Failed(format!("Cannot parse coverage report: {e}"))),
+                Ok(text) => load_json(&text, &self.cwd)
+                    .map(Outcome::Report)
+                    .unwrap_or_else(|e| {
+                        Outcome::Failed(format!("Cannot parse coverage report: {e}"))
+                    }),
                 Err(e) => Outcome::Failed(format!("Cannot read coverage report: {e}")),
             },
-            Err(e) => Outcome::Failed(format!("coverage json failed (no data was collected?): {e}")),
+            Err(e) => Outcome::Failed(format!(
+                "coverage json failed (no data was collected?): {e}"
+            )),
         };
         let result = match result {
             Outcome::Report(mut r) => {
                 r.rcfile = self.rcfile.clone();
-                r.data_file = self.keep_as.as_deref().and_then(|dest| keep_file(&self.data_file, dest));
+                r.data_file = self
+                    .keep_as
+                    .as_deref()
+                    .and_then(|dest| keep_file(&self.data_file, dest));
                 Outcome::Report(r)
             }
             failed => failed,
@@ -488,7 +774,9 @@ impl CoverageRun {
                 self.exit_code = exit.code();
                 if exit.code().is_none() {
                     let _ = std::fs::remove_file(&exporter.data_file);
-                    let _ = exporter.tx.send(Outcome::Failed("Process was stopped before coverage data could be collected".into()));
+                    let _ = exporter.tx.send(Outcome::Failed(
+                        "Process was stopped before coverage data could be collected".into(),
+                    ));
                 } else {
                     std::thread::spawn(move || exporter.export());
                 }
@@ -499,9 +787,20 @@ impl CoverageRun {
                 match outcome {
                     Outcome::Report(r) => {
                         let (covered, total) = r.branch_totals();
-                        let branches = if r.branch && total > 0 { format!(", {:.1}% of branches", percent_of(covered, total)) } else { String::new() };
+                        let branches = if r.branch && total > 0 {
+                            format!(", {:.1}% of branches", percent_of(covered, total))
+                        } else {
+                            String::new()
+                        };
                         let (lc, ls) = r.totals();
-                        lines.push((format!("Coverage: {:.1}% of statements{branches} in {} file(s)", percent_of(lc, ls), r.files.len()), false));
+                        lines.push((
+                            format!(
+                                "Coverage: {:.1}% of statements{branches} in {} file(s)",
+                                percent_of(lc, ls),
+                                r.files.len()
+                            ),
+                            false,
+                        ));
                         self.report = Some(r);
                     }
                     Outcome::Failed(e) => {
@@ -565,11 +864,16 @@ mod tests {
         assert_eq!(r.branch_totals(), (5, 8));
         // Without a summary the arcs are counted.
         let r = load_json(r#"{"files": {"/a.py": {"executed_lines": [1, 2], "missing_lines": [], "executed_branches": [[1, 2]], "missing_branches": [[1, 3]]}}}"#, Path::new("/")).unwrap();
-        assert_eq!((r.files[0].num_branches, r.files[0].covered_branches), (2, 1));
+        assert_eq!(
+            (r.files[0].num_branches, r.files[0].covered_branches),
+            (2, 1)
+        );
         assert!(r.branch);
         // Line coverage only: no branches, nothing partial.
         let r = load_json(r#"{"meta": {"branch_coverage": false}, "files": {"/b.py": {"executed_lines": [1], "missing_lines": [2]}}}"#, Path::new("/")).unwrap();
-        assert!(!r.branch && r.files[0].partial.is_empty() && r.files[0].branch_percent().is_none());
+        assert!(
+            !r.branch && r.files[0].partial.is_empty() && r.files[0].branch_percent().is_none()
+        );
         assert_eq!(percent_of(0, 0), 100.0);
     }
 
@@ -594,7 +898,9 @@ mod tests {
 </coverage>"#;
         let r = load_cobertura_xml(xml, Path::new("/root")).unwrap();
         assert_eq!(r.files.len(), 2);
-        let m = r.file(Path::new("/proj/src/pkg/mod.py")).expect("resolved against <source>");
+        let m = r
+            .file(Path::new("/proj/src/pkg/mod.py"))
+            .expect("resolved against <source>");
         assert_eq!(m.executed, vec![1, 2, 3]);
         assert_eq!(m.missing, vec![4, 6]);
         assert_eq!(m.partial, vec![2]);
@@ -614,14 +920,34 @@ mod tests {
         // setup.cfg without coverage sections is not a coverage configuration.
         std::fs::write(dir.join("setup.cfg"), "[metadata]\nname = x\n").unwrap();
         assert_eq!(find_config(&dir), None);
-        std::fs::write(dir.join("pyproject.toml"), "[project]\nname = 'x'\n\n[tool.coverage.run]\nbranch = true\nsource = [\"src\"]\n").unwrap();
+        std::fs::write(
+            dir.join("pyproject.toml"),
+            "[project]\nname = 'x'\n\n[tool.coverage.run]\nbranch = true\nsource = [\"src\"]\n",
+        )
+        .unwrap();
         assert_eq!(find_config(&dir), Some((dir.join("pyproject.toml"), true)));
-        std::fs::write(dir.join("tox.ini"), "[coverage:run]\nomit = tests/*\n[coverage:report]\ninclude = x\n").unwrap();
-        assert_eq!(find_config(&dir), Some((dir.join("tox.ini"), false)), "include outside [coverage:run] does not count");
-        std::fs::write(dir.join("setup.cfg"), "[coverage:run]\nsource_pkgs =\n    mypkg\n").unwrap();
+        std::fs::write(
+            dir.join("tox.ini"),
+            "[coverage:run]\nomit = tests/*\n[coverage:report]\ninclude = x\n",
+        )
+        .unwrap();
+        assert_eq!(
+            find_config(&dir),
+            Some((dir.join("tox.ini"), false)),
+            "include outside [coverage:run] does not count"
+        );
+        std::fs::write(
+            dir.join("setup.cfg"),
+            "[coverage:run]\nsource_pkgs =\n    mypkg\n",
+        )
+        .unwrap();
         assert_eq!(find_config(&dir), Some((dir.join("setup.cfg"), true)));
         // .coveragerc wins, even when it only sets other options.
-        std::fs::write(dir.join(".coveragerc"), "[run]\nbranch = True\n# source = commented\n").unwrap();
+        std::fs::write(
+            dir.join(".coveragerc"),
+            "[run]\nbranch = True\n# source = commented\n",
+        )
+        .unwrap();
         assert_eq!(find_config(&dir), Some((dir.join(".coveragerc"), false)));
         std::fs::write(dir.join(".coveragerc"), "[run]\ninclude: app/*\n").unwrap();
         assert_eq!(find_config(&dir), Some((dir.join(".coveragerc"), true)));
@@ -631,8 +957,17 @@ mod tests {
     #[test]
     fn kept_data_files_have_safe_names() {
         let p = kept_data_file(Path::new("/proj"), "pytest in test_x.py");
-        assert_eq!(p, Path::new("/proj/.rustpy/coverage/pytest_in_test_x.py.coverage"));
-        assert_eq!(kept_data_file(Path::new("/proj"), ".."), Path::new("/proj/.rustpy/coverage/coverage.coverage"));
-        assert_eq!(kept_data_file(Path::new("/proj"), "a/../b"), Path::new("/proj/.rustpy/coverage/a_.._b.coverage"));
+        assert_eq!(
+            p,
+            Path::new("/proj/.rustpy/coverage/pytest_in_test_x.py.coverage")
+        );
+        assert_eq!(
+            kept_data_file(Path::new("/proj"), ".."),
+            Path::new("/proj/.rustpy/coverage/coverage.coverage")
+        );
+        assert_eq!(
+            kept_data_file(Path::new("/proj"), "a/../b"),
+            Path::new("/proj/.rustpy/coverage/a_.._b.coverage")
+        );
     }
 }

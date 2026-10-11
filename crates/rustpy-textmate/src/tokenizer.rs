@@ -65,7 +65,11 @@ impl StackState {
     /// The scopes in effect at the end of the last tokenized line (empty
     /// before the first line).
     pub fn scopes(&self) -> Vec<String> {
-        self.frames.iter().flat_map(|f| f.name_scopes.iter().chain(&f.content_scopes)).cloned().collect()
+        self.frames
+            .iter()
+            .flat_map(|f| f.name_scopes.iter().chain(&f.content_scopes))
+            .cloned()
+            .collect()
     }
 }
 
@@ -91,7 +95,9 @@ struct Frame {
 /// together the tokens cover the line without gaps. A state produced by a
 /// different grammar is treated as the initial state.
 pub fn tokenize_line(grammar: &Grammar, line: &str, state: &mut StackState) -> Vec<Token> {
-    let content = line.strip_suffix('\n').map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
+    let content = line
+        .strip_suffix('\n')
+        .map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
     let fresh = state.grammar != grammar.id
         || state.frames.is_empty()
         || state.frames.iter().any(|f| grammar.rule(f.rule).is_none());
@@ -107,7 +113,10 @@ pub fn tokenize_line(grammar: &Grammar, line: &str, state: &mut StackState) -> V
     }
     if content.len() > MAX_LINE_LENGTH {
         log::debug!("textmate: line of {} bytes not tokenized", content.len());
-        return vec![Token { range: 0..content.len(), scopes: state.scopes() }];
+        return vec![Token {
+            range: 0..content.len(),
+            scopes: state.scopes(),
+        }];
     }
     // Like vscode-textmate, match against the line plus its newline.
     let mut text = String::with_capacity(content.len() + 1);
@@ -115,7 +124,15 @@ pub fn tokenize_line(grammar: &Grammar, line: &str, state: &mut StackState) -> V
     text.push('\n');
     let mut work = Work {
         base: Vec::new(),
-        frames: state.frames.drain(..).map(|frame| WorkFrame { frame, enter_pos: None, anchor_pos: None }).collect(),
+        frames: state
+            .frames
+            .drain(..)
+            .map(|frame| WorkFrame {
+                frame,
+                enter_pos: None,
+                anchor_pos: None,
+            })
+            .collect(),
     };
     let mut out = LineTokens::default();
     tokenize_string(grammar, &text, fresh, 0, &mut work, &mut out, true, 0);
@@ -166,8 +183,14 @@ impl Work {
     /// Whether a rule just pushed at `pos` is already open at that position
     /// (a grammar looping without consuming anything).
     fn pushed_same_rule(&self, pos: usize) -> bool {
-        let Some((top, below)) = self.frames.split_last() else { return false };
-        below.iter().rev().take_while(|f| f.enter_pos == Some(pos)).any(|f| f.frame.rule == top.frame.rule)
+        let Some((top, below)) = self.frames.split_last() else {
+            return false;
+        };
+        below
+            .iter()
+            .rev()
+            .take_while(|f| f.enter_pos == Some(pos))
+            .any(|f| f.frame.rule == top.frame.rule)
     }
 }
 
@@ -182,7 +205,10 @@ impl LineTokens {
         if end <= self.last_end {
             return;
         }
-        self.tokens.push(Token { range: self.last_end..end, scopes: scopes() });
+        self.tokens.push(Token {
+            range: self.last_end..end,
+            scopes: scopes(),
+        });
         self.last_end = end;
     }
 
@@ -201,11 +227,20 @@ struct Scanner<'t> {
 
 impl<'t> Scanner<'t> {
     fn new(text: &'t str) -> Scanner<'t> {
-        Scanner { text, cache: HashMap::new() }
+        Scanner {
+            text,
+            cache: HashMap::new(),
+        }
     }
 
     /// The pattern's leftmost match from `pos`, without capture groups.
-    fn search(&mut self, grammar: &Grammar, id: PatternId, pos: usize, ctx: SearchCtx) -> Option<Hit> {
+    fn search(
+        &mut self,
+        grammar: &Grammar,
+        id: PatternId,
+        pos: usize,
+        ctx: SearchCtx,
+    ) -> Option<Hit> {
         let matcher = grammar.pattern(id)?;
         let cacheable = !matcher.uses_a() && !matcher.uses_g();
         if cacheable {
@@ -255,7 +290,9 @@ fn consider<'g>(
     found: Option<(Hit, PatternRef<'g>)>,
     pos: usize,
 ) -> bool {
-    let Some((hit, pattern)) = found else { return false };
+    let Some((hit, pattern)) = found else {
+        return false;
+    };
     if best.as_ref().is_some_and(|(_, b, _)| hit.start >= b.start) {
         return false;
     }
@@ -284,7 +321,11 @@ fn find_best(
     let top = work.frames.last()?;
     let rule = grammar.rule(top.frame.rule)?;
     let end = match &rule.kind {
-        RuleKind::BeginEnd { end, apply_end_last, .. } => Some((end, *apply_end_last)),
+        RuleKind::BeginEnd {
+            end,
+            apply_end_last,
+            ..
+        } => Some((end, *apply_end_last)),
         _ => None,
     };
     let end_hit = |scanner: &mut Scanner<'_>| match (&top.frame.end, end) {
@@ -295,17 +336,25 @@ fn find_best(
         }
         (None, Some((end, _))) => {
             let id = end.pattern?;
-            Some((scanner.search(grammar, id, pos, ctx)?, PatternRef::Static(grammar.pattern(id)?)))
+            Some((
+                scanner.search(grammar, id, pos, ctx)?,
+                PatternRef::Static(grammar.pattern(id)?),
+            ))
         }
         (None, None) => None,
     };
     let mut best = None;
-    let decided = matches!(end, Some((_, false))) && consider(&mut best, Candidate::End, end_hit(scanner), pos);
+    let decided = matches!(end, Some((_, false)))
+        && consider(&mut best, Candidate::End, end_hit(scanner), pos);
     if !decided {
         let mut decided = false;
         for &id in grammar.candidates(top.frame.rule) {
-            let found = begin_pattern(grammar, id)
-                .and_then(|p| Some((scanner.search(grammar, p, pos, ctx)?, PatternRef::Static(grammar.pattern(p)?))));
+            let found = begin_pattern(grammar, id).and_then(|p| {
+                Some((
+                    scanner.search(grammar, p, pos, ctx)?,
+                    PatternRef::Static(grammar.pattern(p)?),
+                ))
+            });
             if consider(&mut best, Candidate::Rule(id), found, pos) {
                 decided = true;
                 break;
@@ -318,7 +367,9 @@ fn find_best(
     // Only the winner's capture groups are computed: searching again from
     // its start finds the same match.
     let (candidate, hit, pattern) = best?;
-    let hit = pattern.search(scanner.text, hit.raw_start, ctx, true).unwrap_or(hit);
+    let hit = pattern
+        .search(scanner.text, hit.raw_start, ctx, true)
+        .unwrap_or(hit);
     Some((candidate, hit))
 }
 
@@ -343,25 +394,45 @@ fn tokenize_string(
     }
     let max_steps = line_len.saturating_mul(4).saturating_add(1024);
     for _ in 0..max_steps {
-        let ctx = SearchCtx { allow_a: is_first_line, g_pos: (anchor == Some(line_pos)).then_some(line_pos) };
+        let ctx = SearchCtx {
+            allow_a: is_first_line,
+            g_pos: (anchor == Some(line_pos)).then_some(line_pos),
+        };
         let Some((candidate, hit)) = find_best(grammar, &mut scanner, work, line_pos, ctx) else {
             out.produce(line_len, || work.scopes());
             return;
         };
-        let Hit { start, end, groups, .. } = hit;
+        let Hit {
+            start, end, groups, ..
+        } = hit;
         let advanced = end > line_pos;
         match candidate {
             Candidate::End => {
                 out.produce(start, || work.scopes());
                 // End captures do not get the rule's contentName.
                 let base = work.scopes_upto(work.frames.len(), false);
-                let captures = work.frames.last().and_then(|f| grammar.rule(f.frame.rule)).map(|r| match &r.kind {
-                    RuleKind::BeginEnd { end_captures, .. } => end_captures.as_slice(),
-                    _ => &[],
-                });
-                handle_captures(grammar, text, is_first_line, &base, out, captures.unwrap_or(&[]), &groups, depth);
+                let captures = work
+                    .frames
+                    .last()
+                    .and_then(|f| grammar.rule(f.frame.rule))
+                    .map(|r| match &r.kind {
+                        RuleKind::BeginEnd { end_captures, .. } => end_captures.as_slice(),
+                        _ => &[],
+                    });
+                handle_captures(
+                    grammar,
+                    text,
+                    is_first_line,
+                    &base,
+                    out,
+                    captures.unwrap_or(&[]),
+                    &groups,
+                    depth,
+                );
                 out.produce_scopes(&base, end);
-                let Some(popped) = work.frames.pop() else { return };
+                let Some(popped) = work.frames.pop() else {
+                    return;
+                };
                 anchor = popped.anchor_pos;
                 if !advanced && popped.enter_pos == Some(line_pos) {
                     // Entered and left without consuming anything: keep the
@@ -395,15 +466,33 @@ fn tokenize_string(
                     anchor_pos: anchor,
                 });
                 match &rule.kind {
-                    RuleKind::BeginEnd { begin_captures, end: end_pattern, .. }
-                    | RuleKind::BeginWhile { begin_captures, while_: end_pattern, .. } => {
+                    RuleKind::BeginEnd {
+                        begin_captures,
+                        end: end_pattern,
+                        ..
+                    }
+                    | RuleKind::BeginWhile {
+                        begin_captures,
+                        while_: end_pattern,
+                        ..
+                    } => {
                         let base = work.scopes();
-                        handle_captures(grammar, text, is_first_line, &base, out, begin_captures, &groups, depth);
+                        handle_captures(
+                            grammar,
+                            text,
+                            is_first_line,
+                            &base,
+                            out,
+                            begin_captures,
+                            &groups,
+                            depth,
+                        );
                         out.produce_scopes(&base, end);
                         anchor = Some(end);
                         let content = name_scopes(rule.content_name.as_ref(), text, &groups);
-                        let resolved =
-                            end_pattern.back_refs.then(|| resolve_back_references(&end_pattern.source, text, &groups));
+                        let resolved = end_pattern
+                            .back_refs
+                            .then(|| resolve_back_references(&end_pattern.source, text, &groups));
                         if let Some(top) = work.frames.last_mut() {
                             top.frame.content_scopes = content;
                             top.frame.end = resolved;
@@ -416,7 +505,16 @@ fn tokenize_string(
                     }
                     RuleKind::Match { captures, .. } => {
                         let base = work.scopes();
-                        handle_captures(grammar, text, is_first_line, &base, out, captures, &groups, depth);
+                        handle_captures(
+                            grammar,
+                            text,
+                            is_first_line,
+                            &base,
+                            out,
+                            captures,
+                            &groups,
+                            depth,
+                        );
                         out.produce_scopes(&base, end);
                         work.frames.pop();
                         if !advanced {
@@ -460,22 +558,40 @@ fn check_while_conditions(
     out: &mut LineTokens,
     depth: usize,
 ) -> (usize, Option<usize>, bool) {
-    let mut anchor = work.frames.last().is_some_and(|f| f.frame.begin_captured_eol).then_some(0);
+    let mut anchor = work
+        .frames
+        .last()
+        .is_some_and(|f| f.frame.begin_captured_eol)
+        .then_some(0);
     let while_frames: Vec<usize> = (0..work.frames.len())
         .filter(|&i| {
-            matches!(grammar.rule(work.frames[i].frame.rule).map(|r| &r.kind), Some(RuleKind::BeginWhile { .. }))
+            matches!(
+                grammar.rule(work.frames[i].frame.rule).map(|r| &r.kind),
+                Some(RuleKind::BeginWhile { .. })
+            )
         })
         .collect();
     for index in while_frames {
-        let Some(RuleKind::BeginWhile { while_, while_captures, .. }) =
-            grammar.rule(work.frames[index].frame.rule).map(|r| &r.kind)
+        let Some(RuleKind::BeginWhile {
+            while_,
+            while_captures,
+            ..
+        }) = grammar.rule(work.frames[index].frame.rule).map(|r| &r.kind)
         else {
             continue;
         };
-        let ctx = SearchCtx { allow_a: is_first_line, g_pos: (anchor == Some(line_pos)).then_some(line_pos) };
+        let ctx = SearchCtx {
+            allow_a: is_first_line,
+            g_pos: (anchor == Some(line_pos)).then_some(line_pos),
+        };
         let hit = match &work.frames[index].frame.end {
-            Some(source) => grammar.dynamic_matcher(source).and_then(|m| m.search(text, line_pos, ctx, true)),
-            None => while_.pattern.and_then(|p| grammar.pattern(p)).and_then(|m| m.search(text, line_pos, ctx, true)),
+            Some(source) => grammar
+                .dynamic_matcher(source)
+                .and_then(|m| m.search(text, line_pos, ctx, true)),
+            None => while_
+                .pattern
+                .and_then(|p| grammar.pattern(p))
+                .and_then(|m| m.search(text, line_pos, ctx, true)),
         };
         let Some(hit) = hit else {
             work.frames.truncate(index);
@@ -483,7 +599,16 @@ fn check_while_conditions(
         };
         let scopes = work.scopes_upto(index + 1, true);
         out.produce_scopes(&scopes, hit.start);
-        handle_captures(grammar, text, is_first_line, &scopes, out, while_captures, &hit.groups, depth);
+        handle_captures(
+            grammar,
+            text,
+            is_first_line,
+            &scopes,
+            out,
+            while_captures,
+            &hit.groups,
+            depth,
+        );
         out.produce_scopes(&scopes, hit.end);
         anchor = Some(hit.end);
         if hit.end > line_pos {
@@ -508,11 +633,15 @@ fn handle_captures(
     groups: &Groups,
     depth: usize,
 ) {
-    let Some(&Some((_, max_end))) = groups.first() else { return };
+    let Some(&Some((_, max_end))) = groups.first() else {
+        return;
+    };
     // `(scopes, end)` of the enclosing named captures.
     let mut open: Vec<(Vec<String>, usize)> = Vec::new();
     for (rule, span) in captures.iter().zip(groups) {
-        let (Some(rule), Some((start, end))) = (rule, *span) else { continue };
+        let (Some(rule), Some((start, end))) = (rule, *span) else {
+            continue;
+        };
         if end <= start {
             continue;
         }
@@ -531,7 +660,9 @@ fn handle_captures(
             out.produce_scopes(scopes, *open_end);
             open.pop();
         }
-        let parent: Vec<String> = open.last().map_or_else(|| base.to_vec(), |(scopes, _)| scopes.clone());
+        let parent: Vec<String> = open
+            .last()
+            .map_or_else(|| base.to_vec(), |(scopes, _)| scopes.clone());
         out.produce_scopes(&parent, start);
         if let (Some(retokenize), true) = (rule.retokenize, depth < MAX_CAPTURE_DEPTH) {
             let name = name_scopes(rule.name.as_ref(), text, groups);
@@ -551,7 +682,16 @@ fn handle_captures(
                 }],
             };
             let first = is_first_line && start == 0;
-            tokenize_string(grammar, &text[..end], first, start, &mut sub, out, false, depth + 1);
+            tokenize_string(
+                grammar,
+                &text[..end],
+                first,
+                start,
+                &mut sub,
+                out,
+                false,
+                depth + 1,
+            );
             continue;
         }
         if let Some(name) = &rule.name {

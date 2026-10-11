@@ -3,16 +3,29 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rustpy_run::coverage::{coverage_available, html_report, import_report, kept_data_file, load_json, run_with_coverage, run_with_coverage_opts, CoverageOptions, LineCoverage};
-use rustpy_run::profile::{load_json_lines, run_with_profiler, PROFILE_PREFIX};
 use rustpy_project::{Interpreter, RunConfig, RunConfigKind};
+use rustpy_run::coverage::{
+    coverage_available, html_report, import_report, kept_data_file, load_json, run_with_coverage,
+    run_with_coverage_opts, CoverageOptions, LineCoverage,
+};
+use rustpy_run::profile::{load_json_lines, run_with_profiler, PROFILE_PREFIX};
 
 fn python() -> Option<PathBuf> {
-    which::which("python3").or_else(|_| which::which("python")).ok()
+    which::which("python3")
+        .or_else(|_| which::which("python"))
+        .ok()
 }
 
 fn interpreter(path: &Path) -> Interpreter {
-    Interpreter { path: path.to_path_buf(), version: "3.12.0".into(), prefix: PathBuf::from("/usr"), sys_path: Vec::new(), is_venv: false, platform: "linux".into(), kind: "system".into() }
+    Interpreter {
+        path: path.to_path_buf(),
+        version: "3.12.0".into(),
+        prefix: PathBuf::from("/usr"),
+        sys_path: Vec::new(),
+        is_venv: false,
+        platform: "linux".into(),
+        kind: "system".into(),
+    }
 }
 
 const SCRIPT: &str = r#"import sys
@@ -67,24 +80,48 @@ fn profiler_runs_script_and_reports_hot_function() {
     cfg.env.insert("RUSTPY_TEST_ENV".into(), "1".into());
     let interp = interpreter(&py);
     let mut run = run_with_profiler(1, &cfg, Some(&interp), dir.path()).expect("profiler starts");
-    assert!(run.command_line.contains("rustpy-profile-runner"), "{}", run.command_line);
+    assert!(
+        run.command_line.contains("rustpy-profile-runner"),
+        "{}",
+        run.command_line
+    );
     let mut output: Vec<(String, bool)> = Vec::new();
-    assert!(wait_until(
-        || {
-            output.extend(run.poll());
-            !run.is_running()
-        },
-        Duration::from_secs(60)
-    ), "profiler run did not finish");
+    assert!(
+        wait_until(
+            || {
+                output.extend(run.poll());
+                !run.is_running()
+            },
+            Duration::from_secs(60)
+        ),
+        "profiler run did not finish"
+    );
     output.extend(run.poll());
     assert_eq!(run.exit_code(), Some(0), "output: {output:?}");
     assert!(run.error().is_none(), "{:?}", run.error());
     // Program output is forwarded, profile lines are consumed.
-    assert!(output.iter().any(|(l, err)| !*err && l == "args: ['alpha', 'two words']"), "{output:?}");
-    assert!(output.iter().any(|(l, err)| *err && l == "done"), "{output:?}");
-    assert!(!output.iter().any(|(l, _)| l.starts_with(PROFILE_PREFIX.trim_end())), "profile lines leaked: {output:?}");
+    assert!(
+        output
+            .iter()
+            .any(|(l, err)| !*err && l == "args: ['alpha', 'two words']"),
+        "{output:?}"
+    );
+    assert!(
+        output.iter().any(|(l, err)| *err && l == "done"),
+        "{output:?}"
+    );
+    assert!(
+        !output
+            .iter()
+            .any(|(l, _)| l.starts_with(PROFILE_PREFIX.trim_end())),
+        "profile lines leaked: {output:?}"
+    );
     let report = run.report().expect("profile report");
-    let hot = report.functions.iter().find(|f| f.name == "hot" && f.file.ends_with("prog.py")).expect("hot function in report");
+    let hot = report
+        .functions
+        .iter()
+        .find(|f| f.name == "hot" && f.file.ends_with("prog.py"))
+        .expect("hot function in report");
     assert!(hot.ncalls >= 3, "ncalls = {}", hot.ncalls);
     assert_eq!(hot.line, 4);
     assert!(hot.tottime >= 0.0 && hot.cumtime >= hot.tottime);
@@ -94,18 +131,40 @@ fn profiler_runs_script_and_reports_hot_function() {
     // Call graph: main → hot.
     let hot_idx = report.find(&hot.file, hot.line, "hot").unwrap();
     let callers = report.callers_of(hot_idx);
-    assert!(callers.iter().any(|(i, n)| report.functions[*i].name == "main" && *n >= 3), "{callers:?}");
-    let main_idx = report.functions.iter().position(|f| f.name == "main" && f.file.ends_with("prog.py")).unwrap();
-    assert!(report.callees_of(main_idx).iter().any(|(i, _)| *i == hot_idx));
+    assert!(
+        callers
+            .iter()
+            .any(|(i, n)| report.functions[*i].name == "main" && *n >= 3),
+        "{callers:?}"
+    );
+    let main_idx = report
+        .functions
+        .iter()
+        .position(|f| f.name == "main" && f.file.ends_with("prog.py"))
+        .unwrap();
+    assert!(report
+        .callees_of(main_idx)
+        .iter()
+        .any(|(i, _)| *i == hot_idx));
     assert_eq!(report.sorted_by_tottime().len(), report.functions.len());
     assert!(report.project_functions(dir.path()).contains(&hot_idx));
 }
 
 #[test]
 fn profiler_rejects_shell_configs() {
-    let cfg = RunConfig { kind: RunConfigKind::ShellScript { script: PathBuf::from("x.sh") }, ..Default::default() };
-    let err = run_with_profiler(2, &cfg, None, Path::new("/tmp")).err().expect("error");
-    assert!(err.to_string().contains("Python run configurations"), "{err}");
+    let cfg = RunConfig {
+        kind: RunConfigKind::ShellScript {
+            script: PathBuf::from("x.sh"),
+        },
+        ..Default::default()
+    };
+    let err = run_with_profiler(2, &cfg, None, Path::new("/tmp"))
+        .err()
+        .expect("error");
+    assert!(
+        err.to_string().contains("Python run configurations"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -131,7 +190,9 @@ fn coverage_json_parses_lines_and_states() {
     let json = r#"{"meta": {"version": "7.6"}, "files": {"pkg/mod.py": {"executed_lines": [1, 2, 5], "summary": {"covered_lines": 3, "num_statements": 5, "percent_covered": 60.0, "missing_lines": 2, "excluded_lines": 1}, "missing_lines": [3, 7], "excluded_lines": [9]}, "/abs/other.py": {"executed_lines": [1], "summary": {"percent_covered": 100.0}, "missing_lines": [], "excluded_lines": []}}, "totals": {"percent_covered": 66.7}}"#;
     let r = load_json(json, Path::new("/root/proj")).unwrap();
     assert_eq!(r.files.len(), 2);
-    let m = r.file(Path::new("/root/proj/pkg/mod.py")).expect("relative path resolved");
+    let m = r
+        .file(Path::new("/root/proj/pkg/mod.py"))
+        .expect("relative path resolved");
     assert_eq!(m.executed, vec![1, 2, 5]);
     assert_eq!(m.missing, vec![3, 7]);
     assert_eq!(m.line_state(1), Some(LineCoverage::Covered));
@@ -152,11 +213,21 @@ fn coverage_runs_script_when_coverage_is_installed() {
         return;
     };
     if !coverage_available(&py) {
-        eprintln!("coverage not installed for {}; skipping the end-to-end test", py.display());
+        eprintln!(
+            "coverage not installed for {}; skipping the end-to-end test",
+            py.display()
+        );
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("prog.py");
         std::fs::write(&script, SCRIPT).unwrap();
-        let err = run_with_coverage(3, &RunConfig::for_script(&script), Some(&interpreter(&py)), dir.path()).err().expect("error without coverage");
+        let err = run_with_coverage(
+            3,
+            &RunConfig::for_script(&script),
+            Some(&interpreter(&py)),
+            dir.path(),
+        )
+        .err()
+        .expect("error without coverage");
         assert!(err.to_string().contains("pip install coverage"), "{err}");
         return;
     }
@@ -164,50 +235,101 @@ fn coverage_runs_script_when_coverage_is_installed() {
     let script = dir.path().join("prog.py");
     std::fs::write(&script, SCRIPT).unwrap();
     let cfg = RunConfig::for_script(&script);
-    let mut run = run_with_coverage(4, &cfg, Some(&interpreter(&py)), dir.path()).expect("coverage starts");
-    assert!(run.command_line.contains("-m coverage run"), "{}", run.command_line);
+    let mut run =
+        run_with_coverage(4, &cfg, Some(&interpreter(&py)), dir.path()).expect("coverage starts");
+    assert!(
+        run.command_line.contains("-m coverage run"),
+        "{}",
+        run.command_line
+    );
     let mut output: Vec<(String, bool)> = Vec::new();
-    assert!(wait_until(
-        || {
-            output.extend(run.poll());
-            !run.is_running()
-        },
-        Duration::from_secs(90)
-    ), "coverage run did not finish: {output:?}");
+    assert!(
+        wait_until(
+            || {
+                output.extend(run.poll());
+                !run.is_running()
+            },
+            Duration::from_secs(90)
+        ),
+        "coverage run did not finish: {output:?}"
+    );
     output.extend(run.poll());
     assert_eq!(run.exit_code(), Some(0), "output: {output:?}");
     assert!(run.error().is_none(), "{:?} / {output:?}", run.error());
     assert!(output.iter().any(|(l, _)| l == "args: []"), "{output:?}");
     let report = run.report().expect("coverage report");
     let canonical = script.canonicalize().unwrap_or(script.clone());
-    let f = report.files.iter().find(|f| f.path == script || f.path == canonical).unwrap_or_else(|| panic!("script missing from report: {:?}", report.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()));
+    let f = report
+        .files
+        .iter()
+        .find(|f| f.path == script || f.path == canonical)
+        .unwrap_or_else(|| {
+            panic!(
+                "script missing from report: {:?}",
+                report
+                    .files
+                    .iter()
+                    .map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
+            )
+        });
     // `hot` body ran, `cold` body did not.
     assert_eq!(f.line_state(5), Some(LineCoverage::Covered));
     assert_eq!(f.line_state(12), Some(LineCoverage::Missed));
     assert!(f.percent > 50.0 && f.percent < 100.0, "{}", f.percent);
     assert!(report.total_percent > 0.0);
     // Temp data files are cleaned up.
-    let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("rustpy-coverage-{}-4", std::process::id()))).collect();
+    let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("rustpy-coverage-{}-4", std::process::id()))
+        })
+        .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
 /// Runs to the end and returns the report (panics with the output on failure).
 fn finish(mut run: rustpy_run::CoverageRun) -> rustpy_run::CoverageReport {
     let mut output: Vec<(String, bool)> = Vec::new();
-    assert!(wait_until(
-        || {
-            output.extend(run.poll());
-            !run.is_running()
-        },
-        Duration::from_secs(90)
-    ), "coverage run did not finish: {output:?}");
+    assert!(
+        wait_until(
+            || {
+                output.extend(run.poll());
+                !run.is_running()
+            },
+            Duration::from_secs(90)
+        ),
+        "coverage run did not finish: {output:?}"
+    );
     output.extend(run.poll());
-    run.report().cloned().unwrap_or_else(|| panic!("no report: {:?} / {output:?}", run.error()))
+    run.report()
+        .cloned()
+        .unwrap_or_else(|| panic!("no report: {:?} / {output:?}", run.error()))
 }
 
-fn file_of<'a>(report: &'a rustpy_run::CoverageReport, script: &Path) -> &'a rustpy_run::FileCoverage {
+fn file_of<'a>(
+    report: &'a rustpy_run::CoverageReport,
+    script: &Path,
+) -> &'a rustpy_run::FileCoverage {
     let canonical = script.canonicalize().unwrap_or(script.to_path_buf());
-    report.files.iter().find(|f| f.path == script || f.path == canonical).unwrap_or_else(|| panic!("{} missing from report: {:?}", script.display(), report.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>()))
+    report
+        .files
+        .iter()
+        .find(|f| f.path == script || f.path == canonical)
+        .unwrap_or_else(|| {
+            panic!(
+                "{} missing from report: {:?}",
+                script.display(),
+                report
+                    .files
+                    .iter()
+                    .map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
+            )
+        })
 }
 
 #[test]
@@ -226,7 +348,11 @@ fn coverage_partial_lines_kept_data_import_and_html_report() {
     let interp = interpreter(&py);
     let cfg = RunConfig::for_script(&script);
     let run = run_with_coverage(5, &cfg, Some(&interp), dir.path()).expect("coverage starts");
-    assert!(run.command_line.contains("--branch"), "{}", run.command_line);
+    assert!(
+        run.command_line.contains("--branch"),
+        "{}",
+        run.command_line
+    );
     let report = finish(run);
     assert!(report.branch);
     let f = file_of(&report, &script);
@@ -236,7 +362,12 @@ fn coverage_partial_lines_kept_data_import_and_html_report() {
     assert_eq!(f.line_state(20), Some(LineCoverage::Missed));
     // The `for` loop ran its body and left: fully covered.
     assert_eq!(f.line_state(6), Some(LineCoverage::Covered));
-    assert!(f.num_branches > f.covered_branches && f.covered_branches > 0, "{} / {}", f.covered_branches, f.num_branches);
+    assert!(
+        f.num_branches > f.covered_branches && f.covered_branches > 0,
+        "{} / {}",
+        f.covered_branches,
+        f.num_branches
+    );
     assert!(f.branch_percent().unwrap() < 100.0);
 
     // The data file is kept in the project for the HTML report and re-import.
@@ -245,15 +376,25 @@ fn coverage_partial_lines_kept_data_import_and_html_report() {
     assert!(data.is_file());
     let imported = import_report(&data, dir.path(), &py).expect("import .coverage");
     let g = file_of(&imported, &script);
-    assert_eq!((&g.executed, &g.missing, &g.partial), (&f.executed, &f.missing, &f.partial));
+    assert_eq!(
+        (&g.executed, &g.missing, &g.partial),
+        (&f.executed, &f.missing, &f.partial)
+    );
     assert_eq!(imported.data_file.as_deref(), Some(data.as_path()));
-    let index = html_report(&py, &data, None, &dir.path().join("htmlcov"), dir.path()).expect("html report");
+    let index = html_report(&py, &data, None, &dir.path().join("htmlcov"), dir.path())
+        .expect("html report");
     assert!(index.ends_with("index.html") && index.is_file());
     assert!(std::fs::read_to_string(&index).unwrap().contains("prog.py"));
 
     // coverage.json written by coverage.py itself imports too.
     let json = dir.path().join("coverage.json");
-    let status = std::process::Command::new(&py).args(["-m", "coverage", "json", "-q", "-o"]).arg(&json).arg(format!("--data-file={}", data.display())).current_dir(dir.path()).status().unwrap();
+    let status = std::process::Command::new(&py)
+        .args(["-m", "coverage", "json", "-q", "-o"])
+        .arg(&json)
+        .arg(format!("--data-file={}", data.display()))
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
     assert!(status.success());
     let from_json = import_report(&json, dir.path(), &py).expect("import json");
     assert_eq!(file_of(&from_json, &script).partial, f.partial);
@@ -263,8 +404,19 @@ fn coverage_partial_lines_kept_data_import_and_html_report() {
     assert!(import_report(&dir.path().join("junk.coverage"), dir.path(), &py).is_err());
 
     // Line coverage only.
-    let run = run_with_coverage_opts(6, &cfg, Some(&interp), dir.path(), &CoverageOptions { branch: false }).expect("coverage starts");
-    assert!(!run.command_line.contains("--branch"), "{}", run.command_line);
+    let run = run_with_coverage_opts(
+        6,
+        &cfg,
+        Some(&interp),
+        dir.path(),
+        &CoverageOptions { branch: false },
+    )
+    .expect("coverage starts");
+    assert!(
+        !run.command_line.contains("--branch"),
+        "{}",
+        run.command_line
+    );
     let report = finish(run);
     let f = file_of(&report, &script);
     assert!(!report.branch && f.partial.is_empty() && f.num_branches == 0);
@@ -287,12 +439,29 @@ fn coverage_honours_the_project_configuration() {
     let script = dir.path().join("prog.py");
     std::fs::write(&script, SCRIPT).unwrap();
     std::fs::write(dir.path().join("pyproject.toml"), "[tool.coverage.run]\nsource = [\".\"]\n\n[tool.coverage.report]\nexclude_lines = [\"never called\"]\n").unwrap();
-    let run = run_with_coverage(7, &RunConfig::for_script(&script), Some(&interp), dir.path()).expect("coverage starts");
-    assert!(!run.command_line.contains("--source="), "{}", run.command_line);
-    assert!(!run.command_line.contains("--rcfile="), "{}", run.command_line);
+    let run = run_with_coverage(
+        7,
+        &RunConfig::for_script(&script),
+        Some(&interp),
+        dir.path(),
+    )
+    .expect("coverage starts");
+    assert!(
+        !run.command_line.contains("--source="),
+        "{}",
+        run.command_line
+    );
+    assert!(
+        !run.command_line.contains("--rcfile="),
+        "{}",
+        run.command_line
+    );
     let report = finish(run);
     // exclude_lines from the configuration applied.
-    assert_eq!(file_of(&report, &script).line_state(12), Some(LineCoverage::Excluded));
+    assert_eq!(
+        file_of(&report, &script).line_state(12),
+        Some(LineCoverage::Excluded)
+    );
 
     // A script run from a subdirectory: the root's .coveragerc is passed explicitly
     // and the project is still measured as a whole.
@@ -301,15 +470,37 @@ fn coverage_honours_the_project_configuration() {
     std::fs::create_dir_all(&app).unwrap();
     let script = app.join("prog.py");
     std::fs::write(&script, SCRIPT).unwrap();
-    std::fs::write(dir.path().join(".coveragerc"), "[run]\nsource = app\n\n[report]\nexclude_lines =\n    never called\n").unwrap();
+    std::fs::write(
+        dir.path().join(".coveragerc"),
+        "[run]\nsource = app\n\n[report]\nexclude_lines =\n    never called\n",
+    )
+    .unwrap();
     let cfg = RunConfig::for_script(&script);
     assert_eq!(cfg.working_dir.as_deref(), Some(app.as_path()));
     let run = run_with_coverage(8, &cfg, Some(&interp), dir.path()).expect("coverage starts");
-    assert!(run.command_line.contains(&format!("--rcfile={}", dir.path().join(".coveragerc").display())), "{}", run.command_line);
-    assert!(run.command_line.contains(&format!("--source={}", dir.path().display())), "{}", run.command_line);
+    assert!(
+        run.command_line.contains(&format!(
+            "--rcfile={}",
+            dir.path().join(".coveragerc").display()
+        )),
+        "{}",
+        run.command_line
+    );
+    assert!(
+        run.command_line
+            .contains(&format!("--source={}", dir.path().display())),
+        "{}",
+        run.command_line
+    );
     let report = finish(run);
-    assert_eq!(file_of(&report, &script).line_state(12), Some(LineCoverage::Excluded));
-    assert_eq!(report.rcfile.as_deref(), Some(dir.path().join(".coveragerc").as_path()));
+    assert_eq!(
+        file_of(&report, &script).line_state(12),
+        Some(LineCoverage::Excluded)
+    );
+    assert_eq!(
+        report.rcfile.as_deref(),
+        Some(dir.path().join(".coveragerc").as_path())
+    );
 }
 
 /// "Redirect input from" applies to the profiler and coverage runs too.
@@ -321,18 +512,30 @@ fn measured_runs_read_the_redirected_input() {
     };
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("echo_input.py");
-    std::fs::write(&script, "import sys\nprint('input:', sys.stdin.read().strip())\n").unwrap();
+    std::fs::write(
+        &script,
+        "import sys\nprint('input:', sys.stdin.read().strip())\n",
+    )
+    .unwrap();
     std::fs::write(dir.path().join("input.txt"), "from the file\n").unwrap();
     let mut cfg = RunConfig::for_script(&script);
     cfg.redirect_input = Some(PathBuf::from("input.txt"));
     let interp = interpreter(&py);
     type Poll = Box<dyn FnMut() -> (Vec<(String, bool)>, bool)>;
     let mut runs: Vec<(&str, Poll)> = Vec::new();
-    let mut profile = run_with_profiler(21, &cfg, Some(&interp), dir.path()).expect("profiler starts");
-    runs.push(("profiler", Box::new(move || (profile.poll(), profile.is_running()))));
+    let mut profile =
+        run_with_profiler(21, &cfg, Some(&interp), dir.path()).expect("profiler starts");
+    runs.push((
+        "profiler",
+        Box::new(move || (profile.poll(), profile.is_running())),
+    ));
     if coverage_available(&py) {
-        let mut coverage = run_with_coverage(22, &cfg, Some(&interp), dir.path()).expect("coverage starts");
-        runs.push(("coverage", Box::new(move || (coverage.poll(), coverage.is_running()))));
+        let mut coverage =
+            run_with_coverage(22, &cfg, Some(&interp), dir.path()).expect("coverage starts");
+        runs.push((
+            "coverage",
+            Box::new(move || (coverage.poll(), coverage.is_running())),
+        ));
     }
     for (name, mut poll) in runs {
         let mut output: Vec<(String, bool)> = Vec::new();
@@ -346,6 +549,11 @@ fn measured_runs_read_the_redirected_input() {
         );
         assert!(finished, "{name} run did not finish: {output:?}");
         output.extend(poll().0);
-        assert!(output.iter().any(|(l, err)| !*err && l == "input: from the file"), "{name}: {output:?}");
+        assert!(
+            output
+                .iter()
+                .any(|(l, err)| !*err && l == "input: from the file"),
+            "{name}: {output:?}"
+        );
     }
 }

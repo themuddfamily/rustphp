@@ -20,7 +20,11 @@ pub(super) struct OpenTaskState {
 
 /// `owner/repo` of a GitHub remote URL (https, ssh or scp-like syntax).
 pub(super) fn github_repo(url: &str) -> Option<(String, String)> {
-    let rest = url.strip_prefix("https://github.com/").or_else(|| url.strip_prefix("http://github.com/")).or_else(|| url.strip_prefix("git@github.com:")).or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("http://github.com/"))
+        .or_else(|| url.strip_prefix("git@github.com:"))
+        .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
     let rest = rest.trim_end_matches('/').trim_end_matches(".git");
     let mut parts = rest.splitn(2, '/');
     let owner = parts.next()?.to_string();
@@ -34,17 +38,32 @@ pub(super) fn github_repo(url: &str) -> Option<(String, String)> {
 /// Parses the GitHub issues API response (pull requests are skipped).
 pub(super) fn parse_github_issues(json: &str) -> Result<IssueList, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let arr = v.as_array().ok_or_else(|| v["message"].as_str().unwrap_or("unexpected response").to_string())?;
+    let arr = v.as_array().ok_or_else(|| {
+        v["message"]
+            .as_str()
+            .unwrap_or("unexpected response")
+            .to_string()
+    })?;
     Ok(arr
         .iter()
         .filter(|i| i.get("pull_request").is_none())
-        .filter_map(|i| Some((format!("#{}", i["number"].as_u64()?), i["title"].as_str()?.to_string(), i["html_url"].as_str().unwrap_or_default().to_string())))
+        .filter_map(|i| {
+            Some((
+                format!("#{}", i["number"].as_u64()?),
+                i["title"].as_str()?.to_string(),
+                i["html_url"].as_str().unwrap_or_default().to_string(),
+            ))
+        })
         .collect())
 }
 
 fn fetch_github_issues(owner: &str, repo: &str) -> Result<IssueList, String> {
     let url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state=open&per_page=50");
-    let agent = rustpy_net::agent_builder(&url).timeout_connect(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(15)).user_agent("rustpy-ide/0.1").build();
+    let agent = rustpy_net::agent_builder(&url)
+        .timeout_connect(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("rustpy-ide/0.1")
+        .build();
     let mut req = agent.get(&url).set("Accept", "application/vnd.github+json");
     if let Ok(token) = std::env::var("GITHUB_TOKEN") {
         req = req.set("Authorization", &format!("Bearer {token}"));
@@ -53,10 +72,16 @@ fn fetch_github_issues(owner: &str, repo: &str) -> Result<IssueList, String> {
         Ok(resp) => parse_github_issues(&resp.into_string().map_err(|e| e.to_string())?),
         Err(ureq::Error::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
-            let msg = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["message"].as_str().map(str::to_owned)).unwrap_or_default();
+            let msg = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v["message"].as_str().map(str::to_owned))
+                .unwrap_or_default();
             Err(format!("GitHub returned HTTP {code} {msg}"))
         }
-        Err(ureq::Error::Transport(t)) => Err(format!("cannot reach GitHub: {}", rustpy_net::describe_transport_error(&t))),
+        Err(ureq::Error::Transport(t)) => Err(format!(
+            "cannot reach GitHub: {}",
+            rustpy_net::describe_transport_error(&t)
+        )),
     }
 }
 
@@ -83,16 +108,25 @@ impl IdeApp {
                 .tabs
                 .iter()
                 .filter_map(|t| {
-                    t.state.path.clone().map(|path| t.view.session_position(&t.state).into_open_file_state(path, t.pinned))
+                    t.state.path.clone().map(|path| {
+                        t.view
+                            .session_position(&t.state)
+                            .into_open_file_state(path, t.pinned)
+                    })
                 })
                 .collect(),
-            active_file: self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()),
+            active_file: self
+                .active
+                .and_then(|i| self.tabs.get(i))
+                .and_then(|t| t.state.path.clone()),
         }
     }
 
     /// Saves modified files, closes the tabs (when `replace`) and opens `ctx`.
     pub(super) fn restore_context(&mut self, ctx: EditorContext, replace: bool) {
-        if !self.save_all() { return; }
+        if !self.save_all() {
+            return;
+        }
         if replace {
             while !self.tabs.is_empty() {
                 self.close_tab(self.tabs.len() - 1);
@@ -104,7 +138,11 @@ impl IdeApp {
             }
         }
         if let Some(active) = ctx.active_file {
-            if let Some(i) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(active.as_path())) {
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.state.path.as_deref() == Some(active.as_path()))
+            {
                 self.active = Some(i);
             }
         }
@@ -116,9 +154,26 @@ impl IdeApp {
             self.set_status("Open a project to use tasks");
             return;
         }
-        let remote = self.project.as_ref().and_then(|p| p.git.as_ref()).and_then(|g| g.remotes_with_urls().ok()).and_then(|rs| rs.into_iter().find_map(|(name, url)| github_repo(&url).map(|r| (name == "origin", r))));
+        let remote = self
+            .project
+            .as_ref()
+            .and_then(|p| p.git.as_ref())
+            .and_then(|g| g.remotes_with_urls().ok())
+            .and_then(|rs| {
+                rs.into_iter()
+                    .find_map(|(name, url)| github_repo(&url).map(|r| (name == "origin", r)))
+            });
         let has_git = self.project.as_ref().is_some_and(|p| p.git.is_some());
-        let mut st = OpenTaskState { query: String::new(), selected: 0, create_branch: false, clear_context: true, issues: Vec::new(), issues_rx: None, issues_status: None, has_git };
+        let mut st = OpenTaskState {
+            query: String::new(),
+            selected: 0,
+            create_branch: false,
+            clear_context: true,
+            issues: Vec::new(),
+            issues_rx: None,
+            issues_status: None,
+            has_git,
+        };
         if let Some((_, (owner, repo))) = remote {
             let (tx, rx) = std::sync::mpsc::channel();
             let (o, r) = (owner.clone(), repo.clone());
@@ -134,25 +189,39 @@ impl IdeApp {
     /// Switches to task `id` (stores the current context into the active task).
     pub(super) fn switch_task(&mut self, id: &str, create_branch: bool, clear_context: bool) {
         let current = self.current_context();
-        let Some(store) = self.task_store() else { return };
-        let Some(target) = store.switch_to(id, current) else { return };
-        let (summary, task_id, mut branch) = store.active_task().map(|t| (t.summary.clone(), t.id.clone(), t.branch.clone())).unwrap_or_default();
+        let Some(store) = self.task_store() else {
+            return;
+        };
+        let Some(target) = store.switch_to(id, current) else {
+            return;
+        };
+        let (summary, task_id, mut branch) = store
+            .active_task()
+            .map(|t| (t.summary.clone(), t.id.clone(), t.branch.clone()))
+            .unwrap_or_default();
         if create_branch && branch.is_none() {
             branch = Some(tasks::branch_name_for(&task_id, &summary));
         }
         let mut note = String::new();
         if let Some(running) = branch.as_ref().and(self.git_busy()) {
             // One Git operation at a time (a background push, fetch or pull runs).
-            note = format!(" (branch not switched: {})", running.trim_end_matches('…').to_lowercase());
+            note = format!(
+                " (branch not switched: {})",
+                running.trim_end_matches('…').to_lowercase()
+            );
         } else if let Some(b) = branch.clone() {
-            let result = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g, &p.root))).map(|(g, root)| {
-                crate::git_panel::snapshot_working_tree(g, root, "Before checkout", false);
-                if g.branches().iter().any(|x| x.name == b && !x.is_remote) {
-                    g.checkout_branch(&b)
-                } else {
-                    g.create_branch(&b, true)
-                }
-            });
+            let result = self
+                .project
+                .as_ref()
+                .and_then(|p| p.git.as_ref().map(|g| (g, &p.root)))
+                .map(|(g, root)| {
+                    crate::git_panel::snapshot_working_tree(g, root, "Before checkout", false);
+                    if g.branches().iter().any(|x| x.name == b && !x.is_remote) {
+                        g.checkout_branch(&b)
+                    } else {
+                        g.create_branch(&b, true)
+                    }
+                });
             match result {
                 Some(Ok(())) => {
                     if let Some(t) = self.task_store().and_then(|s| s.active_task_mut()) {
@@ -172,32 +241,66 @@ impl IdeApp {
     }
 
     pub(super) fn open_switch_task_popup(&mut self) {
-        let Some(store) = self.task_store() else { return };
+        let Some(store) = self.task_store() else {
+            return;
+        };
         let active = store.active.clone();
         let rows: Vec<(String, String)> = store
             .recent_open()
             .iter()
             .map(|t| {
-                let mark = if Some(&t.id) == active.as_ref() { " (active)" } else { "" };
-                let key = if t.id == DEFAULT_TASK_ID || t.id.starts_with("local-") { "task".to_string() } else { t.id.clone() };
-                (key, format!("{}{} · {}", t.summary, mark, tasks::format_duration(t.time_spent)))
+                let mark = if Some(&t.id) == active.as_ref() {
+                    " (active)"
+                } else {
+                    ""
+                };
+                let key = if t.id == DEFAULT_TASK_ID || t.id.starts_with("local-") {
+                    "task".to_string()
+                } else {
+                    t.id.clone()
+                };
+                (
+                    key,
+                    format!(
+                        "{}{} · {}",
+                        t.summary,
+                        mark,
+                        tasks::format_duration(t.time_spent)
+                    ),
+                )
             })
             .collect();
         let ids: Vec<String> = store.recent_open().iter().map(|t| t.id.clone()).collect();
         self.task_choice_ids = ids;
-        self.choice = Some(ChoicePopup::new(ChoiceKind::SwitchTask, "Switch to Task".into(), rows));
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::SwitchTask,
+            "Switch to Task".into(),
+            rows,
+        ));
     }
 
     pub(super) fn open_load_context_popup(&mut self) {
-        let Some(store) = self.task_store() else { return };
+        let Some(store) = self.task_store() else {
+            return;
+        };
         let mut rows = Vec::new();
         let mut ids = Vec::new();
         for c in &store.contexts {
-            rows.push(("context".to_string(), format!("{} · {} file(s)", c.name, c.context.open_files.len())));
+            rows.push((
+                "context".to_string(),
+                format!("{} · {} file(s)", c.name, c.context.open_files.len()),
+            ));
             ids.push(format!("ctx:{}", c.name));
         }
-        for t in store.tasks.iter().filter(|t| !t.context.open_files.is_empty()) {
-            rows.push(("task".to_string(), format!("{} · {} file(s)", t.summary, t.context.open_files.len())));
+        for t in store
+            .tasks
+            .iter()
+            .filter(|t| !t.context.open_files.is_empty())
+        {
+            rows.push((
+                "task".to_string(),
+                format!("{} · {} file(s)", t.summary, t.context.open_files.len()),
+            ));
             ids.push(format!("task:{}", t.id));
         }
         if rows.is_empty() {
@@ -205,20 +308,31 @@ impl IdeApp {
             return;
         }
         self.task_choice_ids = ids;
-        self.choice = Some(ChoicePopup::new(ChoiceKind::LoadContext, "Load Context".into(), rows));
+        self.choice = Some(ChoicePopup::new(
+            ChoiceKind::LoadContext,
+            "Load Context".into(),
+            rows,
+        ));
     }
 
     /// Handles a pick from the Switch Task / Load Context popups.
     pub(super) fn apply_task_choice(&mut self, kind: ChoiceKind, idx: usize) {
-        let Some(id) = self.task_choice_ids.get(idx).cloned() else { return };
+        let Some(id) = self.task_choice_ids.get(idx).cloned() else {
+            return;
+        };
         match kind {
             ChoiceKind::SwitchTask => self.switch_task(&id, false, true),
             ChoiceKind::LoadContext => {
                 let ctx = self.task_store().and_then(|s| {
                     if let Some(name) = id.strip_prefix("ctx:") {
-                        s.contexts.iter().find(|c| c.name == name).map(|c| c.context.clone())
+                        s.contexts
+                            .iter()
+                            .find(|c| c.name == name)
+                            .map(|c| c.context.clone())
                     } else {
-                        id.strip_prefix("task:").and_then(|t| s.get(t)).map(|t| t.context.clone())
+                        id.strip_prefix("task:")
+                            .and_then(|t| s.get(t))
+                            .map(|t| t.context.clone())
                     }
                 });
                 if let Some(ctx) = ctx {
@@ -231,8 +345,13 @@ impl IdeApp {
 
     pub(super) fn close_active_task(&mut self) {
         let current = self.current_context();
-        let Some(store) = self.task_store() else { return };
-        let name = store.active_task().map(|t| t.summary.clone()).unwrap_or_default();
+        let Some(store) = self.task_store() else {
+            return;
+        };
+        let name = store
+            .active_task()
+            .map(|t| t.summary.clone())
+            .unwrap_or_default();
         match store.close_active(current) {
             Some(ctx) => {
                 self.restore_context(ctx, true);
@@ -246,7 +365,13 @@ impl IdeApp {
     /// Accumulates active time for the current task (window focused and the
     /// user active within the last five minutes).
     pub(super) fn tasks_tick(&mut self, ctx: &egui::Context) {
-        let (now, focused, active_input) = ctx.input(|i| (i.time, i.focused, !i.events.is_empty() || i.pointer.is_moving()));
+        let (now, focused, active_input) = ctx.input(|i| {
+            (
+                i.time,
+                i.focused,
+                !i.events.is_empty() || i.pointer.is_moving(),
+            )
+        });
         if active_input {
             self.last_user_input = now;
         }
@@ -285,12 +410,23 @@ impl IdeApp {
         let q = st.query.trim().to_lowercase();
         let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
         if !q.is_empty() {
-            rows.push((String::new(), format!("Create new task '{}'", st.query.trim()), None));
+            rows.push((
+                String::new(),
+                format!("Create new task '{}'", st.query.trim()),
+                None,
+            ));
         }
         if let Some(store) = self.task_store() {
             for t in store.recent_open() {
-                if q.is_empty() || t.summary.to_lowercase().contains(&q) || t.id.to_lowercase().contains(&q) {
-                    rows.push((t.id.clone(), format!("{}  ({})", t.summary, tasks::format_duration(t.time_spent)), t.url.clone()));
+                if q.is_empty()
+                    || t.summary.to_lowercase().contains(&q)
+                    || t.id.to_lowercase().contains(&q)
+                {
+                    rows.push((
+                        t.id.clone(),
+                        format!("{}  ({})", t.summary, tasks::format_duration(t.time_spent)),
+                        t.url.clone(),
+                    ));
                 }
             }
             for (id, title, url) in &st.issues {
@@ -298,7 +434,11 @@ impl IdeApp {
                     continue;
                 }
                 if q.is_empty() || title.to_lowercase().contains(&q) || id.contains(&q) {
-                    rows.push((format!("issue:{id}"), format!("{id} {title}"), Some(url.clone())));
+                    rows.push((
+                        format!("issue:{id}"),
+                        format!("{id} {title}"),
+                        Some(url.clone()),
+                    ));
                 }
             }
         }
@@ -306,54 +446,80 @@ impl IdeApp {
         let mut chosen: Option<usize> = None;
         let mut open = true;
         let mut cancel = false;
-        egui::Window::new("Open Task").collapsible(false).resizable(true).default_width(560.0).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 90.0)).open(&mut open).show(ctx, |ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut st.query).hint_text("Task name or issue (e.g. #42)").desired_width(f32::INFINITY));
-            r.request_focus();
-            if r.changed() {
-                st.selected = 0;
-            }
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                for (i, (id, label, url)) in rows.iter().enumerate() {
-                    let text = egui::RichText::new(label).color(if id.is_empty() { theme.accent } else { theme.text });
-                    let resp = ui.selectable_label(i == st.selected, text);
-                    let resp = match url {
-                        Some(u) if !u.is_empty() => resp.on_hover_text(u),
-                        _ => resp,
-                    };
-                    if resp.clicked() {
-                        chosen = Some(i);
+        egui::Window::new("Open Task")
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 90.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut st.query)
+                        .hint_text("Task name or issue (e.g. #42)")
+                        .desired_width(f32::INFINITY),
+                );
+                r.request_focus();
+                if r.changed() {
+                    st.selected = 0;
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for (i, (id, label, url)) in rows.iter().enumerate() {
+                            let text = egui::RichText::new(label).color(if id.is_empty() {
+                                theme.accent
+                            } else {
+                                theme.text
+                            });
+                            let resp = ui.selectable_label(i == st.selected, text);
+                            let resp = match url {
+                                Some(u) if !u.is_empty() => resp.on_hover_text(u),
+                                _ => resp,
+                            };
+                            if resp.clicked() {
+                                chosen = Some(i);
+                            }
+                        }
+                    });
+                if let Some(s) = &st.issues_status {
+                    ui.label(egui::RichText::new(s).color(theme.text_dim).small());
+                }
+                ui.horizontal(|ui| {
+                    ui.add_enabled(
+                        st.has_git,
+                        egui::Checkbox::new(&mut st.create_branch, "Create/checkout branch"),
+                    );
+                    ui.checkbox(&mut st.clear_context, "Clear context (close open files)");
+                });
+                ui.input(|i| {
+                    if i.key_pressed(egui::Key::ArrowDown) {
+                        st.selected = (st.selected + 1).min(rows.len().saturating_sub(1));
                     }
-                }
+                    if i.key_pressed(egui::Key::ArrowUp) {
+                        st.selected = st.selected.saturating_sub(1);
+                    }
+                    if i.key_pressed(egui::Key::Enter) && !rows.is_empty() {
+                        chosen = Some(st.selected);
+                    }
+                    if i.key_pressed(egui::Key::Escape) {
+                        cancel = true;
+                    }
+                });
             });
-            if let Some(s) = &st.issues_status {
-                ui.label(egui::RichText::new(s).color(theme.text_dim).small());
-            }
-            ui.horizontal(|ui| {
-                ui.add_enabled(st.has_git, egui::Checkbox::new(&mut st.create_branch, "Create/checkout branch"));
-                ui.checkbox(&mut st.clear_context, "Clear context (close open files)");
-            });
-            ui.input(|i| {
-                if i.key_pressed(egui::Key::ArrowDown) {
-                    st.selected = (st.selected + 1).min(rows.len().saturating_sub(1));
-                }
-                if i.key_pressed(egui::Key::ArrowUp) {
-                    st.selected = st.selected.saturating_sub(1);
-                }
-                if i.key_pressed(egui::Key::Enter) && !rows.is_empty() {
-                    chosen = Some(st.selected);
-                }
-                if i.key_pressed(egui::Key::Escape) {
-                    cancel = true;
-                }
-            });
-        });
         if let Some(i) = chosen {
             let (id, _, url) = rows[i].clone();
             let summary = st.query.trim().to_string();
             let id = if id.is_empty() {
-                self.task_store().map(|s| s.create_local(&summary)).unwrap_or_default()
+                self.task_store()
+                    .map(|s| s.create_local(&summary))
+                    .unwrap_or_default()
             } else if let Some(issue) = id.strip_prefix("issue:") {
-                let title = st.issues.iter().find(|(k, _, _)| k == issue).map(|(_, t, _)| t.clone()).unwrap_or_default();
+                let title = st
+                    .issues
+                    .iter()
+                    .find(|(k, _, _)| k == issue)
+                    .map(|(_, t, _)| t.clone())
+                    .unwrap_or_default();
                 if let Some(s) = self.task_store() {
                     s.upsert_issue(issue, &title, url);
                 }
@@ -378,9 +544,18 @@ mod tests {
 
     #[test]
     fn github_remote_urls() {
-        assert_eq!(github_repo("https://github.com/rustpy/rustpy.git"), Some(("rustpy".into(), "rustpy".into())));
-        assert_eq!(github_repo("git@github.com:owner/repo.git"), Some(("owner".into(), "repo".into())));
-        assert_eq!(github_repo("ssh://git@github.com/owner/repo"), Some(("owner".into(), "repo".into())));
+        assert_eq!(
+            github_repo("https://github.com/rustpy/rustpy.git"),
+            Some(("rustpy".into(), "rustpy".into()))
+        );
+        assert_eq!(
+            github_repo("git@github.com:owner/repo.git"),
+            Some(("owner".into(), "repo".into()))
+        );
+        assert_eq!(
+            github_repo("ssh://git@github.com/owner/repo"),
+            Some(("owner".into(), "repo".into()))
+        );
         assert_eq!(github_repo("https://gitlab.com/owner/repo.git"), None);
         assert_eq!(github_repo("https://github.com/owner"), None);
     }
@@ -389,7 +564,17 @@ mod tests {
     fn issues_json_skips_pull_requests() {
         let json = r#"[{"number":1,"title":"Bug","html_url":"https://github.com/o/r/issues/1"},{"number":2,"title":"PR","html_url":"u","pull_request":{}}]"#;
         let list = parse_github_issues(json).unwrap();
-        assert_eq!(list, vec![("#1".to_string(), "Bug".to_string(), "https://github.com/o/r/issues/1".to_string())]);
-        assert_eq!(parse_github_issues(r#"{"message":"Not Found"}"#), Err("Not Found".to_string()));
+        assert_eq!(
+            list,
+            vec![(
+                "#1".to_string(),
+                "Bug".to_string(),
+                "https://github.com/o/r/issues/1".to_string()
+            )]
+        );
+        assert_eq!(
+            parse_github_issues(r#"{"message":"Not Found"}"#),
+            Err("Not Found".to_string())
+        );
     }
 }

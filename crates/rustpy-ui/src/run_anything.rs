@@ -51,32 +51,83 @@ pub enum LauncherEvent {
     LaunchCurrentFile(RunMode),
     EditConfigurations,
     /// Run Anything: execute a command line (`debug` from Shift+Enter).
-    Command { line: String, debug: bool },
+    Command {
+        line: String,
+        debug: bool,
+    },
     /// Stop the given processes (all of them for "Stop All").
     Stop(Vec<StopItem>),
     /// The `$Prompt$` answer for a configuration launch; `replaces` is the
     /// Run session a Rerun replaces once the launch starts.
-    Prompted { cfg: Box<RunConfig>, mode: RunMode, answer: String, replaces: Option<u64> },
+    Prompted {
+        cfg: Box<RunConfig>,
+        mode: RunMode,
+        answer: String,
+        replaces: Option<u64>,
+    },
 }
 
 /// How a Run Anything command line is executed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandPlan {
     /// pytest in the Test Runner: targets (paths / node ids) and other arguments.
-    Pytest { targets: Vec<String>, args: Vec<String> },
+    Pytest {
+        targets: Vec<String>,
+        args: Vec<String>,
+    },
     /// `python [opts] script.py args` or `script.py args`: a script run with the project interpreter.
-    Script { interpreter_options: Vec<String>, script: String, args: Vec<String> },
+    Script {
+        interpreter_options: Vec<String>,
+        script: String,
+        args: Vec<String>,
+    },
     /// A process; `program: None` means the project interpreter.
-    Process { program: Option<String>, args: Vec<String> },
+    Process {
+        program: Option<String>,
+        args: Vec<String>,
+    },
 }
 
 /// pytest options that take a separate value (`-k EXPR`).
-const PYTEST_VALUE_OPTIONS: &[&str] = &["-k", "-m", "-p", "-c", "-o", "-n", "-W", "-r", "--tb", "--maxfail", "--rootdir", "--deselect", "--ignore", "--ignore-glob", "--durations", "--junitxml", "--basetemp", "--confcutdir", "--log-level", "--cov", "--cov-report", "--dist", "--import-mode", "--capture", "--color", "--override-ini", "--lf-no-failures"];
+const PYTEST_VALUE_OPTIONS: &[&str] = &[
+    "-k",
+    "-m",
+    "-p",
+    "-c",
+    "-o",
+    "-n",
+    "-W",
+    "-r",
+    "--tb",
+    "--maxfail",
+    "--rootdir",
+    "--deselect",
+    "--ignore",
+    "--ignore-glob",
+    "--durations",
+    "--junitxml",
+    "--basetemp",
+    "--confcutdir",
+    "--log-level",
+    "--cov",
+    "--cov-report",
+    "--dist",
+    "--import-mode",
+    "--capture",
+    "--color",
+    "--override-ini",
+    "--lf-no-failures",
+];
 
 fn is_python(token: &str) -> bool {
-    let name = Path::new(token).file_name().and_then(|n| n.to_str()).unwrap_or(token);
+    let name = Path::new(token)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(token);
     let name = name.strip_suffix(".exe").unwrap_or(name);
-    name == "python" || name == "py" || (name.starts_with("python") && name[6..].chars().all(|c| c.is_ascii_digit() || c == '.'))
+    name == "python"
+        || name == "py"
+        || (name.starts_with("python") && name[6..].chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 fn split_pytest_args(args: &[String], root: &Path) -> (Vec<String>, Vec<String>) {
@@ -92,7 +143,11 @@ fn split_pytest_args(args: &[String], root: &Path) -> (Vec<String>, Vec<String>)
             rest.push(a.clone());
         } else {
             let file = a.split("::").next().unwrap_or(a);
-            if a.contains("::") || file.ends_with(".py") || root.join(file).exists() || Path::new(file).is_absolute() {
+            if a.contains("::")
+                || file.ends_with(".py")
+                || root.join(file).exists()
+                || Path::new(file).is_absolute()
+            {
                 targets.push(a.clone());
             } else {
                 rest.push(a.clone());
@@ -117,26 +172,55 @@ pub fn plan_command(line: &str, root: &Path) -> Option<CommandPlan> {
             if !a.starts_with('-') || a == "-m" || a == "-c" {
                 break;
             }
-            n += if (a == "-X" || a == "-W") && n + 1 < rest.len() { 2 } else { 1 };
+            n += if (a == "-X" || a == "-W") && n + 1 < rest.len() {
+                2
+            } else {
+                1
+            };
         }
         let options = rest[..n].to_vec();
         let after = &rest[n..];
-        if after.first().map(String::as_str) == Some("-m") && after.get(1).map(String::as_str) == Some("pytest") {
+        if after.first().map(String::as_str) == Some("-m")
+            && after.get(1).map(String::as_str) == Some("pytest")
+        {
             let (targets, args) = split_pytest_args(&after[2..], root);
             return Some(CommandPlan::Pytest { targets, args });
         }
-        if let Some(script) = after.first().filter(|s| s.ends_with(".py") || s.ends_with(".pyw")) {
-            return Some(CommandPlan::Script { interpreter_options: options, script: script.clone(), args: after[1..].to_vec() });
+        if let Some(script) = after
+            .first()
+            .filter(|s| s.ends_with(".py") || s.ends_with(".pyw"))
+        {
+            return Some(CommandPlan::Script {
+                interpreter_options: options,
+                script: script.clone(),
+                args: after[1..].to_vec(),
+            });
         }
-        return Some(CommandPlan::Process { program: None, args: rest.to_vec() });
+        return Some(CommandPlan::Process {
+            program: None,
+            args: rest.to_vec(),
+        });
     }
     if first == "pip" || first == "pip3" {
-        return Some(CommandPlan::Process { program: None, args: ["-m".to_string(), "pip".to_string()].into_iter().chain(rest.iter().cloned()).collect() });
+        return Some(CommandPlan::Process {
+            program: None,
+            args: ["-m".to_string(), "pip".to_string()]
+                .into_iter()
+                .chain(rest.iter().cloned())
+                .collect(),
+        });
     }
     if first.ends_with(".py") {
-        return Some(CommandPlan::Script { interpreter_options: Vec::new(), script: first.clone(), args: rest.to_vec() });
+        return Some(CommandPlan::Script {
+            interpreter_options: Vec::new(),
+            script: first.clone(),
+            args: rest.to_vec(),
+        });
     }
-    Some(CommandPlan::Process { program: Some(first.clone()), args: rest.to_vec() })
+    Some(CommandPlan::Process {
+        program: Some(first.clone()),
+        args: rest.to_vec(),
+    })
 }
 
 /// Joins arguments into a parameter string that [`RunConfig::split_args`] splits back.
@@ -184,9 +268,21 @@ pub struct AnythingState {
 
 pub enum Popup {
     Anything(AnythingState),
-    Chooser { debug: bool, selected: usize },
-    Stop { items: Vec<StopItem>, selected: usize },
-    Prompt { cfg: Box<RunConfig>, mode: RunMode, input: String, focus: bool, replaces: Option<u64> },
+    Chooser {
+        debug: bool,
+        selected: usize,
+    },
+    Stop {
+        items: Vec<StopItem>,
+        selected: usize,
+    },
+    Prompt {
+        cfg: Box<RunConfig>,
+        mode: RunMode,
+        input: String,
+        focus: bool,
+        replaces: Option<u64>,
+    },
 }
 
 /// Launcher popups and their persistent bits (lives in the Run tool window state).
@@ -230,7 +326,13 @@ impl Launcher {
 
     pub fn open_anything(&mut self, root: &Path) {
         self.load_history(root);
-        self.popup = Some(Popup::Anything(AnythingState { query: String::new(), selected: 0, focus: true, py_files: None, last_query: String::new() }));
+        self.popup = Some(Popup::Anything(AnythingState {
+            query: String::new(),
+            selected: 0,
+            focus: true,
+            py_files: None,
+            last_query: String::new(),
+        }));
     }
 
     /// Opens the Run… (or Debug…) chooser with the selected configuration
@@ -238,10 +340,15 @@ impl Launcher {
     pub fn open_chooser(&mut self, debug: bool, input: &LauncherInput) {
         let items = chooser_items(input);
         let selected = match input.selected_config {
-            Some(name) => items.iter().position(|i| matches!(i, ChooserItem::Config(n, _) if n == name)),
+            Some(name) => items
+                .iter()
+                .position(|i| matches!(i, ChooserItem::Config(n, _) if n == name)),
             None => items.iter().position(|i| *i == ChooserItem::CurrentFile),
         };
-        self.popup = Some(Popup::Chooser { debug, selected: selected.unwrap_or(0) });
+        self.popup = Some(Popup::Chooser {
+            debug,
+            selected: selected.unwrap_or(0),
+        });
         self.shown_selection = None;
     }
 
@@ -252,14 +359,23 @@ impl Launcher {
     /// Asks for the `$Prompt$` value of a launch; `replaces`: the Run session
     /// a Rerun replaces (it keeps running when the prompt is cancelled).
     pub fn open_prompt(&mut self, cfg: RunConfig, mode: RunMode, replaces: Option<u64>) {
-        self.popup = Some(Popup::Prompt { cfg: Box::new(cfg), mode, input: String::new(), focus: true, replaces });
+        self.popup = Some(Popup::Prompt {
+            cfg: Box::new(cfg),
+            mode,
+            input: String::new(),
+            focus: true,
+            replaces,
+        });
     }
 
     fn load_history(&mut self, root: &Path) {
         if self.history_root.as_deref() == Some(root) {
             return;
         }
-        self.history = std::fs::read_to_string(root.join(".rustpy").join(HISTORY_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        self.history = std::fs::read_to_string(root.join(".rustpy").join(HISTORY_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         self.history_root = Some(root.to_path_buf());
     }
 
@@ -294,7 +410,13 @@ impl Launcher {
         ui.input(|i| {
             for e in &i.events {
                 match e {
-                    egui::Event::Key { key: egui::Key::ControlLeft | egui::Key::ControlRight, pressed: true, repeat: false, modifiers, .. } if !modifiers.shift && !modifiers.alt => {
+                    egui::Event::Key {
+                        key: egui::Key::ControlLeft | egui::Key::ControlRight,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if !modifiers.shift && !modifiers.alt => {
                         if self.ctrl_clean && now - self.last_ctrl < 0.35 {
                             fired = true;
                             self.ctrl_clean = false;
@@ -304,8 +426,13 @@ impl Launcher {
                             self.last_ctrl = now;
                         }
                     }
-                    egui::Event::Key { key: egui::Key::ControlLeft | egui::Key::ControlRight, .. } => {}
-                    egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. } | egui::Event::Text(_) => self.ctrl_clean = false,
+                    egui::Event::Key {
+                        key: egui::Key::ControlLeft | egui::Key::ControlRight,
+                        ..
+                    } => {}
+                    egui::Event::Key { pressed: true, .. }
+                    | egui::Event::PointerButton { pressed: true, .. }
+                    | egui::Event::Text(_) => self.ctrl_clean = false,
                     _ => {}
                 }
             }
@@ -316,15 +443,33 @@ impl Launcher {
     /// Keyboard handling for popups without a text field (choosers, Stop
     /// picker): consumes their keys so the editor does not see them. Returns
     /// true while any launcher popup is open (other shortcuts are skipped).
-    pub fn intercept_keys(&mut self, ui: &mut egui::Ui, input: &LauncherInput) -> (bool, Vec<LauncherEvent>) {
+    pub fn intercept_keys(
+        &mut self,
+        ui: &mut egui::Ui,
+        input: &LauncherInput,
+    ) -> (bool, Vec<LauncherEvent>) {
         let mut events = Vec::new();
-        let Some(popup) = &mut self.popup else { return (false, events) };
+        let Some(popup) = &mut self.popup else {
+            return (false, events);
+        };
         let n = match popup {
             Popup::Chooser { .. } => chooser_items(input).len(),
             Popup::Stop { items, .. } => items.len() + 1,
             Popup::Anything(_) | Popup::Prompt { .. } => return (true, events),
         };
-        let shift_pressed = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::ShiftLeft | egui::Key::ShiftRight, pressed: true, repeat: false, .. })));
+        let shift_pressed = ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::ShiftLeft | egui::Key::ShiftRight,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })
+        });
         let mut activate: Option<usize> = None;
         let mut close = false;
         ui.input_mut(|i| {
@@ -334,16 +479,32 @@ impl Launcher {
                     egui::Event::Key { key, pressed, .. } => {
                         if *pressed {
                             let selected = match popup {
-                                Popup::Chooser { selected, .. } | Popup::Stop { selected, .. } => selected,
+                                Popup::Chooser { selected, .. } | Popup::Stop { selected, .. } => {
+                                    selected
+                                }
                                 _ => unreachable!(),
                             };
                             match key {
-                                egui::Key::ArrowDown => *selected = (*selected + 1).min(n.saturating_sub(1)),
+                                egui::Key::ArrowDown => {
+                                    *selected = (*selected + 1).min(n.saturating_sub(1))
+                                }
                                 egui::Key::ArrowUp => *selected = selected.saturating_sub(1),
                                 egui::Key::Enter => activate = Some(*selected),
                                 egui::Key::Escape => close = true,
                                 k => {
-                                    let digit = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9].iter().position(|d| d == k);
+                                    let digit = [
+                                        egui::Key::Num1,
+                                        egui::Key::Num2,
+                                        egui::Key::Num3,
+                                        egui::Key::Num4,
+                                        egui::Key::Num5,
+                                        egui::Key::Num6,
+                                        egui::Key::Num7,
+                                        egui::Key::Num8,
+                                        egui::Key::Num9,
+                                    ]
+                                    .iter()
+                                    .position(|d| d == k);
                                     if let Some(d) = digit.filter(|d| *d < n) {
                                         activate = Some(d);
                                     }
@@ -398,9 +559,16 @@ impl Launcher {
     }
 
     /// Draws the open popup; returns what to launch.
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, input: &LauncherInput) -> Vec<LauncherEvent> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        input: &LauncherInput,
+    ) -> Vec<LauncherEvent> {
         let mut events = Vec::new();
-        let Some(popup) = self.popup.take() else { return events };
+        let Some(popup) = self.popup.take() else {
+            return events;
+        };
         let keep = match popup {
             Popup::Anything(mut st) => {
                 let keep = self.anything_ui(ctx, theme, input, &mut st, &mut events);
@@ -411,12 +579,23 @@ impl Launcher {
                 let mut toggle = false;
                 let items = chooser_items(input);
                 let title = if debug { "Debug" } else { "Run" };
-                let hint = if debug { "Press Shift to switch to Run" } else { "Press Shift to switch to Debug" };
+                let hint = if debug {
+                    "Press Shift to switch to Run"
+                } else {
+                    "Press Shift to switch to Debug"
+                };
                 let closed = popup_frame(ctx, theme, "run_chooser", 420.0, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(title).strong().color(theme.text));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button(if debug { "Switch to Run" } else { "Switch to Debug" }).clicked() {
+                            if ui
+                                .small_button(if debug {
+                                    "Switch to Run"
+                                } else {
+                                    "Switch to Debug"
+                                })
+                                .clicked()
+                            {
                                 toggle = true;
                             }
                             ui.label(egui::RichText::new(hint).color(theme.text_dim).small());
@@ -424,26 +603,56 @@ impl Launcher {
                     });
                     ui.separator();
                     // Many configurations scroll; the keyboard selection stays visible.
-                    let list_height = (items.len() as f32 * (24.0 + ui.spacing().item_spacing.y)).min(480.0);
+                    let list_height =
+                        (items.len() as f32 * (24.0 + ui.spacing().item_spacing.y)).min(480.0);
                     let shown = &mut self.shown_selection;
-                    egui::ScrollArea::vertical().max_height(480.0).min_scrolled_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
-                        for (idx, item) in items.iter().enumerate() {
-                            let (label, detail) = match item {
-                                ChooserItem::CurrentFile => (format!("Current File{}", input.current_file.as_ref().map(|f| format!(" ({f})")).unwrap_or_default()), String::new()),
-                                ChooserItem::Config(name, kind) => (name.clone(), kind.to_string()),
-                                ChooserItem::Edit => ("Edit Configurations…".to_string(), String::new()),
-                            };
-                            let number = if idx < 9 { format!("{}", idx + 1) } else { String::new() };
-                            let resp = row_response(ui, theme, idx == selected, &number, &label, &detail);
-                            if idx == selected && *shown != Some(selected) {
-                                resp.scroll_to_me(None);
-                                *shown = Some(selected);
+                    egui::ScrollArea::vertical()
+                        .max_height(480.0)
+                        .min_scrolled_height(list_height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (idx, item) in items.iter().enumerate() {
+                                let (label, detail) = match item {
+                                    ChooserItem::CurrentFile => (
+                                        format!(
+                                            "Current File{}",
+                                            input
+                                                .current_file
+                                                .as_ref()
+                                                .map(|f| format!(" ({f})"))
+                                                .unwrap_or_default()
+                                        ),
+                                        String::new(),
+                                    ),
+                                    ChooserItem::Config(name, kind) => {
+                                        (name.clone(), kind.to_string())
+                                    }
+                                    ChooserItem::Edit => {
+                                        ("Edit Configurations…".to_string(), String::new())
+                                    }
+                                };
+                                let number = if idx < 9 {
+                                    format!("{}", idx + 1)
+                                } else {
+                                    String::new()
+                                };
+                                let resp = row_response(
+                                    ui,
+                                    theme,
+                                    idx == selected,
+                                    &number,
+                                    &label,
+                                    &detail,
+                                );
+                                if idx == selected && *shown != Some(selected) {
+                                    resp.scroll_to_me(None);
+                                    *shown = Some(selected);
+                                }
+                                if resp.clicked() {
+                                    clicked = Some(idx);
+                                }
                             }
-                            if resp.clicked() {
-                                clicked = Some(idx);
-                            }
-                        }
-                    });
+                        });
                 });
                 if closed {
                     None
@@ -452,7 +661,10 @@ impl Launcher {
                     events.extend(self.activate(idx, input));
                     self.popup.take()
                 } else {
-                    Some(Popup::Chooser { debug: debug ^ toggle, selected })
+                    Some(Popup::Chooser {
+                        debug: debug ^ toggle,
+                        selected,
+                    })
                 }
             }
             Popup::Stop { items, selected } => {
@@ -461,7 +673,11 @@ impl Launcher {
                     ui.label(egui::RichText::new("Stop").strong().color(theme.text));
                     ui.separator();
                     for (idx, item) in items.iter().enumerate() {
-                        let number = if idx < 9 { format!("{}", idx + 1) } else { String::new() };
+                        let number = if idx < 9 {
+                            format!("{}", idx + 1)
+                        } else {
+                            String::new()
+                        };
                         if row(ui, theme, idx == selected, &number, &item.label(), "") {
                             clicked = Some(idx);
                         }
@@ -482,34 +698,59 @@ impl Launcher {
                     Some(Popup::Stop { items, selected })
                 }
             }
-            Popup::Prompt { cfg, mode, mut input, mut focus, replaces } => {
+            Popup::Prompt {
+                cfg,
+                mode,
+                mut input,
+                mut focus,
+                replaces,
+            } => {
                 let mut done: Option<bool> = None;
-                egui::Window::new("Enter Parameters").id(egui::Id::new("run_prompt")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-                    ui.label(format!("Value for $Prompt$ in '{}':", cfg.name));
-                    let resp = ui.add(egui::TextEdit::singleline(&mut input).desired_width(380.0));
-                    if focus {
-                        resp.request_focus();
-                        focus = false;
-                    }
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        done = Some(true);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button("OK").clicked() {
+                egui::Window::new("Enter Parameters")
+                    .id(egui::Id::new("run_prompt"))
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        ui.label(format!("Value for $Prompt$ in '{}':", cfg.name));
+                        let resp =
+                            ui.add(egui::TextEdit::singleline(&mut input).desired_width(380.0));
+                        if focus {
+                            resp.request_focus();
+                            focus = false;
+                        }
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             done = Some(true);
                         }
-                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            done = Some(false);
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("OK").clicked() {
+                                done = Some(true);
+                            }
+                            if ui.button("Cancel").clicked()
+                                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
+                                done = Some(false);
+                            }
+                        });
                     });
-                });
                 match done {
                     Some(true) => {
-                        events.push(LauncherEvent::Prompted { cfg, mode, answer: input, replaces });
+                        events.push(LauncherEvent::Prompted {
+                            cfg,
+                            mode,
+                            answer: input,
+                            replaces,
+                        });
                         None
                     }
                     Some(false) => None,
-                    None => Some(Popup::Prompt { cfg, mode, input, focus, replaces }),
+                    None => Some(Popup::Prompt {
+                        cfg,
+                        mode,
+                        input,
+                        focus,
+                        replaces,
+                    }),
                 }
             }
         };
@@ -524,19 +765,41 @@ impl Launcher {
         let q = query.trim();
         let ql = q.to_lowercase();
         let mut items = Vec::new();
-        let configs: Vec<AnythingItem> = input.configs.iter().filter(|c| ql.is_empty() || c.name.to_lowercase().contains(&ql)).map(|c| AnythingItem::Config(c.name.clone(), c.kind_label())).collect();
+        let configs: Vec<AnythingItem> = input
+            .configs
+            .iter()
+            .filter(|c| ql.is_empty() || c.name.to_lowercase().contains(&ql))
+            .map(|c| AnythingItem::Config(c.name.clone(), c.kind_label()))
+            .collect();
         if !q.is_empty() {
             items.extend(configs.iter().cloned());
             items.push(AnythingItem::Command(q.to_string()));
-            items.extend(completions(input.root, st, q).into_iter().map(AnythingItem::Complete));
+            items.extend(
+                completions(input.root, st, q)
+                    .into_iter()
+                    .map(AnythingItem::Complete),
+            );
         } else {
             items.extend(configs);
         }
-        items.extend(self.history.iter().filter(|h| h.as_str() != q && (ql.is_empty() || h.to_lowercase().contains(&ql))).take(10).map(|h| AnythingItem::Recent(h.clone())));
+        items.extend(
+            self.history
+                .iter()
+                .filter(|h| h.as_str() != q && (ql.is_empty() || h.to_lowercase().contains(&ql)))
+                .take(10)
+                .map(|h| AnythingItem::Recent(h.clone())),
+        );
         items
     }
 
-    fn anything_ui(&mut self, ctx: &egui::Context, theme: &UiTheme, input: &LauncherInput, st: &mut AnythingState, events: &mut Vec<LauncherEvent>) -> bool {
+    fn anything_ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        input: &LauncherInput,
+        st: &mut AnythingState,
+        events: &mut Vec<LauncherEvent>,
+    ) -> bool {
         let items = self.anything_items(input, st);
         if st.query != st.last_query {
             st.selected = 0;
@@ -548,9 +811,19 @@ impl Launcher {
         let mut complete: Option<String> = None;
         let closed = popup_frame(ctx, theme, "run_anything", 640.0, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Run Anything").strong().color(theme.text));
+                ui.label(
+                    egui::RichText::new("Run Anything")
+                        .strong()
+                        .color(theme.text),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("Enter to run · Shift+Enter to debug · Tab to complete").color(theme.text_dim).small());
+                    ui.label(
+                        egui::RichText::new(
+                            "Enter to run · Shift+Enter to debug · Tab to complete",
+                        )
+                        .color(theme.text_dim)
+                        .small(),
+                    );
                 });
             });
             let resp = ui.add(egui::TextEdit::singleline(&mut st.query).id(egui::Id::new("run_anything_query")).desired_width(f32::INFINITY).hint_text("Run a configuration or a command: pytest -k name, python manage.py migrate, pip install …").font(egui::FontId::proportional(15.0)));
@@ -558,7 +831,15 @@ impl Launcher {
                 resp.request_focus();
                 st.focus = false;
             }
-            let (up, down, enter, shift, tab) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::Tab)));
+            let (up, down, enter, shift, tab) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Enter),
+                    i.modifiers.shift,
+                    i.key_pressed(egui::Key::Tab),
+                )
+            });
             if down && st.selected + 1 < items.len() {
                 st.selected += 1;
             }
@@ -569,34 +850,51 @@ impl Launcher {
                 activate = Some((st.selected, shift));
             }
             if tab {
-                if let Some(AnythingItem::Complete(c) | AnythingItem::Recent(c)) = items.get(st.selected) {
+                if let Some(AnythingItem::Complete(c) | AnythingItem::Recent(c)) =
+                    items.get(st.selected)
+                {
                     complete = Some(c.clone());
                 }
             }
             ui.separator();
             // The popup area offers only last frame's height, so size the list
             // from its rows (it would otherwise stay at the scroll minimum).
-            let list_height = (items.len().max(1) as f32 * (24.0 + ui.spacing().item_spacing.y)).min(360.0);
-            egui::ScrollArea::vertical().max_height(360.0).min_scrolled_height(list_height).auto_shrink([false, true]).show(ui, |ui| {
-                for (idx, item) in items.iter().enumerate() {
-                    let (badge, label, detail) = match item {
-                        AnythingItem::Config(name, kind) => ("▶", name.clone(), format!("{kind} configuration")),
-                        AnythingItem::Command(c) => ("$", format!("Run '{c}'"), "command".to_string()),
-                        AnythingItem::Recent(c) => ("↺", c.clone(), "recent".to_string()),
-                        AnythingItem::Complete(c) => ("…", c.clone(), "complete".to_string()),
-                    };
-                    let resp = row_response(ui, theme, idx == st.selected, badge, &label, &detail);
-                    if idx == st.selected && (up || down) {
-                        resp.scroll_to_me(None);
+            let list_height =
+                (items.len().max(1) as f32 * (24.0 + ui.spacing().item_spacing.y)).min(360.0);
+            egui::ScrollArea::vertical()
+                .max_height(360.0)
+                .min_scrolled_height(list_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (idx, item) in items.iter().enumerate() {
+                        let (badge, label, detail) = match item {
+                            AnythingItem::Config(name, kind) => {
+                                ("▶", name.clone(), format!("{kind} configuration"))
+                            }
+                            AnythingItem::Command(c) => {
+                                ("$", format!("Run '{c}'"), "command".to_string())
+                            }
+                            AnythingItem::Recent(c) => ("↺", c.clone(), "recent".to_string()),
+                            AnythingItem::Complete(c) => ("…", c.clone(), "complete".to_string()),
+                        };
+                        let resp =
+                            row_response(ui, theme, idx == st.selected, badge, &label, &detail);
+                        if idx == st.selected && (up || down) {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            activate = Some((idx, ui.input(|i| i.modifiers.shift)));
+                        }
                     }
-                    if resp.clicked() {
-                        activate = Some((idx, ui.input(|i| i.modifiers.shift)));
+                    if items.is_empty() {
+                        ui.label(
+                            egui::RichText::new(
+                                "Type a command or the name of a run configuration",
+                            )
+                            .color(theme.text_dim),
+                        );
                     }
-                }
-                if items.is_empty() {
-                    ui.label(egui::RichText::new("Type a command or the name of a run configuration").color(theme.text_dim));
-                }
-            });
+                });
         });
         if closed {
             return false;
@@ -607,11 +905,17 @@ impl Launcher {
         if let Some((idx, debug)) = activate {
             match items.get(idx) {
                 Some(AnythingItem::Config(name, _)) => {
-                    events.push(LauncherEvent::Launch(name.clone(), if debug { RunMode::Debug } else { RunMode::Run }));
+                    events.push(LauncherEvent::Launch(
+                        name.clone(),
+                        if debug { RunMode::Debug } else { RunMode::Run },
+                    ));
                     keep = false;
                 }
                 Some(AnythingItem::Command(c)) | Some(AnythingItem::Recent(c)) => {
-                    events.push(LauncherEvent::Command { line: c.clone(), debug });
+                    events.push(LauncherEvent::Command {
+                        line: c.clone(),
+                        debug,
+                    });
                     keep = false;
                 }
                 Some(AnythingItem::Complete(c)) => set_query(ctx, st, c.clone()),
@@ -629,7 +933,9 @@ fn set_query(ctx: &egui::Context, st: &mut AnythingState, text: String) {
     let id = egui::Id::new("run_anything_query");
     if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
         let end = egui::text::CCursor::new(st.query.chars().count());
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
         state.store(ctx, id);
     }
 }
@@ -637,7 +943,9 @@ fn set_query(ctx: &egui::Context, st: &mut AnythingState, text: String) {
 /// `.py` completions for the last word after `python `.
 fn completions(root: &Path, st: &mut AnythingState, query: &str) -> Vec<String> {
     let tokens: Vec<&str> = query.split(' ').collect();
-    let Some(first) = tokens.first() else { return Vec::new() };
+    let Some(first) = tokens.first() else {
+        return Vec::new();
+    };
     if tokens.len() < 2 || !is_python(first) {
         return Vec::new();
     }
@@ -648,17 +956,45 @@ fn completions(root: &Path, st: &mut AnythingState, query: &str) -> Vec<String> 
     let files = st.py_files.get_or_insert_with(|| python_files(root));
     let prefix = &query[..query.len() - last.len()];
     let needle = last.to_lowercase();
-    let mut matches: Vec<&String> = files.iter().filter(|f| f.to_lowercase().contains(&needle)).collect();
+    let mut matches: Vec<&String> = files
+        .iter()
+        .filter(|f| f.to_lowercase().contains(&needle))
+        .collect();
     matches.sort_by_key(|f| (!f.to_lowercase().starts_with(&needle), f.len()));
-    matches.into_iter().take(12).map(|f| format!("{prefix}{f}")).collect()
+    matches
+        .into_iter()
+        .take(12)
+        .map(|f| format!("{prefix}{f}"))
+        .collect()
 }
 
 /// Project `.py` files relative to the root (gitignore-aware, capped).
 fn python_files(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let walker = ignore::WalkBuilder::new(root).hidden(true).git_ignore(true).max_depth(Some(12)).filter_entry(|e| !matches!(e.file_name().to_str(), Some("venv" | ".venv" | "env" | "node_modules" | "__pycache__" | "site-packages" | "build" | "dist"))).build();
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .git_ignore(true)
+        .max_depth(Some(12))
+        .filter_entry(|e| {
+            !matches!(
+                e.file_name().to_str(),
+                Some(
+                    "venv"
+                        | ".venv"
+                        | "env"
+                        | "node_modules"
+                        | "__pycache__"
+                        | "site-packages"
+                        | "build"
+                        | "dist"
+                )
+            )
+        })
+        .build();
     for entry in walker.flatten() {
-        if entry.file_type().is_some_and(|t| t.is_file()) && entry.path().extension().is_some_and(|e| e == "py") {
+        if entry.file_type().is_some_and(|t| t.is_file())
+            && entry.path().extension().is_some_and(|e| e == "py")
+        {
             if let Ok(rel) = entry.path().strip_prefix(root) {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
@@ -683,43 +1019,102 @@ fn chooser_items(input: &LauncherInput) -> Vec<ChooserItem> {
     if input.current_file.is_some() {
         items.push(ChooserItem::CurrentFile);
     }
-    items.extend(input.configs.iter().map(|c| ChooserItem::Config(c.name.clone(), c.kind_label())));
+    items.extend(
+        input
+            .configs
+            .iter()
+            .map(|c| ChooserItem::Config(c.name.clone(), c.kind_label())),
+    );
     items.push(ChooserItem::Edit);
     items
 }
 
 /// A popup frame anchored at the top center; returns true when it should
 /// close (Escape or a click outside).
-fn popup_frame(ctx: &egui::Context, theme: &UiTheme, id: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
-    let area = egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 90.0)).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-            ui.set_width(width);
-            add(ui);
+fn popup_frame(
+    ctx: &egui::Context,
+    theme: &UiTheme,
+    id: &str,
+    width: f32,
+    add: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let area = egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 90.0))
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style())
+                .fill(theme.panel_bg)
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    add(ui);
+                });
         });
-    });
     let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    let clicked_outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p));
+    let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
+        && ctx
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| !area.response.rect.contains(p));
     esc || clicked_outside
 }
 
-fn row_response(ui: &mut egui::Ui, theme: &UiTheme, selected: bool, badge: &str, label: &str, detail: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+fn row_response(
+    ui: &mut egui::Ui,
+    theme: &UiTheme,
+    selected: bool,
+    badge: &str,
+    label: &str,
+    detail: &str,
+) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
     if selected {
         ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
     }
     let fg = if selected { Color32::WHITE } else { theme.text };
-    let dim = if selected { Color32::from_gray(220) } else { theme.text_dim };
+    let dim = if selected {
+        Color32::from_gray(220)
+    } else {
+        theme.text_dim
+    };
     let y = rect.center().y;
-    ui.painter().text(egui::Pos2::new(rect.left() + 10.0, y), Align2::LEFT_CENTER, badge, egui::FontId::proportional(12.0), dim);
-    let clip = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(4.0, 0.0)));
-    clip.text(egui::Pos2::new(rect.left() + 30.0, y), Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), fg);
-    ui.painter().text(egui::Pos2::new(rect.right() - 8.0, y), Align2::RIGHT_CENTER, detail, egui::FontId::proportional(12.0), dim);
+    ui.painter().text(
+        egui::Pos2::new(rect.left() + 10.0, y),
+        Align2::LEFT_CENTER,
+        badge,
+        egui::FontId::proportional(12.0),
+        dim,
+    );
+    let clip = ui
+        .painter()
+        .with_clip_rect(rect.shrink2(Vec2::new(4.0, 0.0)));
+    clip.text(
+        egui::Pos2::new(rect.left() + 30.0, y),
+        Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.5),
+        fg,
+    );
+    ui.painter().text(
+        egui::Pos2::new(rect.right() - 8.0, y),
+        Align2::RIGHT_CENTER,
+        detail,
+        egui::FontId::proportional(12.0),
+        dim,
+    );
     resp
 }
 
-fn row(ui: &mut egui::Ui, theme: &UiTheme, selected: bool, badge: &str, label: &str, detail: &str) -> bool {
+fn row(
+    ui: &mut egui::Ui,
+    theme: &UiTheme,
+    selected: bool,
+    badge: &str,
+    label: &str,
+    detail: &str,
+) -> bool {
     row_response(ui, theme, selected, badge, label, detail).clicked()
 }
 
@@ -737,14 +1132,65 @@ mod tests {
         let dir = ScratchDir::new("anything");
         let root = dir.0.as_path();
         std::fs::create_dir_all(root.join("tests")).unwrap();
-        assert_eq!(plan_command("pytest -k slow tests -x", root), Some(CommandPlan::Pytest { targets: s(&["tests"]), args: s(&["-k", "slow", "-x"]) }));
-        assert_eq!(plan_command("python -m pytest tests/test_a.py::test_b --maxfail 2", root), Some(CommandPlan::Pytest { targets: s(&["tests/test_a.py::test_b"]), args: s(&["--maxfail", "2"]) }));
-        assert_eq!(plan_command("python3 -X dev manage.py migrate --plan", root), Some(CommandPlan::Script { interpreter_options: s(&["-X", "dev"]), script: "manage.py".into(), args: s(&["migrate", "--plan"]) }));
-        assert_eq!(plan_command("manage.py runserver", root), Some(CommandPlan::Script { interpreter_options: Vec::new(), script: "manage.py".into(), args: s(&["runserver"]) }));
-        assert_eq!(plan_command("python -c \"print(1)\"", root), Some(CommandPlan::Process { program: None, args: s(&["-c", "print(1)"]) }));
-        assert_eq!(plan_command("pip install 'requests>=2'", root), Some(CommandPlan::Process { program: None, args: s(&["-m", "pip", "install", "requests>=2"]) }));
-        assert_eq!(plan_command("uv sync", root), Some(CommandPlan::Process { program: Some("uv".into()), args: s(&["sync"]) }));
-        assert_eq!(plan_command("/usr/bin/python3.12 x.py", root), Some(CommandPlan::Script { interpreter_options: Vec::new(), script: "x.py".into(), args: Vec::new() }));
+        assert_eq!(
+            plan_command("pytest -k slow tests -x", root),
+            Some(CommandPlan::Pytest {
+                targets: s(&["tests"]),
+                args: s(&["-k", "slow", "-x"])
+            })
+        );
+        assert_eq!(
+            plan_command("python -m pytest tests/test_a.py::test_b --maxfail 2", root),
+            Some(CommandPlan::Pytest {
+                targets: s(&["tests/test_a.py::test_b"]),
+                args: s(&["--maxfail", "2"])
+            })
+        );
+        assert_eq!(
+            plan_command("python3 -X dev manage.py migrate --plan", root),
+            Some(CommandPlan::Script {
+                interpreter_options: s(&["-X", "dev"]),
+                script: "manage.py".into(),
+                args: s(&["migrate", "--plan"])
+            })
+        );
+        assert_eq!(
+            plan_command("manage.py runserver", root),
+            Some(CommandPlan::Script {
+                interpreter_options: Vec::new(),
+                script: "manage.py".into(),
+                args: s(&["runserver"])
+            })
+        );
+        assert_eq!(
+            plan_command("python -c \"print(1)\"", root),
+            Some(CommandPlan::Process {
+                program: None,
+                args: s(&["-c", "print(1)"])
+            })
+        );
+        assert_eq!(
+            plan_command("pip install 'requests>=2'", root),
+            Some(CommandPlan::Process {
+                program: None,
+                args: s(&["-m", "pip", "install", "requests>=2"])
+            })
+        );
+        assert_eq!(
+            plan_command("uv sync", root),
+            Some(CommandPlan::Process {
+                program: Some("uv".into()),
+                args: s(&["sync"])
+            })
+        );
+        assert_eq!(
+            plan_command("/usr/bin/python3.12 x.py", root),
+            Some(CommandPlan::Script {
+                interpreter_options: Vec::new(),
+                script: "x.py".into(),
+                args: Vec::new()
+            })
+        );
         assert_eq!(plan_command("   ", root), None);
     }
 
@@ -768,21 +1214,52 @@ mod tests {
 
     #[test]
     fn chooser_lists_current_file_configs_and_edit() {
-        let configs = vec![RunConfig { name: "main".into(), ..Default::default() }, RunConfig::for_pytest("tests", Path::new("/p"))];
-        let input = LauncherInput { root: Path::new("/p"), configs: &configs, selected_config: None, current_file: Some("app.py".into()) };
+        let configs = vec![
+            RunConfig {
+                name: "main".into(),
+                ..Default::default()
+            },
+            RunConfig::for_pytest("tests", Path::new("/p")),
+        ];
+        let input = LauncherInput {
+            root: Path::new("/p"),
+            configs: &configs,
+            selected_config: None,
+            current_file: Some("app.py".into()),
+        };
         let items = chooser_items(&input);
-        assert_eq!(items, vec![ChooserItem::CurrentFile, ChooserItem::Config("main".into(), "Python"), ChooserItem::Config("pytest in tests".into(), "pytest"), ChooserItem::Edit]);
+        assert_eq!(
+            items,
+            vec![
+                ChooserItem::CurrentFile,
+                ChooserItem::Config("main".into(), "Python"),
+                ChooserItem::Config("pytest in tests".into(), "pytest"),
+                ChooserItem::Edit
+            ]
+        );
         let mut l = Launcher::default();
         l.open_chooser(true, &input);
-        assert_eq!(l.activate(1, &input), Some(LauncherEvent::Launch("main".into(), RunMode::Debug)));
+        assert_eq!(
+            l.activate(1, &input),
+            Some(LauncherEvent::Launch("main".into(), RunMode::Debug))
+        );
         assert!(l.popup.is_none());
         l.open_chooser(false, &input);
-        assert_eq!(l.activate(0, &input), Some(LauncherEvent::LaunchCurrentFile(RunMode::Run)));
+        assert_eq!(
+            l.activate(0, &input),
+            Some(LauncherEvent::LaunchCurrentFile(RunMode::Run))
+        );
         l.open_chooser(false, &input);
-        assert_eq!(l.activate(3, &input), Some(LauncherEvent::EditConfigurations));
+        assert_eq!(
+            l.activate(3, &input),
+            Some(LauncherEvent::EditConfigurations)
+        );
         let stop = vec![StopItem::Session(3, "main".into()), StopItem::Tests];
         l.open_stop(stop.clone());
-        assert_eq!(l.activate(1, &input), Some(LauncherEvent::Stop(vec![StopItem::Tests])));
+        assert_eq!(
+            l.activate(1, &input),
+            Some(LauncherEvent::Stop(vec![StopItem::Tests]))
+        );
         l.open_stop(stop.clone());
         assert_eq!(l.activate(2, &input), Some(LauncherEvent::Stop(stop)));
     }
@@ -794,17 +1271,42 @@ mod tests {
         std::fs::create_dir_all(root.join("app")).unwrap();
         std::fs::write(root.join("app/manage.py"), "").unwrap();
         std::fs::write(root.join("main.py"), "").unwrap();
-        let configs = vec![RunConfig { name: "Django server".into(), ..Default::default() }];
-        let input = LauncherInput { root, configs: &configs, selected_config: None, current_file: None };
+        let configs = vec![RunConfig {
+            name: "Django server".into(),
+            ..Default::default()
+        }];
+        let input = LauncherInput {
+            root,
+            configs: &configs,
+            selected_config: None,
+            current_file: None,
+        };
         let mut l = Launcher::default();
         l.remember(root, "python main.py");
         l.open_anything(root);
-        let Some(Popup::Anything(mut st)) = l.popup.take() else { panic!() };
-        assert_eq!(l.anything_items(&input, &mut st), vec![AnythingItem::Config("Django server".into(), "Python"), AnythingItem::Recent("python main.py".into())]);
+        let Some(Popup::Anything(mut st)) = l.popup.take() else {
+            panic!()
+        };
+        assert_eq!(
+            l.anything_items(&input, &mut st),
+            vec![
+                AnythingItem::Config("Django server".into(), "Python"),
+                AnythingItem::Recent("python main.py".into())
+            ]
+        );
         st.query = "python man".into();
         let items = l.anything_items(&input, &mut st);
-        assert_eq!(items, vec![AnythingItem::Command("python man".into()), AnythingItem::Complete("python app/manage.py".into())]);
+        assert_eq!(
+            items,
+            vec![
+                AnythingItem::Command("python man".into()),
+                AnythingItem::Complete("python app/manage.py".into())
+            ]
+        );
         st.query = "django".into();
-        assert_eq!(l.anything_items(&input, &mut st)[0], AnythingItem::Config("Django server".into(), "Python"));
+        assert_eq!(
+            l.anything_items(&input, &mut st)[0],
+            AnythingItem::Config("Django server".into(), "Python")
+        );
     }
 }

@@ -9,17 +9,24 @@ pub(super) struct UndoHistoryState {
 
 impl IdeApp {
     pub(super) fn open_undo_history(&mut self) {
-        let Some(tab) = self.active.filter(|&i| i < self.tabs.len()) else { return };
+        let Some(tab) = self.active.filter(|&i| i < self.tabs.len()) else {
+            return;
+        };
         let doc = &self.tabs[tab].state.doc;
         if doc.is_read_only() || doc.transaction_depth() > 0 {
             self.set_status("Undo history needs a writable editor with no unfinished command");
             return;
         }
-        self.dialog = Dialog::UndoHistory(UndoHistoryState { tab, selected: doc.current_history() });
+        self.dialog = Dialog::UndoHistory(UndoHistoryState {
+            tab,
+            selected: doc.current_history(),
+        });
     }
 
     pub(super) fn undo_history_dialog(&mut self, ctx: &egui::Context, mut state: UndoHistoryState) {
-        let Some(tab) = self.tabs.get(state.tab) else { return };
+        let Some(tab) = self.tabs.get(state.tab) else {
+            return;
+        };
         let entries = tab.state.doc.undo_history();
         if !entries.iter().any(|e| e.id == state.selected) {
             self.set_status("This undo state is no longer available; reopen Undo History");
@@ -29,31 +36,54 @@ impl IdeApp {
         let mut open = true;
         let mut restore = false;
         let mut cancel = false;
-        egui::Window::new("Undo History").anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false).default_size([520.0, 380.0]).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Undo History")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .default_size([520.0, 380.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
                 ui.label("Choose a state to return to. Other branches stay available.");
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    for (number, entry) in entries.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(16.0 * entry.depth.min(20) as f32);
-                            let label = entry.label.as_deref().unwrap_or(if entry.parent.is_none() { "Initial state" } else { "Edit" });
-                            let current = if entry.is_current { " (current)" } else { "" };
-                            if ui.selectable_label(state.selected == entry.id, format!("{number}. {label}{current}")).clicked() {
-                                state.selected = entry.id;
-                            }
-                        });
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (number, entry) in entries.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0 * entry.depth.min(20) as f32);
+                                let label =
+                                    entry.label.as_deref().unwrap_or(if entry.parent.is_none() {
+                                        "Initial state"
+                                    } else {
+                                        "Edit"
+                                    });
+                                let current = if entry.is_current { " (current)" } else { "" };
+                                if ui
+                                    .selectable_label(
+                                        state.selected == entry.id,
+                                        format!("{number}. {label}{current}"),
+                                    )
+                                    .clicked()
+                                {
+                                    state.selected = entry.id;
+                                }
+                            });
+                        }
+                    });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    restore = ui.add_enabled(allowed, egui::Button::new("Restore")).clicked();
+                    restore = ui
+                        .add_enabled(allowed, egui::Button::new("Restore"))
+                        .clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
             });
         if restore {
             match self.tabs[state.tab].state.select_history(state.selected) {
-                Ok(()) => { self.active = Some(state.tab); self.focus_editor = true; self.set_status("Undo state restored"); }
+                Ok(()) => {
+                    self.active = Some(state.tab);
+                    self.focus_editor = true;
+                    self.set_status("Undo state restored");
+                }
                 Err(error) => self.set_status(format!("Cannot restore undo state: {error}")),
             }
         } else if open && !cancel && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -84,10 +114,22 @@ mod tests {
     fn picker_exposes_alternate_branches_and_restores_editor_state() {
         let (_dir, mut app) = fixture();
         let state = &mut app.tabs[0].state;
-        state.apply_text_edits(vec![(TextRange::new(TextSize::new(6), TextSize::new(7)), "2".into())], "Second");
+        state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(6), TextSize::new(7)),
+                "2".into(),
+            )],
+            "Second",
+        );
         let second = state.doc.current_history();
         state.undo();
-        state.apply_text_edits(vec![(TextRange::new(TextSize::new(6), TextSize::new(7)), "3".into())], "Third");
+        state.apply_text_edits(
+            vec![(
+                TextRange::new(TextSize::new(6), TextSize::new(7)),
+                "3".into(),
+            )],
+            "Third",
+        );
         let third = state.doc.current_history();
         state.auto_closers.push(TextSize::new(0));
         state.last_op = LastOp::Typing;
@@ -106,7 +148,12 @@ mod tests {
     fn cleanup_nested_commands_form_one_undo_unit() {
         let (_dir, mut app) = fixture();
         let state = &mut app.tabs[0].state;
-        state.apply(vec![rustpy_text::Edit::insert(TextSize::new(0), "import os\n")], state.carets.clone(), EditGroup::Separate, Some("Setup"));
+        state.apply(
+            vec![rustpy_text::Edit::insert(TextSize::new(0), "import os\n")],
+            state.carets.clone(),
+            EditGroup::Separate,
+            Some("Setup"),
+        );
         let before = state.doc.text();
         let selections = state.selections();
         let count = state.doc.undo_history().len();

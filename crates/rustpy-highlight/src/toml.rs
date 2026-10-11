@@ -36,7 +36,11 @@ pub fn highlight_toml(src: &str) -> Vec<Span> {
             while j < end && bytes[j] == b'[' {
                 j += 1;
             }
-            let close = bytes[j..end].iter().position(|c| *c == b']').map(|p| j + p).unwrap_or(end);
+            let close = bytes[j..end]
+                .iter()
+                .position(|c| *c == b']')
+                .map(|p| j + p)
+                .unwrap_or(end);
             let mut k = close;
             while k < end && bytes[k] == b']' {
                 k += 1;
@@ -52,7 +56,12 @@ pub fn highlight_toml(src: &str) -> Vec<Span> {
             // Key (bare, dotted or quoted) up to `=`.
             let key_start = i;
             let mut j = i;
-            while j < bytes.len() && bytes[j] != b'=' && bytes[j] != b'\n' && bytes[j] != b'#' && bytes[j] != b'}' {
+            while j < bytes.len()
+                && bytes[j] != b'='
+                && bytes[j] != b'\n'
+                && bytes[j] != b'#'
+                && bytes[j] != b'}'
+            {
                 if bytes[j] == b'"' || bytes[j] == b'\'' {
                     j = scan_quoted(bytes, j, bytes[j], bytes[j] == b'"', false);
                 } else {
@@ -60,7 +69,8 @@ pub fn highlight_toml(src: &str) -> Vec<Span> {
                 }
             }
             let mut key_end = j;
-            while key_end > key_start && (bytes[key_end - 1] == b' ' || bytes[key_end - 1] == b'\t') {
+            while key_end > key_start && (bytes[key_end - 1] == b' ' || bytes[key_end - 1] == b'\t')
+            {
                 key_end -= 1;
             }
             if j < bytes.len() && bytes[j] == b'=' {
@@ -179,14 +189,26 @@ fn scan_toml_number(bytes: &[u8], i: usize) -> usize {
     let end = scan_number(bytes, j);
     let mut k = end;
     // Date / time continuation characters.
-    while k < bytes.len() && matches!(bytes[k], b'-' | b':' | b'T' | b't' | b'Z' | b'z' | b'.' | b'+' | b'0'..=b'9') {
+    while k < bytes.len()
+        && matches!(
+            bytes[k],
+            b'-' | b':' | b'T' | b't' | b'Z' | b'z' | b'.' | b'+' | b'0'..=b'9'
+        )
+    {
         k += 1;
     }
     if k > end && bytes[i..k].iter().any(|c| matches!(c, b'-' | b':')) {
         // Allow a space between date and time (`1979-05-27 07:32:00`).
-        if k + 1 < bytes.len() && bytes[k] == b' ' && bytes[k + 1].is_ascii_digit() && bytes[i..k].iter().filter(|c| **c == b'-').count() == 2 && !bytes[i..k].contains(&b':') {
+        if k + 1 < bytes.len()
+            && bytes[k] == b' '
+            && bytes[k + 1].is_ascii_digit()
+            && bytes[i..k].iter().filter(|c| **c == b'-').count() == 2
+            && !bytes[i..k].contains(&b':')
+        {
             let mut m = k + 1;
-            while m < bytes.len() && matches!(bytes[m], b':' | b'.' | b'0'..=b'9' | b'Z' | b'+' | b'-') {
+            while m < bytes.len()
+                && matches!(bytes[m], b':' | b'.' | b'0'..=b'9' | b'Z' | b'+' | b'-')
+            {
                 m += 1;
             }
             return m;
@@ -226,7 +248,13 @@ mod tests {
     #[test]
     fn invariants_and_truncation() {
         check_all(highlight_toml, SAMPLE);
-        check_all(highlight_toml, "x = \"\"\"never closed\nmore\n[t]\ny = 'a\n");
-        check_all(highlight_toml, "имя = \"значение\"\n[раздел]\nd = 2020-01-01 12:00:00\n");
+        check_all(
+            highlight_toml,
+            "x = \"\"\"never closed\nmore\n[t]\ny = 'a\n",
+        );
+        check_all(
+            highlight_toml,
+            "имя = \"значение\"\n[раздел]\nd = 2020-01-01 12:00:00\n",
+        );
     }
 }

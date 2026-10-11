@@ -27,7 +27,11 @@ pub fn certs_dir(config_dir: &Path) -> PathBuf {
 
 /// The network configuration for `settings` (with the session's proxy password).
 pub fn net_config(settings: &Settings, config_dir: &Path) -> rustpy_net::NetConfig {
-    rustpy_net::NetConfig { proxy: settings.http_proxy.clone(), certificates: settings.certificates.clone(), certs_dir: Some(certs_dir(config_dir)) }
+    rustpy_net::NetConfig {
+        proxy: settings.http_proxy.clone(),
+        certificates: settings.certificates.clone(),
+        certs_dir: Some(certs_dir(config_dir)),
+    }
 }
 
 /// The password safe for `settings` (`<config dir>/passwords.db` by default).
@@ -61,14 +65,26 @@ pub fn configure_network(settings: &mut Settings, config_dir: &Path) {
 pub fn reload_storage_switch(settings: &Settings, config_dir: &Path) -> Option<SafeJob> {
     let installed = rustpy_secrets::safe().config().clone();
     let wanted = safe_config(settings, config_dir);
-    (installed != wanted).then(|| SafeJob::Switch { to: wanted, previous: password_settings_for(&installed, config_dir) })
+    (installed != wanted).then(|| SafeJob::Switch {
+        to: wanted,
+        previous: password_settings_for(&installed, config_dir),
+    })
 }
 
 /// The Passwords settings that give `config` (the inverse of [`safe_config`]),
 /// e.g. to put back the storage in use when a switch fails.
 pub fn password_settings_for(config: &SafeConfig, config_dir: &Path) -> PasswordSettings {
-    let database = if config.database == config_dir.join("passwords.db") || config.database.as_os_str().is_empty() { String::new() } else { config.database.display().to_string() };
-    PasswordSettings { storage: config.storage, database }
+    let database = if config.database == config_dir.join("passwords.db")
+        || config.database.as_os_str().is_empty()
+    {
+        String::new()
+    } else {
+        config.database.display().to_string()
+    };
+    PasswordSettings {
+        storage: config.storage,
+        database,
+    }
 }
 
 /// Lets untrusted server certificates ask the user: queued prompts repaint the
@@ -77,7 +93,10 @@ pub fn password_settings_for(config: &SafeConfig, config_dir: &Path) -> Password
 /// master password the same way ([`wait_for_unlock`]).
 pub fn install_certificate_prompts(ctx: &egui::Context) {
     let repaint = ctx.clone();
-    rustpy_net::set_prompt_handler(move || repaint.request_repaint(), Some(std::thread::current().id()));
+    rustpy_net::set_prompt_handler(
+        move || repaint.request_repaint(),
+        Some(std::thread::current().id()),
+    );
     let repaint = ctx.clone();
     set_unlock_handler(move || repaint.request_repaint());
 }
@@ -100,7 +119,12 @@ struct UnlockRequests {
     stores: Vec<SecretOp>,
 }
 
-static UNLOCK: Mutex<UnlockRequests> = Mutex::new(UnlockRequests { notify: None, waiting: 0, answers: 0, stores: Vec::new() });
+static UNLOCK: Mutex<UnlockRequests> = Mutex::new(UnlockRequests {
+    notify: None,
+    waiting: 0,
+    answers: 0,
+    stores: Vec::new(),
+});
 static UNLOCK_ANSWERED: Condvar = Condvar::new();
 
 fn unlock_requests() -> MutexGuard<'static, UnlockRequests> {
@@ -127,13 +151,19 @@ pub fn clear_unlock_handler() {
 /// tries again (the answer may have been "Not now"). False at once without a UI.
 pub fn wait_for_unlock(timeout: Duration) -> bool {
     let mut requests = unlock_requests();
-    let Some(notify) = requests.notify.clone() else { return false };
+    let Some(notify) = requests.notify.clone() else {
+        return false;
+    };
     let seen = requests.answers;
     requests.waiting += 1;
     drop(requests);
     notify();
     let requests = unlock_requests();
-    let (mut requests, _) = UNLOCK_ANSWERED.wait_timeout_while(requests, timeout, |r| r.answers == seen && r.notify.is_some()).unwrap_or_else(|e| e.into_inner());
+    let (mut requests, _) = UNLOCK_ANSWERED
+        .wait_timeout_while(requests, timeout, |r| {
+            r.answers == seen && r.notify.is_some()
+        })
+        .unwrap_or_else(|e| e.into_inner());
     if requests.answers == seen {
         // Gave up without an answer.
         requests.waiting = requests.waiting.saturating_sub(1);
@@ -174,7 +204,11 @@ pub fn take_stores_after_unlock() -> Vec<SecretOp> {
 /// the safe, and which of the remembered secrets are needed now.
 pub fn startup_load(settings: &Settings) -> SafeJob {
     let legacy = settings.ai.legacy_api_key.trim();
-    SafeJob::Load { legacy_ai_key: (!legacy.is_empty()).then(|| legacy.to_string()), ai_key: settings.ai.remember_api_key, proxy_password: needs_proxy_password(settings) }
+    SafeJob::Load {
+        legacy_ai_key: (!legacy.is_empty()).then(|| legacy.to_string()),
+        ai_key: settings.ai.remember_api_key,
+        proxy_password: needs_proxy_password(settings),
+    }
 }
 
 /// The manual proxy authenticates with a remembered password that is not loaded yet.
@@ -197,7 +231,9 @@ pub enum SecretOp {
 impl SecretOp {
     pub fn key(&self) -> &str {
         match self {
-            SecretOp::Store { key, .. } | SecretOp::Session { key, .. } | SecretOp::Delete { key } => key,
+            SecretOp::Store { key, .. }
+            | SecretOp::Session { key, .. }
+            | SecretOp::Delete { key } => key,
         }
     }
 }
@@ -219,8 +255,18 @@ pub fn secret_ops(old: &Settings, new: &Settings) -> Vec<SecretOp> {
     let mut ops = Vec::new();
     // API keys are pasted with stray whitespace; passwords are taken as typed.
     let (old_key, new_key) = (old.ai.api_key.trim(), new.ai.api_key.trim());
-    push_op(&mut ops, AI_API_KEY, (old_key, old.ai.remember_api_key), (new_key, new.ai.remember_api_key));
-    push_op(&mut ops, PROXY_PASSWORD, (&old.http_proxy.password, old.http_proxy.remember_password), (&new.http_proxy.password, new.http_proxy.remember_password));
+    push_op(
+        &mut ops,
+        AI_API_KEY,
+        (old_key, old.ai.remember_api_key),
+        (new_key, new.ai.remember_api_key),
+    );
+    push_op(
+        &mut ops,
+        PROXY_PASSWORD,
+        (&old.http_proxy.password, old.http_proxy.remember_password),
+        (&new.http_proxy.password, new.http_proxy.remember_password),
+    );
     ops
 }
 
@@ -233,9 +279,15 @@ fn push_op(ops: &mut Vec<SecretOp>, key: &str, old: (&str, bool), new: (&str, bo
     ops.push(if secret.is_empty() {
         SecretOp::Delete { key }
     } else if remember {
-        SecretOp::Store { key, secret: secret.to_string() }
+        SecretOp::Store {
+            key,
+            secret: secret.to_string(),
+        }
     } else {
-        SecretOp::Session { key, secret: secret.to_string() }
+        SecretOp::Session {
+            key,
+            secret: secret.to_string(),
+        }
     });
 }
 
@@ -255,10 +307,17 @@ pub fn secret_label(key: &str) -> String {
 pub enum SafeJob {
     /// Moves the AI key older versions kept in settings.json into the safe, then
     /// reads the remembered secrets the session needs.
-    Load { legacy_ai_key: Option<String>, ai_key: bool, proxy_password: bool },
+    Load {
+        legacy_ai_key: Option<String>,
+        ai_key: bool,
+        proxy_password: bool,
+    },
     Apply(Vec<SecretOp>),
     /// Moves every secret to another storage (Settings › Passwords).
-    Switch { to: SafeConfig, previous: PasswordSettings },
+    Switch {
+        to: SafeConfig,
+        previous: PasswordSettings,
+    },
     Unlock(String),
     /// Sets, changes (`Some`) or removes (`None`) the master password.
     SetMasterPassword(Option<String>),
@@ -289,13 +348,26 @@ impl std::fmt::Debug for SafeJob {
 /// Result of a [`SafeJob`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum SafeOutcome {
-    Loaded { legacy_moved: bool, ai_key: Option<Result<Option<String>, SafeError>>, proxy_password: Option<Result<Option<String>, SafeError>> },
+    Loaded {
+        legacy_moved: bool,
+        ai_key: Option<Result<Option<String>, SafeError>>,
+        proxy_password: Option<Result<Option<String>, SafeError>>,
+    },
     /// Every operation with its result (failed ones can be retried, e.g. after unlocking).
     Applied(Vec<(SecretOp, Result<(), SafeError>)>),
-    Switched { result: Result<usize, SafeError>, previous: PasswordSettings },
+    Switched {
+        result: Result<usize, SafeError>,
+        previous: PasswordSettings,
+    },
     Unlocked(Result<(), SafeError>),
-    MasterPasswordSet { set: bool, result: Result<(), SafeError> },
-    Status { status: SafeStatus, keys: Result<Vec<String>, SafeError> },
+    MasterPasswordSet {
+        set: bool,
+        result: Result<(), SafeError>,
+    },
+    Status {
+        status: SafeStatus,
+        keys: Result<Vec<String>, SafeError>,
+    },
     Deleted(String, Result<(), SafeError>),
     Message(String),
 }
@@ -303,7 +375,11 @@ pub enum SafeOutcome {
 /// Runs one job against the process-wide safe (blocking).
 pub fn run_job(job: SafeJob) -> SafeOutcome {
     match job {
-        SafeJob::Load { legacy_ai_key, ai_key, proxy_password } => {
+        SafeJob::Load {
+            legacy_ai_key,
+            ai_key,
+            proxy_password,
+        } => {
             let mut legacy_moved = false;
             if let Some(key) = legacy_ai_key {
                 match rustpy_secrets::set(AI_API_KEY, &key) {
@@ -311,32 +387,51 @@ pub fn run_job(job: SafeJob) -> SafeOutcome {
                         legacy_moved = true;
                         log::info!("moved the AI Assistant API key from settings.json into the password safe");
                     }
-                    Err(e) => log::warn!("cannot move the AI Assistant API key into the password safe: {e}"),
+                    Err(e) => log::warn!(
+                        "cannot move the AI Assistant API key into the password safe: {e}"
+                    ),
                 }
             }
-            SafeOutcome::Loaded { legacy_moved, ai_key: ai_key.then(|| rustpy_secrets::get(AI_API_KEY)), proxy_password: proxy_password.then(|| rustpy_secrets::get(PROXY_PASSWORD)) }
+            SafeOutcome::Loaded {
+                legacy_moved,
+                ai_key: ai_key.then(|| rustpy_secrets::get(AI_API_KEY)),
+                proxy_password: proxy_password.then(|| rustpy_secrets::get(PROXY_PASSWORD)),
+            }
         }
         SafeJob::Apply(ops) => SafeOutcome::Applied(
             ops.into_iter()
                 .map(|op| {
                     let result = match &op {
                         SecretOp::Store { key, secret } => rustpy_secrets::set(key, secret),
-                        SecretOp::Session { key, secret } => rustpy_secrets::set_for_session(key, secret),
+                        SecretOp::Session { key, secret } => {
+                            rustpy_secrets::set_for_session(key, secret)
+                        }
                         SecretOp::Delete { key } => rustpy_secrets::delete(key),
                     };
                     (op, result)
                 })
                 .collect(),
         ),
-        SafeJob::Switch { to, previous } => SafeOutcome::Switched { result: rustpy_secrets::switch_storage(to), previous },
+        SafeJob::Switch { to, previous } => SafeOutcome::Switched {
+            result: rustpy_secrets::switch_storage(to),
+            previous,
+        },
         SafeJob::Unlock(password) => SafeOutcome::Unlocked(rustpy_secrets::unlock(&password)),
-        SafeJob::SetMasterPassword(password) => SafeOutcome::MasterPasswordSet { set: password.is_some(), result: rustpy_secrets::set_master_password(password.as_deref()) },
-        SafeJob::Status => SafeOutcome::Status { status: rustpy_secrets::status(), keys: rustpy_secrets::safe().keys() },
+        SafeJob::SetMasterPassword(password) => SafeOutcome::MasterPasswordSet {
+            set: password.is_some(),
+            result: rustpy_secrets::set_master_password(password.as_deref()),
+        },
+        SafeJob::Status => SafeOutcome::Status {
+            status: rustpy_secrets::status(),
+            keys: rustpy_secrets::safe().keys(),
+        },
         SafeJob::Delete(key) => {
             let result = rustpy_secrets::delete(&key);
             SafeOutcome::Deleted(key, result)
         }
-        SafeJob::MigrateDeployment(root) => SafeOutcome::Message(crate::deploy_ui::migrate_plaintext_passwords(&root).unwrap_or_default()),
+        SafeJob::MigrateDeployment(root) => SafeOutcome::Message(
+            crate::deploy_ui::migrate_plaintext_passwords(&root).unwrap_or_default(),
+        ),
     }
 }
 
@@ -352,15 +447,17 @@ impl SafeWorker {
     pub fn start(notify: impl Fn() + Send + 'static) -> SafeWorker {
         let (tx, jobs) = crossbeam_channel::unbounded::<SafeJob>();
         let (done, rx) = crossbeam_channel::unbounded();
-        let spawned = std::thread::Builder::new().name("rustpy-password-safe".into()).spawn(move || {
-            for job in jobs {
-                log::debug!("password safe: {job:?}");
-                if done.send(run_job(job)).is_err() {
-                    break;
+        let spawned = std::thread::Builder::new()
+            .name("rustpy-password-safe".into())
+            .spawn(move || {
+                for job in jobs {
+                    log::debug!("password safe: {job:?}");
+                    if done.send(run_job(job)).is_err() {
+                        break;
+                    }
+                    notify();
                 }
-                notify();
-            }
-        });
+            });
         if let Err(e) = spawned {
             log::error!("cannot start the password safe thread: {e}");
         }
@@ -411,7 +508,13 @@ mod tests {
         let mut new = old.clone();
         assert!(secret_ops(&old, &new).is_empty(), "nothing changed");
         new.ai.api_key = "  sk-ant-1 \n".into();
-        assert_eq!(secret_ops(&old, &new), vec![SecretOp::Store { key: AI_API_KEY.into(), secret: "sk-ant-1".into() }]);
+        assert_eq!(
+            secret_ops(&old, &new),
+            vec![SecretOp::Store {
+                key: AI_API_KEY.into(),
+                secret: "sk-ant-1".into()
+            }]
+        );
         // Only whitespace around the key changed: nothing to do.
         let mut padded = new.clone();
         padded.ai.api_key = "sk-ant-1".into();
@@ -419,45 +522,96 @@ mod tests {
         // "Remember" off: kept for the session and removed from storage.
         let mut session = new.clone();
         session.ai.remember_api_key = false;
-        assert_eq!(secret_ops(&new, &session), vec![SecretOp::Session { key: AI_API_KEY.into(), secret: "sk-ant-1".into() }]);
+        assert_eq!(
+            secret_ops(&new, &session),
+            vec![SecretOp::Session {
+                key: AI_API_KEY.into(),
+                secret: "sk-ant-1".into()
+            }]
+        );
         // Cleared field: forgotten.
         let mut cleared = new.clone();
         cleared.ai.api_key.clear();
-        assert_eq!(secret_ops(&new, &cleared), vec![SecretOp::Delete { key: AI_API_KEY.into() }]);
+        assert_eq!(
+            secret_ops(&new, &cleared),
+            vec![SecretOp::Delete {
+                key: AI_API_KEY.into()
+            }]
+        );
         // Proxy passwords keep their spaces.
         let mut proxy = old.clone();
         proxy.http_proxy.password = " p w ".into();
-        assert_eq!(secret_ops(&old, &proxy), vec![SecretOp::Store { key: PROXY_PASSWORD.into(), secret: " p w ".into() }]);
+        assert_eq!(
+            secret_ops(&old, &proxy),
+            vec![SecretOp::Store {
+                key: PROXY_PASSWORD.into(),
+                secret: " p w ".into()
+            }]
+        );
         assert_eq!(secret_ops(&old, &proxy)[0].key(), PROXY_PASSWORD);
-        assert_eq!(format!("{:?}", secret_ops(&old, &proxy)), "[Store(http-proxy/password)]", "Debug never shows the secret");
+        assert_eq!(
+            format!("{:?}", secret_ops(&old, &proxy)),
+            "[Store(http-proxy/password)]",
+            "Debug never shows the secret"
+        );
     }
 
     #[test]
     fn startup_loads_what_the_session_needs() {
         let mut s = settings();
-        let SafeJob::Load { legacy_ai_key, ai_key, proxy_password } = startup_load(&s) else { panic!() };
+        let SafeJob::Load {
+            legacy_ai_key,
+            ai_key,
+            proxy_password,
+        } = startup_load(&s)
+        else {
+            panic!()
+        };
         assert_eq!((legacy_ai_key, ai_key, proxy_password), (None, true, false));
         s.ai.legacy_api_key = " sk-old ".into();
         s.http_proxy.mode = ProxyMode::Manual;
         s.http_proxy.authenticate = true;
-        let SafeJob::Load { legacy_ai_key, proxy_password, .. } = startup_load(&s) else { panic!() };
+        let SafeJob::Load {
+            legacy_ai_key,
+            proxy_password,
+            ..
+        } = startup_load(&s)
+        else {
+            panic!()
+        };
         assert_eq!(legacy_ai_key.as_deref(), Some("sk-old"));
         assert!(proxy_password);
         s.http_proxy.password = "typed".into();
         assert!(!needs_proxy_password(&s), "already known");
         assert_eq!(secret_label(AI_API_KEY), "AI Assistant API key");
-        assert_eq!(secret_label("deployment/ftp://u@h:21"), "Deployment server ftp://u@h:21");
+        assert_eq!(
+            secret_label("deployment/ftp://u@h:21"),
+            "Deployment server ftp://u@h:21"
+        );
     }
 
     #[test]
     fn password_settings_round_trip_through_the_safe_configuration() {
         let dir = Path::new("/cfg");
-        for settings in [PasswordSettings::default(), PasswordSettings { storage: PasswordStorage::Memory, database: String::new() }, PasswordSettings { storage: PasswordStorage::EncryptedFile, database: "/elsewhere/my.db".into() }] {
+        for settings in [
+            PasswordSettings::default(),
+            PasswordSettings {
+                storage: PasswordStorage::Memory,
+                database: String::new(),
+            },
+            PasswordSettings {
+                storage: PasswordStorage::EncryptedFile,
+                database: "/elsewhere/my.db".into(),
+            },
+        ] {
             let config = SafeConfig::from_settings(&settings, dir);
             assert_eq!(password_settings_for(&config, dir), settings);
         }
         // The memory safe used before anything is configured.
-        assert_eq!(password_settings_for(&SafeConfig::memory(), dir).database, "");
+        assert_eq!(
+            password_settings_for(&SafeConfig::memory(), dir).database,
+            ""
+        );
     }
 
     #[test]
@@ -477,18 +631,42 @@ mod tests {
         }
         assert_eq!(*asked.lock().unwrap(), 1, "the UI was woken");
         unlock_answered();
-        assert!(!unlock_wanted(), "answered at once, before the worker wakes up (no second prompt)");
+        assert!(
+            !unlock_wanted(),
+            "answered at once, before the worker wakes up (no second prompt)"
+        );
         assert!(worker.join().unwrap(), "answered");
         // Unanswered: gives up after the timeout.
         let started = Instant::now();
         assert!(!wait_for_unlock(Duration::from_millis(50)));
         assert!(started.elapsed() >= Duration::from_millis(50));
         // Secrets the locked database refused wait for the unlock; the newest per key wins.
-        store_after_unlock(SecretOp::Store { key: "deployment/ftp://a@h:21".into(), secret: "old".into() });
-        store_after_unlock(SecretOp::Store { key: AI_API_KEY.into(), secret: "sk".into() });
-        store_after_unlock(SecretOp::Store { key: "deployment/ftp://a@h:21".into(), secret: "new".into() });
+        store_after_unlock(SecretOp::Store {
+            key: "deployment/ftp://a@h:21".into(),
+            secret: "old".into(),
+        });
+        store_after_unlock(SecretOp::Store {
+            key: AI_API_KEY.into(),
+            secret: "sk".into(),
+        });
+        store_after_unlock(SecretOp::Store {
+            key: "deployment/ftp://a@h:21".into(),
+            secret: "new".into(),
+        });
         let stores = take_stores_after_unlock();
-        assert_eq!(stores, vec![SecretOp::Store { key: AI_API_KEY.into(), secret: "sk".into() }, SecretOp::Store { key: "deployment/ftp://a@h:21".into(), secret: "new".into() }]);
+        assert_eq!(
+            stores,
+            vec![
+                SecretOp::Store {
+                    key: AI_API_KEY.into(),
+                    secret: "sk".into()
+                },
+                SecretOp::Store {
+                    key: "deployment/ftp://a@h:21".into(),
+                    secret: "new".into()
+                }
+            ]
+        );
         assert!(take_stores_after_unlock().is_empty());
         clear_unlock_handler();
     }
@@ -501,22 +679,49 @@ mod tests {
         let keyring = Arc::new(Keyring::default());
         let k = keyring.clone();
         let native = SafeConfig::from_settings(&PasswordSettings::default(), dir.path());
-        rustpy_secrets::install(Safe::with_native(native, NativeKeyring::new(move || Ok(k.clone() as Arc<dyn Backend>))));
+        rustpy_secrets::install(Safe::with_native(
+            native,
+            NativeKeyring::new(move || Ok(k.clone() as Arc<dyn Backend>)),
+        ));
         rustpy_secrets::set(AI_API_KEY, "sk-ant").unwrap();
         rustpy_secrets::set(PROXY_PASSWORD, "pw").unwrap();
         let mut s = settings();
-        assert!(reload_storage_switch(&s, dir.path()).is_none(), "same storage: nothing to move");
+        assert!(
+            reload_storage_switch(&s, dir.path()).is_none(),
+            "same storage: nothing to move"
+        );
         // An imported settings bundle chooses the encrypted file: the secrets move
         // there (before, the file safe was installed empty and they stayed behind).
         s.passwords.storage = PasswordStorage::EncryptedFile;
         let job = reload_storage_switch(&s, dir.path()).unwrap();
-        assert!(matches!(&job, SafeJob::Switch { previous, .. } if *previous == PasswordSettings::default()), "{job:?}");
-        assert_eq!(run_job(job), SafeOutcome::Switched { result: Ok(2), previous: PasswordSettings::default() });
-        assert!(keyring.entries.keys().unwrap().is_empty(), "nothing left behind in the keyring");
-        let file = rustpy_secrets::EncryptedFile::new(dir.path().join("passwords.db"), dir.path().join("passwords.key"));
+        assert!(
+            matches!(&job, SafeJob::Switch { previous, .. } if *previous == PasswordSettings::default()),
+            "{job:?}"
+        );
+        assert_eq!(
+            run_job(job),
+            SafeOutcome::Switched {
+                result: Ok(2),
+                previous: PasswordSettings::default()
+            }
+        );
+        assert!(
+            keyring.entries.keys().unwrap().is_empty(),
+            "nothing left behind in the keyring"
+        );
+        let file = rustpy_secrets::EncryptedFile::new(
+            dir.path().join("passwords.db"),
+            dir.path().join("passwords.key"),
+        );
         assert_eq!(file.get(AI_API_KEY).unwrap().as_deref(), Some("sk-ant"));
-        assert_eq!(rustpy_secrets::get(PROXY_PASSWORD).unwrap().as_deref(), Some("pw"));
-        assert_eq!(rustpy_secrets::safe().config().storage, PasswordStorage::EncryptedFile);
+        assert_eq!(
+            rustpy_secrets::get(PROXY_PASSWORD).unwrap().as_deref(),
+            Some("pw")
+        );
+        assert_eq!(
+            rustpy_secrets::safe().config().storage,
+            PasswordStorage::EncryptedFile
+        );
         assert!(reload_storage_switch(&s, dir.path()).is_none(), "moved");
         rustpy_secrets::install(Safe::new(SafeConfig::memory()));
     }
@@ -530,8 +735,14 @@ mod tests {
         s.ai.legacy_api_key = "sk-legacy".into();
         configure(&mut s, dir.path());
         assert_eq!(s.ai.api_key, "sk-legacy");
-        assert_eq!(rustpy_net::config().certs_dir.as_deref(), Some(dir.path().join("certs").as_path()));
-        assert_eq!(rustpy_secrets::safe().config().storage, PasswordStorage::Memory);
+        assert_eq!(
+            rustpy_net::config().certs_dir.as_deref(),
+            Some(dir.path().join("certs").as_path())
+        );
+        assert_eq!(
+            rustpy_secrets::safe().config().storage,
+            PasswordStorage::Memory
+        );
         rustpy_net::configure(rustpy_net::NetConfig::default());
     }
 
@@ -576,17 +787,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let keyring = Arc::new(Keyring::default());
         let k = keyring.clone();
-        let native = SafeConfig::from_settings(&PasswordSettings { storage: PasswordStorage::Native, database: String::new() }, dir.path());
-        rustpy_secrets::install(Safe::with_native(native, NativeKeyring::new(move || Ok(k.clone() as Arc<dyn Backend>))));
+        let native = SafeConfig::from_settings(
+            &PasswordSettings {
+                storage: PasswordStorage::Native,
+                database: String::new(),
+            },
+            dir.path(),
+        );
+        rustpy_secrets::install(Safe::with_native(
+            native,
+            NativeKeyring::new(move || Ok(k.clone() as Arc<dyn Backend>)),
+        ));
         let notified = Arc::new(Mutex::new(0usize));
         let n = notified.clone();
         let mut worker = SafeWorker::start(move || *n.lock().unwrap() += 1);
         // Startup: the legacy key moves into the keyring and is read back.
-        worker.send(SafeJob::Load { legacy_ai_key: Some("sk-legacy".into()), ai_key: true, proxy_password: true });
+        worker.send(SafeJob::Load {
+            legacy_ai_key: Some("sk-legacy".into()),
+            ai_key: true,
+            proxy_password: true,
+        });
         assert!(worker.is_busy());
-        assert_eq!(wait(&mut worker), SafeOutcome::Loaded { legacy_moved: true, ai_key: Some(Ok(Some("sk-legacy".into()))), proxy_password: Some(Ok(None)) });
+        assert_eq!(
+            wait(&mut worker),
+            SafeOutcome::Loaded {
+                legacy_moved: true,
+                ai_key: Some(Ok(Some("sk-legacy".into()))),
+                proxy_password: Some(Ok(None))
+            }
+        );
         assert!(!worker.is_busy());
-        assert_eq!(keyring.entries.get(AI_API_KEY).unwrap().as_deref(), Some("sk-legacy"));
+        assert_eq!(
+            keyring.entries.get(AI_API_KEY).unwrap().as_deref(),
+            Some("sk-legacy")
+        );
         // Apply: store the proxy password, keep a new AI key for this session only.
         let old = settings();
         let mut new = old.clone();
@@ -594,23 +828,55 @@ mod tests {
         new.ai.api_key = "sk-session".into();
         new.ai.remember_api_key = false;
         worker.send(SafeJob::Apply(secret_ops(&old, &new)));
-        let SafeOutcome::Applied(results) = wait(&mut worker) else { panic!() };
+        let SafeOutcome::Applied(results) = wait(&mut worker) else {
+            panic!()
+        };
         assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
-        assert_eq!(keyring.entries.get(PROXY_PASSWORD).unwrap().as_deref(), Some("pw"));
-        assert_eq!(keyring.entries.get(AI_API_KEY).unwrap(), None, "session-only key left the keyring");
-        assert_eq!(rustpy_secrets::peek(AI_API_KEY).as_deref(), Some("sk-session"));
+        assert_eq!(
+            keyring.entries.get(PROXY_PASSWORD).unwrap().as_deref(),
+            Some("pw")
+        );
+        assert_eq!(
+            keyring.entries.get(AI_API_KEY).unwrap(),
+            None,
+            "session-only key left the keyring"
+        );
+        assert_eq!(
+            rustpy_secrets::peek(AI_API_KEY).as_deref(),
+            Some("sk-session")
+        );
         // Status, then a switch to the encrypted file moves the stored secrets.
         worker.send(SafeJob::Status);
-        let SafeOutcome::Status { status, keys } = wait(&mut worker) else { panic!() };
+        let SafeOutcome::Status { status, keys } = wait(&mut worker) else {
+            panic!()
+        };
         assert_eq!(status.location, "test keyring");
         assert_eq!(keys.unwrap(), vec![PROXY_PASSWORD.to_string()]);
-        let to = SafeConfig::from_settings(&PasswordSettings { storage: PasswordStorage::EncryptedFile, database: String::new() }, dir.path());
-        worker.send(SafeJob::Switch { to, previous: PasswordSettings::default() });
-        assert_eq!(wait(&mut worker), SafeOutcome::Switched { result: Ok(1), previous: PasswordSettings::default() });
+        let to = SafeConfig::from_settings(
+            &PasswordSettings {
+                storage: PasswordStorage::EncryptedFile,
+                database: String::new(),
+            },
+            dir.path(),
+        );
+        worker.send(SafeJob::Switch {
+            to,
+            previous: PasswordSettings::default(),
+        });
+        assert_eq!(
+            wait(&mut worker),
+            SafeOutcome::Switched {
+                result: Ok(1),
+                previous: PasswordSettings::default()
+            }
+        );
         assert!(dir.path().join("passwords.db").exists());
         assert!(keyring.entries.keys().unwrap().is_empty());
         worker.send(SafeJob::Delete(PROXY_PASSWORD.into()));
-        assert_eq!(wait(&mut worker), SafeOutcome::Deleted(PROXY_PASSWORD.into(), Ok(())));
+        assert_eq!(
+            wait(&mut worker),
+            SafeOutcome::Deleted(PROXY_PASSWORD.into(), Ok(()))
+        );
         assert!(*notified.lock().unwrap() >= 5);
         rustpy_secrets::install(Safe::new(SafeConfig::memory()));
     }

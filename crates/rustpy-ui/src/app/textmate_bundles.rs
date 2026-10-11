@@ -54,11 +54,25 @@ impl Association {
         if self.file_names.contains(&lower) {
             return Some(1_000_000);
         }
-        let pattern = self.patterns.iter().filter(|p| glob_match(p, if p.contains('/') { path } else { file_name })).map(|p| p.len()).max();
+        let pattern = self
+            .patterns
+            .iter()
+            .filter(|p| glob_match(p, if p.contains('/') { path } else { file_name }))
+            .map(|p| p.len())
+            .max();
         if let Some(len) = pattern {
             return Some(10_000 + len);
         }
-        let extension = self.extensions.iter().filter(|e| lower.len() > e.len() && lower.ends_with(e.as_str()) && lower.as_bytes()[lower.len() - e.len() - 1] == b'.').map(|e| e.len()).max();
+        let extension = self
+            .extensions
+            .iter()
+            .filter(|e| {
+                lower.len() > e.len()
+                    && lower.ends_with(e.as_str())
+                    && lower.as_bytes()[lower.len() - e.len() - 1] == b'.'
+            })
+            .map(|e| e.len())
+            .max();
         extension.map(|len| 1_000 + len)
     }
 
@@ -75,17 +89,51 @@ impl Association {
 /// A grammar's own `fileTypes` entries: extensions (`rs`) or whole file names
 /// (`Makefile`, written capitalized by convention).
 fn file_types_association(scope: &str, file_types: &[String]) -> Association {
-    let entries: Vec<&str> = file_types.iter().map(|t| t.trim_start_matches('.')).filter(|t| !t.is_empty()).collect();
+    let entries: Vec<&str> = file_types
+        .iter()
+        .map(|t| t.trim_start_matches('.'))
+        .filter(|t| !t.is_empty())
+        .collect();
     let lower: Vec<String> = entries.iter().map(|t| t.to_lowercase()).collect();
-    let labels = entries.iter().map(|t| if t.starts_with(|c: char| c.is_uppercase()) { t.to_string() } else { format!("*.{t}") }).collect();
-    Association { scope: scope.to_string(), extensions: lower.clone(), file_names: lower, labels, ..Default::default() }
+    let labels = entries
+        .iter()
+        .map(|t| {
+            if t.starts_with(|c: char| c.is_uppercase()) {
+                t.to_string()
+            } else {
+                format!("*.{t}")
+            }
+        })
+        .collect();
+    Association {
+        scope: scope.to_string(),
+        extensions: lower.clone(),
+        file_names: lower,
+        labels,
+        ..Default::default()
+    }
 }
 
 /// A VS Code language's file associations for one of its grammars.
 fn language_association(scope: &str, lang: &ManifestLanguage) -> Association {
-    let extensions: Vec<&str> = lang.extensions.iter().map(|e| e.trim_start_matches('.')).filter(|e| !e.is_empty()).collect();
-    let first_line: Vec<regex::Regex> = lang.first_line.iter().filter_map(|re| regex::Regex::new(re).ok()).collect();
-    let labels = extensions.iter().map(|e| format!("*.{e}")).chain(lang.filenames.iter().cloned()).chain(lang.patterns.iter().cloned()).chain((!first_line.is_empty()).then(|| "first line".to_string())).collect();
+    let extensions: Vec<&str> = lang
+        .extensions
+        .iter()
+        .map(|e| e.trim_start_matches('.'))
+        .filter(|e| !e.is_empty())
+        .collect();
+    let first_line: Vec<regex::Regex> = lang
+        .first_line
+        .iter()
+        .filter_map(|re| regex::Regex::new(re).ok())
+        .collect();
+    let labels = extensions
+        .iter()
+        .map(|e| format!("*.{e}"))
+        .chain(lang.filenames.iter().cloned())
+        .chain(lang.patterns.iter().cloned())
+        .chain((!first_line.is_empty()).then(|| "first line".to_string()))
+        .collect();
     Association {
         scope: scope.to_string(),
         extensions: extensions.iter().map(|e| e.to_lowercase()).collect(),
@@ -139,7 +187,16 @@ struct Manifest {
 }
 
 fn strings(value: Option<&Value>) -> Vec<String> {
-    value.and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Reads `dir/package.json` when it contributes languages or grammars.
@@ -148,22 +205,49 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
     let value: Value = serde_json::from_str(&text).ok()?;
     let contributes = value.get("contributes")?;
     let mut manifest = Manifest::default();
-    for lang in contributes.get("languages").and_then(Value::as_array).into_iter().flatten() {
-        let Some(id) = lang.get("id").and_then(Value::as_str) else { continue };
+    for lang in contributes
+        .get("languages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = lang.get("id").and_then(Value::as_str) else {
+            continue;
+        };
         manifest.languages.push((
             id.to_string(),
             ManifestLanguage {
                 extensions: strings(lang.get("extensions")),
                 filenames: strings(lang.get("filenames")),
                 patterns: strings(lang.get("filenamePatterns")),
-                first_line: lang.get("firstLine").and_then(Value::as_str).map(str::to_string),
+                first_line: lang
+                    .get("firstLine")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 alias: strings(lang.get("aliases")).into_iter().next(),
             },
         ));
     }
-    for grammar in contributes.get("grammars").and_then(Value::as_array).into_iter().flatten() {
-        let (Some(scope), Some(path)) = (grammar.get("scopeName").and_then(Value::as_str), grammar.get("path").and_then(Value::as_str)) else { continue };
-        manifest.grammars.push(ManifestGrammar { language: grammar.get("language").and_then(Value::as_str).map(str::to_string), scope: scope.to_string(), path: dir.join(path) });
+    for grammar in contributes
+        .get("grammars")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (Some(scope), Some(path)) = (
+            grammar.get("scopeName").and_then(Value::as_str),
+            grammar.get("path").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        manifest.grammars.push(ManifestGrammar {
+            language: grammar
+                .get("language")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            scope: scope.to_string(),
+            path: dir.join(path),
+        });
     }
     (!manifest.languages.is_empty() || !manifest.grammars.is_empty()).then_some(manifest)
 }
@@ -171,9 +255,18 @@ fn read_manifest(dir: &Path) -> Option<Manifest> {
 /// Folders of a bundle that may hold a VS Code `package.json`: the bundle and
 /// its sub-folders (a folder of extensions such as `~/.vscode/extensions`).
 fn manifest_dirs(dir: &Path) -> Vec<PathBuf> {
-    let mut children: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
     children.sort();
-    std::iter::once(dir.to_path_buf()).chain(children).filter(|d| d.join("package.json").is_file()).collect()
+    std::iter::once(dir.to_path_buf())
+        .chain(children)
+        .filter(|d| d.join("package.json").is_file())
+        .collect()
 }
 
 /// Everything loaded from a list of bundles.
@@ -193,12 +286,23 @@ impl Loaded {
     /// unsupported-pattern check.
     fn raw_grammars(&self) -> Vec<RawGrammar> {
         let mut seen = std::collections::HashSet::new();
-        self.reports.iter().flat_map(|r| r.grammars.iter()).filter(|g| seen.insert(g.scope.clone())).filter_map(|g| self.registry.raw(&g.scope).cloned()).collect()
+        self.reports
+            .iter()
+            .flat_map(|r| r.grammars.iter())
+            .filter(|g| seen.insert(g.scope.clone()))
+            .filter_map(|g| self.registry.raw(&g.scope).cloned())
+            .collect()
     }
 }
 
 /// Loads one bundle (a folder or a grammar file) into `registry`.
-fn load_bundle(registry: &mut Registry, path: &Path, scopes: &mut Vec<String>, manifests: &mut Vec<Manifest>, errors: &mut Vec<String>) {
+fn load_bundle(
+    registry: &mut Registry,
+    path: &Path,
+    scopes: &mut Vec<String>,
+    manifests: &mut Vec<Manifest>,
+    errors: &mut Vec<String>,
+) {
     if path.is_file() {
         match registry.load_file(path) {
             Ok(scope) => scopes.push(scope),
@@ -212,12 +316,19 @@ fn load_bundle(registry: &mut Registry, path: &Path, scopes: &mut Vec<String>, m
     }
     let load = registry.load_bundle(path);
     scopes.extend(load.loaded);
-    let relative = |file: &Path| file.strip_prefix(path).unwrap_or(file).display().to_string();
+    let relative = |file: &Path| {
+        file.strip_prefix(path)
+            .unwrap_or(file)
+            .display()
+            .to_string()
+    };
     for (file, e) in load.errors {
         errors.push(format!("{}: {e}", relative(&file)));
     }
     for dir in manifest_dirs(path) {
-        let Some(manifest) = read_manifest(&dir) else { continue };
+        let Some(manifest) = read_manifest(&dir) else {
+            continue;
+        };
         // Grammars whose file names the scan does not recognize.
         for grammar in &manifest.grammars {
             if scopes.contains(&grammar.scope) {
@@ -236,21 +347,44 @@ fn load_bundle(registry: &mut Registry, path: &Path, scopes: &mut Vec<String>, m
 /// with the file extensions its plugin declares (the grammar's own
 /// `fileTypes` when it declares none) and named by the plugin's language
 /// name. A grammar that cannot be loaded is logged and skipped.
-fn load_plugin_grammars(registry: &mut Registry, grammars: &[GrammarContribution]) -> Vec<(Association, String)> {
+fn load_plugin_grammars(
+    registry: &mut Registry,
+    grammars: &[GrammarContribution],
+) -> Vec<(Association, String)> {
     let mut out = Vec::new();
     for g in grammars {
         let scope = match registry.load_file(&g.path) {
             Ok(scope) => scope,
             Err(e) => {
-                log::warn!("plugin {}: TextMate grammar {}: {e}", g.plugin_id, g.path.display());
+                log::warn!(
+                    "plugin {}: TextMate grammar {}: {e}",
+                    g.plugin_id,
+                    g.path.display()
+                );
                 continue;
             }
         };
-        let extensions: Vec<String> = g.extensions.iter().map(|e| e.trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect();
+        let extensions: Vec<String> = g
+            .extensions
+            .iter()
+            .map(|e| e.trim_start_matches('.').to_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
         let association = if extensions.is_empty() {
-            file_types_association(&scope, registry.raw(&scope).map(|raw| raw.file_types()).unwrap_or_default())
+            file_types_association(
+                &scope,
+                registry
+                    .raw(&scope)
+                    .map(|raw| raw.file_types())
+                    .unwrap_or_default(),
+            )
         } else {
-            Association { scope, labels: extensions.iter().map(|e| format!("*.{e}")).collect(), extensions, ..Default::default() }
+            Association {
+                scope,
+                labels: extensions.iter().map(|e| format!("*.{e}")).collect(),
+                extensions,
+                ..Default::default()
+            }
         };
         out.push((association, g.language.clone()));
     }
@@ -267,11 +401,20 @@ fn load(bundles: &[TextMateBundle], plugin_grammars: &[GrammarContribution]) -> 
     // Per bundle: the scopes it loaded and its manifests.
     let mut per_bundle: Vec<(Vec<String>, Vec<Manifest>)> = Vec::new();
     for bundle in bundles {
-        let mut report = BundleReport { path: bundle.path.clone(), ..Default::default() };
+        let mut report = BundleReport {
+            path: bundle.path.clone(),
+            ..Default::default()
+        };
         let mut scopes = Vec::new();
         let mut manifests = Vec::new();
         if bundle.enabled {
-            load_bundle(&mut registry, &bundle.path, &mut scopes, &mut manifests, &mut report.errors);
+            load_bundle(
+                &mut registry,
+                &bundle.path,
+                &mut scopes,
+                &mut manifests,
+                &mut report.errors,
+            );
         }
         let mut seen = std::collections::HashSet::new();
         scopes.retain(|s| seen.insert(s.clone()));
@@ -281,7 +424,10 @@ fn load(bundles: &[TextMateBundle], plugin_grammars: &[GrammarContribution]) -> 
     // Languages of every manifest by id (a language may get its file
     // associations from one extension and its grammar from another).
     let mut languages: HashMap<String, ManifestLanguage> = HashMap::new();
-    for (id, lang) in per_bundle.iter().flat_map(|(_, manifests)| manifests.iter().flat_map(|m| m.languages.iter())) {
+    for (id, lang) in per_bundle
+        .iter()
+        .flat_map(|(_, manifests)| manifests.iter().flat_map(|m| m.languages.iter()))
+    {
         let merged = languages.entry(id.clone()).or_default();
         merged.extensions.extend(lang.extensions.iter().cloned());
         merged.filenames.extend(lang.filenames.iter().cloned());
@@ -297,12 +443,18 @@ fn load(bundles: &[TextMateBundle], plugin_grammars: &[GrammarContribution]) -> 
     for ((scopes, manifests), report) in per_bundle.iter().zip(&mut reports) {
         let mut bundle_assocs: Vec<Association> = Vec::new();
         for scope in scopes {
-            let Some(raw) = registry.raw(scope) else { continue };
-            loaded.names.insert(scope.clone(), raw.name().unwrap_or(scope).to_string());
+            let Some(raw) = registry.raw(scope) else {
+                continue;
+            };
+            loaded
+                .names
+                .insert(scope.clone(), raw.name().unwrap_or(scope).to_string());
             bundle_assocs.push(file_types_association(scope, raw.file_types()));
         }
         for grammar in manifests.iter().flat_map(|m| m.grammars.iter()) {
-            let Some(lang) = grammar.language.as_ref().and_then(|id| languages.get(id)) else { continue };
+            let Some(lang) = grammar.language.as_ref().and_then(|id| languages.get(id)) else {
+                continue;
+            };
             if !scopes.contains(&grammar.scope) {
                 continue;
             }
@@ -316,11 +468,23 @@ fn load(bundles: &[TextMateBundle], plugin_grammars: &[GrammarContribution]) -> 
             for assoc in bundle_assocs.iter().filter(|a| &a.scope == scope) {
                 assoc.describe(&mut files);
             }
-            if registry.raw(scope).is_some_and(|raw| raw.first_line_match().is_some()) && !files.iter().any(|f| f == "first line") {
+            if registry
+                .raw(scope)
+                .is_some_and(|raw| raw.first_line_match().is_some())
+                && !files.iter().any(|f| f == "first line")
+            {
                 files.push("first line".into());
             }
-            let name = loaded.names.get(scope).cloned().unwrap_or_else(|| scope.clone());
-            report.grammars.push(GrammarInfo { scope: scope.clone(), name, files });
+            let name = loaded
+                .names
+                .get(scope)
+                .cloned()
+                .unwrap_or_else(|| scope.clone());
+            report.grammars.push(GrammarInfo {
+                scope: scope.clone(),
+                name,
+                files,
+            });
         }
         loaded.associations.extend(bundle_assocs);
     }
@@ -359,7 +523,11 @@ impl TextMateBundles {
     /// plugins changed (`generation`), and the grammars load again with the
     /// bundles when they differ from the ones in use — also when only a
     /// grammar file's contents changed (`sha256`), as in a plugin update.
-    fn set_plugin_grammars(&mut self, generation: u64, grammars: impl FnOnce() -> Vec<GrammarContribution>) {
+    fn set_plugin_grammars(
+        &mut self,
+        generation: u64,
+        grammars: impl FnOnce() -> Vec<GrammarContribution>,
+    ) {
         if self.plugin_generation == Some(generation) {
             return;
         }
@@ -391,9 +559,11 @@ impl TextMateBundles {
             return;
         }
         let (tx, rx) = crossbeam_channel::bounded(1);
-        let spawned = std::thread::Builder::new().name("textmate-bundles".into()).spawn(move || {
-            let _ = tx.send(load(&bundles, &plugins));
-        });
+        let spawned = std::thread::Builder::new()
+            .name("textmate-bundles".into())
+            .spawn(move || {
+                let _ = tx.send(load(&bundles, &plugins));
+            });
         match spawned {
             Ok(_) => self.load_rx = Some(rx),
             Err(e) => {
@@ -464,14 +634,19 @@ impl TextMateBundles {
             return;
         }
         let (tx, rx) = crossbeam_channel::unbounded();
-        let spawned = std::thread::Builder::new().name("textmate-patterns".into()).spawn(move || {
-            for raw in raws {
-                let unsupported = Grammar::from_raw(&raw).unsupported_patterns();
-                if tx.send((raw.scope_name().to_string(), unsupported)).is_err() {
-                    return;
+        let spawned = std::thread::Builder::new()
+            .name("textmate-patterns".into())
+            .spawn(move || {
+                for raw in raws {
+                    let unsupported = Grammar::from_raw(&raw).unsupported_patterns();
+                    if tx
+                        .send((raw.scope_name().to_string(), unsupported))
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
-            }
-        });
+            });
         match spawned {
             Ok(_) => self.check_rx = Some(rx),
             Err(e) => log::warn!("cannot start checking TextMate grammars: {e}"),
@@ -489,7 +664,11 @@ impl TextMateBundles {
 
     /// The grammar for a file and its language name, by file name, else by
     /// first line.
-    fn pick(&self, path: &Path, first_line: impl FnOnce() -> String) -> Option<(Arc<Grammar>, String)> {
+    fn pick(
+        &self,
+        path: &Path,
+        first_line: impl FnOnce() -> String,
+    ) -> Option<(Arc<Grammar>, String)> {
         let file_name = path.file_name()?.to_str()?;
         let full = path.to_string_lossy().replace('\\', "/");
         let mut best: Option<(usize, &str)> = None;
@@ -508,7 +687,13 @@ impl TextMateBundles {
             None => {
                 let line = first_line();
                 let line = line.trim_end_matches(['\r', '\n']);
-                match self.loaded.associations.iter().rev().find(|a| a.first_line.iter().any(|re| re.is_match(line))) {
+                match self
+                    .loaded
+                    .associations
+                    .iter()
+                    .rev()
+                    .find(|a| a.first_line.iter().any(|re| re.is_match(line)))
+                {
                     Some(assoc) => assoc.scope.clone(),
                     None => self.loaded.registry.scope_for_first_line(line)?.to_string(),
                 }
@@ -526,7 +711,10 @@ impl TextMateBundles {
         let base = state.base_language();
         // Editors opened with another language than their file name gives
         // (hex dumps of binary files) keep it.
-        if !matches!(base, Language::PlainText | Language::Other) || Language::from_path(path) != base || path.starts_with("<typeshed>") {
+        if !matches!(base, Language::PlainText | Language::Other)
+            || Language::from_path(path) != base
+            || path.starts_with("<typeshed>")
+        {
             return None;
         }
         // Hex dumps of binary files (read-only, `00000000  ...` lines) whose name
@@ -545,42 +733,76 @@ impl TextMateBundles {
             return;
         }
         let Some(report) = self.loaded.reports.iter().find(|r| r.path == bundle.path) else {
-            ui.label(dim(if self.loading() { "Loading…".into() } else { "Not loaded".into() }));
+            ui.label(dim(if self.loading() {
+                "Loading…".into()
+            } else {
+                "Not loaded".into()
+            }));
             return;
         };
         if report.grammars.is_empty() && report.errors.is_empty() {
             ui.label(dim("No grammars found (*.tmLanguage, *.tmLanguage.json, *.tmGrammar.json or package.json grammars)".into()));
         }
         if !report.grammars.is_empty() {
-            egui::Grid::new(("textmate_grammars", &report.path)).num_columns(4).spacing([14.0, 2.0]).show(ui, |ui| {
-                for g in &report.grammars {
-                    ui.label(egui::RichText::new(&g.name).color(theme.text));
-                    ui.label(dim(g.scope.clone()));
-                    let files = if g.files.is_empty() { "embedded in other grammars only".to_string() } else { g.files.join(", ") };
-                    // Long association lists (VS Code's XML: hundreds of names) must not
-                    // widen the Settings window: shorten, with the full list on hover.
-                    let short: String = if files.chars().count() > 60 { files.chars().take(57).collect::<String>() + "…" } else { files.clone() };
-                    ui.label(dim(short)).on_hover_text(files);
-                    match self.unsupported.get(&g.scope) {
-                        None if self.check_rx.is_some() => {
-                            ui.label(dim("checking patterns…".into()));
+            egui::Grid::new(("textmate_grammars", &report.path))
+                .num_columns(4)
+                .spacing([14.0, 2.0])
+                .show(ui, |ui| {
+                    for g in &report.grammars {
+                        ui.label(egui::RichText::new(&g.name).color(theme.text));
+                        ui.label(dim(g.scope.clone()));
+                        let files = if g.files.is_empty() {
+                            "embedded in other grammars only".to_string()
+                        } else {
+                            g.files.join(", ")
+                        };
+                        // Long association lists (VS Code's XML: hundreds of names) must not
+                        // widen the Settings window: shorten, with the full list on hover.
+                        let short: String = if files.chars().count() > 60 {
+                            files.chars().take(57).collect::<String>() + "…"
+                        } else {
+                            files.clone()
+                        };
+                        ui.label(dim(short)).on_hover_text(files);
+                        match self.unsupported.get(&g.scope) {
+                            None if self.check_rx.is_some() => {
+                                ui.label(dim("checking patterns…".into()));
+                            }
+                            None => {
+                                ui.label("");
+                            }
+                            Some(list) if list.is_empty() => {
+                                ui.label(dim("all patterns supported".into()));
+                            }
+                            Some(list) => {
+                                let details: Vec<String> = list
+                                    .iter()
+                                    .take(15)
+                                    .map(|p| {
+                                        format!(
+                                            "{} — {}",
+                                            p.pattern.chars().take(80).collect::<String>(),
+                                            p.reason
+                                        )
+                                    })
+                                    .collect();
+                                let more = if list.len() > 15 {
+                                    format!("\n… and {} more", list.len() - 15)
+                                } else {
+                                    String::new()
+                                };
+                                let text = format!(
+                                    "{} unsupported pattern{} (skipped)",
+                                    list.len(),
+                                    if list.len() == 1 { "" } else { "s" }
+                                );
+                                ui.label(egui::RichText::new(text).color(theme.warning))
+                                    .on_hover_text(format!("{}{more}", details.join("\n")));
+                            }
                         }
-                        None => {
-                            ui.label("");
-                        }
-                        Some(list) if list.is_empty() => {
-                            ui.label(dim("all patterns supported".into()));
-                        }
-                        Some(list) => {
-                            let details: Vec<String> = list.iter().take(15).map(|p| format!("{} — {}", p.pattern.chars().take(80).collect::<String>(), p.reason)).collect();
-                            let more = if list.len() > 15 { format!("\n… and {} more", list.len() - 15) } else { String::new() };
-                            let text = format!("{} unsupported pattern{} (skipped)", list.len(), if list.len() == 1 { "" } else { "s" });
-                            ui.label(egui::RichText::new(text).color(theme.warning)).on_hover_text(format!("{}{more}", details.join("\n")));
-                        }
+                        ui.end_row();
                     }
-                    ui.end_row();
-                }
-            });
+                });
         }
         for error in &report.errors {
             ui.label(egui::RichText::new(error).color(theme.error));
@@ -612,14 +834,22 @@ impl IdeApp {
     /// Loads the TextMate bundles when the list in the settings changed and
     /// gives open editors the grammars of the new set (every frame).
     pub(super) fn sync_textmate_bundles(&mut self, ctx: &egui::Context) {
-        self.settings_ui.textmate.set_plugin_grammars(crate::plugin_host::generation(), crate::plugin_host::textmate_grammars);
+        self.settings_ui.textmate.set_plugin_grammars(
+            crate::plugin_host::generation(),
+            crate::plugin_host::textmate_grammars,
+        );
         // `rustpy --disable-plugins`: no user-installed grammars this session.
-        let bundles: &[TextMateBundle] = if rustpy_settings::plugins_disabled() { &[] } else { &self.settings.textmate_bundles };
+        let bundles: &[TextMateBundle] = if rustpy_settings::plugins_disabled() {
+            &[]
+        } else {
+            &self.settings.textmate_bundles
+        };
         if self.settings_ui.textmate.sync(bundles) {
             let bundles = &self.settings_ui.textmate;
             for tab in &mut self.tabs {
                 if tab.image.is_none() && tab.notebook.is_none() {
-                    tab.state.set_textmate_grammar(bundles.grammar_for(&tab.state));
+                    tab.state
+                        .set_textmate_grammar(bundles.grammar_for(&tab.state));
                 }
             }
         }
@@ -645,10 +875,18 @@ impl IdeApp {
         tm.start_check();
         let mut add = false;
         ui.horizontal(|ui| {
-            let input = ui.add(egui::TextEdit::singleline(&mut tm.add_path).hint_text("Bundle folder or grammar file").desired_width(380.0));
+            let input = ui.add(
+                egui::TextEdit::singleline(&mut tm.add_path)
+                    .hint_text("Bundle folder or grammar file")
+                    .desired_width(380.0),
+            );
             add = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             add |= ui.button("Add").clicked();
-            if ui.button("Reload").on_hover_text("Load every bundle again from disk").clicked() {
+            if ui
+                .button("Reload")
+                .on_hover_text("Load every bundle again from disk")
+                .clicked()
+            {
                 tm.requested = None;
             }
             if tm.busy() {
@@ -658,7 +896,10 @@ impl IdeApp {
         if add {
             match bundle_path_from_input(&tm.add_path, &self.settings.textmate_bundles) {
                 Ok(path) => {
-                    self.settings.textmate_bundles.push(TextMateBundle { path, enabled: true });
+                    self.settings.textmate_bundles.push(TextMateBundle {
+                        path,
+                        enabled: true,
+                    });
                     tm.add_path.clear();
                     tm.message = None;
                 }
@@ -674,23 +915,37 @@ impl IdeApp {
         }
         let mut remove = None;
         for (i, bundle) in self.settings.textmate_bundles.iter_mut().enumerate() {
-            egui::Frame::new().fill(theme.hover_bg).inner_margin(egui::Margin::same(6)).corner_radius(4).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut bundle.enabled, "").on_hover_text("Use this bundle");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                        // The path takes the rest of the row (shortened when long).
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let path = bundle.path.display().to_string();
-                            ui.add(egui::Label::new(egui::RichText::new(&path).strong().color(theme.text)).truncate()).on_hover_text(path);
+            egui::Frame::new()
+                .fill(theme.hover_bg)
+                .inner_margin(egui::Margin::same(6))
+                .corner_radius(4)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut bundle.enabled, "")
+                            .on_hover_text("Use this bundle");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                            // The path takes the rest of the row (shortened when long).
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let path = bundle.path.display().to_string();
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&path).strong().color(theme.text),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(path);
+                                },
+                            );
                         });
                     });
+                    tm.show_report(ui, &theme, bundle);
                 });
-                tm.show_report(ui, &theme, bundle);
-            });
             ui.add_space(4.0);
         }
         if let Some(i) = remove {
@@ -705,7 +960,8 @@ mod tests {
 
     /// A unique scratch folder under the system temp directory.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustpy-textmate-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustpy-textmate-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -718,15 +974,23 @@ mod tests {
 
     fn grammar(scope: &str, name: &str, file_types: &[&str], extra: &str) -> String {
         let types: Vec<String> = file_types.iter().map(|t| format!("\"{t}\"")).collect();
-        format!(r#"{{ "scopeName": "{scope}", "name": "{name}", "fileTypes": [{}] {extra}, "patterns": [ {{ "match": "\\b(?:if|fn)\\b", "name": "keyword.control.x" }} ] }}"#, types.join(", "))
+        format!(
+            r#"{{ "scopeName": "{scope}", "name": "{name}", "fileTypes": [{}] {extra}, "patterns": [ {{ "match": "\\b(?:if|fn)\\b", "name": "keyword.control.x" }} ] }}"#,
+            types.join(", ")
+        )
     }
 
     fn bundle(path: &Path) -> TextMateBundle {
-        TextMateBundle { path: path.to_path_buf(), enabled: true }
+        TextMateBundle {
+            path: path.to_path_buf(),
+            enabled: true,
+        }
     }
 
     fn picked(bundles: &TextMateBundles, path: &str, first_line: &str) -> Option<(String, String)> {
-        bundles.pick(Path::new(path), || first_line.to_string()).map(|(g, name)| (g.scope_name().to_string(), name))
+        bundles
+            .pick(Path::new(path), || first_line.to_string())
+            .map(|(g, name)| (g.scope_name().to_string(), name))
     }
 
     fn loaded(list: &[TextMateBundle]) -> TextMateBundles {
@@ -736,7 +1000,14 @@ mod tests {
     }
 
     fn plugin_grammar(path: &Path, extensions: &[&str]) -> GrammarContribution {
-        GrammarContribution { plugin_id: "com.example.toy".into(), path: path.to_path_buf(), language: "Toy".into(), extensions: extensions.iter().map(|e| e.to_string()).collect(), scope_name: "source.toy".into(), sha256: "0".repeat(64) }
+        GrammarContribution {
+            plugin_id: "com.example.toy".into(),
+            path: path.to_path_buf(),
+            language: "Toy".into(),
+            extensions: extensions.iter().map(|e| e.to_string()).collect(),
+            scope_name: "source.toy".into(),
+            sha256: "0".repeat(64),
+        }
     }
 
     #[test]
@@ -747,46 +1018,82 @@ mod tests {
         write(&toy, &grammar("source.toy", "Toy grammar", &[], ""));
         let mut bundles = TextMateBundles::default();
         bundles.install(load(&[], &[plugin_grammar(&toy, &["toy", ".tY"])]));
-        assert_eq!(picked(&bundles, "/p/a.toy", ""), Some(("source.toy".into(), "Toy".into())));
-        assert_eq!(picked(&bundles, "/p/a.TY", ""), Some(("source.toy".into(), "Toy".into())));
+        assert_eq!(
+            picked(&bundles, "/p/a.toy", ""),
+            Some(("source.toy".into(), "Toy".into()))
+        );
+        assert_eq!(
+            picked(&bundles, "/p/a.TY", ""),
+            Some(("source.toy".into(), "Toy".into()))
+        );
         assert_eq!(picked(&bundles, "/p/a.txt", ""), None);
         // Without declared extensions, the grammar's fileTypes count.
         let typed = dir.join("plugin/syntaxes/typed.tmLanguage.json");
         write(&typed, &grammar("source.typed", "Typed", &["typ"], ""));
         bundles.install(load(&[], &[plugin_grammar(&typed, &[])]));
-        assert_eq!(picked(&bundles, "/p/a.typ", ""), Some(("source.typed".into(), "Toy".into())));
+        assert_eq!(
+            picked(&bundles, "/p/a.typ", ""),
+            Some(("source.typed".into(), "Toy".into()))
+        );
         // A bundle of the user's for the same extension wins over the plugin.
         let user = dir.join("user.tmLanguage.json");
         write(&user, &grammar("source.mytoy", "My Toy", &["toy"], ""));
         bundles.install(load(&[bundle(&user)], &[plugin_grammar(&toy, &["toy"])]));
-        assert_eq!(picked(&bundles, "/p/a.toy", ""), Some(("source.mytoy".into(), "My Toy".into())));
+        assert_eq!(
+            picked(&bundles, "/p/a.toy", ""),
+            Some(("source.mytoy".into(), "My Toy".into()))
+        );
         // A plugin grammar that does not load is skipped; the bundles still load.
         let broken = dir.join("plugin/syntaxes/broken.tmLanguage.json");
         write(&broken, "{ nope");
         bundles.install(load(&[bundle(&user)], &[plugin_grammar(&broken, &["toy"])]));
-        assert_eq!(picked(&bundles, "/p/a.toy", ""), Some(("source.mytoy".into(), "My Toy".into())));
+        assert_eq!(
+            picked(&bundles, "/p/a.toy", ""),
+            Some(("source.mytoy".into(), "My Toy".into()))
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn plugin_changes_reload_only_when_their_grammars_changed() {
         let g = plugin_grammar(Path::new("/p/toy.tmLanguage.json"), &["toy"]);
-        let mut bundles = TextMateBundles { requested: Some(Vec::new()), ..TextMateBundles::default() };
+        let mut bundles = TextMateBundles {
+            requested: Some(Vec::new()),
+            ..TextMateBundles::default()
+        };
         bundles.set_plugin_grammars(1, Vec::new);
-        assert!(bundles.requested.is_some(), "no plugin grammars: nothing to reload");
+        assert!(
+            bundles.requested.is_some(),
+            "no plugin grammars: nothing to reload"
+        );
         bundles.set_plugin_grammars(2, || vec![g.clone()]);
-        assert!(bundles.requested.is_none(), "new plugin grammars load again");
+        assert!(
+            bundles.requested.is_none(),
+            "new plugin grammars load again"
+        );
         bundles.requested = Some(Vec::new());
         bundles.set_plugin_grammars(2, || unreachable!("the same generation is not asked again"));
         bundles.set_plugin_grammars(3, || vec![g.clone()]);
-        assert!(bundles.requested.is_some(), "a plugin change without grammar changes reloads nothing");
+        assert!(
+            bundles.requested.is_some(),
+            "a plugin change without grammar changes reloads nothing"
+        );
         // An update keeps the grammar's path; its contents changed.
         bundles.requested = Some(Vec::new());
-        let updated = GrammarContribution { sha256: "1".repeat(64), ..g.clone() };
+        let updated = GrammarContribution {
+            sha256: "1".repeat(64),
+            ..g.clone()
+        };
         bundles.set_plugin_grammars(4, || vec![updated.clone()]);
-        assert!(bundles.requested.is_none(), "an updated grammar loads again");
+        assert!(
+            bundles.requested.is_none(),
+            "an updated grammar loads again"
+        );
         bundles.set_plugin_grammars(5, Vec::new);
-        assert!(bundles.requested.is_none() && bundles.plugin_grammars.is_empty(), "a disabled plugin's grammar goes");
+        assert!(
+            bundles.requested.is_none() && bundles.plugin_grammars.is_empty(),
+            "a disabled plugin's grammar goes"
+        );
     }
 
     /// Review finding: a plugin update kept highlighting with the old grammar
@@ -801,30 +1108,51 @@ mod tests {
                 "contributes": {"textmate_grammars": [{"language": "Toy", "extensions": ["toy"], "path": "syntaxes/toy.tmLanguage.json"}]}});
             write(&src.join("plugin.json"), &manifest.to_string());
             let grammar = serde_json::json!({"scopeName": "source.toy", "patterns": [{"match": format!("\\b{keyword}\\b"), "name": "keyword.control.toy"}]});
-            write(&src.join("syntaxes/toy.tmLanguage.json"), &grammar.to_string());
+            write(
+                &src.join("syntaxes/toy.tmLanguage.json"),
+                &grammar.to_string(),
+            );
             src
         };
         // What the editor highlights as keywords in a `.toy` file once the grammars of `generation` are in.
-        let keywords = |bundles: &mut TextMateBundles, generation: u64, registry: &rustpy_plugins::PluginRegistry| {
+        let keywords = |bundles: &mut TextMateBundles,
+                        generation: u64,
+                        registry: &rustpy_plugins::PluginRegistry| {
             bundles.set_plugin_grammars(generation, || registry.contributions().textmate_grammars);
             let started = std::time::Instant::now();
             while !bundles.sync(&[]) {
-                assert!(started.elapsed() < std::time::Duration::from_secs(20), "the grammars never loaded");
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(20),
+                    "the grammars never loaded"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            let (grammar, language) = bundles.pick(Path::new("/p/a.toy"), String::new).expect("the plugin grammar");
+            let (grammar, language) = bundles
+                .pick(Path::new("/p/a.toy"), String::new)
+                .expect("the plugin grammar");
             assert_eq!(language, "Toy");
             let line = "let x = 1";
             let tokens = grammar.tokenize_line(line, &mut rustpy_textmate::StackState::new());
-            tokens.iter().filter(|t| t.scopes.iter().any(|s| s.starts_with("keyword"))).map(|t| line[t.range.clone()].to_string()).collect::<Vec<_>>()
+            tokens
+                .iter()
+                .filter(|t| t.scopes.iter().any(|s| s.starts_with("keyword")))
+                .map(|t| line[t.range.clone()].to_string())
+                .collect::<Vec<_>>()
         };
         let mut registry = rustpy_plugins::PluginRegistry::load(&config);
         registry.install_from_dir(&plugin("1.2.0", "let")).unwrap();
         let mut bundles = TextMateBundles::default();
         assert_eq!(keywords(&mut bundles, 1, &registry), ["let"]);
         registry.install_from_dir(&plugin("1.3.0", "x")).unwrap();
-        assert_eq!(registry.get("com.example.toy").unwrap().manifest.version, "1.3.0");
-        assert_eq!(keywords(&mut bundles, 2, &registry), ["x"], "the updated grammar is used without a restart");
+        assert_eq!(
+            registry.get("com.example.toy").unwrap().manifest.version,
+            "1.3.0"
+        );
+        assert_eq!(
+            keywords(&mut bundles, 2, &registry),
+            ["x"],
+            "the updated grammar is used without a restart"
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -832,19 +1160,50 @@ mod tests {
     fn tmbundle_grammars_are_picked_by_file_types_and_first_line() {
         let dir = scratch("tmbundle");
         let b = dir.join("Zap.tmbundle");
-        write(&b.join("Syntaxes/Zap.tmLanguage.json"), &grammar("source.zap", "Zap", &["zap", "Zapfile"], r#", "firstLineMatch": "^#!.*\\bzap\\b""#));
+        write(
+            &b.join("Syntaxes/Zap.tmLanguage.json"),
+            &grammar(
+                "source.zap",
+                "Zap",
+                &["zap", "Zapfile"],
+                r#", "firstLineMatch": "^#!.*\\bzap\\b""#,
+            ),
+        );
         write(&b.join("Syntaxes/broken.tmLanguage.json"), "{ not json");
         let bundles = loaded(&[bundle(&b)]);
-        assert_eq!(picked(&bundles, "/p/main.zap", ""), Some(("source.zap".into(), "Zap".into())));
-        assert_eq!(picked(&bundles, "/p/MAIN.ZAP", ""), Some(("source.zap".into(), "Zap".into())));
-        assert_eq!(picked(&bundles, "/p/Zapfile", ""), Some(("source.zap".into(), "Zap".into())));
-        assert_eq!(picked(&bundles, "/p/script", "#!/usr/bin/env zap"), Some(("source.zap".into(), "Zap".into())));
+        assert_eq!(
+            picked(&bundles, "/p/main.zap", ""),
+            Some(("source.zap".into(), "Zap".into()))
+        );
+        assert_eq!(
+            picked(&bundles, "/p/MAIN.ZAP", ""),
+            Some(("source.zap".into(), "Zap".into()))
+        );
+        assert_eq!(
+            picked(&bundles, "/p/Zapfile", ""),
+            Some(("source.zap".into(), "Zap".into()))
+        );
+        assert_eq!(
+            picked(&bundles, "/p/script", "#!/usr/bin/env zap"),
+            Some(("source.zap".into(), "Zap".into()))
+        );
         assert_eq!(picked(&bundles, "/p/script", "#!/bin/sh"), None);
         assert_eq!(picked(&bundles, "/p/main.zapx", ""), None);
         let report = &bundles.loaded.reports[0];
-        assert_eq!(report.grammars, vec![GrammarInfo { scope: "source.zap".into(), name: "Zap".into(), files: vec!["*.zap".into(), "Zapfile".into(), "first line".into()] }]);
+        assert_eq!(
+            report.grammars,
+            vec![GrammarInfo {
+                scope: "source.zap".into(),
+                name: "Zap".into(),
+                files: vec!["*.zap".into(), "Zapfile".into(), "first line".into()]
+            }]
+        );
         assert_eq!(report.errors.len(), 1);
-        assert!(report.errors[0].starts_with("Syntaxes/broken.tmLanguage.json: invalid JSON grammar"), "{:?}", report.errors);
+        assert!(
+            report.errors[0].starts_with("Syntaxes/broken.tmLanguage.json: invalid JSON grammar"),
+            "{:?}",
+            report.errors
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -853,9 +1212,15 @@ mod tests {
         let dir = scratch("vscode");
         // A folder of extensions, like ~/.vscode/extensions.
         let ext = dir.join("rust-lang.rust-1.0");
-        write(&ext.join("syntaxes/rust.tmLanguage.json"), &grammar("source.rust", "Rust grammar", &[], ""));
+        write(
+            &ext.join("syntaxes/rust.tmLanguage.json"),
+            &grammar("source.rust", "Rust grammar", &[], ""),
+        );
         // Grammar files with other names are loaded through package.json.
-        write(&ext.join("syntaxes/kconf.json"), &grammar("source.kconfig", "kconfig", &[], ""));
+        write(
+            &ext.join("syntaxes/kconf.json"),
+            &grammar("source.kconfig", "kconfig", &[], ""),
+        );
         write(
             &ext.join("package.json"),
             r#"{ "name": "rust", "contributes": {
@@ -870,17 +1235,47 @@ mod tests {
                 ] } }"#,
         );
         let bundles = loaded(&[bundle(&dir)]);
-        assert_eq!(picked(&bundles, "/p/src/lib.rs", ""), Some(("source.rust".into(), "Rust".into())));
-        assert_eq!(picked(&bundles, "/p/Kconfig", ""), Some(("source.kconfig".into(), "kconfig".into())));
-        assert_eq!(picked(&bundles, "/p/Kconfig.debug", ""), Some(("source.kconfig".into(), "kconfig".into())));
-        assert_eq!(picked(&bundles, "/linux/arch/configs/x86_defconfig", ""), Some(("source.kconfig".into(), "kconfig".into())));
+        assert_eq!(
+            picked(&bundles, "/p/src/lib.rs", ""),
+            Some(("source.rust".into(), "Rust".into()))
+        );
+        assert_eq!(
+            picked(&bundles, "/p/Kconfig", ""),
+            Some(("source.kconfig".into(), "kconfig".into()))
+        );
+        assert_eq!(
+            picked(&bundles, "/p/Kconfig.debug", ""),
+            Some(("source.kconfig".into(), "kconfig".into()))
+        );
+        assert_eq!(
+            picked(&bundles, "/linux/arch/configs/x86_defconfig", ""),
+            Some(("source.kconfig".into(), "kconfig".into()))
+        );
         assert_eq!(picked(&bundles, "/p/defconfig", ""), None);
-        assert_eq!(picked(&bundles, "/p/notes", "# kconfig for the board"), Some(("source.kconfig".into(), "kconfig".into())));
+        assert_eq!(
+            picked(&bundles, "/p/notes", "# kconfig for the board"),
+            Some(("source.kconfig".into(), "kconfig".into()))
+        );
         let report = &bundles.loaded.reports[0];
-        let names: Vec<(&str, &str)> = report.grammars.iter().map(|g| (g.scope.as_str(), g.name.as_str())).collect();
-        assert_eq!(names, vec![("source.rust", "Rust"), ("source.kconfig", "kconfig")]);
+        let names: Vec<(&str, &str)> = report
+            .grammars
+            .iter()
+            .map(|g| (g.scope.as_str(), g.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("source.rust", "Rust"), ("source.kconfig", "kconfig")]
+        );
         assert_eq!(report.grammars[0].files, vec!["*.rs".to_string()]);
-        assert_eq!(report.grammars[1].files, vec!["Kconfig".to_string(), "Kconfig.*".into(), "**/configs/*_defconfig".into(), "first line".into()]);
+        assert_eq!(
+            report.grammars[1].files,
+            vec![
+                "Kconfig".to_string(),
+                "Kconfig.*".into(),
+                "**/configs/*_defconfig".into(),
+                "first line".into()
+            ]
+        );
         // The injection grammar's file is missing.
         assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
         assert!(report.errors[0].contains("missing.json"));
@@ -895,9 +1290,21 @@ mod tests {
         write(&a, &grammar("source.one", "One A", &["one"], ""));
         write(&b, &grammar("source.one", "One B", &["one"], ""));
         let both = loaded(&[bundle(&a), bundle(&b)]);
-        assert_eq!(picked(&both, "x.one", ""), Some(("source.one".into(), "One B".into())));
-        let off = loaded(&[bundle(&a), TextMateBundle { path: b.clone(), enabled: false }]);
-        assert_eq!(picked(&off, "x.one", ""), Some(("source.one".into(), "One A".into())));
+        assert_eq!(
+            picked(&both, "x.one", ""),
+            Some(("source.one".into(), "One B".into()))
+        );
+        let off = loaded(&[
+            bundle(&a),
+            TextMateBundle {
+                path: b.clone(),
+                enabled: false,
+            },
+        ]);
+        assert_eq!(
+            picked(&off, "x.one", ""),
+            Some(("source.one".into(), "One A".into()))
+        );
         assert!(off.loaded.reports[1].grammars.is_empty());
         let missing = loaded(&[bundle(&dir.join("nope"))]);
         assert!(missing.loaded.reports[0].errors[0].ends_with("does not exist"));
@@ -907,10 +1314,24 @@ mod tests {
 
     #[test]
     fn longer_extensions_and_whole_names_take_precedence() {
-        let assoc = |scope: &str, extensions: &[&str], names: &[&str]| Association { scope: scope.into(), extensions: extensions.iter().map(|s| s.to_string()).collect(), file_names: names.iter().map(|s| s.to_string()).collect(), ..Default::default() };
-        let types = file_types_association("source.x", &["x".into(), ".y".into(), "Xfile".into(), String::new()]);
-        assert_eq!(types.labels, vec!["*.x".to_string(), "*.y".into(), "Xfile".into()]);
-        assert_eq!(types.extensions, vec!["x".to_string(), "y".into(), "xfile".into()]);
+        let assoc = |scope: &str, extensions: &[&str], names: &[&str]| Association {
+            scope: scope.into(),
+            extensions: extensions.iter().map(|s| s.to_string()).collect(),
+            file_names: names.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let types = file_types_association(
+            "source.x",
+            &["x".into(), ".y".into(), "Xfile".into(), String::new()],
+        );
+        assert_eq!(
+            types.labels,
+            vec!["*.x".to_string(), "*.y".into(), "Xfile".into()]
+        );
+        assert_eq!(
+            types.extensions,
+            vec!["x".to_string(), "y".into(), "xfile".into()]
+        );
         let ts = assoc("source.ts", &["ts"], &[]);
         let dts = assoc("source.dts", &["d.ts"], &[]);
         assert!(dts.score("x.d.ts", "/x.d.ts") > ts.score("x.d.ts", "/x.d.ts"));
@@ -927,19 +1348,33 @@ mod tests {
     fn editors_with_built_in_highlighting_or_another_language_get_no_grammar() {
         let dir = scratch("eligible");
         let g = dir.join("all.tmLanguage.json");
-        write(&g, &grammar("source.all", "All", &["py", "txt", "bin", "zz"], r#", "firstLineMatch": "^#!""#));
+        write(
+            &g,
+            &grammar(
+                "source.all",
+                "All",
+                &["py", "txt", "bin", "zz"],
+                r#", "firstLineMatch": "^#!""#,
+            ),
+        );
         let bundles = loaded(&[bundle(&g)]);
-        let editor = |path: &str, text: &str| EditorState::new(Document::new(text), Some(PathBuf::from(path)));
+        let editor = |path: &str, text: &str| {
+            EditorState::new(Document::new(text), Some(PathBuf::from(path)))
+        };
         assert!(bundles.grammar_for(&editor("/p/a.py", "")).is_none());
         assert!(bundles.grammar_for(&editor("/p/a.zz", "")).is_some());
         assert!(bundles.grammar_for(&editor("/p/notes.txt", "")).is_some());
-        assert!(bundles.grammar_for(&editor("/p/run", "#!/bin/sh")).is_some());
+        assert!(bundles
+            .grammar_for(&editor("/p/run", "#!/bin/sh"))
+            .is_some());
         // A binary file shown as a hex dump (plain text, unlike its name).
         let mut hex = EditorState::from_text("00000000  7f 45", Language::PlainText);
         hex.path = Some(PathBuf::from("/p/a.bin"));
         assert!(bundles.grammar_for(&hex).is_none());
         // Untitled editors have no file name.
-        assert!(bundles.grammar_for(&EditorState::from_text("#!", Language::PlainText)).is_none());
+        assert!(bundles
+            .grammar_for(&EditorState::from_text("#!", Language::PlainText))
+            .is_none());
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -976,7 +1411,10 @@ mod tests {
         // A plain-text file goes back to plain text (and its checks) without.
         let mut notes = EditorState::new(Document::new("if\n"), Some(PathBuf::from("/p/Zapfile")));
         assert_eq!(notes.language, Language::PlainText);
-        notes.set_textmate_grammar(Some((bundles.loaded.registry.grammar("source.zap").unwrap(), "Zap".into())));
+        notes.set_textmate_grammar(Some((
+            bundles.loaded.registry.grammar("source.zap").unwrap(),
+            "Zap".into(),
+        )));
         assert_eq!(notes.language, Language::Other);
         assert_eq!(notes.base_language(), Language::PlainText);
         notes.set_textmate_grammar(None);
@@ -991,7 +1429,10 @@ mod tests {
         let dir = scratch("background");
         let g = dir.join("odd.tmLanguage.json");
         // A back-reference to a group with unbounded text cannot be expressed.
-        write(&g, r#"{ "scopeName": "source.odd", "fileTypes": ["odd"], "patterns": [ { "match": "(\\w+)-\\1", "name": "keyword.x" }, { "match": "\\bok\\b", "name": "keyword.y" } ] }"#);
+        write(
+            &g,
+            r#"{ "scopeName": "source.odd", "fileTypes": ["odd"], "patterns": [ { "match": "(\\w+)-\\1", "name": "keyword.x" }, { "match": "\\bok\\b", "name": "keyword.y" } ] }"#,
+        );
         let mut bundles = TextMateBundles::default();
         // Nothing configured: installs an empty set at once.
         assert!(bundles.sync(&[]));
@@ -1011,7 +1452,10 @@ mod tests {
         };
         assert!(wait(&mut bundles));
         assert!(!bundles.busy());
-        assert_eq!(picked(&bundles, "a.odd", ""), Some(("source.odd".into(), "source.odd".into())));
+        assert_eq!(
+            picked(&bundles, "a.odd", ""),
+            Some(("source.odd".into(), "source.odd".into()))
+        );
         // Patterns are checked once asked for (by the settings page).
         assert!(bundles.unsupported.is_empty());
         bundles.start_check();
@@ -1030,10 +1474,18 @@ mod tests {
     fn bundle_paths_are_checked_before_they_are_added() {
         let dir = scratch("input");
         assert!(bundle_path_from_input("  ", &[]).is_err());
-        assert!(bundle_path_from_input(&dir.join("missing").display().to_string(), &[]).unwrap_err().ends_with("does not exist"));
+        assert!(
+            bundle_path_from_input(&dir.join("missing").display().to_string(), &[])
+                .unwrap_err()
+                .ends_with("does not exist")
+        );
         let path = bundle_path_from_input(&format!(" {} ", dir.display()), &[]).unwrap();
         assert_eq!(path, dir.canonicalize().unwrap());
-        assert!(bundle_path_from_input(&dir.display().to_string(), &[bundle(&path)]).unwrap_err().ends_with("already in the list"));
+        assert!(
+            bundle_path_from_input(&dir.display().to_string(), &[bundle(&path)])
+                .unwrap_err()
+                .ends_with("already in the list")
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 }

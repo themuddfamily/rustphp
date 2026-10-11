@@ -4,7 +4,21 @@
 use super::{expr, pattern, Parser, TokenSet, BLOCK_COST};
 use crate::syntax_kind::SyntaxKind::{self, *};
 
-const AUG_ASSIGN: TokenSet = TokenSet::new(&[PLUS_EQ, MINUS_EQ, STAR_EQ, SLASH_EQ, SLASH_SLASH_EQ, PERCENT_EQ, AT_EQ, AMP_EQ, PIPE_EQ, CARET_EQ, SHR_EQ, SHL_EQ, STAR_STAR_EQ]);
+const AUG_ASSIGN: TokenSet = TokenSet::new(&[
+    PLUS_EQ,
+    MINUS_EQ,
+    STAR_EQ,
+    SLASH_EQ,
+    SLASH_SLASH_EQ,
+    PERCENT_EQ,
+    AT_EQ,
+    AMP_EQ,
+    PIPE_EQ,
+    CARET_EQ,
+    SHR_EQ,
+    SHL_EQ,
+    STAR_STAR_EQ,
+]);
 
 pub(super) fn module(p: &mut Parser<'_>) {
     let m = p.start();
@@ -138,7 +152,11 @@ fn at_type_alias(p: &Parser<'_>) -> bool {
 fn looks_like_match(p: &mut Parser<'_>) -> bool {
     // `match` followed by something that cannot start a subject, or by `=`/`.`/`(`-call-ish tokens
     // is not a statement. We speculatively parse `match <subject> :` NEWLINE.
-    if matches!(p.nth(1), EQ | DOT | COLON | NEWLINE | COMMA | SEMICOLON | EOF | R_PAREN | R_BRACK | R_BRACE) || AUG_ASSIGN.contains(p.nth(1)) {
+    if matches!(
+        p.nth(1),
+        EQ | DOT | COLON | NEWLINE | COMMA | SEMICOLON | EOF | R_PAREN | R_BRACK | R_BRACE
+    ) || AUG_ASSIGN.contains(p.nth(1))
+    {
         return false;
     }
     let cp = p.checkpoint();
@@ -165,7 +183,10 @@ fn simple_stmts(p: &mut Parser<'_>) {
         break;
     }
     if !p.eat(NEWLINE) && !p.at(EOF) && !p.at(DEDENT) {
-        p.error_recover("expected end of statement", TokenSet::new(&[NEWLINE, DEDENT]));
+        p.error_recover(
+            "expected end of statement",
+            TokenSet::new(&[NEWLINE, DEDENT]),
+        );
         p.eat(NEWLINE);
     }
 }
@@ -203,7 +224,11 @@ fn simple_stmt(p: &mut Parser<'_>) {
             m.complete(p, RAISE_STMT);
         }
         GLOBAL_KW | NONLOCAL_KW => {
-            let kind = if p.at(GLOBAL_KW) { GLOBAL_STMT } else { NONLOCAL_STMT };
+            let kind = if p.at(GLOBAL_KW) {
+                GLOBAL_STMT
+            } else {
+                NONLOCAL_STMT
+            };
             p.bump_any();
             name_list(p);
             m.complete(p, kind);
@@ -252,7 +277,10 @@ fn expression_or_assignment(p: &mut Parser<'_>, m: super::Marker) {
         return;
     }
     if !expr::star_expressions_or_yield(p) {
-        p.error_recover("expected statement", TokenSet::new(&[NEWLINE, SEMICOLON, DEDENT]));
+        p.error_recover(
+            "expected statement",
+            TokenSet::new(&[NEWLINE, SEMICOLON, DEDENT]),
+        );
         m.abandon(p);
         return;
     }
@@ -397,7 +425,10 @@ fn decorated(p: &mut Parser<'_>) {
         p.bump_any();
         expr::expect_named_expression(p);
         if !p.eat(NEWLINE) {
-            p.error_recover("expected newline after decorator", TokenSet::new(&[NEWLINE, DEF_KW, CLASS_KW, AT, ASYNC_KW]));
+            p.error_recover(
+                "expected newline after decorator",
+                TokenSet::new(&[NEWLINE, DEF_KW, CLASS_KW, AT, ASYNC_KW]),
+            );
             p.eat(NEWLINE);
         }
         d.complete(p, DECORATOR);
@@ -561,7 +592,10 @@ pub(super) fn type_params(p: &mut Parser<'_>) {
         };
         if !p.expect(IDENT) {
             t.complete(p, kind);
-            p.error_recover("expected type parameter", TokenSet::new(&[COMMA, R_BRACK, NEWLINE]));
+            p.error_recover(
+                "expected type parameter",
+                TokenSet::new(&[COMMA, R_BRACK, NEWLINE]),
+            );
         } else {
             if kind == TYPE_PARAM && p.eat(COLON) {
                 let a = p.start();

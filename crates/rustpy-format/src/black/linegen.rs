@@ -106,7 +106,13 @@ impl Fmt {
     }
 
     fn append(&mut self, line: &mut Line, leaf: Id, preformatted: bool, track_bracket: bool) {
-        line.append(&mut self.tree, &self.mode, leaf, preformatted, track_bracket);
+        line.append(
+            &mut self.tree,
+            &self.mode,
+            leaf,
+            preformatted,
+            track_bracket,
+        );
     }
 
     fn short_enough(&self, line: &Line) -> bool {
@@ -125,7 +131,9 @@ impl Fmt {
             self.current_line.depth = (self.current_line.depth as isize + indent).max(0) as usize;
             return;
         }
-        if self.current_line.leaves.len() == 1 && is_async_stmt_or_funcdef(&self.tree, self.current_line.leaves[0]) {
+        if self.current_line.leaves.len() == 1
+            && is_async_stmt_or_funcdef(&self.tree, self.current_line.leaves[0])
+        {
             return;
         }
         let depth = (self.current_line.depth as isize + indent).max(0) as usize;
@@ -134,7 +142,9 @@ impl Fmt {
     }
 
     fn emit(&mut self, line: Line) {
-        let block = self.elt.maybe_empty_lines(&mut self.tree, &mut self.blocks, &line);
+        let block = self
+            .elt
+            .maybe_empty_lines(&mut self.tree, &mut self.blocks, &line);
         let lines = self.transform_line(line, self.split);
         for l in lines {
             let s = l.render(&self.tree, &self.mode);
@@ -388,14 +398,18 @@ impl Fmt {
         while i < self.tree.nchildren(node) {
             let child = self.tree.child(node, i);
             let ct = self.tree.ty(child);
-            if (prev_type.is_none() || prev_type == Some(SEMI)) && is_arith_like(&self.tree, child) {
+            if (prev_type.is_none() || prev_type == Some(SEMI)) && is_arith_like(&self.tree, child)
+            {
                 wrap_in_parentheses(&mut self.tree, node, child, false, Some(i));
             }
             prev_type = Some(ct);
             i += 1;
         }
         let parent = self.tree.parent(node);
-        if parent.map(|p| is_statement(self.tree.ty(p))).unwrap_or(false) {
+        if parent
+            .map(|p| is_statement(self.tree.ty(p)))
+            .unwrap_or(false)
+        {
             if is_parent_function_or_class(&self.tree, node) && is_stub_body(&self.tree, node) {
                 self.visit_default(node);
             } else {
@@ -492,7 +506,11 @@ impl Fmt {
             docstring = docstring[prefix.len()..].to_string();
             let dchars: Vec<char> = docstring.chars().collect();
             let quote_char = dchars[0];
-            let quote_len = if dchars.get(1) != Some(&quote_char) { 1 } else { 3 };
+            let quote_len = if dchars.get(1) != Some(&quote_char) {
+                1
+            } else {
+                3
+            };
             docstring = if dchars.len() >= 2 * quote_len {
                 dchars[quote_len..dchars.len() - quote_len].iter().collect()
             } else {
@@ -610,7 +628,11 @@ impl Fmt {
                 let prev_is_for = self
                     .tree
                     .prev_sibling(child)
-                    .map(|p| self.tree.is_leaf(p) && self.tree.ty(p) == NAME && self.tree.value(p) == "for")
+                    .map(|p| {
+                        self.tree.is_leaf(p)
+                            && self.tree.ty(p) == NAME
+                            && self.tree.value(p) == "for"
+                    })
                     .unwrap_or(false);
                 if ct == ATOM && nt == FOR_STMT && prev_is_for {
                     if self.maybe_make_parens_invisible_in_atom(child, node, true, false) {
@@ -619,7 +641,9 @@ impl Fmt {
                 } else if is_node && nt == WITH_STMT {
                     self.remove_with_parens(child, node);
                 } else if ct == ATOM {
-                    if parens_after.contains(&"in") && self.is_parenthesized_lambda_or_ternary(child) {
+                    if parens_after.contains(&"in")
+                        && self.is_parenthesized_lambda_or_ternary(child)
+                    {
                         self.maybe_make_parens_invisible_in_atom(child, node, false, false);
                         let opening = self.tree.child(child, 0);
                         let n = self.tree.nchildren(child);
@@ -650,7 +674,8 @@ impl Fmt {
                 }
             }
             let comma_check = ct == COMMA;
-            check_lpar = !is_node && (parens_after.contains(&self.tree.value(child)) || comma_check);
+            check_lpar =
+                !is_node && (parens_after.contains(&self.tree.value(child)) || comma_check);
         }
     }
 
@@ -692,7 +717,9 @@ impl Fmt {
         if !t.is_leaf(contents)
             && (t.ty(contents) != POWER
                 || t.ty(t.child(contents, 0)) == AWAIT
-                || t.children(contents).iter().any(|c| t.is_leaf(*c) && t.ty(*c) == DOUBLESTAR))
+                || t.children(contents)
+                    .iter()
+                    .any(|c| t.is_leaf(*c) && t.ty(*c) == DOUBLESTAR))
         {
             ensure_visible(&mut self.tree, opening);
             ensure_visible(&mut self.tree, closing);
@@ -743,7 +770,12 @@ impl Fmt {
                 }
             }
             ASEXPR_TEST => {
-                if self.tree.leaves(node).iter().any(|l| self.tree.ty(*l) == COLONEQUAL) {
+                if self
+                    .tree
+                    .leaves(node)
+                    .iter()
+                    .any(|l| self.tree.ty(*l) == COLONEQUAL)
+                {
                     return;
                 }
                 let c0 = self.tree.child(node, 0);
@@ -801,19 +833,29 @@ impl Fmt {
 
     /// Makes the parentheses of an atom invisible when safe; returns whether
     /// the node should itself be wrapped in invisible parentheses.
-    fn maybe_make_parens_invisible_in_atom(&mut self, node: Id, parent: Id, remove_brackets_around_comma: bool, allow_star_expr: bool) -> bool {
+    fn maybe_make_parens_invisible_in_atom(
+        &mut self,
+        node: Id,
+        parent: Id,
+        remove_brackets_around_comma: bool,
+        allow_star_expr: bool,
+    ) -> bool {
         let nt = self.tree.ty(node);
         let pt = self.tree.ty(parent);
         if !matches!(nt, ATOM | EXPR)
             || is_empty_tuple(&self.tree, node)
             || is_one_tuple(&self.tree, node)
             || (is_tuple(&self.tree, node) && pt == ASEXPR_TEST)
-            || (is_tuple(&self.tree, node) && pt == WITH_STMT && has_sibling_with_type(&self.tree, node, COMMA))
+            || (is_tuple(&self.tree, node)
+                && pt == WITH_STMT
+                && has_sibling_with_type(&self.tree, node, COMMA))
             || (is_yield(&self.tree, node) && pt != EXPR_STMT)
         {
             return false;
         }
-        if !remove_brackets_around_comma && max_delimiter_priority_in_atom(&mut self.tree, node) >= COMMA_PRIORITY {
+        if !remove_brackets_around_comma
+            && max_delimiter_priority_in_atom(&mut self.tree, node) >= COMMA_PRIORITY
+        {
             let t = &self.tree;
             let except_ok = self.lg.unparenthesized_except_types
                 && is_tuple(t, node)
@@ -861,7 +903,12 @@ impl Fmt {
                 self.tree.set_value(first, "");
                 self.tree.set_value(last, "");
             }
-            self.maybe_make_parens_invisible_in_atom(middle, parent, remove_brackets_around_comma, false);
+            self.maybe_make_parens_invisible_in_atom(
+                middle,
+                parent,
+                remove_brackets_around_comma,
+                false,
+            );
             if is_atom_with_invisible_parens(&self.tree, middle) {
                 let m_children = self.tree.children(middle).to_vec();
                 let inner = m_children[1];
@@ -907,7 +954,8 @@ impl Fmt {
             Ok(l) => self.line_str(&l),
             Err(()) => line_str.clone(),
         };
-        let mut transformers: Vec<Transform> = if !line.contains_uncollapsable_type_comments(&self.tree)
+        let mut transformers: Vec<Transform> = if !line
+            .contains_uncollapsable_type_comments(&self.tree)
             && !line.should_split_rhs
             && line.magic_trailing_comma.is_none()
             && (is_line_short_enough(&self.tree, &self.mode, &line, Some(&hug_str))
@@ -951,7 +999,13 @@ impl Fmt {
         }
     }
 
-    fn run_transformer(&mut self, line: &Line, t: Transform, features: Feat, line_str: &str) -> TResult {
+    fn run_transformer(
+        &mut self,
+        line: &Line,
+        t: Transform,
+        features: Feat,
+        line_str: &str,
+    ) -> TResult {
         let transformed = self.apply_transform(line, t, features)?;
         let mut result = Vec::new();
         for tl in transformed {
@@ -966,7 +1020,11 @@ impl Fmt {
         if features.force_optional_parentheses
             || t != Transform::Rhs
             || line.bt.invisible.is_empty()
-            || line.bt.invisible.iter().any(|b| !self.tree.value(*b).is_empty())
+            || line
+                .bt
+                .invisible
+                .iter()
+                .any(|b| !self.tree.value(*b).is_empty())
             || line.contains_multiline_strings(&self.tree)
             || result[0].contains_uncollapsable_type_comments(&self.tree)
             || result[0].contains_unsplittable_type_ignore(&self.tree)
@@ -978,7 +1036,14 @@ impl Fmt {
         }
         let mut line_copy = line.clone_empty();
         let leaves = line.leaves.clone();
-        append_leaves(&mut self.tree, &self.mode, &mut line_copy, line, &leaves, false);
+        append_leaves(
+            &mut self.tree,
+            &self.mode,
+            &mut line_copy,
+            line,
+            &leaves,
+            false,
+        );
         let fop = Feat {
             force_optional_parentheses: true,
             ..features
@@ -1040,12 +1105,24 @@ impl Fmt {
         for &leaf in &return_type_leaves {
             self.append(&mut result, leaf, true, to_track.contains(&leaf));
         }
-        let first_visible = return_type_leaves.iter().find(|l| !self.tree.value(**l).is_empty()).copied();
+        let first_visible = return_type_leaves
+            .iter()
+            .find(|l| !self.tree.value(**l).is_empty())
+            .copied();
         result.magic_trailing_comma.is_some()
-            || (first_visible.map(|f| self.tree.ty(f) == STRING).unwrap_or(false) && !self.short_enough(&result))
+            || (first_visible
+                .map(|f| self.tree.ty(f) == STRING)
+                .unwrap_or(false)
+                && !self.short_enough(&result))
     }
 
-    fn bracket_split_build_line(&mut self, mut leaves: Vec<Id>, original: &Line, opening_bracket: Id, component: Component) -> Line {
+    fn bracket_split_build_line(
+        &mut self,
+        mut leaves: Vec<Id>,
+        original: &Line,
+        opening_bracket: Id,
+        component: Component,
+    ) -> Line {
         let mut result = Line::new(original.depth, false);
         if component == Component::Body {
             result.inside_brackets = true;
@@ -1135,10 +1212,16 @@ impl Fmt {
             return false;
         };
         max_priority == COMMA_PRIORITY
-            && ((self.mode.magic_trailing_comma && trailing_comma) || matches!(t.ty(obp), ATOM | IMPORT_FROM))
+            && ((self.mode.magic_trailing_comma && trailing_comma)
+                || matches!(t.ty(obp), ATOM | IMPORT_FROM))
     }
 
-    fn bracket_split_succeeded_or_raise(&self, head: &Line, body: &Line, tail: &Line) -> Result<(), ()> {
+    fn bracket_split_succeeded_or_raise(
+        &self,
+        head: &Line,
+        body: &Line,
+        tail: &Line,
+    ) -> Result<(), ()> {
         let _ = head;
         let tail_len = tail.render(&self.tree, &self.mode).trim().chars().count();
         if !body.is_truthy() && tail_len < 3 {
@@ -1184,7 +1267,11 @@ impl Fmt {
                     {
                         ensure_visible(&mut self.tree, leaf);
                         ensure_visible(&mut self.tree, mb);
-                        cur = if !body_leaves.is_empty() { Cur::Tail } else { Cur::Head };
+                        cur = if !body_leaves.is_empty() {
+                            Cur::Tail
+                        } else {
+                            Cur::Head
+                        };
                     }
                 }
                 match cur {
@@ -1211,7 +1298,10 @@ impl Fmt {
         let body = self.bracket_split_build_line(body_leaves, line, mb, Component::Body);
         let tail = self.bracket_split_build_line(tail_leaves, line, mb, Component::Tail);
         self.bracket_split_succeeded_or_raise(&head, &body, &tail)?;
-        Ok([head, body, tail].into_iter().filter(|l| l.is_truthy()).collect())
+        Ok([head, body, tail]
+            .into_iter()
+            .filter(|l| l.is_truthy())
+            .collect())
     }
 
     fn first_right_hand_split(&mut self, line: &Line, omit: &HashSet<Id>) -> Result<RhsResult, ()> {
@@ -1229,7 +1319,11 @@ impl Fmt {
         let mut closing_bracket: Option<Id> = None;
         for &leaf in line.leaves.iter().rev() {
             if cur == Cur::Body && Some(leaf) == opening_bracket {
-                cur = if !body_leaves.is_empty() { Cur::Head } else { Cur::Tail };
+                cur = if !body_leaves.is_empty() {
+                    Cur::Head
+                } else {
+                    Cur::Tail
+                };
             }
             match cur {
                 Cur::Head => head_leaves.push(leaf),
@@ -1268,7 +1362,13 @@ impl Fmt {
     /// descend into a split that omits its optional parentheses (Black
     /// recurses, hundreds of levels deep on long chained assignments); a
     /// failure unwinds through the levels' exception handlers in order.
-    fn maybe_split_omitting_optional_parens(&mut self, rhs: RhsResult, line: &Line, features: Feat, omit: &HashSet<Id>) -> TResult {
+    fn maybe_split_omitting_optional_parens(
+        &mut self,
+        rhs: RhsResult,
+        line: &Line,
+        features: Feat,
+        omit: &HashSet<Id>,
+    ) -> TResult {
         let mut levels: Vec<RhsResult> = vec![rhs];
         let mut omit = omit.clone();
         let mut failed = false;
@@ -1309,7 +1409,10 @@ impl Fmt {
             }
             ensure_visible(&mut self.tree, rhs.opening_bracket);
             ensure_visible(&mut self.tree, rhs.closing_bracket);
-            return Ok([rhs.head, rhs.body, rhs.tail].into_iter().filter(|l| l.is_truthy()).collect());
+            return Ok([rhs.head, rhs.body, rhs.tail]
+                .into_iter()
+                .filter(|l| l.is_truthy())
+                .collect());
         }
         Err(())
     }
@@ -1329,7 +1432,8 @@ impl Fmt {
         if !can_be_split(&self.tree, &rhs.body) && !self.short_enough(&rhs.body) && !in_case_block {
             return true;
         }
-        rhs.head.contains_multiline_strings(&self.tree) || rhs.tail.contains_multiline_strings(&self.tree)
+        rhs.head.contains_multiline_strings(&self.tree)
+            || rhs.tail.contains_multiline_strings(&self.tree)
     }
 
     fn prefer_split_rhs_oop_over_rhs(&self, rhs_oop: &RhsResult, rhs: &RhsResult) -> bool {
@@ -1358,7 +1462,12 @@ impl Fmt {
             return true;
         }
         let rhs_head_equal_count = hl.iter().filter(|l| t.ty(**l) == EQUAL).count();
-        let rhs_oop_head_equal_count = rhs_oop.head.leaves.iter().filter(|l| t.ty(**l) == EQUAL).count();
+        let rhs_oop_head_equal_count = rhs_oop
+            .head
+            .leaves
+            .iter()
+            .filter(|l| t.ty(**l) == EQUAL)
+            .count();
         if rhs_head_equal_count > 1 && rhs_head_equal_count > rhs_oop_head_equal_count {
             return false;
         }
@@ -1374,7 +1483,8 @@ impl Fmt {
             }
         }
         has_closing_bracket_after_assign
-            || (rhs_oop.head.leaves.iter().any(|l| t.ty(*l) == EQUAL) && self.short_enough(&rhs_oop.head))
+            || (rhs_oop.head.leaves.iter().any(|l| t.ty(*l) == EQUAL)
+                && self.short_enough(&rhs_oop.head))
     }
 
     fn right_hand_split(&mut self, line: &Line, features: Feat, omit: &HashSet<Id>) -> TResult {
@@ -1443,13 +1553,18 @@ impl Fmt {
                 return None;
             }
             let n = self.tree.n(leaf);
-            let has_inline_comment = leaf_length > n.value.chars().count() + n.prefix.chars().count();
+            let has_inline_comment =
+                leaf_length > n.value.chars().count() + n.prefix.chars().count();
             if n.ty == STANDALONE_COMMENT || has_inline_comment {
                 g.done = true;
                 return None;
             }
             let lt = n.ty;
-            let prev = if index > 0 { Some(line.leaves[index - 1]) } else { None };
+            let prev = if index > 0 {
+                Some(line.leaves[index - 1])
+            } else {
+                None
+            };
             if let Some(ob) = g.opening_bracket {
                 if leaf == ob {
                     g.opening_bracket = None;
@@ -1485,14 +1600,20 @@ impl Fmt {
     fn trailing_comma_blocks(&self, line: &Line, prev: Option<Id>, leaf: Id) -> bool {
         let t = &self.tree;
         match (prev, t.n(leaf).opening_bracket) {
-            (Some(p), Some(ob)) if t.ty(p) == COMMA => !is_one_sequence_between(t, ob, leaf, &line.leaves, (LPAR, RPAR)),
+            (Some(p), Some(ob)) if t.ty(p) == COMMA => {
+                !is_one_sequence_between(t, ob, leaf, &line.leaves, (LPAR, RPAR))
+            }
             _ => false,
         }
     }
 
     /// The tail of a closing-bracket iteration; false means `break`.
     fn after_closing_bracket(&self, g: &mut OmitGen, line: &Line, index: usize, leaf: Id) -> bool {
-        let prev = if index > 0 { Some(line.leaves[index - 1]) } else { None };
+        let prev = if index > 0 {
+            Some(line.leaves[index - 1])
+        } else {
+            None
+        };
         if self.trailing_comma_blocks(line, prev, leaf) {
             return false;
         }
@@ -1540,7 +1661,9 @@ impl Fmt {
             if trailing_comma_safe && bd == lowest_depth {
                 trailing_comma_safe = self.can_add_trailing_comma(leaf, features);
             }
-            if self.tree.ty(last_leaf) == STANDALONE_COMMENT && Some(leaf_idx) == last_non_comment_leaf {
+            if self.tree.ty(last_leaf) == STANDALONE_COMMENT
+                && Some(leaf_idx) == last_non_comment_leaf
+            {
                 self.safe_add_trailing_comma(trailing_comma_safe, delimiter, &mut current);
             }
             if delims.get(&leaf).copied() == Some(delimiter) {
@@ -1550,7 +1673,10 @@ impl Fmt {
                         self.append_to_line(&mut out, &mut current, line, c);
                     }
                 }
-                out.push(std::mem::replace(&mut current, Line::new(line.depth, line.inside_brackets)));
+                out.push(std::mem::replace(
+                    &mut current,
+                    Line::new(line.depth, line.inside_brackets),
+                ));
             }
         }
         if current.is_truthy() {
@@ -1566,7 +1692,10 @@ impl Fmt {
     }
 
     fn append_to_line(&mut self, out: &mut Vec<Line>, current: &mut Line, line: &Line, leaf: Id) {
-        if current.append_safe(&mut self.tree, &self.mode, leaf, true).is_err() {
+        if current
+            .append_safe(&mut self.tree, &self.mode, leaf, true)
+            .is_err()
+        {
             let full = std::mem::replace(current, Line::new(line.depth, line.inside_brackets));
             out.push(full);
             self.append(current, leaf, false, false);
@@ -1632,8 +1761,14 @@ impl Fmt {
             for &c in &comments {
                 self.append(&mut current, c, true, false);
             }
-            if comments.iter().any(|c| is_type_ignore_comment(&self.tree, *c)) {
-                out.push(std::mem::replace(&mut current, Line::new(line.depth, line.inside_brackets)));
+            if comments
+                .iter()
+                .any(|c| is_type_ignore_comment(&self.tree, *c))
+            {
+                out.push(std::mem::replace(
+                    &mut current,
+                    Line::new(line.depth, line.inside_brackets),
+                ));
             }
         }
         if current.is_truthy() {
@@ -1655,7 +1790,10 @@ impl Fmt {
                 && (self.tree.ty(leaf) == STANDALONE_COMMENT || current.is_comment(&self.tree))
                 && !(current.is_comment(&self.tree) && self.tree.ty(leaf) == COLON)
             {
-                out.push(std::mem::replace(&mut current, Line::new(line.depth, line.inside_brackets)));
+                out.push(std::mem::replace(
+                    &mut current,
+                    Line::new(line.depth, line.inside_brackets),
+                ));
             }
             self.append(&mut current, leaf, true, false);
             for &c in line.comments_after(leaf) {

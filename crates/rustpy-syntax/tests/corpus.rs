@@ -47,7 +47,12 @@ fn corpus_roots(with_extra: bool) -> Vec<PathBuf> {
         .map(|rd| {
             rd.flatten()
                 .map(|e| e.path())
-                .filter(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("python3.")))
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("python3."))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -63,7 +68,9 @@ fn corpus_roots(with_extra: bool) -> Vec<PathBuf> {
 /// Recursively collects `*.py` files. Symlinked directories are not followed
 /// (they would only produce duplicates or cycles).
 fn collect_py_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in rd.flatten() {
         let path = entry.path();
         let Ok(ft) = entry.file_type() else { continue };
@@ -94,7 +101,10 @@ fn corpus_files(roots: &[PathBuf]) -> Vec<PathBuf> {
 fn excluded_by_name(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let normalized = path.to_string_lossy().replace('\\', "/");
-    name.starts_with("bad") || name.contains("_py2") || normalized.contains("/lib2to3/tests/data/") || normalized.contains("/test_lib2to3/data/")
+    name.starts_with("bad")
+        || name.contains("_py2")
+        || normalized.contains("/lib2to3/tests/data/")
+        || normalized.contains("/test_lib2to3/data/")
 }
 
 /// 1-based line and column (in characters) of a byte offset.
@@ -117,12 +127,22 @@ enum Verdict {
 
 /// Asks CPython whether it can parse the file.
 fn cpython_verdict(python: &str, path: &Path) -> Verdict {
-    let out = Command::new(python).arg("-c").arg("import ast,sys; ast.parse(open(sys.argv[1],'rb').read())").arg(path).output();
+    let out = Command::new(python)
+        .arg("-c")
+        .arg("import ast,sys; ast.parse(open(sys.argv[1],'rb').read())")
+        .arg(path)
+        .output();
     match out {
         Ok(o) if o.status.success() => Verdict::Accepts,
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr);
-            let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+            let last = stderr
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             Verdict::Rejects(last)
         }
         Err(e) => Verdict::Unknown(format!("could not run {python}: {e}")),
@@ -132,15 +152,32 @@ fn cpython_verdict(python: &str, path: &Path) -> Verdict {
 enum Problem {
     Panic(String),
     RoundTrip,
-    Errors { line: usize, col: usize, message: String, count: usize },
+    Errors {
+        line: usize,
+        col: usize,
+        message: String,
+        count: usize,
+    },
 }
 
 impl Problem {
     fn describe(&self, path: &Path) -> String {
         match self {
             Problem::Panic(msg) => format!("{}: parser panicked: {msg}", path.display()),
-            Problem::RoundTrip => format!("{}: syntax tree text differs from the source (lossless round-trip broken)", path.display()),
-            Problem::Errors { line, col, message, count } => format!("{}:{line}:{col}: {message} ({count} error{})", path.display(), if *count == 1 { "" } else { "s" }),
+            Problem::RoundTrip => format!(
+                "{}: syntax tree text differs from the source (lossless round-trip broken)",
+                path.display()
+            ),
+            Problem::Errors {
+                line,
+                col,
+                message,
+                count,
+            } => format!(
+                "{}:{line}:{col}: {message} ({count} error{})",
+                path.display(),
+                if *count == 1 { "" } else { "s" }
+            ),
         }
     }
 }
@@ -176,14 +213,23 @@ fn check_file(src: &str) -> Option<Problem> {
     IN_PARSER.with(|f| f.set(false));
     match result {
         Err(payload) => {
-            let msg = payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            let msg = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
             Some(Problem::Panic(msg))
         }
         Ok((_, false)) => Some(Problem::RoundTrip),
         Ok((parse, true)) => {
             let first = parse.errors().first()?;
             let (line, col) = line_col(src, u32::from(first.range.start()) as usize);
-            Some(Problem::Errors { line, col, message: first.message.clone(), count: parse.errors().len() })
+            Some(Problem::Errors {
+                line,
+                col,
+                message: first.message.clone(),
+                count: parse.errors().len(),
+            })
         }
     }
 }
@@ -193,21 +239,35 @@ enum Outcome {
     Excluded,
     Unreadable,
     NotUtf8,
-    Parsed { bytes: usize, lines: usize, problem: Option<Problem> },
+    Parsed {
+        bytes: usize,
+        lines: usize,
+        problem: Option<Problem>,
+    },
 }
 
 fn process(path: &Path) -> Outcome {
     if excluded_by_name(path) {
         return Outcome::Excluded;
     }
-    let Ok(data) = std::fs::read(path) else { return Outcome::Unreadable };
-    let Ok(src) = String::from_utf8(data) else { return Outcome::NotUtf8 };
-    Outcome::Parsed { bytes: src.len(), lines: src.lines().count(), problem: check_file(&src) }
+    let Ok(data) = std::fs::read(path) else {
+        return Outcome::Unreadable;
+    };
+    let Ok(src) = String::from_utf8(data) else {
+        return Outcome::NotUtf8;
+    };
+    Outcome::Parsed {
+        bytes: src.len(),
+        lines: src.lines().count(),
+        problem: check_file(&src),
+    }
 }
 
 /// Runs `f` on every item on all cores; results keep the order of `items`.
 fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len().max(1));
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(items.len().max(1));
     let next = AtomicUsize::new(0);
     let mut results: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
     std::thread::scope(|s| {
@@ -230,7 +290,10 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
             }
         }
     });
-    results.into_iter().map(|r| r.expect("every item is processed")).collect()
+    results
+        .into_iter()
+        .map(|r| r.expect("every item is processed"))
+        .collect()
 }
 
 #[test]
@@ -239,7 +302,9 @@ fn corpus_stdlib_parses_without_errors() {
     let _serial = exclusive();
     let roots = corpus_roots(true);
     if roots.is_empty() {
-        eprintln!("corpus: no /usr/lib/python3.* directory (and no RUSTPY_CORPUS_DIRS); nothing to check");
+        eprintln!(
+            "corpus: no /usr/lib/python3.* directory (and no RUSTPY_CORPUS_DIRS); nothing to check"
+        );
         return;
     }
     let python = std::env::var("RUSTPY_CORPUS_PYTHON").unwrap_or_else(|_| "python3".to_string());
@@ -249,7 +314,8 @@ fn corpus_stdlib_parses_without_errors() {
     let outcomes = par_map(&files, |path| process(path));
     let wall = started.elapsed();
 
-    let (mut excluded, mut non_utf8, mut unreadable, mut parsed, mut clean) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut excluded, mut non_utf8, mut unreadable, mut parsed, mut clean) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut bytes, mut lines) = (0usize, 0usize);
     let mut failures: Vec<String> = Vec::new();
     let mut invalid: Vec<String> = Vec::new();
@@ -267,7 +333,11 @@ fn corpus_stdlib_parses_without_errors() {
                 non_utf8 += 1;
                 continue;
             }
-            Outcome::Parsed { bytes, lines, problem } => (bytes, lines, problem),
+            Outcome::Parsed {
+                bytes,
+                lines,
+                problem,
+            } => (bytes, lines, problem),
         };
         parsed += 1;
         bytes += size;
@@ -277,18 +347,31 @@ fn corpus_stdlib_parses_without_errors() {
             Some(p @ (Problem::Panic(_) | Problem::RoundTrip)) => failures.push(p.describe(path)),
             Some(p @ Problem::Errors { .. }) => match cpython_verdict(&python, path) {
                 Verdict::Accepts => failures.push(p.describe(path)),
-                Verdict::Rejects(why) => invalid.push(format!("{}  [CPython: {why}]", p.describe(path))),
+                Verdict::Rejects(why) => {
+                    invalid.push(format!("{}  [CPython: {why}]", p.describe(path)))
+                }
                 Verdict::Unknown(why) => failures.push(format!("{}  [{why}]", p.describe(path))),
             },
         }
     }
 
     let mut report = String::new();
-    let roots_list = roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", ");
+    let roots_list = roots
+        .iter()
+        .map(|r| r.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     let secs = wall.as_secs_f64();
-    let _ = writeln!(report, "\n=== rustpy-syntax parser corpus: {roots_list} ===");
+    let _ = writeln!(
+        report,
+        "\n=== rustpy-syntax parser corpus: {roots_list} ==="
+    );
     let _ = writeln!(report, "files: {} found, {excluded} excluded by name, {non_utf8} not UTF-8 (skipped), {unreadable} unreadable", files.len());
-    let _ = writeln!(report, "parsed: {parsed} files, {lines} lines, {:.1} MB in {secs:.2} s wall clock on all cores", bytes as f64 / 1e6);
+    let _ = writeln!(
+        report,
+        "parsed: {parsed} files, {lines} lines, {:.1} MB in {secs:.2} s wall clock on all cores",
+        bytes as f64 / 1e6
+    );
     let _ = writeln!(report, "clean: {clean}; rejected by CPython too (intentionally invalid, not counted): {}; FAILURES: {}", invalid.len(), failures.len());
     if !invalid.is_empty() {
         let _ = writeln!(report, "-- files CPython ({python}) rejects as well:");
@@ -297,13 +380,21 @@ fn corpus_stdlib_parses_without_errors() {
         }
     }
     if !failures.is_empty() {
-        let _ = writeln!(report, "-- FAILURES (CPython accepts these files, or the parser panicked / lost text):");
+        let _ = writeln!(
+            report,
+            "-- FAILURES (CPython accepts these files, or the parser panicked / lost text):"
+        );
         for line in &failures {
             let _ = writeln!(report, "   {line}");
         }
     }
     eprintln!("{report}");
-    assert!(failures.is_empty(), "{} corpus file(s) failed to parse cleanly:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} corpus file(s) failed to parse cleanly:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// SplitMix64: a tiny deterministic PRNG for the mutation test.
@@ -326,11 +417,96 @@ impl Rng {
 /// into otherwise valid code (unbalanced brackets and quotes, soft keywords,
 /// f-string pieces, continuations, odd whitespace).
 const FRAGMENTS: &[&str] = &[
-    "(", ")", "[", "]", "{", "}", "'", "\"", "'''", "\"\"\"", "f'", "f\"", "f'{", "f\"{x!r:{", "rf'\\", "t'{", "\\", "\\\n", "\n", "\r", "\r\n", "\t",
-    "    ", "\x0c", ":", ";", ",", "lambda", "lambda *, a:", "match", "match x:\n", "case", "case _:", "type", "type X = ", "if", "else", "elif", "def",
-    "class", "@", "*", "**", ":=", "#", "async", "await", "yield", "->", "...", "0x", "1e", "1_", "0b2", "\\N{", "u'", "rb'", "except*", "with (", "|",
-    "not in", "is not", "global", "nonlocal", "print", "from . import", "import", "return", "try:", "finally:", "=", "==", "<>", "!", "$", "?", "`", "é",
-    "\u{feff}", "\u{200b}", "((((((((((", "))))))))))", "[[[[[", "{{{{{", "}}}}}", "f'{f'{f'{", "\"\"\"\n", "if x:\n", "    pass\n", "\n\t\t\t",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "'",
+    "\"",
+    "'''",
+    "\"\"\"",
+    "f'",
+    "f\"",
+    "f'{",
+    "f\"{x!r:{",
+    "rf'\\",
+    "t'{",
+    "\\",
+    "\\\n",
+    "\n",
+    "\r",
+    "\r\n",
+    "\t",
+    "    ",
+    "\x0c",
+    ":",
+    ";",
+    ",",
+    "lambda",
+    "lambda *, a:",
+    "match",
+    "match x:\n",
+    "case",
+    "case _:",
+    "type",
+    "type X = ",
+    "if",
+    "else",
+    "elif",
+    "def",
+    "class",
+    "@",
+    "*",
+    "**",
+    ":=",
+    "#",
+    "async",
+    "await",
+    "yield",
+    "->",
+    "...",
+    "0x",
+    "1e",
+    "1_",
+    "0b2",
+    "\\N{",
+    "u'",
+    "rb'",
+    "except*",
+    "with (",
+    "|",
+    "not in",
+    "is not",
+    "global",
+    "nonlocal",
+    "print",
+    "from . import",
+    "import",
+    "return",
+    "try:",
+    "finally:",
+    "=",
+    "==",
+    "<>",
+    "!",
+    "$",
+    "?",
+    "`",
+    "é",
+    "\u{feff}",
+    "\u{200b}",
+    "((((((((((",
+    "))))))))))",
+    "[[[[[",
+    "{{{{{",
+    "}}}}}",
+    "f'{f'{f'{",
+    "\"\"\"\n",
+    "if x:\n",
+    "    pass\n",
+    "\n\t\t\t",
 ];
 
 /// Applies one random edit to `src`.
@@ -344,7 +520,10 @@ fn mutate(src: &str, rng: &mut Rng) -> String {
         i
     };
     let (a, b) = {
-        let (x, y) = (floor(src, rng.below(src.len() + 1)), floor(src, rng.below(src.len() + 1)));
+        let (x, y) = (
+            floor(src, rng.below(src.len() + 1)),
+            floor(src, rng.below(src.len() + 1)),
+        );
         (x.min(y), x.max(y))
     };
     match rng.below(6) {
@@ -381,17 +560,31 @@ fn mutate(src: &str, rng: &mut Rng) -> String {
 fn corpus_mutated_sources_never_panic() {
     let _serial = exclusive();
     const MUTANTS_PER_FILE: usize = 8;
-    let files: Vec<PathBuf> = corpus_files(&corpus_roots(true)).into_iter().filter(|p| !excluded_by_name(p)).collect();
+    let files: Vec<PathBuf> = corpus_files(&corpus_roots(true))
+        .into_iter()
+        .filter(|p| !excluded_by_name(p))
+        .collect();
     if files.is_empty() {
-        eprintln!("corpus: no /usr/lib/python3.* directory (and no RUSTPY_CORPUS_DIRS); nothing to check");
+        eprintln!(
+            "corpus: no /usr/lib/python3.* directory (and no RUSTPY_CORPUS_DIRS); nothing to check"
+        );
         return;
     }
-    let seed: u64 = std::env::var("RUSTPY_CORPUS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0x5EED);
+    let seed: u64 = std::env::var("RUSTPY_CORPUS_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0x5EED);
     let started = Instant::now();
     // Per file: (mutants parsed, failures, slowest parse and the size of that mutant).
     let results = par_map(&files, |path| {
-        let Ok(src) = std::fs::read_to_string(path) else { return (0, Vec::new(), (Duration::ZERO, 0)) };
-        let mut rng = Rng(seed ^ path.to_string_lossy().bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))));
+        let Ok(src) = std::fs::read_to_string(path) else {
+            return (0, Vec::new(), (Duration::ZERO, 0));
+        };
+        let mut rng = Rng(seed
+            ^ path
+                .to_string_lossy()
+                .bytes()
+                .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))));
         let mut failures = Vec::new();
         let mut slowest = (Duration::ZERO, 0);
         let mut current = src;
@@ -405,13 +598,21 @@ fn corpus_mutated_sources_never_panic() {
             };
             slowest = slowest.max((t.elapsed(), current.len()));
             if let Some(p) = problem {
-                failures.push(format!("{} (mutant {i}, RUSTPY_CORPUS_SEED={seed})", p.describe(path)));
+                failures.push(format!(
+                    "{} (mutant {i}, RUSTPY_CORPUS_SEED={seed})",
+                    p.describe(path)
+                ));
             }
         }
         (MUTANTS_PER_FILE, failures, slowest)
     });
     let mutants: usize = results.iter().map(|r| r.0).sum();
-    let (slowest, slowest_file) = files.iter().zip(&results).map(|(f, r)| (r.2, f)).max().map_or(((Duration::ZERO, 0), None), |(s, f)| (s, Some(f)));
+    let (slowest, slowest_file) = files
+        .iter()
+        .zip(&results)
+        .map(|(f, r)| (r.2, f))
+        .max()
+        .map_or(((Duration::ZERO, 0), None), |(s, f)| (s, Some(f)));
     let failures: Vec<String> = results.into_iter().flat_map(|r| r.1).collect();
     eprintln!(
         "\n=== rustpy-syntax mutation fuzzing: {mutants} mutants of {} files in {:.2} s; FAILURES: {} ===\nslowest parse: {:.1} ms for a {:.0} kB mutant of {}",
@@ -425,7 +626,11 @@ fn corpus_mutated_sources_never_panic() {
     for f in &failures {
         eprintln!("   {f}");
     }
-    assert!(failures.is_empty(), "{} mutant(s) made the parser panic or lose text", failures.len());
+    assert!(
+        failures.is_empty(),
+        "{} mutant(s) made the parser panic or lose text",
+        failures.len()
+    );
 }
 
 /// Fallback when no stdlib is installed: a module exercising most constructs.
@@ -482,7 +687,9 @@ fn corpus_perf_100k_lines() {
         if excluded_by_name(&path) {
             continue;
         }
-        let Ok(src) = std::fs::read_to_string(&path) else { continue };
+        let Ok(src) = std::fs::read_to_string(&path) else {
+            continue;
+        };
         // Only modules that parse cleanly on their own, so the whole file is valid.
         if !rustpy_syntax::parse(&src).errors().is_empty() {
             continue;
@@ -494,7 +701,11 @@ fn corpus_perf_100k_lines() {
         lines += src.lines().count();
         modules += 1;
     }
-    let source = if modules == 0 { "synthetic module" } else { "stdlib modules" };
+    let source = if modules == 0 {
+        "synthetic module"
+    } else {
+        "stdlib modules"
+    };
     if modules == 0 {
         modules = 1;
     }
@@ -505,7 +716,11 @@ fn corpus_perf_100k_lines() {
 
     // Warm-up (page faults, allocator), then time a few runs and keep the median.
     let warm = rustpy_syntax::parse(&big);
-    assert!(warm.errors().is_empty(), "concatenated file has errors: {:?}", &warm.errors()[..warm.errors().len().min(5)]);
+    assert!(
+        warm.errors().is_empty(),
+        "concatenated file has errors: {:?}",
+        &warm.errors()[..warm.errors().len().min(5)]
+    );
     drop(warm);
     let t = Instant::now();
     let (tokens, _) = rustpy_syntax::tokenize(&big);
@@ -533,6 +748,13 @@ fn corpus_perf_100k_lines() {
         lines as f64 / median.as_secs_f64() / 1e3,
     );
     // The 2 s budget applies to optimized builds; debug builds get more slack.
-    let budget = if cfg!(debug_assertions) { Duration::from_secs(20) } else { Duration::from_secs(2) };
-    assert!(median < budget, "parsing {lines} lines took {median:?} (budget {budget:?})");
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_secs(20)
+    } else {
+        Duration::from_secs(2)
+    };
+    assert!(
+        median < budget,
+        "parsing {lines} lines took {median:?} (budget {budget:?})"
+    );
 }

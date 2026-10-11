@@ -12,7 +12,10 @@
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use crate::docstrings::{self, DocstringFormat, EPY_FIELD, GOOGLE_ARG, GOOGLE_RAISE, GOOGLE_SECTION, NUMPY_SECTION, REST_FIELD};
+use crate::docstrings::{
+    self, DocstringFormat, EPY_FIELD, GOOGLE_ARG, GOOGLE_RAISE, GOOGLE_SECTION, NUMPY_SECTION,
+    REST_FIELD,
+};
 
 /// Inline style of a run of text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +37,11 @@ pub struct Span {
 
 impl Span {
     fn new(text: impl Into<String>, style: SpanStyle) -> Self {
-        Self { text: text.into(), style, link: None }
+        Self {
+            text: text.into(),
+            style,
+            link: None,
+        }
     }
 }
 
@@ -47,7 +54,11 @@ pub enum BlockKind {
     Heading(String),
     /// A parameter, attribute, exception or return value: `name (type) – description`.
     /// `name` is empty for a return value described by its type only.
-    Field { name: String, ty: Option<String>, desc: Vec<Span> },
+    Field {
+        name: String,
+        ty: Option<String>,
+        desc: Vec<Span>,
+    },
     /// A bullet (`•`) or enumerated (`1.`) list item.
     Item { marker: String, spans: Vec<Span> },
     /// A definition-list term; its definition follows one level deeper.
@@ -77,7 +88,12 @@ pub fn render_literal(literal: &str) -> Vec<DocBlock> {
 
 /// Blocks of an already decoded docstring value (line numbers count from its first line).
 pub fn render_text(doc: &str) -> Vec<DocBlock> {
-    render_lines(clean_lines(doc.split('\n').enumerate().map(|(i, l)| (l.strip_suffix('\r').unwrap_or(l).to_string(), i)).collect()))
+    render_lines(clean_lines(
+        doc.split('\n')
+            .enumerate()
+            .map(|(i, l)| (l.strip_suffix('\r').unwrap_or(l).to_string(), i))
+            .collect(),
+    ))
 }
 
 /// The text of `spans` without markup (for types and plain-text uses).
@@ -89,7 +105,11 @@ fn render_lines(lines: Vec<Line>) -> Vec<DocBlock> {
     if lines.is_empty() {
         return Vec::new();
     }
-    let joined = lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n");
+    let joined = lines
+        .iter()
+        .map(|l| l.0.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     match docstrings::detect_one(&joined) {
         DocstringFormat::ReStructuredText => fields_doc(&lines, false),
         DocstringFormat::Epytext => fields_doc(&lines, true),
@@ -106,10 +126,16 @@ fn render_lines(lines: Vec<Line>) -> Vec<DocBlock> {
 /// Lines of a string literal's value: prefix and quotes removed and escape
 /// sequences decoded (unless raw), each with its source line.
 fn literal_lines(literal: &str) -> Vec<Line> {
-    let prefix_len = literal.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
+    let prefix_len = literal
+        .bytes()
+        .take_while(|b| b.is_ascii_alphabetic())
+        .count();
     let raw = literal[..prefix_len].to_ascii_lowercase().contains('r');
     let body = &literal[prefix_len..];
-    let quote = ["\"\"\"", "'''", "\"", "'"].into_iter().find(|q| body.starts_with(q)).unwrap_or("");
+    let quote = ["\"\"\"", "'''", "\"", "'"]
+        .into_iter()
+        .find(|q| body.starts_with(q))
+        .unwrap_or("");
     let mut inner = &body[quote.len()..];
     if !quote.is_empty() && inner.len() >= quote.len() && inner.ends_with(quote) {
         inner = &inner[..inner.len() - quote.len()];
@@ -127,7 +153,11 @@ fn literal_lines(literal: &str) -> Vec<Line> {
         }
         let trailing = source_line.len() - source_line.trim_end_matches('\\').len();
         let continued = trailing % 2 == 1;
-        let part = if continued { &source_line[..source_line.len() - 1] } else { source_line };
+        let part = if continued {
+            &source_line[..source_line.len() - 1]
+        } else {
+            source_line
+        };
         let decoded = decode_escapes(part);
         let mut pieces = decoded.split('\n');
         text.push_str(pieces.next().unwrap_or(""));
@@ -189,7 +219,13 @@ fn clean_lines(mut lines: Vec<Line>) -> Vec<Line> {
     if let Some(first) = lines.first_mut() {
         first.0 = first.0.trim_start().to_string();
     }
-    let indent = lines.iter().skip(1).filter(|l| !l.0.is_empty()).map(|l| indent_of(&l.0)).min().unwrap_or(0);
+    let indent = lines
+        .iter()
+        .skip(1)
+        .filter(|l| !l.0.is_empty())
+        .map(|l| indent_of(&l.0))
+        .min()
+        .unwrap_or(0);
     for l in lines.iter_mut().skip(1) {
         let cut = indent.min(indent_of(&l.0));
         l.0.drain(..cut);
@@ -239,8 +275,16 @@ fn block_end(lines: &[Line], start: usize, indent: usize) -> usize {
 
 /// The lines' text with their common indentation and blank edges removed.
 fn dedent_text(lines: &[Line]) -> String {
-    let indent = lines.iter().filter(|l| !is_blank(l)).map(|l| indent_of(&l.0)).min().unwrap_or(0);
-    let mut out: Vec<&str> = lines.iter().map(|l| if is_blank(l) { "" } else { &l.0[indent..] }).collect();
+    let indent = lines
+        .iter()
+        .filter(|l| !is_blank(l))
+        .map(|l| indent_of(&l.0))
+        .min()
+        .unwrap_or(0);
+    let mut out: Vec<&str> = lines
+        .iter()
+        .map(|l| if is_blank(l) { "" } else { &l.0[indent..] })
+        .collect();
     let leading = out.iter().take_while(|l| l.is_empty()).count();
     out.drain(..leading);
     while out.last().is_some_and(|l| l.is_empty()) {
@@ -257,10 +301,12 @@ fn block(kind: BlockKind, depth: u8, line: usize) -> DocBlock {
 // Free text (summary, descriptions, section bodies, plain docstrings)
 // ---------------------------------------------------------------------------
 
-static DIRECTIVE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\.\.\s+([A-Za-z][\w:.+-]*)::\s*(.*)$").unwrap());
+static DIRECTIVE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^\.\.\s+([A-Za-z][\w:.+-]*)::\s*(.*)$").unwrap());
 static CITATION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\.\.\s+\[([^\]\s]+)\]\s*(.*)$").unwrap());
 static DIRECTIVE_OPTION: Lazy<Regex> = Lazy::new(|| Regex::new(r"^:[\w-]+:").unwrap());
-static ENUMERATOR: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\d{1,3}|#|[a-zA-Z])([.)])\s+").unwrap());
+static ENUMERATOR: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^(\d{1,3}|#|[a-zA-Z])([.)])\s+").unwrap());
 static MD_HEADING: Lazy<Regex> = Lazy::new(|| Regex::new(r"^#{1,6}\s+(.+?)\s*#*$").unwrap());
 
 /// A reST section adornment: one repeated punctuation character, 3+ times.
@@ -289,10 +335,18 @@ fn list_marker(t: &str) -> Option<(String, &str)> {
     let m = ENUMERATOR.captures(t)?;
     let label = m.get(1)?.as_str();
     // A single letter only enumerates like `a.` / `b)`, not sentences such as "I. e."
-    if label.len() == 1 && label.chars().all(|c| c.is_ascii_alphabetic()) && m.get(2)?.as_str() == "." && label.chars().all(|c| c.is_ascii_uppercase()) {
+    if label.len() == 1
+        && label.chars().all(|c| c.is_ascii_alphabetic())
+        && m.get(2)?.as_str() == "."
+        && label.chars().all(|c| c.is_ascii_uppercase())
+    {
         return None;
     }
-    let marker = format!("{}{}", if label == "#" { "•" } else { label }, if label == "#" { "" } else { m.get(2)?.as_str() });
+    let marker = format!(
+        "{}{}",
+        if label == "#" { "•" } else { label },
+        if label == "#" { "" } else { m.get(2)?.as_str() }
+    );
     Some((marker, &t[m.get(0)?.end()..]))
 }
 
@@ -330,11 +384,18 @@ impl TableEnds {
         let mut next_blank = vec![n; n + 1];
         let mut next_bottom = vec![None; n + 1];
         for j in (0..n).rev() {
-            next_blank[j] = if is_blank(&lines[j]) { j } else { next_blank[j + 1] };
+            next_blank[j] = if is_blank(&lines[j]) {
+                j
+            } else {
+                next_blank[j + 1]
+            };
             let bottom = is_table_border(&lines[j].0) && lines.get(j + 1).is_none_or(is_blank);
             next_bottom[j] = if bottom { Some(j) } else { next_bottom[j + 1] };
         }
-        Self { next_blank, next_bottom }
+        Self {
+            next_blank,
+            next_bottom,
+        }
     }
 
     /// The end (exclusive) of the table starting at border line `start`: a grid
@@ -385,7 +446,16 @@ fn tip_title(t: &str) -> Option<&'static str> {
 /// Whether line `i` starts a construct that ends a running paragraph.
 fn starts_construct(lines: &[Line], i: usize) -> bool {
     let t = lines[i].0.trim();
-    t.starts_with(">>>") || fence_of(t).is_some() || list_marker(t).is_some() || t == ".." || t.starts_with(".. ") || is_table_border(t) || quote_text(t).is_some() || tip_title(t).is_some() || t == "</Tip>" || (i + 1 < lines.len() && is_adornment(&lines[i + 1].0) && !is_adornment(t))
+    t.starts_with(">>>")
+        || fence_of(t).is_some()
+        || list_marker(t).is_some()
+        || t == ".."
+        || t.starts_with(".. ")
+        || is_table_border(t)
+        || quote_text(t).is_some()
+        || tip_title(t).is_some()
+        || t == "</Tip>"
+        || (i + 1 < lines.len() && is_adornment(&lines[i + 1].0) && !is_adornment(t))
 }
 
 /// Nesting depth of blocks (indented blocks, block quotes, admonitions,
@@ -402,7 +472,12 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
         return preformatted(lines, depth);
     }
     let mut out = Vec::new();
-    let base = lines.iter().filter(|l| !is_blank(l)).map(|l| indent_of(&l.0)).min().unwrap_or(0);
+    let base = lines
+        .iter()
+        .filter(|l| !is_blank(l))
+        .map(|l| indent_of(&l.0))
+        .min()
+        .unwrap_or(0);
     let mut tables: Option<TableEnds> = None;
     let mut i = 0;
     while i < lines.len() {
@@ -426,7 +501,17 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
             while j < lines.len() && !lines[j].0.trim().starts_with(fence) {
                 j += 1;
             }
-            out.push(block(BlockKind::Code { text: dedent_text(&lines[i + 1..j]), python: matches!(lang.as_str(), "" | "python" | "py" | "pycon" | "python3" | "ipython") }, depth, src));
+            out.push(block(
+                BlockKind::Code {
+                    text: dedent_text(&lines[i + 1..j]),
+                    python: matches!(
+                        lang.as_str(),
+                        "" | "python" | "py" | "pycon" | "python3" | "ipython"
+                    ),
+                },
+                depth,
+                src,
+            ));
             i = (j + 1).min(lines.len());
             continue;
         }
@@ -435,14 +520,30 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
             while j < lines.len() && !is_blank(&lines[j]) {
                 j += 1;
             }
-            out.push(block(BlockKind::Code { text: dedent_text(&lines[i..j]), python: true }, depth, src));
+            out.push(block(
+                BlockKind::Code {
+                    text: dedent_text(&lines[i..j]),
+                    python: true,
+                },
+                depth,
+                src,
+            ));
             i = j;
             continue;
         }
         if is_table_border(t) {
             // A table: preformatted, as laid out in the source.
-            let end = tables.get_or_insert_with(|| TableEnds::new(lines)).end(lines, i);
-            out.push(block(BlockKind::Code { text: dedent_text(&lines[i..end]), python: false }, depth, src));
+            let end = tables
+                .get_or_insert_with(|| TableEnds::new(lines))
+                .end(lines, i);
+            out.push(block(
+                BlockKind::Code {
+                    text: dedent_text(&lines[i..end]),
+                    python: false,
+                },
+                depth,
+                src,
+            ));
             i = end;
             continue;
         }
@@ -458,13 +559,19 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
             if let Some(title) = title {
                 out.push(block(BlockKind::Heading(title.to_string()), depth, src));
             }
-            out.extend(body(&quoted[usize::from(title.is_some())..], depth + 1, epy));
+            out.extend(body(
+                &quoted[usize::from(title.is_some())..],
+                depth + 1,
+                epy,
+            ));
             i = j;
             continue;
         }
         if let Some(title) = tip_title(t) {
             // Hugging Face doc-builder `<Tip>` … `</Tip>`.
-            let end = (i + 1..lines.len()).find(|&j| lines[j].0.trim() == "</Tip>").unwrap_or(lines.len());
+            let end = (i + 1..lines.len())
+                .find(|&j| lines[j].0.trim() == "</Tip>")
+                .unwrap_or(lines.len());
             out.push(block(BlockKind::Heading(title.to_string()), depth, src));
             out.extend(body(&lines[i + 1..end], depth + 1, epy));
             i = (end + 1).min(lines.len());
@@ -483,20 +590,29 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
         if is_adornment(t) {
             // Overline + title + underline, or a transition line.
             if i + 2 < lines.len() && !is_blank(&lines[i + 1]) && is_adornment(&lines[i + 2].0) {
-                out.push(block(BlockKind::Heading(lines[i + 1].0.trim().to_string()), depth, lines[i + 1].1));
+                out.push(block(
+                    BlockKind::Heading(lines[i + 1].0.trim().to_string()),
+                    depth,
+                    lines[i + 1].1,
+                ));
                 i += 3;
             } else {
                 i += 1;
             }
             continue;
         }
-        if i + 1 < lines.len() && is_adornment(&lines[i + 1].0) && indent_of(&lines[i + 1].0) == ind {
+        if i + 1 < lines.len() && is_adornment(&lines[i + 1].0) && indent_of(&lines[i + 1].0) == ind
+        {
             out.push(block(BlockKind::Heading(t.to_string()), depth, src));
             i += 2;
             continue;
         }
         if let Some(h) = MD_HEADING.captures(t).and_then(|c| c.get(1)) {
-            out.push(block(BlockKind::Heading(h.as_str().to_string()), depth, src));
+            out.push(block(
+                BlockKind::Heading(h.as_str().to_string()),
+                depth,
+                src,
+            ));
             i += 1;
             continue;
         }
@@ -506,27 +622,46 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
             while j < lines.len() {
                 let l = &lines[j].0;
                 // A nested item (deeper, with its own marker) becomes an indented block.
-                if is_blank(&lines[j]) || indent_of(l) < ind || (indent_of(l) == ind && starts_construct(lines, j)) || (indent_of(l) > ind && list_marker(l.trim()).is_some()) {
+                if is_blank(&lines[j])
+                    || indent_of(l) < ind
+                    || (indent_of(l) == ind && starts_construct(lines, j))
+                    || (indent_of(l) > ind && list_marker(l.trim()).is_some())
+                {
                     break;
                 }
                 parts.push(l.trim().to_string());
                 j += 1;
             }
-            out.push(block(BlockKind::Item { marker, spans: inline(&parts.join(" "), epy) }, depth, src));
+            out.push(block(
+                BlockKind::Item {
+                    marker,
+                    spans: inline(&parts.join(" "), epy),
+                },
+                depth,
+                src,
+            ));
             i = j;
             continue;
         }
         // A paragraph: the following lines at the same indentation.
         let mut parts = vec![t.to_string()];
         let mut j = i + 1;
-        while j < lines.len() && !is_blank(&lines[j]) && indent_of(&lines[j].0) == ind && !starts_construct(lines, j) {
+        while j < lines.len()
+            && !is_blank(&lines[j])
+            && indent_of(&lines[j].0) == ind
+            && !starts_construct(lines, j)
+        {
             parts.push(lines[j].0.trim().to_string());
             j += 1;
         }
         let mut para = parts.join(" ");
         let literal = para.ends_with("::");
         // One line right above a deeper indented block: a definition-list term.
-        let term = j == i + 1 && !literal && lines.get(j).is_some_and(|l| !is_blank(l) && indent_of(&l.0) > ind);
+        let term = j == i + 1
+            && !literal
+            && lines
+                .get(j)
+                .is_some_and(|l| !is_blank(l) && indent_of(&l.0) > ind);
         if literal {
             // reST: "Text::" shows "Text:", "Text ::" and a lone "::" show nothing.
             para.truncate(para.len() - 2);
@@ -561,8 +696,17 @@ fn body(lines: &[Line], depth: u8, epy: bool) -> Vec<DocBlock> {
 
 /// `lines` as one preformatted block, as written (text nested too deeply).
 fn preformatted(lines: &[Line], depth: u8) -> Vec<DocBlock> {
-    let Some(first) = lines.iter().find(|l| !is_blank(l)) else { return Vec::new() };
-    vec![block(BlockKind::Code { text: dedent_text(lines), python: false }, depth, first.1)]
+    let Some(first) = lines.iter().find(|l| !is_blank(l)) else {
+        return Vec::new();
+    };
+    vec![block(
+        BlockKind::Code {
+            text: dedent_text(lines),
+            python: false,
+        },
+        depth,
+        first.1,
+    )]
 }
 
 fn title_case(s: &str) -> String {
@@ -584,26 +728,49 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
             text.push(' ');
             text.push_str(l.0.trim());
         }
-        out.push(block(BlockKind::Item { marker: format!("[{}]", &c[1]), spans: inline(text.trim(), epy) }, depth, head.1));
+        out.push(block(
+            BlockKind::Item {
+                marker: format!("[{}]", &c[1]),
+                spans: inline(text.trim(), epy),
+            },
+            depth,
+            head.1,
+        ));
         return;
     }
-    let Some(c) = DIRECTIVE.captures(head.0.trim()) else { return };
+    let Some(c) = DIRECTIVE.captures(head.0.trim()) else {
+        return;
+    };
     let full_name = c[1].to_ascii_lowercase();
     // Sphinx's Python domain may be named explicitly (`.. py:function::`).
     let name = full_name.strip_prefix("py:").unwrap_or(&full_name);
     let arg = c[2].trim().to_string();
     // Directive options (`:linenos:`) precede the content.
     let mut start = 0;
-    while start < content.len() && (is_blank(&content[start]) || DIRECTIVE_OPTION.is_match(content[start].0.trim())) {
+    while start < content.len()
+        && (is_blank(&content[start]) || DIRECTIVE_OPTION.is_match(content[start].0.trim()))
+    {
         start += 1;
     }
     let content = &content[start..];
     let first_line = content.first().map(|l| l.1).unwrap_or(head.1);
     match name {
-        "code-block" | "code" | "sourcecode" | "testcode" | "testsetup" | "testcleanup" | "doctest" | "ipython" | "jupyter-execute" | "plot" => {
-            let python = matches!(name, "doctest" | "plot" | "testsetup" | "testcleanup") || matches!(arg.to_ascii_lowercase().as_str(), "" | "python" | "py" | "pycon" | "python3" | "ipython");
+        "code-block" | "code" | "sourcecode" | "testcode" | "testsetup" | "testcleanup"
+        | "doctest" | "ipython" | "jupyter-execute" | "plot" => {
+            let python = matches!(name, "doctest" | "plot" | "testsetup" | "testcleanup")
+                || matches!(
+                    arg.to_ascii_lowercase().as_str(),
+                    "" | "python" | "py" | "pycon" | "python3" | "ipython"
+                );
             if !content.is_empty() {
-                out.push(block(BlockKind::Code { text: dedent_text(content), python }, depth, first_line));
+                out.push(block(
+                    BlockKind::Code {
+                        text: dedent_text(content),
+                        python,
+                    },
+                    depth,
+                    first_line,
+                ));
             }
         }
         // Preformatted text: program output, CSV tables, raw markup, grammars.
@@ -612,7 +779,14 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
                 out.push(block(BlockKind::Heading(arg.clone()), depth, head.1));
             }
             if !content.is_empty() {
-                out.push(block(BlockKind::Code { text: dedent_text(content), python: false }, depth, first_line));
+                out.push(block(
+                    BlockKind::Code {
+                        text: dedent_text(content),
+                        python: false,
+                    },
+                    depth,
+                    first_line,
+                ));
             }
         }
         "math" => {
@@ -624,11 +798,23 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
                 }
                 text.push_str(&rest);
             }
-            out.push(block(BlockKind::Code { text, python: false }, depth, head.1));
+            out.push(block(
+                BlockKind::Code {
+                    text,
+                    python: false,
+                },
+                depth,
+                head.1,
+            ));
         }
         "rubric" => out.push(block(BlockKind::Heading(arg), depth, head.1)),
-        "centered" => out.push(block(BlockKind::Paragraph(inline(&arg, epy)), depth, head.1)),
-        "note" | "warning" | "tip" | "hint" | "important" | "caution" | "attention" | "danger" | "error" | "seealso" | "todo" | "admonition" => {
+        "centered" => out.push(block(
+            BlockKind::Paragraph(inline(&arg, epy)),
+            depth,
+            head.1,
+        )),
+        "note" | "warning" | "tip" | "hint" | "important" | "caution" | "attention" | "danger"
+        | "error" | "seealso" | "todo" | "admonition" => {
             let title = match name {
                 "seealso" => "See also".to_string(),
                 "admonition" => arg.clone(),
@@ -638,20 +824,30 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
             let mut text: Vec<Line> = Vec::new();
             if name != "admonition" && !arg.is_empty() {
                 // The text may start on the directive line; its continuation lines are indented.
-                let indent = content.iter().filter(|l| !is_blank(l)).map(|l| indent_of(&l.0)).min().unwrap_or(0);
+                let indent = content
+                    .iter()
+                    .filter(|l| !is_blank(l))
+                    .map(|l| indent_of(&l.0))
+                    .min()
+                    .unwrap_or(0);
                 text.push((format!("{}{arg}", " ".repeat(indent)), head.1));
             }
             text.extend(content.iter().cloned());
             out.extend(body(&text, depth + 1, epy));
         }
-        "versionadded" | "versionchanged" | "deprecated" | "versionremoved" | "deprecated-removed" => {
+        "versionadded" | "versionchanged" | "deprecated" | "versionremoved"
+        | "deprecated-removed" => {
             let label = match name {
                 "versionadded" => "New in version",
                 "versionchanged" => "Changed in version",
                 "deprecated" | "deprecated-removed" => "Deprecated since version",
                 _ => "Removed in version",
             };
-            let split = |s: &str| s.split_once(char::is_whitespace).map(|(v, r)| (v.to_string(), r.trim().to_string())).unwrap_or((s.to_string(), String::new()));
+            let split = |s: &str| {
+                s.split_once(char::is_whitespace)
+                    .map(|(v, r)| (v.to_string(), r.trim().to_string()))
+                    .unwrap_or((s.to_string(), String::new()))
+            };
             let (version, mut rest) = split(&arg);
             let mut title = format!("{label} {version}").trim_end().to_string();
             if name == "deprecated-removed" && !rest.is_empty() {
@@ -664,7 +860,12 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
             if !rest.is_empty() {
                 more.push(rest);
             }
-            more.extend(content.iter().filter(|l| !is_blank(l)).map(|l| l.0.trim().to_string()));
+            more.extend(
+                content
+                    .iter()
+                    .filter(|l| !is_blank(l))
+                    .map(|l| l.0.trim().to_string()),
+            );
             let mut spans = vec![Span::new(title, SpanStyle::Emphasis)];
             if more.is_empty() {
                 spans.push(Span::new(".", SpanStyle::Text));
@@ -677,7 +878,14 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
         // A list of documented objects (the numpy / scipy API listings): one per line.
         "autosummary" => {
             for l in content.iter().filter(|l| !is_blank(l)) {
-                out.push(block(BlockKind::Item { marker: "•".to_string(), spans: vec![Span::new(role_display(l.0.trim()), SpanStyle::Code)] }, depth, l.1));
+                out.push(block(
+                    BlockKind::Item {
+                        marker: "•".to_string(),
+                        spans: vec![Span::new(role_display(l.0.trim()), SpanStyle::Code)],
+                    },
+                    depth,
+                    l.1,
+                ));
             }
         }
         // A titled block: the title, then the content.
@@ -690,7 +898,11 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
         // A Python object (`.. function:: f(x)`, `.. autoclass:: Foo`): its signature, then its description.
         n if is_object_description(n) => {
             if !arg.is_empty() {
-                out.push(block(BlockKind::Term(vec![Span::new(arg, SpanStyle::Code)]), depth, head.1));
+                out.push(block(
+                    BlockKind::Term(vec![Span::new(arg, SpanStyle::Code)]),
+                    depth,
+                    head.1,
+                ));
             }
             out.extend(body(content, depth + 1, epy));
         }
@@ -704,14 +916,29 @@ fn directive(head: &Line, content: &[Line], depth: u8, epy: bool, out: &mut Vec<
 /// Sphinx directives that describe a Python object (`.. attribute:: name`,
 /// `.. autofunction:: pkg.f`), with the Python domain's `py:` prefix removed.
 fn is_object_description(name: &str) -> bool {
-    matches!(name, "function" | "method" | "classmethod" | "staticmethod" | "class" | "attribute" | "data" | "exception" | "property" | "decorator" | "decoratormethod" | "type") || (name.starts_with("auto") && name != "autosummary")
+    matches!(
+        name,
+        "function"
+            | "method"
+            | "classmethod"
+            | "staticmethod"
+            | "class"
+            | "attribute"
+            | "data"
+            | "exception"
+            | "property"
+            | "decorator"
+            | "decoratormethod"
+            | "type"
+    ) || (name.starts_with("auto") && name != "autosummary")
 }
 
 // ---------------------------------------------------------------------------
 // reStructuredText / Epytext field lists
 // ---------------------------------------------------------------------------
 
-static FIELD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\s*([:@])([A-Za-z_][\w-]*)(?:\s+([^:]+?))?\s*:(.*)$").unwrap());
+static FIELD: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"^\s*([:@])([A-Za-z_][\w-]*)(?:\s+([^:]+?))?\s*:(.*)$").unwrap());
 
 struct Entry {
     name: String,
@@ -721,7 +948,12 @@ struct Entry {
 }
 
 fn entry(name: &str, ty: Option<String>, desc: &str, line: usize) -> Entry {
-    Entry { name: name.to_string(), ty, desc: desc.to_string(), line }
+    Entry {
+        name: name.to_string(),
+        ty,
+        desc: desc.to_string(),
+        line,
+    }
 }
 
 /// Field-list groups in the order Sphinx shows them.
@@ -747,11 +979,22 @@ fn field_line(line: &str, epy: bool) -> Option<(String, String, String)> {
     }
     let known = REST_FIELD.is_match(line) || EPY_FIELD.is_match(line);
     // `:class:` followed by a backquote is a role, not a field; unknown names need a space after the colon.
-    if !known && marker == ":" && !c.get(4).is_some_and(|m| m.as_str().is_empty() || m.as_str().starts_with(char::is_whitespace)) {
+    if !known
+        && marker == ":"
+        && !c
+            .get(4)
+            .is_some_and(|m| m.as_str().is_empty() || m.as_str().starts_with(char::is_whitespace))
+    {
         return None;
     }
-    let arg = c.get(3).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
-    let desc = c.get(4).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+    let arg = c
+        .get(3)
+        .map(|m| m.as_str().trim().to_string())
+        .unwrap_or_default();
+    let desc = c
+        .get(4)
+        .map(|m| m.as_str().trim().to_string())
+        .unwrap_or_default();
     Some((name, arg, desc))
 }
 
@@ -764,7 +1007,11 @@ fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
-        out.push(if c == '\\' { chars.next().unwrap_or('\\') } else { c });
+        out.push(if c == '\\' {
+            chars.next().unwrap_or('\\')
+        } else {
+            c
+        });
     }
     out
 }
@@ -780,10 +1027,18 @@ impl Fields {
             }
         };
         match field {
-            "param" | "parameter" | "arg" | "argument" | "key" | "keyword" | "kwarg" | "kwparam" => {
+            "param" | "parameter" | "arg" | "argument" | "key" | "keyword" | "kwarg"
+            | "kwparam" => {
                 let (name, ty) = typed_name(arg);
-                let group = if matches!(field, "key" | "keyword" | "kwarg" | "kwparam") { &mut self.keywords } else { &mut self.params };
-                match group.iter_mut().find(|e| strip_stars(&e.name) == strip_stars(&name)) {
+                let group = if matches!(field, "key" | "keyword" | "kwarg" | "kwparam") {
+                    &mut self.keywords
+                } else {
+                    &mut self.params
+                };
+                match group
+                    .iter_mut()
+                    .find(|e| strip_stars(&e.name) == strip_stars(&name))
+                {
                     Some(e) => {
                         e.desc = desc.to_string();
                         e.ty = ty.or(e.ty.take());
@@ -793,16 +1048,39 @@ impl Fields {
             }
             "type" => {
                 let ty = Some(type_text(desc, epy));
-                match self.params.iter_mut().chain(self.keywords.iter_mut()).find(|e| strip_stars(&e.name) == strip_stars(arg)) {
+                match self
+                    .params
+                    .iter_mut()
+                    .chain(self.keywords.iter_mut())
+                    .find(|e| strip_stars(&e.name) == strip_stars(arg))
+                {
                     Some(e) => e.ty = ty,
                     None => self.params.push(entry(arg, ty, "", line)),
                 }
             }
-            "return" | "returns" => self.returns.get_or_insert_with(|| entry("", None, "", line)).desc = desc.to_string(),
-            "rtype" => self.returns.get_or_insert_with(|| entry("", None, "", line)).ty = Some(type_text(desc, epy)),
-            "yield" | "yields" => self.yields.get_or_insert_with(|| entry("", None, "", line)).desc = desc.to_string(),
-            "ytype" => self.yields.get_or_insert_with(|| entry("", None, "", line)).ty = Some(type_text(desc, epy)),
-            "raise" | "raises" | "except" | "exception" => self.raises.push(entry(arg, None, desc, line)),
+            "return" | "returns" => {
+                self.returns
+                    .get_or_insert_with(|| entry("", None, "", line))
+                    .desc = desc.to_string()
+            }
+            "rtype" => {
+                self.returns
+                    .get_or_insert_with(|| entry("", None, "", line))
+                    .ty = Some(type_text(desc, epy))
+            }
+            "yield" | "yields" => {
+                self.yields
+                    .get_or_insert_with(|| entry("", None, "", line))
+                    .desc = desc.to_string()
+            }
+            "ytype" => {
+                self.yields
+                    .get_or_insert_with(|| entry("", None, "", line))
+                    .ty = Some(type_text(desc, epy))
+            }
+            "raise" | "raises" | "except" | "exception" => {
+                self.raises.push(entry(arg, None, desc, line))
+            }
             "ivar" | "var" | "cvar" | "attr" | "attribute" => {
                 let (name, ty) = typed_name(arg);
                 self.variables.push(entry(&name, ty, desc, line));
@@ -828,13 +1106,21 @@ impl Fields {
     /// Continuation text for the field added last.
     fn extend_last(&mut self, field: &str, more: &str) {
         let target = match field {
-            "param" | "parameter" | "arg" | "argument" => self.params.last_mut().map(|e| &mut e.desc),
-            "key" | "keyword" | "kwarg" | "kwparam" => self.keywords.last_mut().map(|e| &mut e.desc),
+            "param" | "parameter" | "arg" | "argument" => {
+                self.params.last_mut().map(|e| &mut e.desc)
+            }
+            "key" | "keyword" | "kwarg" | "kwparam" => {
+                self.keywords.last_mut().map(|e| &mut e.desc)
+            }
             "type" | "rtype" | "ytype" | "vartype" | "meta" | "sort" | "undocumented" => None,
             "return" | "returns" => self.returns.as_mut().map(|e| &mut e.desc),
             "yield" | "yields" => self.yields.as_mut().map(|e| &mut e.desc),
-            "raise" | "raises" | "except" | "exception" => self.raises.last_mut().map(|e| &mut e.desc),
-            "ivar" | "var" | "cvar" | "attr" | "attribute" => self.variables.last_mut().map(|e| &mut e.desc),
+            "raise" | "raises" | "except" | "exception" => {
+                self.raises.last_mut().map(|e| &mut e.desc)
+            }
+            "ivar" | "var" | "cvar" | "attr" | "attribute" => {
+                self.variables.last_mut().map(|e| &mut e.desc)
+            }
             _ => self.other.last_mut().map(|(_, e)| &mut e.desc),
         };
         if let Some(desc) = target {
@@ -850,7 +1136,15 @@ impl Fields {
             let Some(first) = entries.first() else { return };
             out.push(block(BlockKind::Heading(title.to_string()), 0, first.line));
             for e in entries {
-                out.push(block(BlockKind::Field { name: e.name, ty: e.ty, desc: inline(&e.desc, epy) }, 1, e.line));
+                out.push(block(
+                    BlockKind::Field {
+                        name: e.name,
+                        ty: e.ty,
+                        desc: inline(&e.desc, epy),
+                    },
+                    1,
+                    e.line,
+                ));
             }
         };
         section(out, "Parameters", self.params);
@@ -861,9 +1155,17 @@ impl Fields {
         section(out, "Variables", self.variables);
         for (title, e) in self.other {
             out.push(block(BlockKind::Heading(title), 0, e.line));
-            let text = if e.name.is_empty() { e.desc } else { format!("{} {}", e.name, e.desc) };
+            let text = if e.name.is_empty() {
+                e.desc
+            } else {
+                format!("{} {}", e.name, e.desc)
+            };
             if !text.trim().is_empty() {
-                out.push(block(BlockKind::Paragraph(inline(text.trim(), epy)), 1, e.line));
+                out.push(block(
+                    BlockKind::Paragraph(inline(text.trim(), epy)),
+                    1,
+                    e.line,
+                ));
             }
         }
     }
@@ -903,13 +1205,19 @@ fn fields_doc(lines: &[Line], epy: bool) -> Vec<DocBlock> {
                 while k < lines.len() && is_blank(&lines[k]) {
                     k += 1;
                 }
-                if k < lines.len() && indent_of(&lines[k].0) > field_indent && field_line(&lines[k].0, epy).is_none() {
+                if k < lines.len()
+                    && indent_of(&lines[k].0) > field_indent
+                    && field_line(&lines[k].0, epy).is_none()
+                {
                     j = k;
                 } else {
                     break;
                 }
             }
-            if j >= lines.len() || field_line(&lines[j].0, epy).is_some() || (indent_of(&lines[j].0) < field_indent) {
+            if j >= lines.len()
+                || field_line(&lines[j].0, epy).is_some()
+                || (indent_of(&lines[j].0) < field_indent)
+            {
                 break;
             }
             fields.extend_last(&name, lines[j].0.trim());
@@ -929,7 +1237,12 @@ fn fields_doc(lines: &[Line], epy: bool) -> Vec<DocBlock> {
 /// Entries of a section body: a line at the body's smallest indentation starts
 /// an entry, deeper lines continue it. `(head, continuation, line)`.
 fn entries(lines: &[Line]) -> Vec<(String, Vec<String>, usize)> {
-    let base = lines.iter().filter(|l| !is_blank(l)).map(|l| indent_of(&l.0)).min().unwrap_or(0);
+    let base = lines
+        .iter()
+        .filter(|l| !is_blank(l))
+        .map(|l| indent_of(&l.0))
+        .min()
+        .unwrap_or(0);
     let mut out: Vec<(String, Vec<String>, usize)> = Vec::new();
     for l in lines.iter().filter(|l| !is_blank(l)) {
         if indent_of(&l.0) <= base || out.is_empty() {
@@ -968,7 +1281,8 @@ enum Section {
 
 fn section_kind(name: &str) -> Section {
     match name {
-        "Args" | "Arguments" | "Parameters" | "Params" | "Keyword Args" | "Keyword Arguments" | "Kwargs" | "Other Parameters" | "Attributes" | "Methods" | "Receives" => Section::Params,
+        "Args" | "Arguments" | "Parameters" | "Params" | "Keyword Args" | "Keyword Arguments"
+        | "Kwargs" | "Other Parameters" | "Attributes" | "Methods" | "Receives" => Section::Params,
         "Returns" | "Return" | "Yields" | "Yield" => Section::Returns,
         "Raises" | "Raise" | "Except" | "Exceptions" | "Warns" => Section::Raises,
         "See Also" => Section::SeeAlso,
@@ -992,8 +1306,15 @@ fn section_title(name: &str) -> &str {
 /// Google `name (type): description`.
 fn google_field(head: &str, cont: &[String]) -> Option<BlockKind> {
     let c = GOOGLE_ARG.captures(head)?;
-    let ty = c.get(2).map(|m| type_text(m.as_str(), false)).filter(|t| !t.is_empty());
-    Some(BlockKind::Field { name: c[1].to_string(), ty, desc: inline(&joined(c.get(3).map_or("", |m| m.as_str()), cont), false) })
+    let ty = c
+        .get(2)
+        .map(|m| type_text(m.as_str(), false))
+        .filter(|t| !t.is_empty());
+    Some(BlockKind::Field {
+        name: c[1].to_string(),
+        ty,
+        desc: inline(&joined(c.get(3).map_or("", |m| m.as_str()), cont), false),
+    })
 }
 
 /// NumPy `name : type` (or a bare `name`).
@@ -1001,15 +1322,25 @@ fn numpy_field(head: &str, cont: &[String]) -> BlockKind {
     let (name, ty) = match head.split_once(" : ") {
         Some((n, t)) => (n.trim(), Some(type_text(t, false))),
         None => match head.split_once(':') {
-            Some((n, t)) if !n.trim().contains(' ') && !t.trim().is_empty() => (n.trim(), Some(type_text(t, false))),
+            Some((n, t)) if !n.trim().contains(' ') && !t.trim().is_empty() => {
+                (n.trim(), Some(type_text(t, false)))
+            }
             _ => (head.trim().trim_end_matches(':'), None),
         },
     };
-    BlockKind::Field { name: unescape(name), ty: ty.filter(|t| !t.is_empty()), desc: inline(&joined("", cont), false) }
+    BlockKind::Field {
+        name: unescape(name),
+        ty: ty.filter(|t| !t.is_empty()),
+        desc: inline(&joined("", cont), false),
+    }
 }
 
 fn section_blocks(name: &str, line: usize, lines: &[Line], numpy: bool, out: &mut Vec<DocBlock>) {
-    out.push(block(BlockKind::Heading(section_title(name).to_string()), 0, line));
+    out.push(block(
+        BlockKind::Heading(section_title(name).to_string()),
+        0,
+        line,
+    ));
     let kind = section_kind(name);
     if kind == Section::Text {
         out.extend(body(lines, 1, false));
@@ -1028,7 +1359,15 @@ fn section_blocks(name: &str, line: usize, lines: &[Line], numpy: bool, out: &mu
                     }
                     desc.push_str(&joined(&e.0, &e.1));
                 }
-                out.push(block(BlockKind::Field { name: String::new(), ty: Some(type_text(t, false)), desc: inline(&desc, false) }, 1, es[0].2));
+                out.push(block(
+                    BlockKind::Field {
+                        name: String::new(),
+                        ty: Some(type_text(t, false)),
+                        desc: inline(&desc, false),
+                    },
+                    1,
+                    es[0].2,
+                ));
             }
             _ => out.extend(body(lines, 1, false)),
         }
@@ -1042,17 +1381,43 @@ fn section_blocks(name: &str, line: usize, lines: &[Line], numpy: bool, out: &mu
                 None => BlockKind::Paragraph(inline(&joined(&head, &cont), false)),
             },
             Section::Returns => match head.split_once(" : ") {
-                Some((n, t)) => BlockKind::Field { name: unescape(n.trim()), ty: Some(type_text(t, false)), desc: inline(&joined("", &cont), false) },
-                None => BlockKind::Field { name: String::new(), ty: Some(type_text(&head, false)), desc: inline(&joined("", &cont), false) },
+                Some((n, t)) => BlockKind::Field {
+                    name: unescape(n.trim()),
+                    ty: Some(type_text(t, false)),
+                    desc: inline(&joined("", &cont), false),
+                },
+                None => BlockKind::Field {
+                    name: String::new(),
+                    ty: Some(type_text(&head, false)),
+                    desc: inline(&joined("", &cont), false),
+                },
             },
             Section::Raises => match GOOGLE_RAISE.captures(&head).filter(|_| !numpy) {
-                Some(c) => BlockKind::Field { name: c[1].to_string(), ty: None, desc: inline(&joined(&c[2], &cont), false) },
-                None => BlockKind::Field { name: head.trim().to_string(), ty: None, desc: inline(&joined("", &cont), false) },
+                Some(c) => BlockKind::Field {
+                    name: c[1].to_string(),
+                    ty: None,
+                    desc: inline(&joined(&c[2], &cont), false),
+                },
+                None => BlockKind::Field {
+                    name: head.trim().to_string(),
+                    ty: None,
+                    desc: inline(&joined("", &cont), false),
+                },
             },
-            Section::SeeAlso | Section::Text => match head.split_once(" : ").or_else(|| head.split_once(": ")) {
-                Some((n, d)) => BlockKind::Field { name: n.trim().to_string(), ty: None, desc: inline(&joined(d, &cont), false) },
-                None => BlockKind::Field { name: head.trim().to_string(), ty: None, desc: inline(&joined("", &cont), false) },
-            },
+            Section::SeeAlso | Section::Text => {
+                match head.split_once(" : ").or_else(|| head.split_once(": ")) {
+                    Some((n, d)) => BlockKind::Field {
+                        name: n.trim().to_string(),
+                        ty: None,
+                        desc: inline(&joined(d, &cont), false),
+                    },
+                    None => BlockKind::Field {
+                        name: head.trim().to_string(),
+                        ty: None,
+                        desc: inline(&joined("", &cont), false),
+                    },
+                }
+            }
         };
         out.push(block(kind, 1, l));
     }
@@ -1082,7 +1447,12 @@ fn google_doc(lines: &[Line]) -> Vec<DocBlock> {
 
 /// NumPy style: free text and underlined section headers.
 fn numpy_doc(lines: &[Line]) -> Vec<DocBlock> {
-    let is_header = |i: usize| NUMPY_SECTION.is_match(&lines[i].0) && lines.get(i + 1).is_some_and(|n| docstrings::is_underline(&n.0, '-') || docstrings::is_underline(&n.0, '='));
+    let is_header = |i: usize| {
+        NUMPY_SECTION.is_match(&lines[i].0)
+            && lines.get(i + 1).is_some_and(|n| {
+                docstrings::is_underline(&n.0, '-') || docstrings::is_underline(&n.0, '=')
+            })
+    };
     let mut out = Vec::new();
     let mut text: Vec<Line> = Vec::new();
     let mut i = 0;
@@ -1098,7 +1468,13 @@ fn numpy_doc(lines: &[Line]) -> Vec<DocBlock> {
         while end < lines.len() && !is_header(end) {
             end += 1;
         }
-        section_blocks(&name, lines[i].1, &lines[(i + 2).min(end)..end], true, &mut out);
+        section_blocks(
+            &name,
+            lines[i].1,
+            &lines[(i + 2).min(end)..end],
+            true,
+            &mut out,
+        );
         i = end;
     }
     out.extend(body(&text, 0, false));
@@ -1111,7 +1487,12 @@ fn numpy_doc(lines: &[Line]) -> Vec<DocBlock> {
 
 /// An interpreted-text role, ``:role:`target` ``. Role names are short: a
 /// bound keeps a crafted run like `:a-:a-:a-…` cheap at each of its colons.
-static ROLE_AT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^:((?:[A-Za-z][0-9A-Za-z_.+-]{0,40}:){0,3}[A-Za-z][0-9A-Za-z_.+-]{0,40}):`([^`]+)`").unwrap());
+static ROLE_AT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r"^:((?:[A-Za-z][0-9A-Za-z_.+-]{0,40}:){0,3}[A-Za-z][0-9A-Za-z_.+-]{0,40}):`([^`]+)`",
+    )
+    .unwrap()
+});
 static REF_TARGET: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(?s)(.*?)\s*<([^<>]+)>$").unwrap());
 /// Hugging Face doc-builder cross-reference: ``[`Class`]``, ``[`~module.func`]``.
 static MD_CODE_REF: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\[`([^`\]]+)`\]").unwrap());
@@ -1122,15 +1503,24 @@ const MAX_INLINE_DEPTH: u8 = 6;
 
 /// reST inline markup may start after whitespace, an opening bracket/quote or a dash.
 fn start_ok(text: &str, i: usize) -> bool {
-    text[..i].chars().next_back().is_none_or(|c| c.is_whitespace() || "'\"([{<-/:‘“".contains(c))
+    text[..i]
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || "'\"([{<-/:‘“".contains(c))
 }
 
 /// Whether the `len`-byte marker at byte `p` can close inline markup:
 /// preceded by a non-space (not an escaping backslash) and followed by the
 /// end, a space or punctuation.
 fn closes(text: &str, p: usize, len: usize) -> bool {
-    let before_ok = text[..p].chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '\\');
-    let after_ok = text[p + len..].chars().next().is_none_or(|c| c.is_whitespace() || "'\")]}>-/:.,;!?\\’”".contains(c));
+    let before_ok = text[..p]
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace() && c != '\\');
+    let after_ok = text[p + len..]
+        .chars()
+        .next()
+        .is_none_or(|c| c.is_whitespace() || "'\")]}>-/:.,;!?\\’”".contains(c));
     before_ok && after_ok
 }
 
@@ -1138,7 +1528,11 @@ fn closes(text: &str, p: usize, len: usize) -> bool {
 const NONE: u32 = u32::MAX;
 
 fn at(table: &[u32], i: usize) -> Option<usize> {
-    table.get(i).copied().filter(|&p| p != NONE).map(|p| p as usize)
+    table
+        .get(i)
+        .copied()
+        .filter(|&p| p != NONE)
+        .map(|p| p as usize)
 }
 
 /// For each byte of `text`, the first character at or after it that satisfies `pred`.
@@ -1175,7 +1569,14 @@ struct Scan<'a> {
 
 impl<'a> Scan<'a> {
     fn new(text: &'a str) -> Self {
-        Self { text, closers: [None, None], next_bracket: None, next_paren: None, next_space: None, brace_close: None }
+        Self {
+            text,
+            closers: [None, None],
+            next_bracket: None,
+            next_paren: None,
+            next_space: None,
+            brace_close: None,
+        }
     }
 
     /// Where the `*` / `**` markup opened at byte `i` closes: the first marker
@@ -1212,12 +1613,20 @@ impl<'a> Scan<'a> {
 
     fn next_bracket(&mut self, i: usize) -> Option<usize> {
         let text = self.text;
-        at(self.next_bracket.get_or_insert_with(|| next_char_table(text, |c| c == ']')), i)
+        at(
+            self.next_bracket
+                .get_or_insert_with(|| next_char_table(text, |c| c == ']')),
+            i,
+        )
     }
 
     fn next_space(&mut self, i: usize) -> Option<usize> {
         let text = self.text;
-        at(self.next_space.get_or_insert_with(|| next_char_table(text, char::is_whitespace)), i)
+        at(
+            self.next_space
+                .get_or_insert_with(|| next_char_table(text, char::is_whitespace)),
+            i,
+        )
     }
 
     /// A Markdown link `[text](url)` at byte `i`: its text, its target and its length.
@@ -1228,7 +1637,11 @@ impl<'a> Scan<'a> {
             return None;
         }
         let url = close + 2;
-        let end = at(self.next_paren.get_or_insert_with(|| next_char_table(text, |c| c == ')')), url)?;
+        let end = at(
+            self.next_paren
+                .get_or_insert_with(|| next_char_table(text, |c| c == ')')),
+            url,
+        )?;
         if end == url || self.next_space(url).is_some_and(|sp| sp < end) {
             return None;
         }
@@ -1288,10 +1701,20 @@ fn role_display(content: &str) -> String {
 fn role_span(role: &str, content: &str) -> Span {
     let name = role.rsplit(':').next().unwrap_or(role).to_ascii_lowercase();
     match name.as_str() {
-        "ref" | "doc" | "term" | "numref" | "abbr" | "dfn" | "guilabel" | "menuselection" | "download" | "title-reference" | "title" | "t" => Span::new(role_display(content), SpanStyle::Text),
+        "ref" | "doc" | "term" | "numref" | "abbr" | "dfn" | "guilabel" | "menuselection"
+        | "download" | "title-reference" | "title" | "t" => {
+            Span::new(role_display(content), SpanStyle::Text)
+        }
         "emphasis" => Span::new(content, SpanStyle::Emphasis),
         "strong" | "command" | "program" => Span::new(content, SpanStyle::Strong),
-        "pep" | "rfc" => Span::new(format!("{} {}", name.to_ascii_uppercase(), content.split('#').next().unwrap_or(content).trim()), SpanStyle::Text),
+        "pep" | "rfc" => Span::new(
+            format!(
+                "{} {}",
+                name.to_ascii_uppercase(),
+                content.split('#').next().unwrap_or(content).trim()
+            ),
+            SpanStyle::Text,
+        ),
         _ => Span::new(role_display(content), SpanStyle::Code),
     }
 }
@@ -1300,8 +1723,10 @@ fn role_span(role: &str, content: &str) -> Span {
 /// mail links only, so a docstring cannot link `file:`, `javascript:` or other
 /// handlers (the editor opens links with the system's URL opener).
 pub fn looks_like_url(s: &str) -> bool {
-    let scheme = |p: &str| s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) && s.len() > p.len();
-    (scheme("http://") || scheme("https://") || scheme("mailto:")) && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+    let scheme =
+        |p: &str| s.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) && s.len() > p.len();
+    (scheme("http://") || scheme("https://") || scheme("mailto:"))
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Merges neighbouring spans of the same style and link.
@@ -1312,7 +1737,9 @@ fn merge(spans: Vec<Span>) -> Vec<Span> {
             continue;
         }
         match out.last_mut() {
-            Some(last) if last.style == s.style && last.link == s.link => last.text.push_str(&s.text),
+            Some(last) if last.style == s.style && last.link == s.link => {
+                last.text.push_str(&s.text)
+            }
             _ => out.push(s),
         }
     }
@@ -1328,7 +1755,13 @@ pub fn inline(text: &str, epy: bool) -> Vec<Span> {
 
 fn inline_at(text: &str, epy: bool, depth: u8) -> Vec<Span> {
     // Markup inside markup, down to a limit (deeper text shows as written).
-    let nested = |inner: &str| if depth + 1 < MAX_INLINE_DEPTH { inline_at(inner, epy, depth + 1) } else { vec![Span::new(inner, SpanStyle::Text)] };
+    let nested = |inner: &str| {
+        if depth + 1 < MAX_INLINE_DEPTH {
+            inline_at(inner, epy, depth + 1)
+        } else {
+            vec![Span::new(inner, SpanStyle::Text)]
+        }
+    };
     let mut scan = Scan::new(text);
     let mut out: Vec<Span> = Vec::new();
     let mut plain = String::new();
@@ -1342,7 +1775,11 @@ fn inline_at(text: &str, epy: bool, depth: u8) -> Vec<Span> {
         let rest = &text[i..];
         let Some(c) = rest.chars().next() else { break };
         if c == '\\' {
-            if let Some(next) = rest[1..].chars().next().filter(|n| "*`_|\\:[]{}".contains(*n)) {
+            if let Some(next) = rest[1..]
+                .chars()
+                .next()
+                .filter(|n| "*`_|\\:[]{}".contains(*n))
+            {
                 plain.push(next);
                 i += 1 + next.len_utf8();
                 continue;
@@ -1385,8 +1822,16 @@ fn inline_at(text: &str, epy: bool, depth: u8) -> Vec<Span> {
                         Some(m) => {
                             let target = m[2].trim().to_string();
                             let title = m.get(1).map_or("", |t| t.as_str()).trim();
-                            let shown = if title.is_empty() { target.clone() } else { title.to_string() };
-                            out.push(Span { text: shown, style: SpanStyle::Text, link: Some(target).filter(|t| looks_like_url(t)) });
+                            let shown = if title.is_empty() {
+                                target.clone()
+                            } else {
+                                title.to_string()
+                            };
+                            out.push(Span {
+                                text: shown,
+                                style: SpanStyle::Text,
+                                link: Some(target).filter(|t| looks_like_url(t)),
+                            });
                         }
                         None => out.push(Span::new(inner, SpanStyle::Text)),
                     }
@@ -1411,7 +1856,10 @@ fn inline_at(text: &str, epy: bool, depth: u8) -> Vec<Span> {
             }
         }
         if c == '*' && !rest.starts_with("**") && start_ok(text, i) {
-            if let Some(end) = scan.markup_end(i, "*").filter(|e| !rest[1 + e..].starts_with("**")) {
+            if let Some(end) = scan
+                .markup_end(i, "*")
+                .filter(|e| !rest[1 + e..].starts_with("**"))
+            {
                 flush(&mut plain, &mut out);
                 out.push(Span::new(&rest[1..1 + end], SpanStyle::Emphasis));
                 i += end + 2;
@@ -1423,7 +1871,10 @@ fn inline_at(text: &str, epy: bool, depth: u8) -> Vec<Span> {
                 // Shows its text; only web and mail targets link.
                 flush(&mut plain, &mut out);
                 let link = looks_like_url(target).then(|| target.to_string());
-                out.extend(nested(label).into_iter().map(|s| Span { link: link.clone(), ..s }));
+                out.extend(nested(label).into_iter().map(|s| Span {
+                    link: link.clone(),
+                    ..s
+                }));
                 i += len;
                 continue;
             }
@@ -1441,11 +1892,17 @@ fn inline_at(text: &str, epy: bool, depth: u8) -> Vec<Span> {
             }
         }
         if (rest.starts_with("http://") || rest.starts_with("https://")) && start_ok(text, i) {
-            let end = rest.find(|ch: char| ch.is_whitespace() || "<>\"'`".contains(ch)).unwrap_or(rest.len());
+            let end = rest
+                .find(|ch: char| ch.is_whitespace() || "<>\"'`".contains(ch))
+                .unwrap_or(rest.len());
             let url = rest[..end].trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
             if url.len() > "https://".len() {
                 flush(&mut plain, &mut out);
-                out.push(Span { text: url.to_string(), style: SpanStyle::Text, link: Some(url.to_string()) });
+                out.push(Span {
+                    text: url.to_string(),
+                    style: SpanStyle::Text,
+                    link: Some(url.to_string()),
+                });
                 i += url.len();
                 continue;
             }
@@ -1467,8 +1924,15 @@ fn inline_at(text: &str, epy: bool, depth: u8) -> Vec<Span> {
                     })),
                     'U' => {
                         // `U{text <url>}` or `U{url}`; only web and mail targets link.
-                        let target = REF_TARGET.captures(inner).map(|m| m[2].trim().to_string()).unwrap_or_else(|| inner.trim().to_string());
-                        out.push(Span { text: role_display(inner), style: SpanStyle::Text, link: looks_like_url(&target).then_some(target) });
+                        let target = REF_TARGET
+                            .captures(inner)
+                            .map(|m| m[2].trim().to_string())
+                            .unwrap_or_else(|| inner.trim().to_string());
+                        out.push(Span {
+                            text: role_display(inner),
+                            style: SpanStyle::Text,
+                            link: looks_like_url(&target).then_some(target),
+                        });
                     }
                     'X' | 'E' => out.push(Span::new(inner, SpanStyle::Text)),
                     _ => out.push(Span::new(role_display(inner), SpanStyle::Code)),
@@ -1499,10 +1963,18 @@ mod tests {
                 match &b.kind {
                     BlockKind::Paragraph(s) => format!("{pad}P {}", show(s)),
                     BlockKind::Heading(h) => format!("{pad}H {h}"),
-                    BlockKind::Field { name, ty, desc } => format!("{pad}F {name} ({}) {}", ty.clone().unwrap_or_default(), show(desc)),
+                    BlockKind::Field { name, ty, desc } => format!(
+                        "{pad}F {name} ({}) {}",
+                        ty.clone().unwrap_or_default(),
+                        show(desc)
+                    ),
                     BlockKind::Item { marker, spans } => format!("{pad}I {marker} {}", show(spans)),
                     BlockKind::Term(s) => format!("{pad}T {}", show(s)),
-                    BlockKind::Code { text, python } => format!("{pad}C{} {}", if *python { "py" } else { "" }, text.replace('\n', "⏎")),
+                    BlockKind::Code { text, python } => format!(
+                        "{pad}C{} {}",
+                        if *python { "py" } else { "" },
+                        text.replace('\n', "⏎")
+                    ),
                 }
             })
             .collect()
@@ -1578,7 +2050,16 @@ mod tests {
     #[test]
     fn epytext_fields_and_markup() {
         let doc = "'''Summary with B{bold} and C{code}.\n\n@param x: the I{x}\n@type x: int\n@return: result\n@rtype: bool\n'''";
-        assert_eq!(kinds(&render_literal(doc)), vec!["P Summary with **bold** and `code`.", "H Parameters", "  F x (int) the *x*", "H Returns", "  F  (bool) result"]);
+        assert_eq!(
+            kinds(&render_literal(doc)),
+            vec![
+                "P Summary with **bold** and `code`.",
+                "H Parameters",
+                "  F x (int) the *x*",
+                "H Returns",
+                "  F  (bool) result"
+            ]
+        );
     }
 
     #[test]
@@ -1626,18 +2107,57 @@ mod tests {
 
     #[test]
     fn indented_blocks_nest_and_doctests_are_code() {
-        let blocks = render_text("Summary.\n\nterm\n    The definition.\n\n>>> f(1)\n2\n\nLiteral ::\n\n    raw text\n");
-        assert_eq!(kinds(&blocks), vec!["P Summary.", "T term", "  P The definition.", "Cpy >>> f(1)⏎2", "P Literal", "C raw text"]);
+        let blocks = render_text(
+            "Summary.\n\nterm\n    The definition.\n\n>>> f(1)\n2\n\nLiteral ::\n\n    raw text\n",
+        );
+        assert_eq!(
+            kinds(&blocks),
+            vec![
+                "P Summary.",
+                "T term",
+                "  P The definition.",
+                "Cpy >>> f(1)⏎2",
+                "P Literal",
+                "C raw text"
+            ]
+        );
     }
 
     #[test]
     fn inline_markup() {
-        assert_eq!(show(&inline("Use ``x`` or :func:`~pkg.mod.run` with *care* and **force**.", false)), "Use `x` or `run` with *care* and **force**.");
-        assert_eq!(show(&inline("See `the docs <https://example.org>`_ and :class:`Thing <pkg.Thing>`.", false)), "See [the docs](https://example.org) and `Thing`.");
-        assert_eq!(show(&inline("Visit https://python.org. Or [here](http://x.y/z).", false)), "Visit [https://python.org](https://python.org). Or [here](http://x.y/z).");
+        assert_eq!(
+            show(&inline(
+                "Use ``x`` or :func:`~pkg.mod.run` with *care* and **force**.",
+                false
+            )),
+            "Use `x` or `run` with *care* and **force**."
+        );
+        assert_eq!(
+            show(&inline(
+                "See `the docs <https://example.org>`_ and :class:`Thing <pkg.Thing>`.",
+                false
+            )),
+            "See [the docs](https://example.org) and `Thing`."
+        );
+        assert_eq!(
+            show(&inline(
+                "Visit https://python.org. Or [here](http://x.y/z).",
+                false
+            )),
+            "Visit [https://python.org](https://python.org). Or [here](http://x.y/z)."
+        );
         // Not markup: stars inside words, unmatched stars, `*args`, escaped characters.
-        assert_eq!(show(&inline("2*3*4 and *args, **kwargs; a \\*literal\\* star", false)), "2*3*4 and *args, **kwargs; a *literal* star");
-        assert_eq!(show(&inline("A `default role` value", false)), "A `default role` value");
+        assert_eq!(
+            show(&inline(
+                "2*3*4 and *args, **kwargs; a \\*literal\\* star",
+                false
+            )),
+            "2*3*4 and *args, **kwargs; a *literal* star"
+        );
+        assert_eq!(
+            show(&inline("A `default role` value", false)),
+            "A `default role` value"
+        );
         // A role is not a field: `:class:` followed by a backquote.
         assert!(field_line(":class:`Foo` is great", false).is_none());
         assert!(field_line(":param x: y", false).is_some());
@@ -1647,14 +2167,25 @@ mod tests {
     #[test]
     fn literal_decoding_and_line_numbers() {
         // Escapes are decoded in normal strings, kept in raw ones; a `\n` escape splits a line.
-        let blocks = render_literal("\"\"\"Tab\\tsep \\\"q\\\" path C:\\\\dir\n\n    Second.\\n\\n    Third.\n    \"\"\"");
+        let blocks = render_literal(
+            "\"\"\"Tab\\tsep \\\"q\\\" path C:\\\\dir\n\n    Second.\\n\\n    Third.\n    \"\"\"",
+        );
         // (The tab shows as one space: runs of spaces collapse in running text.)
-        assert_eq!(kinds(&blocks), vec!["P Tab sep \"q\" path C:\\dir", "P Second.", "P Third."]);
-        assert_eq!(blocks.iter().map(|b| b.line).collect::<Vec<_>>(), vec![0, 2, 2]);
+        assert_eq!(
+            kinds(&blocks),
+            vec!["P Tab sep \"q\" path C:\\dir", "P Second.", "P Third."]
+        );
+        assert_eq!(
+            blocks.iter().map(|b| b.line).collect::<Vec<_>>(),
+            vec![0, 2, 2]
+        );
         let raw = render_literal("r'''Regex \\d+ here.'''");
         assert_eq!(kinds(&raw), vec!["P Regex \\d+ here."]);
         // Unterminated (being typed) and single-quoted docstrings.
-        assert_eq!(kinds(&render_literal("\"\"\"Still typing")), vec!["P Still typing"]);
+        assert_eq!(
+            kinds(&render_literal("\"\"\"Still typing")),
+            vec!["P Still typing"]
+        );
         assert_eq!(kinds(&render_literal("'One line.'")), vec!["P One line."]);
         assert!(render_literal("\"\"\"   \"\"\"").is_empty());
     }
@@ -1685,7 +2216,12 @@ mod tests {
             ]
         );
         // A table right below a paragraph line ends the paragraph.
-        assert_eq!(kinds(&render_text("Values:\n=====  =====\na      b\n=====  =====\n")), vec!["P Values:", "C =====  =====⏎a      b⏎=====  ====="]);
+        assert_eq!(
+            kinds(&render_text(
+                "Values:\n=====  =====\na      b\n=====  =====\n"
+            )),
+            vec!["P Values:", "C =====  =====⏎a      b⏎=====  ====="]
+        );
     }
 
     #[test]
@@ -1693,30 +2229,69 @@ mod tests {
         let doc = "Do.\n\nArgs:\n    filter (`str` or `Iterable`, *optional*):\n        Tags; see [`list_models`] and [`~hub.HfApi`].\n\nReturns:\n    `Iterable[SpaceInfo]`: the [*spaces*](https://hf.co/spaces).\n";
         assert_eq!(
             kinds(&render_text(doc)),
-            vec!["P Do.", "H Parameters", "  F filter (str or Iterable, optional) Tags; see `list_models` and `HfApi`.", "H Returns", "  F  (Iterable[SpaceInfo]) the [*spaces*](https://hf.co/spaces)."]
+            vec![
+                "P Do.",
+                "H Parameters",
+                "  F filter (str or Iterable, optional) Tags; see `list_models` and `HfApi`.",
+                "H Returns",
+                "  F  (Iterable[SpaceInfo]) the [*spaces*](https://hf.co/spaces)."
+            ]
         );
         let numpy = "Do.\n\nParameters\n----------\nx : :class:`numpy.ndarray`\n    Input.\n\nReturns\n-------\n:class:`float`\n    Result.\n";
-        assert_eq!(kinds(&render_text(numpy)), vec!["P Do.", "H Parameters", "  F x (numpy.ndarray) Input.", "H Returns", "  F  (float) Result."]);
+        assert_eq!(
+            kinds(&render_text(numpy)),
+            vec![
+                "P Do.",
+                "H Parameters",
+                "  F x (numpy.ndarray) Input.",
+                "H Returns",
+                "  F  (float) Result."
+            ]
+        );
     }
 
     #[test]
     fn roles_escapes_and_spacing() {
         assert_eq!(show(&inline("See :ref:`the guide <guide>`, :pep:`484`, :rfc:`2616#section-1` and :py:meth:`~a.B.c`.", false)), "See the guide, PEP 484, RFC 2616 and `c`.");
-        assert_eq!(show(&inline("One.  Two   three ``a  b``.", false)), "One. Two three `a  b`.");
+        assert_eq!(
+            show(&inline("One.  Two   three ``a  b``.", false)),
+            "One. Two three `a  b`."
+        );
         let doc = "r'''Send.\n\n:param \\*\\*kwargs: Extra.\n:type \\*\\*kwargs: dict\n'''";
-        assert_eq!(kinds(&render_literal(doc)), vec!["P Send.", "H Parameters", "  F **kwargs (dict) Extra."]);
+        assert_eq!(
+            kinds(&render_literal(doc)),
+            vec!["P Send.", "H Parameters", "  F **kwargs (dict) Extra."]
+        );
     }
 
     #[test]
     fn definition_list_terms() {
         let blocks = render_text("Summary.\n\nOptions:\n  width (default: 70)\n    the maximum width\n  tabsize\n    spaces per tab\n");
-        assert_eq!(kinds(&blocks), vec!["P Summary.", "T Options:", "  T width (default: 70)", "    P the maximum width", "  T tabsize", "    P spaces per tab"]);
+        assert_eq!(
+            kinds(&blocks),
+            vec![
+                "P Summary.",
+                "T Options:",
+                "  T width (default: 70)",
+                "    P the maximum width",
+                "  T tabsize",
+                "    P spaces per tab"
+            ]
+        );
     }
 
     #[test]
     fn citations_and_their_references() {
         let doc = "Do it, see [1]_ and [Smith2020]_.\n\nReferences\n----------\n.. [1] C. W. Clenshaw, *Chebyshev series*,\n       1962.\n.. [Smith2020] Another.\n";
-        assert_eq!(kinds(&render_text(doc)), vec!["P Do it, see [1] and [Smith2020].", "H References", "  I [1] C. W. Clenshaw, *Chebyshev series*, 1962.", "  I [Smith2020] Another."]);
+        assert_eq!(
+            kinds(&render_text(doc)),
+            vec![
+                "P Do it, see [1] and [Smith2020].",
+                "H References",
+                "  I [1] C. W. Clenshaw, *Chebyshev series*, 1962.",
+                "  I [Smith2020] Another."
+            ]
+        );
     }
 
     /// The searches [`Scan`] answers from lookups, as they were written before:
@@ -1728,9 +2303,15 @@ mod tests {
         }
         let mut from = content.chars().next().map_or(0, char::len_utf8);
         while let Some(p) = content[from..].find(marker).map(|p| p + from) {
-            let before_ok = content[..p].chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '\\');
+            let before_ok = content[..p]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace() && c != '\\');
             let after = &content[p + marker.len()..];
-            let after_ok = after.chars().next().is_none_or(|c| c.is_whitespace() || "'\")]}>-/:.,;!?\\’”".contains(c));
+            let after_ok = after
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_whitespace() || "'\")]}>-/:.,;!?\\’”".contains(c));
             if before_ok && after_ok {
                 return Some(p);
             }
@@ -1756,7 +2337,9 @@ mod tests {
     fn linear_lookups_agree_with_the_plain_searches() {
         let md_link = Regex::new(r"^\[([^\]]+)\]\(([^)\s]+)\)").unwrap();
         let citation = Regex::new(r"^\[[^\]\s]+\]_").unwrap();
-        let alphabet = ['*', '*', 'a', ' ', '\\', '.', '[', ']', '(', ')', '_', '{', '}', 'é', '\n', ':'];
+        let alphabet = [
+            '*', '*', 'a', ' ', '\\', '.', '[', ']', '(', ')', '_', '{', '}', 'é', '\n', ':',
+        ];
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -1766,22 +2349,42 @@ mod tests {
         };
         for _ in 0..4000 {
             let len = (next() % 28) as usize;
-            let text: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let text: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
             let mut scan = Scan::new(&text);
             for (i, _) in text.char_indices() {
                 let rest = &text[i..];
                 for marker in ["*", "**"] {
                     if rest.starts_with(marker) {
-                        assert_eq!(scan.markup_end(i, marker), naive_markup_end(rest, marker.len(), marker), "{marker} at {i} of {text:?}");
+                        assert_eq!(
+                            scan.markup_end(i, marker),
+                            naive_markup_end(rest, marker.len(), marker),
+                            "{marker} at {i} of {text:?}"
+                        );
                     }
                 }
                 if rest.starts_with('[') {
-                    let expected = md_link.captures(rest).map(|m| (m.get(1).unwrap().as_str(), m.get(2).unwrap().as_str(), m[0].len()));
+                    let expected = md_link.captures(rest).map(|m| {
+                        (
+                            m.get(1).unwrap().as_str(),
+                            m.get(2).unwrap().as_str(),
+                            m[0].len(),
+                        )
+                    });
                     assert_eq!(scan.md_link(i), expected, "link at {i} of {text:?}");
-                    assert_eq!(scan.citation_ref(i), citation.find(rest).map(|m| m.len()), "citation at {i} of {text:?}");
+                    assert_eq!(
+                        scan.citation_ref(i),
+                        citation.find(rest).map(|m| m.len()),
+                        "citation at {i} of {text:?}"
+                    );
                 }
                 if let Some(after) = rest.strip_prefix('{') {
-                    assert_eq!(scan.brace_close(i), naive_brace_close(after).map(|c| i + 1 + c), "brace at {i} of {text:?}");
+                    assert_eq!(
+                        scan.brace_close(i),
+                        naive_brace_close(after).map(|c| i + 1 + c),
+                        "brace at {i} of {text:?}"
+                    );
                 }
             }
         }
@@ -1789,13 +2392,24 @@ mod tests {
 
     /// Runs `f` on a thread with a 1 MB stack: deep recursion would overflow it.
     fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-        std::thread::Builder::new().stack_size(1 << 20).spawn(f).unwrap().join().unwrap()
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
     }
 
     #[test]
     fn deeply_nested_docstrings_render_flat_below_a_limit() {
-        let staircase: String = (0..300).map(|k| format!("{}step {k}\n", " ".repeat(k))).collect();
-        let admonitions: String = (0..300).map(|k| format!("{}.. note::\n\n", "   ".repeat(k))).collect::<String>() + &"   ".repeat(300) + "deep\n";
+        let staircase: String = (0..300)
+            .map(|k| format!("{}step {k}\n", " ".repeat(k)))
+            .collect();
+        let admonitions: String = (0..300)
+            .map(|k| format!("{}.. note::\n\n", "   ".repeat(k)))
+            .collect::<String>()
+            + &"   ".repeat(300)
+            + "deep\n";
         let docs = [
             // One line of 300 quote markers, and of 30 000 (a 60 KB line).
             format!("Summary.\n\n{}x\n", "> ".repeat(300)),
@@ -1806,16 +2420,39 @@ mod tests {
         ];
         for doc in docs {
             let blocks = on_small_stack(move || render_text(&doc));
-            assert!(blocks.iter().all(|b| b.depth <= MAX_DEPTH), "nesting is capped");
+            assert!(
+                blocks.iter().all(|b| b.depth <= MAX_DEPTH),
+                "nesting is capped"
+            );
             // The innermost text is still there, as preformatted text at the deepest level.
             let last = blocks.last().unwrap();
-            assert!(matches!(&last.kind, BlockKind::Code { text, python: false } if text.ends_with('x') || text.ends_with("step 299") || text.ends_with("deep")), "{:?}", last.kind);
+            assert!(
+                matches!(&last.kind, BlockKind::Code { text, python: false } if text.ends_with('x') || text.ends_with("step 299") || text.ends_with("deep")),
+                "{:?}",
+                last.kind
+            );
             assert_eq!(last.depth, MAX_DEPTH);
         }
         // Inline markup nested 30 000 deep (Epytext `B{…}`, `**`, link texts) stays on the stack too.
-        let spans = on_small_stack(|| inline(&format!("{}x{}", "B{".repeat(30_000), "}".repeat(30_000)), true));
-        assert!(plain_text(&spans).contains('x') && spans.iter().all(|s| s.style == SpanStyle::Strong));
-        let spans = on_small_stack(|| inline(&format!("{}x{}", "[".repeat(30_000), "](https://e.org)".repeat(30_000)), false));
+        let spans = on_small_stack(|| {
+            inline(
+                &format!("{}x{}", "B{".repeat(30_000), "}".repeat(30_000)),
+                true,
+            )
+        });
+        assert!(
+            plain_text(&spans).contains('x') && spans.iter().all(|s| s.style == SpanStyle::Strong)
+        );
+        let spans = on_small_stack(|| {
+            inline(
+                &format!(
+                    "{}x{}",
+                    "[".repeat(30_000),
+                    "](https://e.org)".repeat(30_000)
+                ),
+                false,
+            )
+        });
         assert!(plain_text(&spans).contains('x'));
     }
 
@@ -1824,7 +2461,11 @@ mod tests {
     fn quickly<T>(what: &str, limit_ms: u64, f: impl FnOnce() -> T) -> T {
         let t = std::time::Instant::now();
         let out = f();
-        assert!(t.elapsed() < std::time::Duration::from_millis(limit_ms), "{what} took {:?}", t.elapsed());
+        assert!(
+            t.elapsed() < std::time::Duration::from_millis(limit_ms),
+            "{what} took {:?}",
+            t.elapsed()
+        );
         out
     }
 
@@ -1835,7 +2476,11 @@ mod tests {
             ("unclosed strong", "**a ".repeat(30_000), false),
             ("unclosed links", "[a ".repeat(40_000), false),
             ("unclosed citations", "[a".repeat(60_000), false),
-            ("link texts sharing one bracket", "[a ".repeat(40_000) + "](x y", false),
+            (
+                "link texts sharing one bracket",
+                "[a ".repeat(40_000) + "](x y",
+                false,
+            ),
             ("colons like roles", ":a-".repeat(40_000), false),
             ("unclosed Epytext", "B{a ".repeat(30_000), true),
         ];
@@ -1845,7 +2490,10 @@ mod tests {
             assert_eq!(plain_text(&spans), text, "{what}");
         }
         let doc = format!("Summary.\n\n{}", "*a ".repeat(40_000));
-        assert_eq!(quickly("a docstring paragraph", 2000, || render_text(&doc)).len(), 2);
+        assert_eq!(
+            quickly("a docstring paragraph", 2000, || render_text(&doc)).len(),
+            2
+        );
     }
 
     #[test]
@@ -1853,14 +2501,22 @@ mod tests {
         // Thousands of simple tables without a bottom border, leading blank
         // lines, a Google "Returns" section of thousands of entries.
         let tables = format!("Summary.\n\n{}", "==  ==\nx\n\n".repeat(20_000));
-        assert_eq!(quickly("tables", 3000, || render_text(&tables)).len(), 20_001);
+        assert_eq!(
+            quickly("tables", 3000, || render_text(&tables)).len(),
+            20_001
+        );
         let blank = format!("\"\"\"{}Summary.\"\"\"", "\n".repeat(100_000));
         let blocks = quickly("leading blank lines", 3000, || render_literal(&blank));
         assert_eq!(kinds(&blocks), vec!["P Summary."]);
         assert_eq!(blocks[0].line, 100_000);
-        let returns = format!("Do.\n\nReturns:\n    int: the value\n{}", "    more\n".repeat(30_000));
+        let returns = format!(
+            "Do.\n\nReturns:\n    int: the value\n{}",
+            "    more\n".repeat(30_000)
+        );
         let blocks = quickly("returns", 3000, || render_text(&returns));
-        assert!(matches!(&blocks.last().unwrap().kind, BlockKind::Field { desc, .. } if plain_text(desc).len() == "the value".len() + 30_000 * " more".len()));
+        assert!(
+            matches!(&blocks.last().unwrap().kind, BlockKind::Field { desc, .. } if plain_text(desc).len() == "the value".len() + 30_000 * " more".len())
+        );
     }
 
     #[test]
@@ -1893,18 +2549,51 @@ mod tests {
 
     #[test]
     fn links_only_to_web_and_mail_targets() {
-        assert_eq!(show(&inline("[docs](https://example.org/guide), [mail](mailto:a@b.org) and [up](HTTPS://E.ORG)", false)), "[docs](https://example.org/guide), [mail](mailto:a@b.org) and [up](HTTPS://E.ORG)");
+        assert_eq!(
+            show(&inline(
+                "[docs](https://example.org/guide), [mail](mailto:a@b.org) and [up](HTTPS://E.ORG)",
+                false
+            )),
+            "[docs](https://example.org/guide), [mail](mailto:a@b.org) and [up](HTTPS://E.ORG)"
+        );
         // Other targets show their text without a link.
-        assert_eq!(show(&inline("[passwd](file:///etc/passwd), [x](javascript:alert%281%29), [rel](guide.md)", false)), "passwd, x, rel");
-        assert_eq!(show(&inline("See `secrets <file:///etc/shadow>`_.", false)), "See secrets.");
-        assert_eq!(show(&inline("U{Python <https://python.org>} and U{file:///etc/passwd}", true)), "[Python](https://python.org) and file:///etc/passwd");
+        assert_eq!(
+            show(&inline(
+                "[passwd](file:///etc/passwd), [x](javascript:alert%281%29), [rel](guide.md)",
+                false
+            )),
+            "passwd, x, rel"
+        );
+        assert_eq!(
+            show(&inline("See `secrets <file:///etc/shadow>`_.", false)),
+            "See secrets."
+        );
+        assert_eq!(
+            show(&inline(
+                "U{Python <https://python.org>} and U{file:///etc/passwd}",
+                true
+            )),
+            "[Python](https://python.org) and file:///etc/passwd"
+        );
         assert!(looks_like_url("https://example.org/a?b=c") && looks_like_url("mailto:x@y.org"));
-        assert!(!looks_like_url("https://") && !looks_like_url("ftp://example.org") && !looks_like_url("https://a b") && !looks_like_url("smb://host/share"));
+        assert!(
+            !looks_like_url("https://")
+                && !looks_like_url("ftp://example.org")
+                && !looks_like_url("https://a b")
+                && !looks_like_url("smb://host/share")
+        );
     }
 
     #[test]
     fn google_returns_without_type_is_text() {
         let doc = "Do it.\n\nReturns:\n    The value, or None when\n    nothing was found.\n";
-        assert_eq!(kinds(&render_text(doc)), vec!["P Do it.", "H Returns", "  P The value, or None when nothing was found."]);
+        assert_eq!(
+            kinds(&render_text(doc)),
+            vec![
+                "P Do it.",
+                "H Returns",
+                "  P The value, or None when nothing was found."
+            ]
+        );
     }
 }

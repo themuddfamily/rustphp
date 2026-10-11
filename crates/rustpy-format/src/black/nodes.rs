@@ -45,7 +45,10 @@ pub fn is_statement(t: u16) -> bool {
 }
 
 pub fn is_comparator(t: u16) -> bool {
-    matches!(t, LESS | GREATER | EQEQUAL | NOTEQUAL | LESSEQUAL | GREATEREQUAL)
+    matches!(
+        t,
+        LESS | GREATER | EQEQUAL | NOTEQUAL | LESSEQUAL | GREATEREQUAL
+    )
 }
 
 pub fn is_math_operator(t: u16) -> bool {
@@ -71,8 +74,24 @@ pub fn is_varargs_special(t: u16) -> bool {
     matches!(t, STAR | DOUBLESTAR | SLASH)
 }
 
-pub const VARARGS_PARENTS: &[u16] = &[ARGLIST, ARGUMENT, TRAILER, TYPEDARGSLIST, VARARGSLIST, TYPEVARTUPLE, PARAMSPEC];
-pub const UNPACKING_PARENTS: &[u16] = &[ATOM, DICTSETMAKER, LISTMAKER, TESTLIST_GEXP, TESTLIST_STAR_EXPR, SUBJECT_EXPR, PATTERN];
+pub const VARARGS_PARENTS: &[u16] = &[
+    ARGLIST,
+    ARGUMENT,
+    TRAILER,
+    TYPEDARGSLIST,
+    VARARGSLIST,
+    TYPEVARTUPLE,
+    PARAMSPEC,
+];
+pub const UNPACKING_PARENTS: &[u16] = &[
+    ATOM,
+    DICTSETMAKER,
+    LISTMAKER,
+    TESTLIST_GEXP,
+    TESTLIST_STAR_EXPR,
+    SUBJECT_EXPR,
+    PATTERN,
+];
 
 pub fn is_test_descendant(t: u16) -> bool {
     matches!(
@@ -168,7 +187,11 @@ pub fn whitespace(tree: &Tree, leaf: Id, complex_subscript: bool) -> String {
             } else if ppt == COLON {
                 if let Some(pp) = prevp_parent {
                     if matches!(tree.ty(pp), SUBSCRIPT | SLICEOP) {
-                        return if complex_subscript { SPACE.into() } else { NO.into() };
+                        return if complex_subscript {
+                            SPACE.into()
+                        } else {
+                            NO.into()
+                        };
                     }
                 }
             } else if (prevp_parent.map(|x| tree.ty(x)) == Some(FACTOR) && is_math_operator(ppt))
@@ -412,10 +435,18 @@ pub fn is_docstring(tree: &Tree, node: Id) -> bool {
     {
         return true;
     }
-    if prev_siblings_are(tree, Some(parent), &[None, Some(NEWLINE), Some(INDENT), Some(SIMPLE_STMT)]) {
+    if prev_siblings_are(
+        tree,
+        Some(parent),
+        &[None, Some(NEWLINE), Some(INDENT), Some(SIMPLE_STMT)],
+    ) {
         return true;
     }
-    if prev_siblings_are(tree, Some(parent), &[Some(PARAMETERS), Some(COLON), Some(SIMPLE_STMT)]) {
+    if prev_siblings_are(
+        tree,
+        Some(parent),
+        &[Some(PARAMETERS), Some(COLON), Some(SIMPLE_STMT)],
+    ) {
         return true;
     }
     false
@@ -489,7 +520,10 @@ pub fn is_tuple(tree: &Tree, node: Id) -> bool {
 
 pub fn is_tuple_containing_walrus(tree: &Tree, node: Id) -> bool {
     match gexp_of(tree, node) {
-        Some(g) => tree.children(g).iter().any(|c| tree.ty(*c) == NAMEDEXPR_TEST),
+        Some(g) => tree
+            .children(g)
+            .iter()
+            .any(|c| tree.ty(*c) == NAMEDEXPR_TEST),
         None => false,
     }
 }
@@ -509,7 +543,13 @@ pub fn is_generator(tree: &Tree, node: Id) -> bool {
 }
 
 /// True if the content between `opening` and `closing` is a one-sequence.
-pub fn is_one_sequence_between(tree: &Tree, opening: Id, closing: Id, leaves: &[Id], brackets: (u16, u16)) -> bool {
+pub fn is_one_sequence_between(
+    tree: &Tree,
+    opening: Id,
+    closing: Id,
+    leaves: &[Id],
+    brackets: (u16, u16),
+) -> bool {
     if (tree.ty(opening), tree.ty(closing)) != brackets {
         return false;
     }
@@ -580,7 +620,10 @@ pub fn is_simple_decorator_expression(tree: &Tree, node: Id) -> bool {
         let ch = tree.children(node);
         if !ch.is_empty() {
             return tree.ty(ch[0]) == NAME
-                && (ch.len() < 3 || ch[1..ch.len() - 1].iter().all(|c| is_simple_decorator_trailer(tree, *c, false)))
+                && (ch.len() < 3
+                    || ch[1..ch.len() - 1]
+                        .iter()
+                        .all(|c| is_simple_decorator_trailer(tree, *c, false)))
                 && (ch.len() < 2 || is_simple_decorator_trailer(tree, ch[ch.len() - 1], true));
         }
     }
@@ -683,7 +726,8 @@ pub fn is_import(tree: &Tree, leaf: Id) -> bool {
 
 pub fn is_with_or_async_with_stmt(tree: &Tree, leaf: Id) -> bool {
     (tree.ty(leaf) == NAME && tree.value(leaf) == "with" && tree.parent_ty(leaf) == Some(WITH_STMT))
-        || (tree.ty(leaf) == ASYNC && tree.next_sibling(leaf).map(|x| tree.ty(x)) == Some(WITH_STMT))
+        || (tree.ty(leaf) == ASYNC
+            && tree.next_sibling(leaf).map(|x| tree.ty(x)) == Some(WITH_STMT))
 }
 
 pub fn is_async_stmt_or_funcdef(tree: &Tree, leaf: Id) -> bool {
@@ -703,15 +747,23 @@ pub fn is_type_ignore_comment_string(value: &str) -> bool {
 }
 
 pub fn is_type_comment(tree: &Tree, leaf: Id) -> bool {
-    matches!(tree.ty(leaf), COMMENT | STANDALONE_COMMENT) && is_type_comment_string(tree.value(leaf))
+    matches!(tree.ty(leaf), COMMENT | STANDALONE_COMMENT)
+        && is_type_comment_string(tree.value(leaf))
 }
 
 pub fn is_type_ignore_comment(tree: &Tree, leaf: Id) -> bool {
-    matches!(tree.ty(leaf), COMMENT | STANDALONE_COMMENT) && is_type_ignore_comment_string(tree.value(leaf))
+    matches!(tree.ty(leaf), COMMENT | STANDALONE_COMMENT)
+        && is_type_ignore_comment_string(tree.value(leaf))
 }
 
 /// Wraps `child` (a child of `parent`) in an atom with (in)visible parentheses.
-pub fn wrap_in_parentheses(tree: &mut Tree, parent: Id, child: Id, visible: bool, index: Option<usize>) {
+pub fn wrap_in_parentheses(
+    tree: &mut Tree,
+    parent: Id,
+    child: Id,
+    visible: bool,
+    index: Option<usize>,
+) {
     let lpar = tree.leaf(LPAR, if visible { "(" } else { "" });
     let rpar = tree.leaf(RPAR, if visible { ")" } else { "" });
     let prefix = tree.prefix(child).to_string();
@@ -772,5 +824,7 @@ pub fn has_sibling_with_type(tree: &Tree, node: Id, ty: u16) -> bool {
     let Some(p) = tree.parent(node) else {
         return false;
     };
-    tree.children(p).iter().any(|c| *c != node && tree.ty(*c) == ty)
+    tree.children(p)
+        .iter()
+        .any(|c| *c != node && tree.ty(*c) == ty)
 }

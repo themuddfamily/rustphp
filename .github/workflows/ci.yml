@@ -29,13 +29,13 @@ jobs:
       - name: Python test dependencies
         run: python3 -m pip install --break-system-packages debugpy pytest coverage
       - name: Format
-        run: cargo fmt --all -- --check || true
+        run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --locked --workspace --no-fail-fast
       - name: Build IDE
-        run: cargo build
+        run: cargo build --locked -p rustpy --bin rustpy
       - name: Headless smoke test
         run: |
           mkdir -p /tmp/smoke-project && printf 'print("hello")\n' > /tmp/smoke-project/main.py

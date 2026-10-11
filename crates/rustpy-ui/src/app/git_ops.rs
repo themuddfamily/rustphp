@@ -10,16 +10,27 @@ impl IdeApp {
     /// Starts Fetch or Pull (Update Project) in the background.
     pub(super) fn start_git_op(&mut self, op: GitOp) {
         rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
-        let Some((root, project_root)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), p.root.clone()))) else {
+        let Some((root, project_root)) = self.project.as_ref().and_then(|p| {
+            p.git
+                .as_ref()
+                .map(|g| (g.root().to_path_buf(), p.root.clone()))
+        }) else {
             self.set_status("Not a Git repository");
             return;
         };
         if let Some(running) = rustpy_vcs::running_operation(&root) {
-            self.set_status(format!("{running} is running: wait for it to finish before starting another Git operation"));
+            self.set_status(format!(
+                "{running} is running: wait for it to finish before starting another Git operation"
+            ));
             return;
         }
         let args: Vec<String> = match &op {
-            GitOp::Fetch => vec!["fetch".into(), "--all".into(), "--prune".into(), "--progress".into()],
+            GitOp::Fetch => vec![
+                "fetch".into(),
+                "--all".into(),
+                "--prune".into(),
+                "--progress".into(),
+            ],
             GitOp::Pull => vec!["pull".into(), "--ff-only".into(), "--progress".into()],
             GitOp::Push { .. } => return,
         };
@@ -57,7 +68,12 @@ impl IdeApp {
 
     fn git_job_finished(&mut self, done: FinishedJob) {
         // The whole output is in the Git tool window › Console.
-        let failure = |what: &str| format!("{what} failed: {}", rustpy_vcs::describe_failure(&done.summary));
+        let failure = |what: &str| {
+            format!(
+                "{what} failed: {}",
+                rustpy_vcs::describe_failure(&done.summary)
+            )
+        };
         if done.op == GitOp::Pull {
             // Even a failed or cancelled pull may have changed files.
             self.reload_changed_files();
@@ -68,11 +84,19 @@ impl IdeApp {
             GitOp::Fetch if done.success => "Fetched from all remotes".to_string(),
             GitOp::Fetch => failure("Fetch"),
             GitOp::Pull if done.success => {
-                let last = done.output.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("From ")).unwrap_or("done");
+                let last = done
+                    .output
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && !l.starts_with("From "))
+                    .unwrap_or("done");
                 format!("Project updated: {last}")
             }
             GitOp::Pull => failure("Update"),
-            GitOp::Push { request, commits } => rustpy_vcs::push_result_message(request, done.success, &done.output, *commits),
+            GitOp::Push { request, commits } => {
+                rustpy_vcs::push_result_message(request, done.success, &done.output, *commits)
+            }
         };
         if let Some(p) = &mut self.project {
             p.git_refreshed = -100.0;

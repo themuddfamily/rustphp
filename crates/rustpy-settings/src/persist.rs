@@ -26,7 +26,12 @@ pub struct LoadError {
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} is invalid ({}); using default settings", self.path.display(), self.message)?;
+        write!(
+            f,
+            "{} is invalid ({}); using default settings",
+            self.path.display(),
+            self.message
+        )?;
         if let Some(b) = &self.backup {
             write!(f, ". Your file was saved as {}", b.display())?;
         }
@@ -46,7 +51,11 @@ pub struct Baseline {
 
 impl Baseline {
     fn of(path: &Path, settings: &Settings) -> Baseline {
-        Baseline { path: path.to_path_buf(), value: normalized(settings).ok(), backed_up: None }
+        Baseline {
+            path: path.to_path_buf(),
+            value: normalized(settings).ok(),
+            backed_up: None,
+        }
     }
 }
 
@@ -73,8 +82,19 @@ pub fn load_from(path: &Path) -> (Settings, Baseline, Option<LoadError>) {
             if e.kind() == std::io::ErrorKind::NotFound {
                 return (s, base, None);
             }
-            log::warn!("cannot read settings file {}: {e}; using defaults", path.display());
-            return (s, base, Some(LoadError { path: path.to_path_buf(), message: e.to_string(), backup: None }));
+            log::warn!(
+                "cannot read settings file {}: {e}; using defaults",
+                path.display()
+            );
+            return (
+                s,
+                base,
+                Some(LoadError {
+                    path: path.to_path_buf(),
+                    message: e.to_string(),
+                    backup: None,
+                }),
+            );
         }
     };
     match serde_json::from_slice::<Settings>(&bytes) {
@@ -84,11 +104,23 @@ pub fn load_from(path: &Path) -> (Settings, Baseline, Option<LoadError>) {
         }
         Err(e) => {
             let backup = backup_invalid(path, &bytes);
-            log::warn!("invalid settings file {}: {e}; using defaults (copy kept as {:?})", path.display(), backup);
+            log::warn!(
+                "invalid settings file {}: {e}; using defaults (copy kept as {:?})",
+                path.display(),
+                backup
+            );
             let s = Settings::default_with_flags();
             let mut base = Baseline::of(path, &s);
             base.backed_up = Some(bytes);
-            (s, base, Some(LoadError { path: path.to_path_buf(), message: e.to_string(), backup }))
+            (
+                s,
+                base,
+                Some(LoadError {
+                    path: path.to_path_buf(),
+                    message: e.to_string(),
+                    backup,
+                }),
+            )
         }
     }
 }
@@ -102,10 +134,16 @@ pub fn save_to(path: &Path, settings: &Settings, baseline: &mut Baseline) -> any
     let ours = normalized(settings)?;
     let mut text: Option<String> = None;
     if let Ok(bytes) = std::fs::read(path) {
-        let theirs = serde_json::from_slice::<Settings>(&bytes).ok().and_then(|_| serde_json::from_slice::<Value>(&bytes).ok());
+        let theirs = serde_json::from_slice::<Settings>(&bytes)
+            .ok()
+            .and_then(|_| serde_json::from_slice::<Value>(&bytes).ok());
         match theirs {
             Some(theirs) => {
-                let base = if baseline.path == path { baseline.value.as_ref() } else { None };
+                let base = if baseline.path == path {
+                    baseline.value.as_ref()
+                } else {
+                    None
+                };
                 if let Some(base) = base.filter(|b| **b != theirs) {
                     text = merged_text(base, &ours, &theirs);
                 }
@@ -125,7 +163,11 @@ pub fn save_to(path: &Path, settings: &Settings, baseline: &mut Baseline) -> any
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
-    *baseline = Baseline { path: path.to_path_buf(), value: Some(ours), backed_up: None };
+    *baseline = Baseline {
+        path: path.to_path_buf(),
+        value: Some(ours),
+        backed_up: None,
+    };
     Ok(())
 }
 
@@ -140,7 +182,12 @@ fn merged_text(base: &Value, ours: &Value, theirs: &Value) -> Option<String> {
 /// Three-way JSON merge: a value this side (`ours`) changed relative to `base`
 /// wins, otherwise the other side's (`theirs`) value is kept. Objects merge key by
 /// key; the lists in [`MERGED_LISTS`] merge entry by entry. `None` means absent.
-pub fn merge3(base: Option<&Value>, ours: Option<&Value>, theirs: Option<&Value>, key: &str) -> Option<Value> {
+pub fn merge3(
+    base: Option<&Value>,
+    ours: Option<&Value>,
+    theirs: Option<&Value>,
+    key: &str,
+) -> Option<Value> {
     if ours == base {
         return theirs.cloned();
     }
@@ -170,7 +217,11 @@ pub fn merge3(base: Option<&Value>, ours: Option<&Value>, theirs: Option<&Value>
                 Some(Value::Array(b)) => b,
                 _ => &[],
             };
-            Some(Value::Array(if MERGED_SETS.contains(&key) { merge_set(b, o, t) } else { merge_list(b, o, t) }))
+            Some(Value::Array(if MERGED_SETS.contains(&key) {
+                merge_set(b, o, t)
+            } else {
+                merge_list(b, o, t)
+            }))
         }
         // Both sides changed the same value: this (newest) save wins.
         _ => ours.cloned(),
@@ -183,7 +234,10 @@ pub fn merge3(base: Option<&Value>, ours: Option<&Value>, theirs: Option<&Value>
 /// other side moved it to the front.
 pub fn merge_list(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
-    for v in promoted_prefix(base, ours).iter().chain(promoted_prefix(base, theirs)) {
+    for v in promoted_prefix(base, ours)
+        .iter()
+        .chain(promoted_prefix(base, theirs))
+    {
         if !out.contains(v) {
             out.push(v.clone());
         }
@@ -201,7 +255,11 @@ pub fn merge_list(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value
 /// additions).
 pub fn merge_set(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
-    for v in ours.iter().filter(|v| !base.contains(v) || theirs.contains(v)).chain(theirs.iter().filter(|v| !base.contains(v))) {
+    for v in ours
+        .iter()
+        .filter(|v| !base.contains(v) || theirs.contains(v))
+        .chain(theirs.iter().filter(|v| !base.contains(v)))
+    {
         if !out.contains(v) {
             out.push(v.clone());
         }
@@ -224,8 +282,14 @@ fn promoted_prefix<'a>(base: &[Value], list: &'a [Value]) -> &'a [Value] {
 
 /// Copies an unusable settings file next to it as `<name>.invalid-<unix time>`.
 fn backup_invalid(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "settings.json".into());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "settings.json".into());
     let mut dest = path.with_file_name(format!("{name}.invalid-{stamp}"));
     let mut n = 1;
     while dest.exists() {
@@ -235,7 +299,11 @@ fn backup_invalid(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
     match std::fs::write(&dest, bytes) {
         Ok(()) => Some(dest),
         Err(e) => {
-            log::warn!("cannot back up {} to {}: {e}", path.display(), dest.display());
+            log::warn!(
+                "cannot back up {} to {}: {e}",
+                path.display(),
+                dest.display()
+            );
             None
         }
     }
@@ -257,7 +325,11 @@ pub(crate) fn load_global(path: &Path) -> Settings {
 
 pub(crate) fn save_global(path: &Path, settings: &Settings) -> anyhow::Result<()> {
     let mut guard = lock(&BASELINE);
-    let base = guard.get_or_insert_with(|| Baseline { path: path.to_path_buf(), value: None, backed_up: None });
+    let base = guard.get_or_insert_with(|| Baseline {
+        path: path.to_path_buf(),
+        value: None,
+        backed_up: None,
+    });
     save_to(path, settings, base)
 }
 
@@ -271,7 +343,8 @@ mod tests {
     use serde_json::json;
 
     fn tmp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustpy-persist-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustpy-persist-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -283,11 +356,15 @@ mod tests {
 
     #[test]
     fn merge3_keeps_both_sides_changes_and_prefers_ours_on_conflict() {
-        let base = json!({"editor": {"tab_size": 4, "font_size": 13}, "keymap": "Default", "browser": ""});
+        let base =
+            json!({"editor": {"tab_size": 4, "font_size": 13}, "keymap": "Default", "browser": ""});
         let ours = json!({"editor": {"tab_size": 2, "font_size": 13}, "keymap": "Default", "browser": "firefox"});
         let theirs = json!({"editor": {"tab_size": 4, "font_size": 15}, "keymap": "Mine", "browser": "chrome"});
         let m = merge3(Some(&base), Some(&ours), Some(&theirs), "").unwrap();
-        assert_eq!(m, json!({"editor": {"tab_size": 2, "font_size": 15}, "keymap": "Mine", "browser": "firefox"}));
+        assert_eq!(
+            m,
+            json!({"editor": {"tab_size": 2, "font_size": 15}, "keymap": "Mine", "browser": "firefox"})
+        );
     }
 
     #[test]
@@ -295,7 +372,10 @@ mod tests {
         let base = json!({"a": 1});
         let ours = json!({"a": 2});
         let theirs = json!({"a": 1, "future": true});
-        assert_eq!(merge3(Some(&base), Some(&ours), Some(&theirs), "").unwrap(), json!({"a": 2, "future": true}));
+        assert_eq!(
+            merge3(Some(&base), Some(&ours), Some(&theirs), "").unwrap(),
+            json!({"a": 2, "future": true})
+        );
     }
 
     #[test]
@@ -304,13 +384,22 @@ mod tests {
         // This process opened /x, the other one /y.
         let ours = paths(&["/x", "/a", "/b", "/c"]);
         let theirs = paths(&["/y", "/a", "/b", "/c"]);
-        assert_eq!(merge_list(&base, &ours, &theirs), paths(&["/x", "/y", "/a", "/b", "/c"]));
+        assert_eq!(
+            merge_list(&base, &ours, &theirs),
+            paths(&["/x", "/y", "/a", "/b", "/c"])
+        );
         // Reopening an older project moves it up.
         let ours = paths(&["/c", "/x", "/a", "/b"]);
-        assert_eq!(merge_list(&base, &ours, &theirs), paths(&["/c", "/x", "/y", "/a", "/b"]));
+        assert_eq!(
+            merge_list(&base, &ours, &theirs),
+            paths(&["/c", "/x", "/y", "/a", "/b"])
+        );
         // A removal on one side sticks.
         let ours = paths(&["/a", "/c"]);
-        assert_eq!(merge_list(&base, &ours, &theirs), paths(&["/y", "/a", "/c"]));
+        assert_eq!(
+            merge_list(&base, &ours, &theirs),
+            paths(&["/y", "/a", "/c"])
+        );
     }
 
     #[test]
@@ -321,7 +410,13 @@ mod tests {
         let theirs = paths(&["/p", "/q", "/r"]);
         assert_eq!(merge_set(&base, &ours, &theirs), paths(&["/q", "/r"]));
         assert_eq!(merge_set(&base, &theirs, &ours), paths(&["/q", "/r"]));
-        let m = merge3(Some(&json!({"trusted_projects": base})), Some(&json!({"trusted_projects": ours})), Some(&json!({"trusted_projects": theirs})), "").unwrap();
+        let m = merge3(
+            Some(&json!({"trusted_projects": base})),
+            Some(&json!({"trusted_projects": ours})),
+            Some(&json!({"trusted_projects": theirs})),
+            "",
+        )
+        .unwrap();
         assert_eq!(m, json!({"trusted_projects": ["/q", "/r"]}));
     }
 
@@ -350,7 +445,14 @@ mod tests {
         let (merged, _, _) = load_from(&path);
         assert_eq!(merged.editor.tab_size, 2, "A's change survives B's save");
         assert_eq!(merged.appearance.theme, "Light");
-        assert_eq!(merged.recent_projects, vec![PathBuf::from("/p/b"), PathBuf::from("/p/a"), PathBuf::from("/p/old")]);
+        assert_eq!(
+            merged.recent_projects,
+            vec![
+                PathBuf::from("/p/b"),
+                PathBuf::from("/p/a"),
+                PathBuf::from("/p/old")
+            ]
+        );
         assert_eq!(merged.trusted_projects, vec![PathBuf::from("/p/b")]);
 
         // A saves again without new changes: B's values are not reverted.
@@ -376,7 +478,11 @@ mod tests {
         assert!(err.to_string().contains("invalid"));
         // The first save replaces the file but does not copy it a second time.
         save_to(&path, &s, &mut base).unwrap();
-        let backups = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".invalid-")).count();
+        let backups = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".invalid-"))
+            .count();
         assert_eq!(backups, 1);
         assert!(serde_json::from_str::<Settings>(&std::fs::read_to_string(&path).unwrap()).is_ok());
         std::fs::remove_dir_all(dir).ok();
@@ -391,8 +497,15 @@ mod tests {
         save_to(&path, &s, &mut base).unwrap();
         std::fs::write(&path, "{ not json").unwrap();
         save_to(&path, &s, &mut base).unwrap();
-        let backup = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().contains(".invalid-")).expect("backup");
-        assert_eq!(std::fs::read_to_string(backup.path()).unwrap(), "{ not json");
+        let backup = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().contains(".invalid-"))
+            .expect("backup");
+        assert_eq!(
+            std::fs::read_to_string(backup.path()).unwrap(),
+            "{ not json"
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -24,7 +24,11 @@ pub struct NavPoint {
 
 impl NavPoint {
     pub fn new(path: impl Into<PathBuf>, line: usize, col: usize) -> Self {
-        Self { path: path.into(), line, col }
+        Self {
+            path: path.into(),
+            line,
+            col,
+        }
     }
 
     /// Same file and line (the column does not make a different place).
@@ -53,7 +57,14 @@ pub struct NavHistory {
 
 impl Default for NavHistory {
     fn default() -> Self {
-        Self { back: Vec::new(), forward: Vec::new(), current: None, changed: Vec::new(), visited: Vec::new(), jump_lines: 10 }
+        Self {
+            back: Vec::new(),
+            forward: Vec::new(),
+            current: None,
+            changed: Vec::new(),
+            visited: Vec::new(),
+            jump_lines: 10,
+        }
     }
 }
 
@@ -111,7 +122,11 @@ impl NavHistory {
 
     /// Back: the previous place (skipping places `valid` rejects, such as
     /// deleted files, and the current line). `current` moves to the forward list.
-    pub fn back(&mut self, current: Option<NavPoint>, valid: impl Fn(&NavPoint) -> bool) -> Option<NavPoint> {
+    pub fn back(
+        &mut self,
+        current: Option<NavPoint>,
+        valid: impl Fn(&NavPoint) -> bool,
+    ) -> Option<NavPoint> {
         while let Some(p) = self.back.pop() {
             if !valid(&p) || current.as_ref().is_some_and(|c| c.same_line(&p)) {
                 continue;
@@ -129,7 +144,11 @@ impl NavHistory {
     }
 
     /// Forward: undoes the last [`back`](Self::back).
-    pub fn forward(&mut self, current: Option<NavPoint>, valid: impl Fn(&NavPoint) -> bool) -> Option<NavPoint> {
+    pub fn forward(
+        &mut self,
+        current: Option<NavPoint>,
+        valid: impl Fn(&NavPoint) -> bool,
+    ) -> Option<NavPoint> {
         while let Some(p) = self.forward.pop() {
             if !valid(&p) || current.as_ref().is_some_and(|c| c.same_line(&p)) {
                 continue;
@@ -155,7 +174,8 @@ impl NavHistory {
     /// Records an edit at `at`. Edits close to the previous one (typing) move
     /// that place; elsewhere they add a new place.
     pub fn note_edit(&mut self, at: NavPoint) {
-        let near = |p: &NavPoint| p.path == at.path && p.line.abs_diff(at.line) < self.jump_lines.max(1);
+        let near =
+            |p: &NavPoint| p.path == at.path && p.line.abs_diff(at.line) < self.jump_lines.max(1);
         self.changed.retain(|p| !near(p));
         self.changed.push(at);
         if self.changed.len() > CHANGED_LIMIT {
@@ -200,9 +220,18 @@ impl NavHistory {
         let moved = |p: &Path| -> Option<PathBuf> {
             let rel = p.strip_prefix(from).ok()?;
             let to = to?;
-            Some(if rel.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rel) })
+            Some(if rel.as_os_str().is_empty() {
+                to.to_path_buf()
+            } else {
+                to.join(rel)
+            })
         };
-        for list in [&mut self.back, &mut self.forward, &mut self.changed, &mut self.visited] {
+        for list in [
+            &mut self.back,
+            &mut self.forward,
+            &mut self.changed,
+            &mut self.visited,
+        ] {
             match to {
                 Some(_) => list.iter_mut().for_each(|p| {
                     if let Some(n) = moved(&p.path) {
@@ -213,7 +242,11 @@ impl NavHistory {
             }
         }
         // The editor reports the new path next: not a move to another file.
-        if self.current.as_ref().is_some_and(|(p, _)| p.path.starts_with(from)) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(p, _)| p.path.starts_with(from))
+        {
             self.current = None;
         }
     }
@@ -252,7 +285,11 @@ mod tests {
             h.observe(p("a.py", line), 2 + i as u64);
         }
         assert!(!h.can_go_back());
-        assert_eq!(h.changed_places(), vec![p("a.py", 54)], "typing merges into one changed place");
+        assert_eq!(
+            h.changed_places(),
+            vec![p("a.py", 54)],
+            "typing merges into one changed place"
+        );
         // Ctrl+End / a click far away without an edit: navigation.
         h.observe(p("a.py", 200), 16);
         assert_eq!(h.recent_places(), vec![p("a.py", 54)]);
@@ -272,7 +309,11 @@ mod tests {
         h.observe(p("b.py", 5), 1);
         assert_eq!(h.back(Some(p("b.py", 5)), |_| true), Some(p("a.py", 1)));
         h.observe(p("a.py", 1), 1);
-        assert_eq!(h.back(Some(p("a.py", 1)), |_| true), None, "nothing further back");
+        assert_eq!(
+            h.back(Some(p("a.py", 1)), |_| true),
+            None,
+            "nothing further back"
+        );
         // forward: a:1 → b:5 → b:50
         assert_eq!(h.forward(Some(p("a.py", 1)), |_| true), Some(p("b.py", 5)));
         h.observe(p("b.py", 5), 1);
@@ -298,7 +339,11 @@ mod tests {
         assert_eq!(h.recent_places(), vec![p("a.py", 90), p("a.py", 2)]);
         // Forward again: the place left by Forward moves to the top.
         assert_eq!(h.forward(Some(p("a.py", 2)), |_| true), Some(p("a.py", 90)));
-        assert_eq!(h.recent_places(), vec![p("a.py", 2), p("a.py", 90)], "one entry per line, most recent first");
+        assert_eq!(
+            h.recent_places(),
+            vec![p("a.py", 2), p("a.py", 90)],
+            "one entry per line, most recent first"
+        );
     }
 
     #[test]
@@ -321,7 +366,10 @@ mod tests {
         h.mark_jump(p("b.py", 8));
         let target = h.back(Some(p("b.py", 8)), |q| !q.path.ends_with("gone.py"));
         assert_eq!(target, Some(p("a.py", 3)), "b:8 is where we are");
-        assert_eq!(h.back(Some(p("a.py", 3)), |q| !q.path.ends_with("gone.py")), None);
+        assert_eq!(
+            h.back(Some(p("a.py", 3)), |q| !q.path.ends_with("gone.py")),
+            None
+        );
     }
 
     #[test]
@@ -333,11 +381,17 @@ mod tests {
         h.note_edit(p("a.py", 60));
         // Three lines inserted at line 10 of a.py.
         h.shift_lines(Path::new("/p/a.py"), 10, 3);
-        assert_eq!(h.recent_places(), vec![p("b.py", 40), p("a.py", 43), p("a.py", 5)]);
+        assert_eq!(
+            h.recent_places(),
+            vec![p("b.py", 40), p("a.py", 43), p("a.py", 5)]
+        );
         assert_eq!(h.changed_places(), vec![p("a.py", 63)]);
         // Lines 30..=50 deleted: places inside move to the start of the gap.
         h.shift_lines(Path::new("/p/a.py"), 30, -21);
-        assert_eq!(h.recent_places(), vec![p("b.py", 40), p("a.py", 30), p("a.py", 5)]);
+        assert_eq!(
+            h.recent_places(),
+            vec![p("b.py", 40), p("a.py", 30), p("a.py", 5)]
+        );
         assert_eq!(h.changed_places(), vec![p("a.py", 42)]);
         h.rename_file(Path::new("/p/a.py"), Some(Path::new("/p/c.py")));
         assert_eq!(h.recent_places()[1], p("c.py", 30));
@@ -354,11 +408,18 @@ mod tests {
         h.observe(p("pkg/a.py", 20), 3);
         // The package directory is renamed while pkg/a.py is open.
         h.rename_file(Path::new("/p/pkg"), Some(Path::new("/p/lib")));
-        assert_eq!(h.recent_places(), vec![p("pkgx.py", 1), p("lib/sub/b.py", 9), p("lib/a.py", 4)], "only paths inside the directory move");
+        assert_eq!(
+            h.recent_places(),
+            vec![p("pkgx.py", 1), p("lib/sub/b.py", 9), p("lib/a.py", 4)],
+            "only paths inside the directory move"
+        );
         // The editor now reports the new path: the old one is not recorded as a place left.
         h.observe(p("lib/a.py", 20), 3);
         assert_eq!(h.recent_places().len(), 3);
-        assert_eq!(h.back(Some(p("lib/a.py", 20)), |_| true), Some(p("pkgx.py", 1)));
+        assert_eq!(
+            h.back(Some(p("lib/a.py", 20)), |_| true),
+            Some(p("pkgx.py", 1))
+        );
         // Deleting the directory drops every place inside it.
         h.rename_file(Path::new("/p/lib"), None);
         assert_eq!(h.recent_places(), vec![p("pkgx.py", 1)]);
@@ -372,6 +433,9 @@ mod tests {
         h.note_edit(p("a.py", 100));
         h.note_edit(p("b.py", 1));
         h.note_edit(p("a.py", 12));
-        assert_eq!(h.changed_places(), vec![p("a.py", 12), p("b.py", 1), p("a.py", 100)]);
+        assert_eq!(
+            h.changed_places(),
+            vec![p("a.py", 12), p("b.py", 1), p("a.py", 100)]
+        );
     }
 }

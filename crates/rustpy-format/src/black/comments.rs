@@ -84,7 +84,10 @@ pub fn make_comment(content: &str) -> String {
     if content.starts_with(NBSP) && !is_type_comment_string(&format!("# {}", py_lstrip(&content))) {
         content = format!(" {}", &content[NBSP.len_utf8()..]);
     }
-    if !content.is_empty() && !content.contains(NBSP) && is_type_comment_string(&format!("#{content}")) {
+    if !content.is_empty()
+        && !content.contains(NBSP)
+        && is_type_comment_string(&format!("#{content}"))
+    {
         if let Some((type_part, value_part)) = content.split_once(':') {
             content = format!("{}: {}", type_part.trim(), value_part.trim());
         }
@@ -124,7 +127,10 @@ pub fn contains_directive(comment_line: &str, directives: &[&str]) -> bool {
             return true;
         }
     }
-    for part in comment_line.trim_matches(|c| c == '#' || c == ' ').split(';') {
+    for part in comment_line
+        .trim_matches(|c| c == '#' || c == ' ')
+        .split(';')
+    {
         if directives.contains(&format!("# {}", part.trim()).as_str()) {
             return true;
         }
@@ -141,7 +147,11 @@ pub fn generate_comments(tree: &mut Tree, leaf: Id) -> Vec<Id> {
     let mut total_consumed = 0;
     for pc in comments {
         total_consumed = pc.consumed;
-        let id = tree.leaf_with_prefix(pc.ty, pc.value, make_simple_prefix(pc.newlines, pc.form_feed));
+        let id = tree.leaf_with_prefix(
+            pc.ty,
+            pc.value,
+            make_simple_prefix(pc.newlines, pc.form_feed),
+        );
         out.push(id);
     }
     let remainder = if total_consumed < prefix.len() {

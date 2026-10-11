@@ -3,10 +3,22 @@ use super::{EditorState, Language};
 use rustpy_core::{TextRange, TextSize};
 use rustpy_text::{Edit, EditGroup};
 
-fn ts(n: usize) -> TextSize { TextSize::new(n as u32) }
-fn editor(text: &str) -> EditorState { EditorState::from_text(text, Language::Python) }
+fn ts(n: usize) -> TextSize {
+    TextSize::new(n as u32)
+}
+fn editor(text: &str) -> EditorState {
+    EditorState::from_text(text, Language::Python)
+}
 fn change(e: &mut EditorState, start: usize, end: usize, text: &str) {
-    e.doc.edit(vec![Edit::replace(TextRange::new(ts(start), ts(end)), text)], &[], &[], EditGroup::Separate, None).unwrap();
+    e.doc
+        .edit(
+            vec![Edit::replace(TextRange::new(ts(start), ts(end)), text)],
+            &[],
+            &[],
+            EditGroup::Separate,
+            None,
+        )
+        .unwrap();
 }
 const FUNCTION: &str = "def f():\n    a = 1\n    b = 2\n";
 
@@ -14,7 +26,12 @@ const FUNCTION: &str = "def f():\n    a = 1\n    b = 2\n";
 fn byte_zero_import_and_docstring_folds_follow_exact_start_insertions() {
     for (source, imports, docs, expected) in [
         ("import os\nimport sys\nx = 1\n", true, false, vec![(2, 2)]),
-        ("\"\"\"Summary.\nDetails.\n\"\"\"\nx = 1\n", false, true, vec![(2, 3)]),
+        (
+            "\"\"\"Summary.\nDetails.\n\"\"\"\nx = 1\n",
+            false,
+            true,
+            vec![(2, 3)],
+        ),
     ] {
         let mut e = editor(source);
         e.apply_default_folds(imports, docs);
@@ -32,8 +49,12 @@ fn byte_zero_import_and_docstring_folds_follow_exact_start_insertions() {
 fn inactive_folds_outlive_journal_and_net_zero_line_edits() {
     let mut e = editor(FUNCTION);
     e.toggle_fold_at_line(0);
-    for _ in 0..70 { change(&mut e, 0, 0, "# π\n"); }
-    for _ in 0..70 { change(&mut e, 0, "# π\n".len(), ""); }
+    for _ in 0..70 {
+        change(&mut e, 0, 0, "# π\n");
+    }
+    for _ in 0..70 {
+        change(&mut e, 0, "# π\n".len(), "");
+    }
     assert_eq!(e.hidden_line_ranges(), vec![(1, 2)]);
 }
 
@@ -145,7 +166,12 @@ fn extending_import_group_at_byte_zero_keeps_original_group_folded() {
 
 #[test]
 fn token_end_folds_stay_before_exact_anchor_header_comments() {
-    for source in [FUNCTION, "class C:\n    a = 1\n    b = 2\n", "if True:\n    a = 1\n    b = 2\n", "values = [\n    1,\n    2,\n]\n"] {
+    for source in [
+        FUNCTION,
+        "class C:\n    a = 1\n    b = 2\n",
+        "if True:\n    a = 1\n    b = 2\n",
+        "values = [\n    1,\n    2,\n]\n",
+    ] {
         let mut e = editor(source);
         e.toggle_fold_at_line(0);
         let hidden = e.hidden_line_ranges();

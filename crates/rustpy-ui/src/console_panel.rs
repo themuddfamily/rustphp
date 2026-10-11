@@ -55,7 +55,32 @@ pub struct PythonConsole {
 
 impl Default for PythonConsole {
     fn default() -> Self {
-        Self { session: None, lines: Vec::new(), input: String::new(), buffer: String::new(), continuation: false, history: History::in_memory(), vars: Vec::new(), children: HashMap::new(), expanded: HashSet::new(), pending_exec: None, typed: VecDeque::new(), completions: Vec::new(), completion_selected: 0, completion_visible: false, show_variables: true, focused: false, want_focus: false, ready: None, error: None, history_dir: None, start_attempted: false, start_requested: false, table_json: None, table_request: None }
+        Self {
+            session: None,
+            lines: Vec::new(),
+            input: String::new(),
+            buffer: String::new(),
+            continuation: false,
+            history: History::in_memory(),
+            vars: Vec::new(),
+            children: HashMap::new(),
+            expanded: HashSet::new(),
+            pending_exec: None,
+            typed: VecDeque::new(),
+            completions: Vec::new(),
+            completion_selected: 0,
+            completion_visible: false,
+            show_variables: true,
+            focused: false,
+            want_focus: false,
+            ready: None,
+            error: None,
+            history_dir: None,
+            start_attempted: false,
+            start_requested: false,
+            table_json: None,
+            table_request: None,
+        }
     }
 }
 
@@ -93,13 +118,22 @@ impl PythonConsole {
     }
 
     /// Starts (or restarts) the session with the given interpreter.
-    pub fn start(&mut self, interpreter: &Path, cwd: &Path, env: &[(String, String)], project_root: &Path) {
+    pub fn start(
+        &mut self,
+        interpreter: &Path,
+        cwd: &Path,
+        env: &[(String, String)],
+        project_root: &Path,
+    ) {
         self.start_attempted = true;
         self.start_requested = false;
         if let Some(s) = &mut self.session {
             s.stop();
         }
-        let startup = format!("import sys\nsys.path.insert(0, {:?})\n", project_root.display().to_string());
+        let startup = format!(
+            "import sys\nsys.path.insert(0, {:?})\n",
+            project_root.display().to_string()
+        );
         self.lines.clear();
         self.vars.clear();
         self.children.clear();
@@ -114,7 +148,10 @@ impl PythonConsole {
         self.history_dir = Some(hist_dir);
         match ConsoleSession::start(interpreter, cwd, env, &startup) {
             Ok(s) => {
-                self.lines.push(Line::System(format!("Python console: {}", interpreter.display())));
+                self.lines.push(Line::System(format!(
+                    "Python console: {}",
+                    interpreter.display()
+                )));
                 self.session = Some(s);
             }
             Err(e) => self.error = Some(format!("Cannot start the console: {e}")),
@@ -146,7 +183,9 @@ impl PythonConsole {
             return false;
         }
         self.abandon_unfinished_input();
-        let Some(s) = &mut self.session else { return false };
+        let Some(s) = &mut self.session else {
+            return false;
+        };
         self.lines.push(Line::Input(code.trim_end().to_string()));
         self.history.push(code);
         self.pending_exec = Some(s.exec_fragment(code));
@@ -155,14 +194,26 @@ impl PythonConsole {
 
     /// *Run File in Python Console*: runs the script in the console namespace
     /// and echoes the equivalent `runfile(…)` call (kept in the history).
-    pub fn run_file(&mut self, path: &Path, args: &[String], wdir: Option<&Path>, env: &[(String, String)]) -> bool {
+    pub fn run_file(
+        &mut self,
+        path: &Path,
+        args: &[String],
+        wdir: Option<&Path>,
+        env: &[(String, String)],
+    ) -> bool {
         if self.session.is_none() {
             return false;
         }
         self.abandon_unfinished_input();
-        let Some(s) = &mut self.session else { return false };
+        let Some(s) = &mut self.session else {
+            return false;
+        };
         let wdir_text = wdir.map(|w| w.to_string_lossy().into_owned());
-        let command = crate::editor::console_code::runfile_command(&path.to_string_lossy(), args, wdir_text.as_deref());
+        let command = crate::editor::console_code::runfile_command(
+            &path.to_string_lossy(),
+            args,
+            wdir_text.as_deref(),
+        );
         self.lines.push(Line::Input(command.clone()));
         self.history.push(&command);
         self.pending_exec = Some(s.run_file(path, args, wdir, env));
@@ -174,7 +225,11 @@ impl PythonConsole {
         let Some(s) = &mut self.session else { return };
         let code = code.to_string();
         self.lines.push(Line::Input(code.clone()));
-        let full = if self.continuation { format!("{}{}", self.buffer, code) } else { code.clone() };
+        let full = if self.continuation {
+            format!("{}{}", self.buffer, code)
+        } else {
+            code.clone()
+        };
         let id = s.exec(&full);
         self.pending_exec = Some(id);
         self.typed.push_back((id, full.clone()));
@@ -185,7 +240,8 @@ impl PythonConsole {
     /// Asks the interpreter for a JSON table of `expr` (DataFrame, ndarray, list of rows/dicts, dict).
     pub fn request_table(&mut self, expr: &str) {
         let Some(s) = &mut self.session else { return };
-        let code = format!(r###"
+        let code = format!(
+            r###"
 def __rustpy_table(obj):
     import json
     cols, rows = [], []
@@ -224,16 +280,22 @@ def __rustpy_table(obj):
         return json.dumps({{"columns": [str(i) for i in range(width)], "rows": [[repr(v) for v in r] + [""] * (width - len(r)) for r in seq], "total": len(seq)}})
     return json.dumps({{"columns": ["value"], "rows": [[repr(v)] for v in seq], "total": len(seq)}})
 print("##rustpy-table##" + __rustpy_table({expr}))
-"###);
+"###
+        );
         self.table_request = Some(expr.to_string());
         // The helper compiles in "single" mode, so ship the multi-statement helper as one exec() line.
-        let line = format!("exec({}); del __rustpy_table", serde_json::to_string(&code).unwrap_or_default());
+        let line = format!(
+            "exec({}); del __rustpy_table",
+            serde_json::to_string(&code).unwrap_or_default()
+        );
         s.exec(&line);
     }
 
     /// Drains session events; returns true when something changed.
     pub fn poll(&mut self) -> bool {
-        let Some(s) = &mut self.session else { return false };
+        let Some(s) = &mut self.session else {
+            return false;
+        };
         let events = s.poll();
         if events.is_empty() {
             return false;
@@ -249,7 +311,12 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 }
                 ConsoleEvent::Stdout(t) => self.lines.push(Line::Stdout(t)),
                 ConsoleEvent::Stderr(t) => self.lines.push(Line::Stderr(t)),
-                ConsoleEvent::Result { id, value, error, more } => {
+                ConsoleEvent::Result {
+                    id,
+                    value,
+                    error,
+                    more,
+                } => {
                     // Code from the editor and internal requests (tables) leave
                     // the input typed at the prompt alone.
                     if let Some(pos) = self.typed.iter().position(|(t, _)| *t == id) {
@@ -261,7 +328,11 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                         // The latest typed input decides the prompt.
                         if self.typed.is_empty() {
                             self.continuation = more;
-                            self.buffer = if more { format!("{code}\n") } else { String::new() };
+                            self.buffer = if more {
+                                format!("{code}\n")
+                            } else {
+                                String::new()
+                            };
                         }
                     }
                     if !more {
@@ -284,9 +355,14 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                 ConsoleEvent::Children { name, items, .. } => {
                     self.children.insert(name, items);
                 }
-                ConsoleEvent::Ready { version, executable } => self.ready = Some(format!("Python {version} ({executable})")),
+                ConsoleEvent::Ready {
+                    version,
+                    executable,
+                } => self.ready = Some(format!("Python {version} ({executable})")),
                 ConsoleEvent::Exited(code) => {
-                    self.lines.push(Line::System(format!("Process finished with exit code {code}")));
+                    self.lines.push(Line::System(format!(
+                        "Process finished with exit code {code}"
+                    )));
                     // No answers will come.
                     self.pending_exec = None;
                     self.typed.clear();
@@ -339,15 +415,30 @@ print("##rustpy-table##" + __rustpy_table({expr}))
     pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId) {
         let running = self.is_running();
         ui.horizontal(|ui| {
-            if ui.button("⟳").on_hover_text("Rerun console (restart the interpreter)").clicked() {
+            if ui
+                .button("⟳")
+                .on_hover_text("Rerun console (restart the interpreter)")
+                .clicked()
+            {
                 self.rerun();
             }
-            if ui.add_enabled(running, egui::Button::new("Interrupt")).on_hover_text("Send KeyboardInterrupt (Ctrl+C)").clicked() {
+            if ui
+                .add_enabled(running, egui::Button::new("Interrupt"))
+                .on_hover_text("Send KeyboardInterrupt (Ctrl+C)")
+                .clicked()
+            {
                 if let Some(s) = &mut self.session {
                     s.interrupt();
                 }
             }
-            if ui.add_enabled(running, egui::Button::new(egui::RichText::new("■ Stop").color(theme.error))).on_hover_text("Stop the console (Rerun starts it again)").clicked() {
+            if ui
+                .add_enabled(
+                    running,
+                    egui::Button::new(egui::RichText::new("■ Stop").color(theme.error)),
+                )
+                .on_hover_text("Stop the console (Rerun starts it again)")
+                .clicked()
+            {
                 self.stop();
                 self.lines.push(Line::System("Console stopped".into()));
             }
@@ -363,55 +454,86 @@ print("##rustpy-table##" + __rustpy_table({expr}))
                     _ => ("Not running".to_string(), theme.text_dim),
                 };
                 // Elided to the room left: a long error or interpreter path must not cover the buttons.
-                ui.add(egui::Label::new(egui::RichText::new(status.0).color(status.1).small()).truncate());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(status.0).color(status.1).small())
+                        .truncate(),
+                );
             });
         });
         ui.separator();
         if self.show_variables {
-            egui::Panel::right("console_vars").resizable(true).default_size(320.0).min_size(160.0).show(ui, |ui| {
-                ui.label(egui::RichText::new("Variables").strong());
-                egui::ScrollArea::vertical().id_salt("console_vars_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                    if self.vars.is_empty() {
-                        ui.label(egui::RichText::new("No variables yet").color(theme.text_dim));
-                    }
-                    let vars = self.vars.clone();
-                    let mut to_inspect: Vec<String> = Vec::new();
-                    for v in &vars {
-                        self.var_row(ui, theme, v, 0, &mut to_inspect);
-                    }
-                    for expr in to_inspect {
-                        if let Some(e) = expr.strip_prefix("##table##") {
-                            let e = e.to_string();
-                            self.request_table(&e);
-                        } else if let Some(s) = &mut self.session {
-                            s.inspect(&expr);
-                        }
-                    }
+            egui::Panel::right("console_vars")
+                .resizable(true)
+                .default_size(320.0)
+                .min_size(160.0)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Variables").strong());
+                    egui::ScrollArea::vertical()
+                        .id_salt("console_vars_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if self.vars.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("No variables yet").color(theme.text_dim),
+                                );
+                            }
+                            let vars = self.vars.clone();
+                            let mut to_inspect: Vec<String> = Vec::new();
+                            for v in &vars {
+                                self.var_row(ui, theme, v, 0, &mut to_inspect);
+                            }
+                            for expr in to_inspect {
+                                if let Some(e) = expr.strip_prefix("##table##") {
+                                    let e = e.to_string();
+                                    self.request_table(&e);
+                                } else if let Some(s) = &mut self.session {
+                                    s.inspect(&expr);
+                                }
+                            }
+                        });
                 });
-            });
         }
         // Output + prompt.
         let input_h = 30.0 + 18.0 * (self.input.matches('\n').count() as f32).min(6.0);
         let avail = ui.available_height() - input_h - 8.0;
-        egui::ScrollArea::vertical().id_salt("console_output").auto_shrink([false, false]).max_height(avail.max(40.0)).stick_to_bottom(true).show(ui, |ui| {
-            for line in &self.lines {
-                let (prefix, text, color) = match line {
-                    Line::Input(t) => (">>> ", t.as_str(), theme.accent),
-                    Line::Stdout(t) => ("", t.as_str(), theme.text),
-                    Line::Stderr(t) => ("", t.as_str(), theme.error),
-                    Line::Result(t) => ("", t.as_str(), Color32::from_rgb(0x6A, 0xB0, 0xDE)),
-                    Line::System(t) => ("", t.as_str(), theme.text_dim),
-                };
-                for (i, l) in text.lines().enumerate() {
-                    let p = if i == 0 { prefix } else if prefix.is_empty() { "" } else { "... " };
-                    ui.label(egui::RichText::new(format!("{p}{l}")).font(mono.clone()).color(color));
+        egui::ScrollArea::vertical()
+            .id_salt("console_output")
+            .auto_shrink([false, false])
+            .max_height(avail.max(40.0))
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for line in &self.lines {
+                    let (prefix, text, color) = match line {
+                        Line::Input(t) => (">>> ", t.as_str(), theme.accent),
+                        Line::Stdout(t) => ("", t.as_str(), theme.text),
+                        Line::Stderr(t) => ("", t.as_str(), theme.error),
+                        Line::Result(t) => ("", t.as_str(), Color32::from_rgb(0x6A, 0xB0, 0xDE)),
+                        Line::System(t) => ("", t.as_str(), theme.text_dim),
+                    };
+                    for (i, l) in text.lines().enumerate() {
+                        let p = if i == 0 {
+                            prefix
+                        } else if prefix.is_empty() {
+                            ""
+                        } else {
+                            "... "
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("{p}{l}"))
+                                .font(mono.clone())
+                                .color(color),
+                        );
+                    }
                 }
-            }
-        });
+            });
         // While the completion list shows, it takes the keys that move in it,
         // accept and close it before the prompt sees them.
         let popup = self.completion_visible && !self.completions.is_empty();
-        let keys = if popup && self.focused { ui.input_mut(CompletionKeys::take) } else { CompletionKeys::default() };
+        let keys = if popup && self.focused {
+            ui.input_mut(CompletionKeys::take)
+        } else {
+            CompletionKeys::default()
+        };
         let input_id = ui.make_persistent_id("console_input");
         let mut pick: Option<usize> = None;
         let prompt_rect = ui.horizontal(|ui| {
@@ -480,29 +602,51 @@ print("##rustpy-table##" + __rustpy_table({expr}))
         if self.completion_visible && !self.completions.is_empty() {
             // A click anywhere else closes it.
             let list_rect = ui.ctx().memory(|m| m.area_rect(popup_id));
-            let clicked_elsewhere = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !prompt_rect.inner.contains(p) && !list_rect.is_some_and(|r| r.contains(p))));
+            let clicked_elsewhere = ui.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer.interact_pos().is_some_and(|p| {
+                        !prompt_rect.inner.contains(p) && !list_rect.is_some_and(|r| r.contains(p))
+                    })
+            });
             if clicked_elsewhere {
                 self.completion_visible = false;
             }
         }
         if self.completion_visible && !self.completions.is_empty() {
-            egui::Area::new(popup_id).order(egui::Order::Foreground).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(prompt_rect.inner.left_top() - Vec2::new(0.0, 2.0)).show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).fill(theme.panel_bg).show(ui, |ui| {
-                    ui.set_min_width(220.0);
-                    egui::ScrollArea::vertical().id_salt("console_completion").max_height(160.0).show(ui, |ui| {
-                        for (i, c) in self.completions.iter().enumerate().take(MAX_COMPLETIONS_SHOWN) {
-                            let text = format!("{}  {}", c.name, c.kind);
-                            let r = ui.selectable_label(i == self.completion_selected, egui::RichText::new(text).font(mono.clone()));
-                            if i == self.completion_selected && (keys.up || keys.down) {
-                                r.scroll_to_me(None);
-                            }
-                            if r.clicked() {
-                                pick = Some(i);
-                            }
-                        }
-                    });
+            egui::Area::new(popup_id)
+                .order(egui::Order::Foreground)
+                .pivot(egui::Align2::LEFT_BOTTOM)
+                .fixed_pos(prompt_rect.inner.left_top() - Vec2::new(0.0, 2.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(theme.panel_bg)
+                        .show(ui, |ui| {
+                            ui.set_min_width(220.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("console_completion")
+                                .max_height(160.0)
+                                .show(ui, |ui| {
+                                    for (i, c) in self
+                                        .completions
+                                        .iter()
+                                        .enumerate()
+                                        .take(MAX_COMPLETIONS_SHOWN)
+                                    {
+                                        let text = format!("{}  {}", c.name, c.kind);
+                                        let r = ui.selectable_label(
+                                            i == self.completion_selected,
+                                            egui::RichText::new(text).font(mono.clone()),
+                                        );
+                                        if i == self.completion_selected && (keys.up || keys.down) {
+                                            r.scroll_to_me(None);
+                                        }
+                                        if r.clicked() {
+                                            pick = Some(i);
+                                        }
+                                    }
+                                });
+                        });
                 });
-            });
         }
         if let Some(i) = pick {
             self.completion_selected = i;
@@ -510,41 +654,83 @@ print("##rustpy-table##" + __rustpy_table({expr}))
             // The caret goes after the inserted name, and stays in the prompt.
             if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
                 let end = egui::text::CCursor::new(self.input.chars().count());
-                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(end)));
                 state.store(ui.ctx(), input_id);
             }
             self.want_focus = true;
         }
         if running || self.pending_exec.is_some() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(60));
         }
     }
 
-    fn var_row(&mut self, ui: &mut egui::Ui, theme: &UiTheme, v: &VarInfo, depth: usize, to_inspect: &mut Vec<String>) {
-        let key = if v.expr.is_empty() { v.name.clone() } else { v.expr.clone() };
+    fn var_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        v: &VarInfo,
+        depth: usize,
+        to_inspect: &mut Vec<String>,
+    ) {
+        let key = if v.expr.is_empty() {
+            v.name.clone()
+        } else {
+            v.expr.clone()
+        };
         let expanded = self.expanded.contains(&key);
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
+        let (rect, resp) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
         }
         let x = rect.left() + 6.0 + depth as f32 * 14.0;
         let y = rect.center().y;
         if v.has_children {
-            ui.painter().text(egui::Pos2::new(x, y), egui::Align2::LEFT_CENTER, if expanded { "▼" } else { "▶" }, egui::FontId::proportional(9.0), theme.text_dim);
+            ui.painter().text(
+                egui::Pos2::new(x, y),
+                egui::Align2::LEFT_CENTER,
+                if expanded { "▼" } else { "▶" },
+                egui::FontId::proportional(9.0),
+                theme.text_dim,
+            );
         }
-        let name_color = if v.is_module { theme.text_dim } else { Color32::from_rgb(0xC8, 0x8F, 0xD6) };
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(v.name.clone(), egui::FontId::proportional(13.0), name_color));
-        ui.painter().galley(egui::Pos2::new(x + 14.0, y - g.size().y / 2.0), g.clone(), name_color);
+        let name_color = if v.is_module {
+            theme.text_dim
+        } else {
+            Color32::from_rgb(0xC8, 0x8F, 0xD6)
+        };
+        let g = ui.fonts_mut(|f| {
+            f.layout_no_wrap(v.name.clone(), egui::FontId::proportional(13.0), name_color)
+        });
+        ui.painter().galley(
+            egui::Pos2::new(x + 14.0, y - g.size().y / 2.0),
+            g.clone(),
+            name_color,
+        );
         let mut value = v.value.clone();
         if value.chars().count() > 120 {
             value = value.chars().take(117).collect();
             value.push('…');
         }
         let text = format!(" = {}", value.replace('\n', "⏎"));
-        let g2 = ui.fonts_mut(|f| f.layout_no_wrap(text, egui::FontId::proportional(13.0), theme.text));
+        let g2 =
+            ui.fonts_mut(|f| f.layout_no_wrap(text, egui::FontId::proportional(13.0), theme.text));
         let vx = x + 14.0 + g.size().x;
-        ui.painter().galley(egui::Pos2::new(vx, y - g2.size().y / 2.0), g2.clone(), theme.text);
-        ui.painter().text(egui::Pos2::new(vx + g2.size().x + 8.0, y), egui::Align2::LEFT_CENTER, format!("{{{}}}", v.type_name), egui::FontId::proportional(11.0), theme.text_dim);
+        ui.painter().galley(
+            egui::Pos2::new(vx, y - g2.size().y / 2.0),
+            g2.clone(),
+            theme.text,
+        );
+        ui.painter().text(
+            egui::Pos2::new(vx + g2.size().x + 8.0, y),
+            egui::Align2::LEFT_CENTER,
+            format!("{{{}}}", v.type_name),
+            egui::FontId::proportional(11.0),
+            theme.text_dim,
+        );
         resp.context_menu(|ui| {
             if ui.button("View as table (SciView)").clicked() {
                 to_inspect.push(format!("##table##{key}"));
@@ -599,20 +785,30 @@ impl CompletionKeys {
         use egui::{Key, Modifiers};
         let enter = input.consume_key(Modifiers::NONE, Key::Enter);
         let tab = input.consume_key(Modifiers::NONE, Key::Tab);
-        CompletionKeys { up: input.consume_key(Modifiers::NONE, Key::ArrowUp), down: input.consume_key(Modifiers::NONE, Key::ArrowDown), accept: enter || tab, escape: input.consume_key(Modifiers::NONE, Key::Escape) }
+        CompletionKeys {
+            up: input.consume_key(Modifiers::NONE, Key::ArrowUp),
+            down: input.consume_key(Modifiers::NONE, Key::ArrowDown),
+            accept: enter || tab,
+            escape: input.consume_key(Modifiers::NONE, Key::Escape),
+        }
     }
 }
 
 /// Byte offset where the name at the end of `input` starts (the part a
 /// completion replaces: `jo` in `", ".jo`).
 fn name_start(input: &str) -> usize {
-    input.trim_end_matches(|c: char| c == '_' || c.is_alphanumeric()).len()
+    input
+        .trim_end_matches(|c: char| c == '_' || c.is_alphanumeric())
+        .len()
 }
 
 /// Whether `input` still ends in a name, or the `.` before one, that the
 /// completion list can go on with.
 fn completing_name(input: &str) -> bool {
-    input.chars().next_back().is_some_and(|c| c == '.' || c == '_' || c.is_alphanumeric())
+    input
+        .chars()
+        .next_back()
+        .is_some_and(|c| c == '.' || c == '_' || c.is_alphanumeric())
 }
 
 /// The completions answered for the name `prefix` that fit what the prompt
@@ -622,7 +818,10 @@ fn applicable_completions(input: &str, prefix: &str, items: Vec<Completion>) -> 
     if !completing_name(input) || !typed.starts_with(prefix) {
         return Vec::new();
     }
-    items.into_iter().filter(|c| c.name.starts_with(typed)).collect()
+    items
+        .into_iter()
+        .filter(|c| c.name.starts_with(typed))
+        .collect()
 }
 
 #[cfg(test)]
@@ -630,7 +829,10 @@ mod tests {
     use super::*;
 
     fn completion(name: &str) -> Completion {
-        Completion { name: name.into(), kind: "function".into() }
+        Completion {
+            name: name.into(),
+            kind: "function".into(),
+        }
     }
 
     #[test]
@@ -638,12 +840,29 @@ mod tests {
         assert_eq!(name_start("os."), 3);
         assert_eq!(name_start("x = os.getc"), 7);
         assert_eq!(name_start("größe"), 0);
-        assert!(completing_name("os.") && completing_name("os.ge") && !completing_name("os.getcwd(") && !completing_name(""));
-        let items = || vec![completion("getcwd"), completion("getenv"), completion("abc")];
+        assert!(
+            completing_name("os.")
+                && completing_name("os.ge")
+                && !completing_name("os.getcwd(")
+                && !completing_name("")
+        );
+        let items = || {
+            vec![
+                completion("getcwd"),
+                completion("getenv"),
+                completion("abc"),
+            ]
+        };
         let names = |v: Vec<Completion>| v.into_iter().map(|c| c.name).collect::<Vec<_>>();
         // The answer for `os.` while `os.getc` is typed: only what still fits.
-        assert_eq!(names(applicable_completions("os.getc", "", items())), vec!["getcwd"]);
-        assert_eq!(names(applicable_completions("os.", "", items())), vec!["getcwd", "getenv", "abc"]);
+        assert_eq!(
+            names(applicable_completions("os.getc", "", items())),
+            vec!["getcwd"]
+        );
+        assert_eq!(
+            names(applicable_completions("os.", "", items())),
+            vec!["getcwd", "getenv", "abc"]
+        );
         // The name ended, or was deleted back past the answer's prefix: nothing.
         assert!(applicable_completions("os.getcwd(", "getc", items()).is_empty());
         assert!(applicable_completions("os.g", "getc", items()).is_empty());
@@ -653,7 +872,13 @@ mod tests {
     /// list came.
     #[test]
     fn accepting_a_completion_replaces_the_typed_name() {
-        let mut c = PythonConsole { input: "print(os.get".into(), completions: vec![completion("getcwd"), completion("getenv")], completion_selected: 1, completion_visible: true, ..Default::default() };
+        let mut c = PythonConsole {
+            input: "print(os.get".into(),
+            completions: vec![completion("getcwd"), completion("getenv")],
+            completion_selected: 1,
+            completion_visible: true,
+            ..Default::default()
+        };
         c.accept_completion();
         assert_eq!(c.input, "print(os.getenv");
         assert!(!c.completion_visible);
@@ -661,15 +886,40 @@ mod tests {
 
     /// One frame of the console in a resizable bottom tool window: the
     /// window's rect and the completion list's (a foreground area), if shown.
-    fn console_frame(ctx: &egui::Context, console: &mut PythonConsole, events: Vec<egui::Event>) -> (egui::Rect, Option<egui::Rect>) {
+    fn console_frame(
+        ctx: &egui::Context,
+        console: &mut PythonConsole,
+        events: Vec<egui::Event>,
+    ) -> (egui::Rect, Option<egui::Rect>) {
         let theme = UiTheme::dark();
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 400.0))), events, ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(900.0, 400.0),
+            )),
+            events,
+            ..Default::default()
+        };
         let mut window = egui::Rect::NOTHING;
         ctx.run_ui(input, |ui| {
-            window = egui::Panel::bottom("console_test_window").resizable(true).default_size(200.0).show(ui, |ui| console.ui(ui, &theme, egui::FontId::monospace(13.0))).response.rect;
+            window = egui::Panel::bottom("console_test_window")
+                .resizable(true)
+                .default_size(200.0)
+                .show(ui, |ui| {
+                    console.ui(ui, &theme, egui::FontId::monospace(13.0))
+                })
+                .response
+                .rect;
         })
         .drop_without_applying_deltas();
-        (window, ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Foreground && m.areas().is_visible(l)).find_map(|l| m.area_rect(l.id))))
+        (
+            window,
+            ctx.memory(|m| {
+                m.layer_ids()
+                    .filter(|l| l.order == egui::Order::Foreground && m.areas().is_visible(l))
+                    .find_map(|l| m.area_rect(l.id))
+            }),
+        )
     }
 
     /// The completion list floats over the output: the tool window keeps its
@@ -678,7 +928,8 @@ mod tests {
     /// the selected name instead of starting a new line.
     #[test]
     fn the_completion_list_floats_over_the_console() {
-        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-popup-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustpy-console-panel-popup-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut console = PythonConsole::default();
         console.start(Path::new("python3"), &dir, &[], &dir);
@@ -687,7 +938,13 @@ mod tests {
             return;
         }
         let ctx = egui::Context::default();
-        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
         console.input = "os.".into();
         console.want_focus = true;
         console_frame(&ctx, &mut console, Vec::new());
@@ -699,7 +956,10 @@ mod tests {
             let (with_list, list) = console_frame(&ctx, &mut console, Vec::new());
             assert_eq!(with_list, window, "the list must not grow the tool window");
             let list = list.expect("the list shows");
-            assert!(list.height() > 100.0 && list.bottom() <= window.bottom(), "{list:?} in {window:?}");
+            assert!(
+                list.height() > 100.0 && list.bottom() <= window.bottom(),
+                "{list:?} in {window:?}"
+            );
         }
         console_frame(&ctx, &mut console, vec![key(egui::Key::ArrowDown)]);
         assert_eq!(console.completion_selected, 1);
@@ -707,7 +967,10 @@ mod tests {
         assert!(!console.completion_visible, "Escape closes the list");
         console_frame(&ctx, &mut console, Vec::new());
         assert!(console.focused, "the caret stays in the prompt");
-        assert_eq!(console.input, "os.", "the keys went to the list, not into the text");
+        assert_eq!(
+            console.input, "os.",
+            "the keys went to the list, not into the text"
+        );
         console.completion_visible = true;
         console_frame(&ctx, &mut console, Vec::new());
         console_frame(&ctx, &mut console, vec![key(egui::Key::Enter)]);
@@ -722,7 +985,10 @@ mod tests {
     fn painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
         fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match shape {
-                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
                 _ => {}
             }
@@ -741,24 +1007,53 @@ mod tests {
     fn a_long_status_leaves_the_toolbar_buttons_alone() {
         let ctx = egui::Context::default();
         let theme = UiTheme::dark();
-        let reason = format!("Cannot start the console: {}", "the interpreter at /home/user/projects/example/.venv/bin/python is gone ".repeat(4));
-        let mut console = PythonConsole { error: Some(reason), ..Default::default() };
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 300.0))), ..Default::default() };
+        let reason = format!(
+            "Cannot start the console: {}",
+            "the interpreter at /home/user/projects/example/.venv/bin/python is gone ".repeat(4)
+        );
+        let mut console = PythonConsole {
+            error: Some(reason),
+            ..Default::default()
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(800.0, 300.0),
+            )),
+            ..Default::default()
+        };
         let output = ctx.run_ui(input, |ui| {
-            egui::Panel::bottom("console_status_window").default_size(200.0).show(ui, |ui| console.ui(ui, &theme, egui::FontId::monospace(13.0)));
+            egui::Panel::bottom("console_status_window")
+                .default_size(200.0)
+                .show(ui, |ui| {
+                    console.ui(ui, &theme, egui::FontId::monospace(13.0))
+                });
         });
         let texts = painted_texts(&output.shapes);
         output.drop_without_applying_deltas();
-        let toggle = texts.iter().filter(|(t, _)| t == "Variables").map(|(_, r)| *r).min_by(|a, b| a.top().total_cmp(&b.top())).expect("Variables toggle");
-        let status = texts.iter().find(|(t, _)| t.starts_with("Cannot start")).map(|(_, r)| *r).expect("status");
-        assert!(status.left() >= toggle.right() && status.right() <= 800.0, "status {status:?} over the toggle {toggle:?}");
+        let toggle = texts
+            .iter()
+            .filter(|(t, _)| t == "Variables")
+            .map(|(_, r)| *r)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("Variables toggle");
+        let status = texts
+            .iter()
+            .find(|(t, _)| t.starts_with("Cannot start"))
+            .map(|(_, r)| *r)
+            .expect("status");
+        assert!(
+            status.left() >= toggle.right() && status.right() <= 800.0,
+            "status {status:?} over the toggle {toggle:?}"
+        );
     }
 
     /// Typing `os.` at the prompt opens the list with the module's names, and
     /// typing on narrows it.
     #[test]
     fn typing_a_dot_lists_the_attributes() {
-        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-dot-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustpy-console-panel-dot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut console = PythonConsole::default();
         console.start(Path::new("python3"), &dir, &[], &dir);
@@ -779,20 +1074,38 @@ mod tests {
                 console_frame(&ctx, console, Vec::new());
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            assert!(done(console), "input {:?}, visible {}, focused {}, list {:?}", console.input, console.completion_visible, console.focused, console.completions.iter().map(|c| &c.name).take(5).collect::<Vec<_>>());
+            assert!(
+                done(console),
+                "input {:?}, visible {}, focused {}, list {:?}",
+                console.input,
+                console.completion_visible,
+                console.focused,
+                console
+                    .completions
+                    .iter()
+                    .map(|c| &c.name)
+                    .take(5)
+                    .collect::<Vec<_>>()
+            );
         };
         for c in ["o", "s", "."] {
             console_frame(&ctx, &mut console, vec![egui::Event::Text(c.into())]);
         }
         assert_eq!(console.input, "os.");
         // No-argument callables come with their parentheses (`getcwd()`).
-        wait(&mut console, &|c| c.completion_visible && c.completions.iter().any(|i| i.name.starts_with("getcwd")));
+        wait(&mut console, &|c| {
+            c.completion_visible && c.completions.iter().any(|i| i.name.starts_with("getcwd"))
+        });
         let (_, list) = console_frame(&ctx, &mut console, Vec::new());
         assert!(list.is_some(), "the list shows");
         for c in ["g", "e", "t", "c"] {
             console_frame(&ctx, &mut console, vec![egui::Event::Text(c.into())]);
         }
-        wait(&mut console, &|c| c.completion_visible && !c.completions.is_empty() && c.completions.iter().all(|i| i.name.starts_with("getc")));
+        wait(&mut console, &|c| {
+            c.completion_visible
+                && !c.completions.is_empty()
+                && c.completions.iter().all(|i| i.name.starts_with("getc"))
+        });
         console_frame(&ctx, &mut console, vec![egui::Event::Text("(".into())]);
         assert!(!console.completion_visible, "the name ended");
         console.stop();
@@ -806,7 +1119,11 @@ mod tests {
             c.poll();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(c.pending_exec.is_none(), "console did not answer; lines: {:?}", c.lines.iter().map(line_text).collect::<Vec<_>>());
+        assert!(
+            c.pending_exec.is_none(),
+            "console did not answer; lines: {:?}",
+            c.lines.iter().map(line_text).collect::<Vec<_>>()
+        );
     }
 
     fn line_text(l: &Line) -> String {
@@ -820,7 +1137,11 @@ mod tests {
     fn editor_code_is_echoed_and_runs_as_a_fragment() {
         let dir = std::env::temp_dir().join(format!("rustpy-console-panel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("job.py"), "import sys\nanswer = 6 * 7\nprint('job', sys.argv[1:])\n").unwrap();
+        std::fs::write(
+            dir.join("job.py"),
+            "import sys\nanswer = 6 * 7\nprint('job', sys.argv[1:])\n",
+        )
+        .unwrap();
         let mut c = PythonConsole::default();
         c.start(Path::new("python3"), &dir, &[], &dir);
         if !c.is_running() {
@@ -840,15 +1161,25 @@ mod tests {
         settle(&mut c);
         assert!(!c.continuation && c.buffer.is_empty());
         let texts: Vec<String> = c.lines.iter().map(line_text).collect();
-        assert!(texts.contains(&">>> def f():\n    return 41\n\nf() + 1".to_string()), "{texts:?}");
+        assert!(
+            texts.contains(&">>> def f():\n    return 41\n\nf() + 1".to_string()),
+            "{texts:?}"
+        );
         assert_eq!(texts.last().map(String::as_str), Some("42"), "{texts:?}");
-        assert_eq!(c.history.entries().last().map(String::as_str), Some("def f():\n    return 41\n\nf() + 1"));
+        assert_eq!(
+            c.history.entries().last().map(String::as_str),
+            Some("def f():\n    return 41\n\nf() + 1")
+        );
 
         // Run File: echoed as a runfile() call, variables stay in the console.
         assert!(c.run_file(&dir.join("job.py"), &["a".into()], Some(&dir), &[]));
         settle(&mut c);
         let texts: Vec<String> = c.lines.iter().map(line_text).collect();
-        let echo = format!(">>> runfile('{}', args=['a'], wdir='{}')", dir.join("job.py").display(), dir.display());
+        let echo = format!(
+            ">>> runfile('{}', args=['a'], wdir='{}')",
+            dir.join("job.py").display(),
+            dir.display()
+        );
         assert!(texts.contains(&echo), "{texts:?}");
         assert!(texts.contains(&"job ['a']\n".to_string()), "{texts:?}");
         c.execute("answer");
@@ -860,10 +1191,14 @@ mod tests {
 
     #[test]
     fn the_tool_window_starts_the_console_once() {
-        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-start-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustpy-console-panel-start-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut c = PythonConsole::default();
-        assert!(c.take_start_request(), "started when the window is first shown");
+        assert!(
+            c.take_start_request(),
+            "started when the window is first shown"
+        );
         // A console that cannot start is not retried on every frame...
         c.start(Path::new("/nonexistent/python-xyz"), &dir, &[], &dir);
         assert!(!c.is_running() && c.start_error().is_some());
@@ -880,7 +1215,10 @@ mod tests {
             settle(&mut c);
             c.stop();
             assert!(!c.is_running() && !c.take_start_request());
-            assert!(c.lines.iter().map(line_text).any(|t| t == "2"), "the output is kept");
+            assert!(
+                c.lines.iter().map(line_text).any(|t| t == "2"),
+                "the output is kept"
+            );
             c.rerun();
             assert!(c.take_start_request());
         }
@@ -889,7 +1227,8 @@ mod tests {
 
     #[test]
     fn results_only_affect_the_typed_input_they_answer() {
-        let dir = std::env::temp_dir().join(format!("rustpy-console-panel-ids-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustpy-console-panel-ids-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut c = PythonConsole::default();
         c.start(Path::new("python3"), &dir, &[], &dir);
@@ -912,8 +1251,14 @@ mod tests {
         settle(&mut c);
         assert_eq!(c.lines.last().map(line_text).as_deref(), Some("7"));
         let history = c.history.entries().to_vec();
-        assert!(history.contains(&"def g():\n    return 7".to_string()), "{history:?}");
-        assert!(!history.contains(&"def g():".to_string()), "an unfinished block is not a history entry: {history:?}");
+        assert!(
+            history.contains(&"def g():\n    return 7".to_string()),
+            "{history:?}"
+        );
+        assert!(
+            !history.contains(&"def g():".to_string()),
+            "an unfinished block is not a history entry: {history:?}"
+        );
         // A table request answered while a block is open does not close it either.
         c.execute("for i in range(2):");
         settle(&mut c);
@@ -926,7 +1271,11 @@ mod tests {
         }
         assert!(c.table_json.is_some(), "the table arrived");
         c.poll();
-        assert!(c.continuation && c.buffer == "for i in range(2):\n", "buffer: {:?}", c.buffer);
+        assert!(
+            c.continuation && c.buffer == "for i in range(2):\n",
+            "buffer: {:?}",
+            c.buffer
+        );
         // When the process dies with a request outstanding, nothing is awaited any more.
         c.execute_fragment("import os\nos._exit(3)");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

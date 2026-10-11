@@ -9,7 +9,10 @@ use std::time::Instant;
 use rustpy_core::{Diagnostic, Position, TextRange, TextSize};
 use rustpy_highlight::{HighlightTag, Span};
 use rustpy_syntax::Parse;
-use rustpy_text::{Affinity, Document, DocumentId, Edit, EditGroup, MarkerId, MarkerPosition, PointDeletion, Selection};
+use rustpy_text::{
+    Affinity, Document, DocumentId, Edit, EditGroup, MarkerId, MarkerPosition, PointDeletion,
+    Selection,
+};
 
 use super::syntax_support::{self, FoldKind, FoldRegion, StructureItem};
 use super::textmate::{TextMateHighlight, FRAME_BUDGET, LOOKAHEAD_LINES};
@@ -59,7 +62,11 @@ impl Language {
         if name.ends_with(".pyx") || name.ends_with(".pxd") || name.ends_with(".pxi") {
             return Language::Cython;
         }
-        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
         if matches!(ext.as_str(), "jinja" | "jinja2" | "j2" | "djhtml") {
             return Language::Template;
         }
@@ -67,10 +74,20 @@ impl Language {
             return Language::Gherkin;
         }
         // HTML/text files inside a `templates` folder are template files (Flask/Django convention).
-        if matches!(ext.as_str(), "html" | "htm" | "xml" | "txt") && path.ancestors().skip(1).any(|a| a.file_name().is_some_and(|n| n == "templates")) {
+        if matches!(ext.as_str(), "html" | "htm" | "xml" | "txt")
+            && path
+                .ancestors()
+                .skip(1)
+                .any(|a| a.file_name().is_some_and(|n| n == "templates"))
+        {
             return Language::Template;
         }
-        match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref()
+        {
             Some("py" | "pyi" | "pyw") => Language::Python,
             Some("md" | "markdown") => Language::Markdown,
             Some("json" | "ipynb") => Language::Json,
@@ -83,7 +100,9 @@ impl Language {
             Some("js" | "ts" | "jsx" | "tsx" | "mjs") => Language::JavaScript,
             Some("http" | "rest") => Language::Http,
             Some("sql") => Language::Sql,
-            Some("txt" | "rst" | "log") | None if !name.starts_with("Dockerfile") => Language::PlainText,
+            Some("txt" | "rst" | "log") | None if !name.starts_with("Dockerfile") => {
+                Language::PlainText
+            }
             _ => Language::Other,
         }
     }
@@ -115,7 +134,16 @@ impl Language {
 
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Language::Python | Language::Cython | Language::Gherkin | Language::Toml | Language::Yaml | Language::Shell | Language::Ini | Language::Dockerfile | Language::Requirements | Language::Http => Some("#"),
+            Language::Python
+            | Language::Cython
+            | Language::Gherkin
+            | Language::Toml
+            | Language::Yaml
+            | Language::Shell
+            | Language::Ini
+            | Language::Dockerfile
+            | Language::Requirements
+            | Language::Http => Some("#"),
             Language::JavaScript => Some("//"),
             Language::Sql => Some("--"),
             _ => None,
@@ -150,10 +178,16 @@ pub struct Caret {
 
 impl Caret {
     pub fn at(offset: TextSize) -> Self {
-        Self { sel: Selection::caret(offset), goal_column: None }
+        Self {
+            sel: Selection::caret(offset),
+            goal_column: None,
+        }
     }
     pub fn new(anchor: TextSize, head: TextSize) -> Self {
-        Self { sel: Selection::new(anchor, head), goal_column: None }
+        Self {
+            sel: Selection::new(anchor, head),
+            goal_column: None,
+        }
     }
     pub fn head(&self) -> TextSize {
         self.sel.head
@@ -195,7 +229,24 @@ pub struct EditOptions {
 
 impl Default for EditOptions {
     fn default() -> Self {
-        Self { tab_size: 4, indent_size: 4, use_tabs: false, auto_indent: true, auto_close_brackets: true, auto_close_quotes: true, surround_selection: true, smart_home: true, smart_backspace: true, camel_humps: false, page_lines: 30, paste_indent_block: true, insert_self: true, jump_outside_brackets_with_tab: true, close_triple_quotes: true, right_margin: 120 }
+        Self {
+            tab_size: 4,
+            indent_size: 4,
+            use_tabs: false,
+            auto_indent: true,
+            auto_close_brackets: true,
+            auto_close_quotes: true,
+            surround_selection: true,
+            smart_home: true,
+            smart_backspace: true,
+            camel_humps: false,
+            page_lines: 30,
+            paste_indent_block: true,
+            insert_self: true,
+            jump_outside_brackets_with_tab: true,
+            close_triple_quotes: true,
+            right_margin: 120,
+        }
     }
 }
 
@@ -215,7 +266,8 @@ impl EditOptions {
             smart_backspace: e.smart_backspace,
             camel_humps: e.camel_humps_words,
             page_lines: 30,
-            paste_indent_block: e.reformat_on_paste == rustpy_settings::ReformatOnPaste::IndentBlock,
+            paste_indent_block: e.reformat_on_paste
+                == rustpy_settings::ReformatOnPaste::IndentBlock,
             insert_self: e.insert_self_in_methods,
             jump_outside_brackets_with_tab: e.jump_outside_brackets_with_tab,
             close_triple_quotes: e.auto_close_triple_quotes,
@@ -312,9 +364,49 @@ impl EditorState {
     }
 
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
-        let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
+        let language = path
+            .as_deref()
+            .map(Language::from_path)
+            .unwrap_or(Language::PlainText);
         let fold_document = doc.identity();
-        let mut s = Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, read_only_refused: false, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), fold_markers: HashMap::new(), fold_document, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, soft_wrap: None, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None, detected_indent: None, indent_override: None, doc_render: Default::default() };
+        let mut s = Self {
+            doc,
+            path,
+            language,
+            carets: vec![Caret::at(TextSize::new(0))],
+            overwrite_mode: false,
+            column_mode: false,
+            semantic_highlighting: false,
+            rainbow_brackets: false,
+            scroll_to_caret: true,
+            read_only_refused: false,
+            last_op: LastOp::None,
+            highlight: None,
+            syntax: None,
+            folded: HashSet::new(),
+            fold_markers: HashMap::new(),
+            fold_document,
+            default_folds_applied: false,
+            auto_closers: Vec::new(),
+            pending_scroll_lines: 0,
+            soft_wrap: None,
+            extra_diagnostics: Vec::new(),
+            inlay_hints: Vec::new(),
+            quick_fixes: Vec::new(),
+            usage_highlights: Vec::new(),
+            usage_highlight_caret: None,
+            semantic_version: None,
+            synced_version: None,
+            selection_history: Vec::new(),
+            selection_extended: None,
+            occurrences: None,
+            block: None,
+            last_edit_offset: None,
+            textmate: None,
+            detected_indent: None,
+            indent_override: None,
+            doc_render: Default::default(),
+        };
         s.redetect_indent();
         s
     }
@@ -332,7 +424,8 @@ impl EditorState {
         let rope = self.doc.rope();
         let end = rope.line_to_byte(rope.len_lines().min(SAMPLE_LINES));
         let sample = rope.byte_slice(..end).to_string();
-        self.detected_indent = rustpy_text::util::detect_indent(&sample, self.language.is_pythonic());
+        self.detected_indent =
+            rustpy_text::util::detect_indent(&sample, self.language.is_pythonic());
     }
 
     /// Reload from disk: replaces the text (keeping the file's line separators
@@ -341,8 +434,16 @@ impl EditorState {
         self.reload_from_bytes_with_encoding(bytes, None)
     }
 
-    pub fn reload_from_bytes_with_encoding(&mut self, bytes: &[u8], selected: Option<rustpy_text::Encoding>) -> Result<(), rustpy_text::EncodingError> {
-        let policy = self.path.as_deref().map(rustpy_text::SourcePolicy::for_path).unwrap_or(rustpy_text::SourcePolicy::Generic);
+    pub fn reload_from_bytes_with_encoding(
+        &mut self,
+        bytes: &[u8],
+        selected: Option<rustpy_text::Encoding>,
+    ) -> Result<(), rustpy_text::EncodingError> {
+        let policy = self
+            .path
+            .as_deref()
+            .map(rustpy_text::SourcePolicy::for_path)
+            .unwrap_or(rustpy_text::SourcePolicy::Generic);
         let loaded = Document::from_bytes_with_policy(bytes, policy, selected)?;
         self.reload_from_document(loaded);
         Ok(())
@@ -351,14 +452,38 @@ impl EditorState {
     /// [`EditorState::reload_from_bytes`] with a document decoded elsewhere
     /// (a background reload of a large file): the carets stay where they were.
     pub fn reload_from_document(&mut self, loaded: Document) {
-        let carets: Vec<_> = self.carets.iter().map(|caret| (self.doc.offset_to_position(caret.sel.anchor), self.doc.offset_to_position(caret.sel.head))).collect();
+        let carets: Vec<_> = self
+            .carets
+            .iter()
+            .map(|caret| {
+                (
+                    self.doc.offset_to_position(caret.sel.anchor),
+                    self.doc.offset_to_position(caret.sel.head),
+                )
+            })
+            .collect();
         self.doc.reload_from(loaded);
-        self.set_carets(carets.into_iter().map(|(anchor, head)| Caret::new(self.doc.position_to_offset(anchor), self.doc.position_to_offset(head))).collect());
+        self.set_carets(
+            carets
+                .into_iter()
+                .map(|(anchor, head)| {
+                    Caret::new(
+                        self.doc.position_to_offset(anchor),
+                        self.doc.position_to_offset(head),
+                    )
+                })
+                .collect(),
+        );
         self.redetect_indent();
     }
 
     pub fn title(&self) -> String {
-        self.path.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_owned).unwrap_or_else(|| "Untitled".into())
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "Untitled".into())
     }
 
     // ----- carets -------------------------------------------------------------
@@ -400,12 +525,22 @@ impl EditorState {
         let mut merged: Vec<Caret> = Vec::with_capacity(carets.len());
         for c in carets {
             if let Some(last) = merged.last_mut() {
-                let overlaps = if last.has_selection() || c.has_selection() { c.range().start() < last.range().end() || (c.range().start() == last.range().end() && (last.has_selection() && c.has_selection())) } else { c.sel.head == last.sel.head };
+                let overlaps = if last.has_selection() || c.has_selection() {
+                    c.range().start() < last.range().end()
+                        || (c.range().start() == last.range().end()
+                            && (last.has_selection() && c.has_selection()))
+                } else {
+                    c.sel.head == last.sel.head
+                };
                 if overlaps {
                     let start = last.range().start().min(c.range().start());
                     let end = last.range().end().max(c.range().end());
                     let forward = c.sel.head >= c.sel.anchor;
-                    last.sel = if forward { Selection::new(start, end) } else { Selection::new(end, start) };
+                    last.sel = if forward {
+                        Selection::new(start, end)
+                    } else {
+                        Selection::new(end, start)
+                    };
                     last.goal_column = None;
                     continue;
                 }
@@ -428,11 +563,23 @@ impl EditorState {
         }
         let doc = &self.doc;
         let carets = &self.carets;
-        self.auto_closers.retain(|&c| c < doc.len() && carets.iter().any(|k| !k.has_selection() && k.head() <= c && doc.line_of(k.head()) == doc.line_of(c)));
+        self.auto_closers.retain(|&c| {
+            c < doc.len()
+                && carets.iter().any(|k| {
+                    !k.has_selection() && k.head() <= c && doc.line_of(k.head()) == doc.line_of(c)
+                })
+        });
     }
 
     pub fn set_selections(&mut self, sels: Vec<Selection>) {
-        self.set_carets(sels.into_iter().map(|sel| Caret { sel, goal_column: None }).collect());
+        self.set_carets(
+            sels.into_iter()
+                .map(|sel| Caret {
+                    sel,
+                    goal_column: None,
+                })
+                .collect(),
+        );
     }
 
     /// Collapses to the primary caret (Esc).
@@ -452,17 +599,35 @@ impl EditorState {
     // ----- editing primitives ------------------------------------------------
 
     /// Applies `edits` and sets the given new carets (in post-edit coordinates).
-    pub fn apply(&mut self, edits: Vec<Edit>, new_carets: Vec<Caret>, group: EditGroup, label: Option<&str>) -> bool {
+    pub fn apply(
+        &mut self,
+        edits: Vec<Edit>,
+        new_carets: Vec<Caret>,
+        group: EditGroup,
+        label: Option<&str>,
+    ) -> bool {
         let before = self.selections();
         let after: Vec<Selection> = new_carets.iter().map(|c| c.sel).collect();
-        let mut sorted_edits = if self.auto_closers.is_empty() { Vec::new() } else { edits.clone() };
+        let mut sorted_edits = if self.auto_closers.is_empty() {
+            Vec::new()
+        } else {
+            edits.clone()
+        };
         match self.doc.edit(edits, &before, &after, group, label) {
             Ok(()) => {
                 if !self.auto_closers.is_empty() {
                     // Closers move with the text; a closer whose character was replaced is gone.
                     sorted_edits.sort_by_key(|e| (e.range.start(), e.range.end()));
                     let closers = std::mem::take(&mut self.auto_closers);
-                    self.auto_closers = closers.into_iter().filter(|&c| !sorted_edits.iter().any(|e| e.range.start() <= c && c < e.range.end())).map(|c| map_offset(&sorted_edits, c, true)).collect();
+                    self.auto_closers = closers
+                        .into_iter()
+                        .filter(|&c| {
+                            !sorted_edits
+                                .iter()
+                                .any(|e| e.range.start() <= c && c < e.range.end())
+                        })
+                        .map(|c| map_offset(&sorted_edits, c, true))
+                        .collect();
                 }
                 self.set_carets(new_carets);
                 self.last_edit_offset = Some(self.primary().head());
@@ -481,7 +646,11 @@ impl EditorState {
 
     /// Undo-group policy for a command of the given kind.
     pub fn group_for(&mut self, op: LastOp) -> EditGroup {
-        let g = if op == self.last_op && matches!(op, LastOp::Typing | LastOp::Deleting) { EditGroup::Merge } else { EditGroup::Open };
+        let g = if op == self.last_op && matches!(op, LastOp::Typing | LastOp::Deleting) {
+            EditGroup::Merge
+        } else {
+            EditGroup::Open
+        };
         self.last_op = op;
         g
     }
@@ -511,10 +680,19 @@ impl EditorState {
     }
 
     /// Return to a retained undo branch and restore its editor selection.
-    pub fn select_history(&mut self, id: rustpy_text::HistoryId) -> Result<(), rustpy_text::HistoryError> {
-        if self.doc.is_read_only() { return Err(rustpy_text::HistoryError::ReadOnly); }
-        if self.doc.transaction_depth() > 0 { return Err(rustpy_text::HistoryError::TransactionActive); }
-        if id == self.doc.current_history() { return Ok(()); }
+    pub fn select_history(
+        &mut self,
+        id: rustpy_text::HistoryId,
+    ) -> Result<(), rustpy_text::HistoryError> {
+        if self.doc.is_read_only() {
+            return Err(rustpy_text::HistoryError::ReadOnly);
+        }
+        if self.doc.transaction_depth() > 0 {
+            return Err(rustpy_text::HistoryError::TransactionActive);
+        }
+        if id == self.doc.current_history() {
+            return Ok(());
+        }
         let selections = self.doc.select_history(id)?;
         self.last_op = LastOp::Other;
         self.auto_closers.clear();
@@ -522,15 +700,24 @@ impl EditorState {
         Ok(())
     }
 
-    pub fn begin_transaction(&mut self, label: &str) -> Result<rustpy_text::TransactionToken, rustpy_text::HistoryError> {
+    pub fn begin_transaction(
+        &mut self,
+        label: &str,
+    ) -> Result<rustpy_text::TransactionToken, rustpy_text::HistoryError> {
         self.doc.begin_transaction(&self.selections(), Some(label))
     }
 
-    pub fn commit_transaction(&mut self, token: rustpy_text::TransactionToken) -> Result<(), rustpy_text::HistoryError> {
+    pub fn commit_transaction(
+        &mut self,
+        token: rustpy_text::TransactionToken,
+    ) -> Result<(), rustpy_text::HistoryError> {
         self.doc.commit_transaction(token, &self.selections())
     }
 
-    pub fn rollback_transaction(&mut self, token: rustpy_text::TransactionToken) -> Result<(), rustpy_text::HistoryError> {
+    pub fn rollback_transaction(
+        &mut self,
+        token: rustpy_text::TransactionToken,
+    ) -> Result<(), rustpy_text::HistoryError> {
         let selections = self.doc.rollback_transaction(token)?;
         self.last_op = LastOp::Other;
         self.auto_closers.clear();
@@ -546,7 +733,12 @@ impl EditorState {
     /// [`Self::view_highlight_spans`]).
     pub fn highlight_spans(&mut self) -> &[Span] {
         let version = self.doc.version();
-        let stale = self.textmate.is_some() || self.highlight.as_ref().map(|(v, _)| *v != version).unwrap_or(true);
+        let stale = self.textmate.is_some()
+            || self
+                .highlight
+                .as_ref()
+                .map(|(v, _)| *v != version)
+                .unwrap_or(true);
         if stale {
             let spans = match self.language {
                 _ if self.is_large_file() => Vec::new(),
@@ -554,7 +746,12 @@ impl EditorState {
                     // What Copy as Rich Text needs; usually tokenized already. At most
                     // a few thousand more lines (about a second of work) are tokenized
                     // here on the UI thread; the rest is copied without colors.
-                    let last = self.carets.iter().map(|c| self.doc.line_of(c.range().end())).max().unwrap_or(0);
+                    let last = self
+                        .carets
+                        .iter()
+                        .map(|c| self.doc.line_of(c.range().end()))
+                        .max()
+                        .unwrap_or(0);
                     self.textmate
                         .as_mut()
                         .map(|tm| {
@@ -572,7 +769,10 @@ impl EditorState {
                         spans = apply_overlay(spans, Self::rainbow_spans(&parse));
                     }
                     for inj in rustpy_regex::injections(&text, &parse) {
-                        let (vs, ve) = (usize::from(inj.value_range.start()), usize::from(inj.value_range.end()));
+                        let (vs, ve) = (
+                            usize::from(inj.value_range.start()),
+                            usize::from(inj.value_range.end()),
+                        );
                         if vs >= ve || ve > text.len() {
                             continue;
                         }
@@ -586,12 +786,22 @@ impl EditorState {
                                     K::Escape => HighlightTag::Decorator,
                                     K::CharClass | K::ClassRange => HighlightTag::Builtin,
                                     K::Quantifier => HighlightTag::Number,
-                                    K::GroupOpen | K::GroupClose | K::GroupName | K::Alternation | K::Anchor => HighlightTag::Keyword,
+                                    K::GroupOpen
+                                    | K::GroupClose
+                                    | K::GroupName
+                                    | K::Alternation
+                                    | K::Anchor => HighlightTag::Keyword,
                                     K::Flag | K::Comment => HighlightTag::Comment,
                                     K::Dot => HighlightTag::Operator,
                                     K::Literal | K::Error => return None,
                                 };
-                                Some(Span { range: TextRange::new(TextSize::new((vs + usize::from(t.range.start())) as u32), TextSize::new((vs + usize::from(t.range.end())) as u32)), tag })
+                                Some(Span {
+                                    range: TextRange::new(
+                                        TextSize::new((vs + usize::from(t.range.start())) as u32),
+                                        TextSize::new((vs + usize::from(t.range.end())) as u32),
+                                    ),
+                                    tag,
+                                })
                             })
                             .collect();
                         if !overlay.is_empty() {
@@ -608,11 +818,17 @@ impl EditorState {
                 Language::Shell => rustpy_highlight::highlight_for("shell", &self.doc.text()),
                 Language::Html => rustpy_highlight::highlight_for("html", &self.doc.text()),
                 Language::Css => rustpy_highlight::highlight_for("css", &self.doc.text()),
-                Language::JavaScript => rustpy_highlight::highlight_for("javascript", &self.doc.text()),
+                Language::JavaScript => {
+                    rustpy_highlight::highlight_for("javascript", &self.doc.text())
+                }
                 Language::Sql => rustpy_highlight::highlight_for("sql", &self.doc.text()),
                 Language::Rst => rustpy_highlight::highlight_for("rst", &self.doc.text()),
-                Language::Dockerfile => rustpy_highlight::highlight_for("dockerfile", &self.doc.text()),
-                Language::Requirements => rustpy_highlight::highlight_for("requirements", &self.doc.text()),
+                Language::Dockerfile => {
+                    rustpy_highlight::highlight_for("dockerfile", &self.doc.text())
+                }
+                Language::Requirements => {
+                    rustpy_highlight::highlight_for("requirements", &self.doc.text())
+                }
                 Language::Template => rustpy_highlight::highlight_for("jinja", &self.doc.text()),
                 Language::Gherkin => {
                     let text = self.doc.text();
@@ -629,7 +845,13 @@ impl EditorState {
                                 "Number" => HighlightTag::Number,
                                 _ => return None,
                             };
-                            Some(Span { range: TextRange::new(TextSize::new(r.start as u32), TextSize::new(r.end as u32)), tag })
+                            Some(Span {
+                                range: TextRange::new(
+                                    TextSize::new(r.start as u32),
+                                    TextSize::new(r.end as u32),
+                                ),
+                                tag,
+                            })
                         })
                         .collect()
                 }
@@ -640,7 +862,11 @@ impl EditorState {
                 }
                 _ => Vec::new(),
             };
-            let spans = if self.rainbow_brackets && !self.is_large_file() { with_rainbow_brackets(spans, &self.doc.text()) } else { spans };
+            let spans = if self.rainbow_brackets && !self.is_large_file() {
+                with_rainbow_brackets(spans, &self.doc.text())
+            } else {
+                spans
+            };
             self.highlight = Some((version, spans));
         }
         &self.highlight.as_ref().unwrap().1
@@ -657,7 +883,11 @@ impl EditorState {
                 if tm.warming_up() {
                     return (Vec::new(), true);
                 }
-                let done = tm.update(&self.doc, last.saturating_add(LOOKAHEAD_LINES), Some(Instant::now() + FRAME_BUDGET));
+                let done = tm.update(
+                    &self.doc,
+                    last.saturating_add(LOOKAHEAD_LINES),
+                    Some(Instant::now() + FRAME_BUDGET),
+                );
                 let mut spans = tm.spans(&self.doc, first, last);
                 if self.rainbow_brackets {
                     spans = apply_overlay(spans, tm.rainbow_overlay(&self.doc, first, last));
@@ -673,19 +903,30 @@ impl EditorState {
     /// source code in a language without built-in support
     /// ([`Language::Other`], so plain-text checks no longer apply); its
     /// previous language comes back when the grammar is removed.
-    pub fn set_textmate_grammar(&mut self, grammar: Option<(Arc<rustpy_textmate::Grammar>, String)>) {
+    pub fn set_textmate_grammar(
+        &mut self,
+        grammar: Option<(Arc<rustpy_textmate::Grammar>, String)>,
+    ) {
         match grammar {
             Some((grammar, name)) => {
-                if let Some(tm) = self.textmate.as_mut().filter(|tm| Arc::ptr_eq(tm.grammar(), &grammar)) {
+                if let Some(tm) = self
+                    .textmate
+                    .as_mut()
+                    .filter(|tm| Arc::ptr_eq(tm.grammar(), &grammar))
+                {
                     tm.set_name(name);
                     return;
                 }
                 let base = self.base_language();
-                self.textmate = Some(Box::new(TextMateHighlight::with_warm_up(grammar, name, base, &self.doc)));
+                self.textmate = Some(Box::new(TextMateHighlight::with_warm_up(
+                    grammar, name, base, &self.doc,
+                )));
                 self.language = Language::Other;
             }
             None => {
-                let Some(tm) = self.textmate.take() else { return };
+                let Some(tm) = self.textmate.take() else {
+                    return;
+                };
                 self.language = tm.base_language();
             }
         }
@@ -704,7 +945,9 @@ impl EditorState {
     /// The language the file had before a TextMate grammar was attached
     /// (its language when none is).
     pub fn base_language(&self) -> Language {
-        self.textmate.as_ref().map_or(self.language, |tm| tm.base_language())
+        self.textmate
+            .as_ref()
+            .map_or(self.language, |tm| tm.base_language())
     }
 
     /// The language name for the status bar: the TextMate grammar's language
@@ -761,13 +1004,35 @@ impl EditorState {
         use rustpy_semantic::scope::{BindingKind, ScopeKind};
         let model = rustpy_semantic::scope::build(parse);
         let mut out = Vec::new();
-        let tags = [HighlightTag::Rainbow1, HighlightTag::Rainbow2, HighlightTag::Rainbow3, HighlightTag::Rainbow4, HighlightTag::Rainbow5, HighlightTag::Rainbow6];
+        let tags = [
+            HighlightTag::Rainbow1,
+            HighlightTag::Rainbow2,
+            HighlightTag::Rainbow3,
+            HighlightTag::Rainbow4,
+            HighlightTag::Rainbow5,
+            HighlightTag::Rainbow6,
+        ];
         for (bi, b) in model.bindings.iter().enumerate() {
             let scope = model.scope(b.scope);
-            if !matches!(scope.kind, ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Comprehension) {
+            if !matches!(
+                scope.kind,
+                ScopeKind::Function | ScopeKind::Lambda | ScopeKind::Comprehension
+            ) {
                 continue;
             }
-            if !matches!(b.kind, BindingKind::Assignment | BindingKind::AugAssignment | BindingKind::Annotation | BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam | BindingKind::For | BindingKind::With | BindingKind::Walrus | BindingKind::Except) {
+            if !matches!(
+                b.kind,
+                BindingKind::Assignment
+                    | BindingKind::AugAssignment
+                    | BindingKind::Annotation
+                    | BindingKind::Param
+                    | BindingKind::StarParam
+                    | BindingKind::StarStarParam
+                    | BindingKind::For
+                    | BindingKind::With
+                    | BindingKind::Walrus
+                    | BindingKind::Except
+            ) {
                 continue;
             }
             if b.name.as_str() == "self" || b.name.as_str() == "cls" || b.name.starts_with('_') {
@@ -779,9 +1044,15 @@ impl EditorState {
                 h = (h ^ c as u32).wrapping_mul(16777619);
             }
             let tag = tags[(h as usize) % tags.len()];
-            out.push(Span { range: b.range, tag });
+            out.push(Span {
+                range: b.range,
+                tag,
+            });
             for r in model.references_to(rustpy_semantic::scope::BindingId(bi as u32)) {
-                out.push(Span { range: r.range, tag });
+                out.push(Span {
+                    range: r.range,
+                    tag,
+                });
             }
         }
         out.sort_by_key(|s| s.range.start());
@@ -798,9 +1069,17 @@ impl EditorState {
             self.default_folds_applied = false;
         }
         let version = self.doc.version();
-        let stale = self.syntax.as_ref().map(|(v, _, _)| *v != version).unwrap_or(true);
+        let stale = self
+            .syntax
+            .as_ref()
+            .map(|(v, _, _)| *v != version)
+            .unwrap_or(true);
         if stale {
-            let text = if self.language == Language::Python && !self.is_large_file() { self.doc.text() } else { String::new() };
+            let text = if self.language == Language::Python && !self.is_large_file() {
+                self.doc.text()
+            } else {
+                String::new()
+            };
             // Incremental: reuse the subtrees of the previous parse the edits cannot affect.
             let parse = match self.syntax.take() {
                 Some((_, old, _)) => {
@@ -819,7 +1098,9 @@ impl EditorState {
             } else if self.is_large_file() || !super::text_folding::supports(self.language) {
                 Vec::new()
             } else {
-                super::text_folding::fold_regions(self.language, &doc.text(), &|off| doc.line_of(off))
+                super::text_folding::fold_regions(self.language, &doc.text(), &|off| {
+                    doc.line_of(off)
+                })
             };
             self.syntax = Some((version, parse, folds));
         }
@@ -833,7 +1114,9 @@ impl EditorState {
         self.folded.clear();
         self.fold_markers.retain(|id, kind| {
             let projected = match self.doc.marker(*id) {
-                Ok(Some(MarkerPosition::Point(anchor))) => regions.iter().find(|region| Self::fold_anchor_matches(*kind, anchor, region)),
+                Ok(Some(MarkerPosition::Point(anchor))) => regions
+                    .iter()
+                    .find(|region| Self::fold_anchor_matches(*kind, anchor, region)),
                 _ => None,
             };
             if let Some(region) = projected {
@@ -849,8 +1132,10 @@ impl EditorState {
     }
 
     fn fold_anchor_matches(kind: FoldKind, anchor: TextSize, region: &FoldRegion) -> bool {
-        kind == region.kind && (anchor == region.range.start()
-            || (matches!(kind, FoldKind::Imports | FoldKind::Docstring) && region.range.contains(anchor)))
+        kind == region.kind
+            && (anchor == region.range.start()
+                || (matches!(kind, FoldKind::Imports | FoldKind::Docstring)
+                    && region.range.contains(anchor)))
     }
 
     /// Fresh folded starts for rendering clients, including metadata-only rollback.
@@ -860,13 +1145,34 @@ impl EditorState {
     }
 
     fn add_fold_start(&mut self, start: TextSize) {
-        let Some(region) = self.syntax.as_ref().unwrap().2.iter().find(|region| region.range.start() == start) else { return };
-        if self.is_folded(region) { return; }
+        let Some(region) = self
+            .syntax
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .find(|region| region.range.start() == start)
+        else {
+            return;
+        };
+        if self.is_folded(region) {
+            return;
+        }
         let kind = region.kind;
         // Token starts follow a prefix; colon/opening-token ends remain before
         // trailing header text. Import anchors can project into an enlarged group.
-        let affinity = if matches!(kind, FoldKind::Imports | FoldKind::Docstring | FoldKind::Region) { Affinity::After } else { Affinity::Before };
-        if let Ok(id) = self.doc.point_marker(start, affinity, PointDeletion::InvalidateInterior) {
+        let affinity = if matches!(
+            kind,
+            FoldKind::Imports | FoldKind::Docstring | FoldKind::Region
+        ) {
+            Affinity::After
+        } else {
+            Affinity::Before
+        };
+        if let Ok(id) = self
+            .doc
+            .point_marker(start, affinity, PointDeletion::InvalidateInterior)
+        {
             self.fold_markers.insert(id, kind);
             self.folded.insert(start);
         }
@@ -877,13 +1183,27 @@ impl EditorState {
     pub fn unfold_start(&mut self, start: TextSize) {
         self.ensure_syntax();
         let regions = &self.syntax.as_ref().unwrap().2;
-        let ids: Vec<_> = self.fold_markers.iter().filter_map(|(id, kind)| {
-            let Ok(Some(MarkerPosition::Point(anchor))) = self.doc.marker(*id) else { return None };
-            regions.iter().any(|region| region.range.start() == start && Self::fold_anchor_matches(*kind, anchor, region)).then_some(*id)
-        }).collect();
+        let ids: Vec<_> = self
+            .fold_markers
+            .iter()
+            .filter_map(|(id, kind)| {
+                let Ok(Some(MarkerPosition::Point(anchor))) = self.doc.marker(*id) else {
+                    return None;
+                };
+                regions
+                    .iter()
+                    .any(|region| {
+                        region.range.start() == start
+                            && Self::fold_anchor_matches(*kind, anchor, region)
+                    })
+                    .then_some(*id)
+            })
+            .collect();
         for id in ids {
             let _ = self.doc.remove_marker(id);
-            if self.doc.transaction_depth() == 0 { self.fold_markers.remove(&id); }
+            if self.doc.transaction_depth() == 0 {
+                self.fold_markers.remove(&id);
+            }
         }
         self.folded.remove(&start);
     }
@@ -923,8 +1243,18 @@ impl EditorState {
     /// when one is folded, else folds the outermost one.
     pub fn toggle_fold_at_line(&mut self, line: usize) {
         self.ensure_syntax();
-        let on_line: Vec<FoldRegion> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line == line).cloned().collect();
-        let Some(outermost) = on_line.first().cloned() else { return };
+        let on_line: Vec<FoldRegion> = self
+            .syntax
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .filter(|f| f.first_line == line)
+            .cloned()
+            .collect();
+        let Some(outermost) = on_line.first().cloned() else {
+            return;
+        };
         if on_line.iter().any(|f| self.is_folded(f)) {
             for f in &on_line {
                 self.unfold_start(f.range.start());
@@ -938,7 +1268,18 @@ impl EditorState {
     fn innermost_region_at(&mut self, line: usize, unfolded_only: bool) -> Option<FoldRegion> {
         self.ensure_syntax();
         let folded = &self.folded;
-        self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line <= line && line <= f.last_line && !(unfolded_only && folded.contains(&f.range.start()))).max_by_key(|f| (f.first_line, std::cmp::Reverse(f.last_line))).cloned()
+        self.syntax
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .filter(|f| {
+                f.first_line <= line
+                    && line <= f.last_line
+                    && !(unfolded_only && folded.contains(&f.range.start()))
+            })
+            .max_by_key(|f| (f.first_line, std::cmp::Reverse(f.last_line)))
+            .cloned()
     }
 
     /// Folds/unfolds the innermost region containing the primary caret.
@@ -962,7 +1303,14 @@ impl EditorState {
     pub fn expand_region_at_caret(&mut self) {
         let line = self.doc.line_of(self.primary().head());
         self.ensure_syntax();
-        let target = self.syntax.as_ref().unwrap().2.iter().find(|f| f.first_line == line && self.folded.contains(&f.range.start())).map(|f| f.range.start());
+        let target = self
+            .syntax
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .find(|f| f.first_line == line && self.folded.contains(&f.range.start()))
+            .map(|f| f.range.start());
         if let Some(start) = target {
             self.unfold_start(start);
         }
@@ -1001,15 +1349,29 @@ impl EditorState {
     }
 
     pub fn expand_all_folds(&mut self) {
-        for id in self.fold_markers.keys() { let _ = self.doc.remove_marker(*id); }
-        if self.doc.transaction_depth() == 0 { self.fold_markers.clear(); }
+        for id in self.fold_markers.keys() {
+            let _ = self.doc.remove_marker(*id);
+        }
+        if self.doc.transaction_depth() == 0 {
+            self.fold_markers.clear();
+        }
         self.folded.clear();
     }
 
     pub fn collapse_all_folds(&mut self) {
         self.ensure_syntax();
-        let starts: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.kind != super::syntax_support::FoldKind::Brackets).map(|f| f.range.start()).collect();
-        for start in starts { self.add_fold_start(start); }
+        let starts: Vec<TextSize> = self
+            .syntax
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .filter(|f| f.kind != super::syntax_support::FoldKind::Brackets)
+            .map(|f| f.range.start())
+            .collect();
+        for start in starts {
+            self.add_fold_start(start);
+        }
         self.move_carets_out_of_folds();
     }
 
@@ -1025,9 +1387,22 @@ impl EditorState {
             return;
         }
         use super::syntax_support::FoldKind;
-        let starts: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| (imports && f.kind == FoldKind::Imports) || (docstrings && f.kind == FoldKind::Docstring)).map(|f| f.range.start()).collect();
+        let starts: Vec<TextSize> = self
+            .syntax
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .filter(|f| {
+                (imports && f.kind == FoldKind::Imports)
+                    || (docstrings && f.kind == FoldKind::Docstring)
+            })
+            .map(|f| f.range.start())
+            .collect();
         if !starts.is_empty() {
-            for start in starts { self.add_fold_start(start); }
+            for start in starts {
+                self.add_fold_start(start);
+            }
             self.move_carets_out_of_folds();
         }
     }
@@ -1036,7 +1411,17 @@ impl EditorState {
     pub fn reveal_offset(&mut self, offset: TextSize) {
         let line = self.doc.line_of(offset);
         self.ensure_syntax();
-        let to_unfold: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line < line && line <= f.last_line && self.folded.contains(&f.range.start())).map(|f| f.range.start()).collect();
+        let to_unfold: Vec<TextSize> = self
+            .syntax
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .filter(|f| {
+                f.first_line < line && line <= f.last_line && self.folded.contains(&f.range.start())
+            })
+            .map(|f| f.range.start())
+            .collect();
         for s in to_unfold {
             self.unfold_start(s);
         }
@@ -1045,7 +1430,15 @@ impl EditorState {
     /// Lines hidden by folds, as `(first_hidden, last_hidden)` inclusive ranges, sorted & merged.
     pub fn hidden_line_ranges(&mut self) -> Vec<(usize, usize)> {
         self.ensure_syntax();
-        let mut ranges: Vec<(usize, usize)> = self.syntax.as_ref().unwrap().2.iter().filter(|f| self.folded.contains(&f.range.start())).map(|f| (f.first_line + 1, f.last_line)).collect();
+        let mut ranges: Vec<(usize, usize)> = self
+            .syntax
+            .as_ref()
+            .unwrap()
+            .2
+            .iter()
+            .filter(|f| self.folded.contains(&f.range.start()))
+            .map(|f| (f.first_line + 1, f.last_line))
+            .collect();
         ranges.sort();
         let mut merged: Vec<(usize, usize)> = Vec::new();
         for r in ranges {
@@ -1059,13 +1452,32 @@ impl EditorState {
 
     /// Publish a validated, successfully written save as one staged history
     /// unit. Carets follow each intermediate edit coordinate space.
-    pub fn commit_prepared_save(&mut self, plan: rustpy_text::PreparedSavePlan) -> Result<(), rustpy_text::PreparedSaveError> {
+    pub fn commit_prepared_save(
+        &mut self,
+        plan: rustpy_text::PreparedSavePlan,
+    ) -> Result<(), rustpy_text::PreparedSaveError> {
         let before = self.selections();
         let mut carets = self.carets.clone();
         let mut closers = self.auto_closers.clone();
         for edits in plan.stages() {
-            carets = carets.into_iter().map(|caret| Caret::new(map_offset(edits, caret.sel.anchor, false), map_offset(edits, caret.sel.head, false))).collect();
-            closers = closers.into_iter().filter(|&offset| !edits.iter().any(|edit| edit.range.start() <= offset && offset < edit.range.end())).map(|offset| map_offset(edits, offset, true)).collect();
+            carets = carets
+                .into_iter()
+                .map(|caret| {
+                    Caret::new(
+                        map_offset(edits, caret.sel.anchor, false),
+                        map_offset(edits, caret.sel.head, false),
+                    )
+                })
+                .collect();
+            closers = closers
+                .into_iter()
+                .filter(|&offset| {
+                    !edits
+                        .iter()
+                        .any(|edit| edit.range.start() <= offset && offset < edit.range.end())
+                })
+                .map(|offset| map_offset(edits, offset, true))
+                .collect();
         }
         let after: Vec<_> = carets.iter().map(|caret| caret.sel).collect();
         self.doc.commit_prepared_save(plan, &before, &after)?;
@@ -1081,24 +1493,40 @@ impl EditorState {
         if edits.is_empty() {
             return false;
         }
-        let mut sorted: Vec<Edit> = edits.into_iter().map(|(r, t)| Edit::replace(self.doc.clamp_range(r), t)).collect();
+        let mut sorted: Vec<Edit> = edits
+            .into_iter()
+            .map(|(r, t)| Edit::replace(self.doc.clamp_range(r), t))
+            .collect();
         // `map_offset` walks the edits in document order: callers may list them
         // in any order (a completion at the caret, then its import at the top).
         sorted.sort_by_key(|e| e.range.start());
-        let carets: Vec<Caret> = self.carets.iter().map(|k| Caret::new(map_offset(&sorted, k.sel.anchor, false), map_offset(&sorted, k.sel.head, false))).collect();
+        let carets: Vec<Caret> = self
+            .carets
+            .iter()
+            .map(|k| {
+                Caret::new(
+                    map_offset(&sorted, k.sel.anchor, false),
+                    map_offset(&sorted, k.sel.head, false),
+                )
+            })
+            .collect();
         self.last_op = LastOp::Other;
         let token = match self.begin_transaction(label) {
             Ok(token) => token,
             Err(error) => {
-                if error == rustpy_text::HistoryError::ReadOnly { self.read_only_refused = true; }
+                if error == rustpy_text::HistoryError::ReadOnly {
+                    self.read_only_refused = true;
+                }
                 return false;
             }
         };
         if self.apply(sorted, carets, EditGroup::Separate, Some(label)) {
-            self.commit_transaction(token).expect("the command owns the innermost transaction");
+            self.commit_transaction(token)
+                .expect("the command owns the innermost transaction");
             true
         } else {
-            self.rollback_transaction(token).expect("the rejected command owns its transaction");
+            self.rollback_transaction(token)
+                .expect("the rejected command owns its transaction");
             false
         }
     }
@@ -1149,9 +1577,11 @@ impl EditorState {
                 }
             }
         }
-        blocks.dedup_by(|next, prev| next.0 <= prev.1 + 1 && {
-            prev.1 = prev.1.max(next.1);
-            true
+        blocks.dedup_by(|next, prev| {
+            next.0 <= prev.1 + 1 && {
+                prev.1 = prev.1.max(next.1);
+                true
+            }
         });
         blocks
     }
@@ -1174,11 +1604,15 @@ pub fn map_offset(edits: &[Edit], off: TextSize, after: bool) -> TextSize {
         if e.range.is_empty() {
             if off == e.range.start() {
                 // Insertion exactly at `off`: stay before it unless `after`.
-                return TextSize::new((base + if after { e.text.len() as i64 } else { 0 }).max(0) as u32);
+                return TextSize::new(
+                    (base + if after { e.text.len() as i64 } else { 0 }).max(0) as u32
+                );
             }
         } else if off < e.range.end() {
             // Strictly inside a replaced range.
-            return TextSize::new((base + if after { e.text.len() as i64 } else { 0 }).max(0) as u32);
+            return TextSize::new(
+                (base + if after { e.text.len() as i64 } else { 0 }).max(0) as u32
+            );
         } else if off == e.range.end() {
             // Right after a replaced range: follows the replacement text.
             return TextSize::new((base + e.text.len() as i64).max(0) as u32);
@@ -1198,7 +1632,11 @@ mod map_tests {
 
     #[test]
     fn maps_offsets_through_edits() {
-        let edits = vec![Edit::insert(ts(1), "XX"), Edit::replace(TextRange::new(ts(4), ts(6)), "Y"), Edit::delete(TextRange::new(ts(8), ts(9)))];
+        let edits = vec![
+            Edit::insert(ts(1), "XX"),
+            Edit::replace(TextRange::new(ts(4), ts(6)), "Y"),
+            Edit::delete(TextRange::new(ts(8), ts(9))),
+        ];
         assert_eq!(map_offset(&edits, ts(0), false), ts(0));
         assert_eq!(map_offset(&edits, ts(1), false), ts(1));
         assert_eq!(map_offset(&edits, ts(1), true), ts(3));
@@ -1218,14 +1656,26 @@ mod map_tests {
         let mut e = EditorState::from_text(src, Language::Python);
         e.set_carets(vec![Caret::at(ts(src.len() as u32))]);
         let at = |s: &str| ts(src.find(s).unwrap() as u32);
-        let edits = vec![(TextRange::new(at("Use"), ts(src.len() as u32)), "User".to_string()), (TextRange::empty(at("\n\nUse")), "\nfrom app.models import User".to_string())];
+        let edits = vec![
+            (
+                TextRange::new(at("Use"), ts(src.len() as u32)),
+                "User".to_string(),
+            ),
+            (
+                TextRange::empty(at("\n\nUse")),
+                "\nfrom app.models import User".to_string(),
+            ),
+        ];
         assert!(e.apply_text_edits(edits, "Complete with import"));
         let text = e.doc.text();
         assert_eq!(text, "import os\nfrom app.models import User\n\nUser");
-        assert_eq!(e.primary().head(), ts(text.len() as u32), "the caret stays after the completed name");
+        assert_eq!(
+            e.primary().head(),
+            ts(text.len() as u32),
+            "the caret stays after the completed name"
+        );
     }
 }
-
 
 /// Replaces the parts of `spans` inside `range` with `overlay` (sorted, non-overlapping result).
 fn overlay_spans(spans: Vec<Span>, range: TextRange, overlay: Vec<Span>) -> Vec<Span> {
@@ -1236,38 +1686,112 @@ fn overlay_spans(spans: Vec<Span>, range: TextRange, overlay: Vec<Span>) -> Vec<
             continue;
         }
         if s.range.start() < range.start() {
-            out.push(Span { range: TextRange::new(s.range.start(), range.start()), tag: s.tag });
+            out.push(Span {
+                range: TextRange::new(s.range.start(), range.start()),
+                tag: s.tag,
+            });
         }
         // Inside the injected range: keep the base tag only for gaps between overlay tokens.
         let mut cursor = s.range.start().max(range.start());
         let inner_end = s.range.end().min(range.end());
         let start_cursor = cursor;
-        for o in overlay.iter().filter(|o| o.range.start() >= start_cursor && o.range.end() <= inner_end) {
+        for o in overlay
+            .iter()
+            .filter(|o| o.range.start() >= start_cursor && o.range.end() <= inner_end)
+        {
             if o.range.start() < cursor {
                 continue;
             }
             if o.range.start() > cursor {
-                out.push(Span { range: TextRange::new(cursor, o.range.start()), tag: s.tag });
+                out.push(Span {
+                    range: TextRange::new(cursor, o.range.start()),
+                    tag: s.tag,
+                });
             }
             out.push(*o);
             cursor = o.range.end();
         }
         if cursor < inner_end {
-            out.push(Span { range: TextRange::new(cursor, inner_end), tag: s.tag });
+            out.push(Span {
+                range: TextRange::new(cursor, inner_end),
+                tag: s.tag,
+            });
         }
         if s.range.end() > range.end() {
-            out.push(Span { range: TextRange::new(range.end(), s.range.end()), tag: s.tag });
+            out.push(Span {
+                range: TextRange::new(range.end(), s.range.end()),
+                tag: s.tag,
+            });
         }
     }
     out.sort_by_key(|s| s.range.start());
     out
 }
 
-
 /// Cython-only keywords and C types layered over Python highlighting.
 fn cython_keyword_spans(text: &str) -> Vec<Span> {
-    const KEYWORDS: &[&str] = &["cdef", "cpdef", "ctypedef", "cimport", "nogil", "gil", "inline", "extern", "struct", "union", "enum", "readonly", "public", "api", "packed", "fused", "include", "DEF", "IF", "ELIF", "ELSE", "noexcept", "sizeof", "NULL", "cppclass", "namespace", "const", "volatile"];
-    const TYPES: &[&str] = &["int", "long", "short", "char", "double", "float", "bint", "size_t", "Py_ssize_t", "unsigned", "signed", "void", "object", "list", "dict", "str", "bytes", "complex", "Py_UCS4", "Py_UNICODE", "Py_hash_t", "ssize_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t"];
+    const KEYWORDS: &[&str] = &[
+        "cdef",
+        "cpdef",
+        "ctypedef",
+        "cimport",
+        "nogil",
+        "gil",
+        "inline",
+        "extern",
+        "struct",
+        "union",
+        "enum",
+        "readonly",
+        "public",
+        "api",
+        "packed",
+        "fused",
+        "include",
+        "DEF",
+        "IF",
+        "ELIF",
+        "ELSE",
+        "noexcept",
+        "sizeof",
+        "NULL",
+        "cppclass",
+        "namespace",
+        "const",
+        "volatile",
+    ];
+    const TYPES: &[&str] = &[
+        "int",
+        "long",
+        "short",
+        "char",
+        "double",
+        "float",
+        "bint",
+        "size_t",
+        "Py_ssize_t",
+        "unsigned",
+        "signed",
+        "void",
+        "object",
+        "list",
+        "dict",
+        "str",
+        "bytes",
+        "complex",
+        "Py_UCS4",
+        "Py_UNICODE",
+        "Py_hash_t",
+        "ssize_t",
+        "int8_t",
+        "int16_t",
+        "int32_t",
+        "int64_t",
+        "uint8_t",
+        "uint16_t",
+        "uint32_t",
+        "uint64_t",
+    ];
     let mut out = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -1291,9 +1815,18 @@ fn cython_keyword_spans(text: &str) -> Vec<Span> {
             i += 1;
         }
         let word = &text[start..i];
-        let tag = if KEYWORDS.contains(&word) { Some(HighlightTag::Keyword) } else if TYPES.contains(&word) && word != "object" { Some(HighlightTag::Builtin) } else { None };
+        let tag = if KEYWORDS.contains(&word) {
+            Some(HighlightTag::Keyword)
+        } else if TYPES.contains(&word) && word != "object" {
+            Some(HighlightTag::Builtin)
+        } else {
+            None
+        };
         if let Some(tag) = tag {
-            out.push(Span { range: TextRange::new(TextSize::new(start as u32), TextSize::new(i as u32)), tag });
+            out.push(Span {
+                range: TextRange::new(TextSize::new(start as u32), TextSize::new(i as u32)),
+                tag,
+            });
         }
     }
     out
@@ -1301,9 +1834,32 @@ fn cython_keyword_spans(text: &str) -> Vec<Span> {
 
 /// Recolors bracket tokens by nesting depth (outside strings and comments).
 fn with_rainbow_brackets(spans: Vec<Span>, text: &str) -> Vec<Span> {
-    let tags = [HighlightTag::Rainbow1, HighlightTag::Rainbow2, HighlightTag::Rainbow3, HighlightTag::Rainbow4, HighlightTag::Rainbow5, HighlightTag::Rainbow6];
+    let tags = [
+        HighlightTag::Rainbow1,
+        HighlightTag::Rainbow2,
+        HighlightTag::Rainbow3,
+        HighlightTag::Rainbow4,
+        HighlightTag::Rainbow5,
+        HighlightTag::Rainbow6,
+    ];
     // Offsets covered by strings/comments are skipped.
-    let mut skip: Vec<(usize, usize)> = spans.iter().filter(|s| matches!(s.tag, HighlightTag::String | HighlightTag::Bytes | HighlightTag::FString | HighlightTag::FStringBrace | HighlightTag::EscapeSequence | HighlightTag::Docstring | HighlightTag::Comment | HighlightTag::TodoComment)).map(|s| (usize::from(s.range.start()), usize::from(s.range.end()))).collect();
+    let mut skip: Vec<(usize, usize)> = spans
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.tag,
+                HighlightTag::String
+                    | HighlightTag::Bytes
+                    | HighlightTag::FString
+                    | HighlightTag::FStringBrace
+                    | HighlightTag::EscapeSequence
+                    | HighlightTag::Docstring
+                    | HighlightTag::Comment
+                    | HighlightTag::TodoComment
+            )
+        })
+        .map(|s| (usize::from(s.range.start()), usize::from(s.range.end())))
+        .collect();
     skip.sort();
     let mut depth: usize = 0;
     let mut overlay = Vec::new();
@@ -1327,7 +1883,10 @@ fn with_rainbow_brackets(spans: Vec<Span>, text: &str) -> Vec<Span> {
             }
             _ => continue,
         };
-        overlay.push(Span { range: TextRange::new(TextSize::new(i as u32), TextSize::new(i as u32 + 1)), tag });
+        overlay.push(Span {
+            range: TextRange::new(TextSize::new(i as u32), TextSize::new(i as u32 + 1)),
+            tag,
+        });
     }
     apply_overlay(spans, overlay)
 }
@@ -1351,13 +1910,19 @@ fn apply_overlay(base: Vec<Span>, mut overlay: Vec<Span>) -> Vec<Span> {
         while k < overlay.len() && overlay[k].range.start() < s.range.end() {
             let o = overlay[k].range;
             if o.start() > cursor {
-                out.push(Span { range: TextRange::new(cursor, o.start()), tag: s.tag });
+                out.push(Span {
+                    range: TextRange::new(cursor, o.start()),
+                    tag: s.tag,
+                });
             }
             cursor = cursor.max(o.end());
             k += 1;
         }
         if cursor < s.range.end() {
-            out.push(Span { range: TextRange::new(cursor, s.range.end()), tag: s.tag });
+            out.push(Span {
+                range: TextRange::new(cursor, s.range.end()),
+                tag: s.tag,
+            });
         }
     }
     out.extend(overlay);
@@ -1370,16 +1935,39 @@ mod overlay_tests {
     use super::*;
 
     fn sp(a: u32, b: u32, tag: HighlightTag) -> Span {
-        Span { range: TextRange::new(TextSize::new(a), TextSize::new(b)), tag }
+        Span {
+            range: TextRange::new(TextSize::new(a), TextSize::new(b)),
+            tag,
+        }
     }
 
     #[test]
     fn overlay_fills_gaps_and_splits_base() {
-        let base = vec![sp(0, 4, HighlightTag::Keyword), sp(10, 20, HighlightTag::String)];
-        let over = vec![sp(5, 6, HighlightTag::Rainbow1), sp(12, 13, HighlightTag::Rainbow2), sp(19, 22, HighlightTag::Rainbow3)];
+        let base = vec![
+            sp(0, 4, HighlightTag::Keyword),
+            sp(10, 20, HighlightTag::String),
+        ];
+        let over = vec![
+            sp(5, 6, HighlightTag::Rainbow1),
+            sp(12, 13, HighlightTag::Rainbow2),
+            sp(19, 22, HighlightTag::Rainbow3),
+        ];
         let out = apply_overlay(base, over);
-        let got: Vec<(u32, u32, HighlightTag)> = out.iter().map(|s| (u32::from(s.range.start()), u32::from(s.range.end()), s.tag)).collect();
-        assert_eq!(got, vec![(0, 4, HighlightTag::Keyword), (5, 6, HighlightTag::Rainbow1), (10, 12, HighlightTag::String), (12, 13, HighlightTag::Rainbow2), (13, 19, HighlightTag::String), (19, 22, HighlightTag::Rainbow3)]);
+        let got: Vec<(u32, u32, HighlightTag)> = out
+            .iter()
+            .map(|s| (u32::from(s.range.start()), u32::from(s.range.end()), s.tag))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 4, HighlightTag::Keyword),
+                (5, 6, HighlightTag::Rainbow1),
+                (10, 12, HighlightTag::String),
+                (12, 13, HighlightTag::Rainbow2),
+                (13, 19, HighlightTag::String),
+                (19, 22, HighlightTag::Rainbow3)
+            ]
+        );
     }
 
     #[test]
@@ -1387,8 +1975,20 @@ mod overlay_tests {
         let text = "f(a[1], '(')";
         let base = vec![sp(8, 11, HighlightTag::String)];
         let out = with_rainbow_brackets(base, text);
-        let brackets: Vec<(u32, HighlightTag)> = out.iter().filter(|s| s.tag != HighlightTag::String).map(|s| (u32::from(s.range.start()), s.tag)).collect();
-        assert_eq!(brackets, vec![(1, HighlightTag::Rainbow1), (3, HighlightTag::Rainbow2), (5, HighlightTag::Rainbow2), (11, HighlightTag::Rainbow1)]);
+        let brackets: Vec<(u32, HighlightTag)> = out
+            .iter()
+            .filter(|s| s.tag != HighlightTag::String)
+            .map(|s| (u32::from(s.range.start()), s.tag))
+            .collect();
+        assert_eq!(
+            brackets,
+            vec![
+                (1, HighlightTag::Rainbow1),
+                (3, HighlightTag::Rainbow2),
+                (5, HighlightTag::Rainbow2),
+                (11, HighlightTag::Rainbow1)
+            ]
+        );
     }
 }
 

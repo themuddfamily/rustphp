@@ -26,13 +26,22 @@ pub struct SavePolicy {
 impl SavePolicy {
     /// `trim_trailing_whitespace` (true = all lines, false = none) and
     /// `insert_final_newline` win over the settings.
-    pub fn resolve(strip_setting: StripTrailing, ensure_newline: bool, ec: &EditorConfigProps) -> Self {
+    pub fn resolve(
+        strip_setting: StripTrailing,
+        ensure_newline: bool,
+        ec: &EditorConfigProps,
+    ) -> Self {
         let strip = match ec.trim_trailing_whitespace {
             Some(true) => StripTrailing::All,
             Some(false) => StripTrailing::None,
             None => strip_setting,
         };
-        Self { strip, final_newline: ec.insert_final_newline.unwrap_or(ensure_newline), line_ending: ec.end_of_line.as_deref().and_then(parse_end_of_line), encoding: ec.charset.as_deref().and_then(parse_charset) }
+        Self {
+            strip,
+            final_newline: ec.insert_final_newline.unwrap_or(ensure_newline),
+            line_ending: ec.end_of_line.as_deref().and_then(parse_end_of_line),
+            encoding: ec.charset.as_deref().and_then(parse_charset),
+        }
     }
 }
 
@@ -65,21 +74,41 @@ pub fn can_encode(text: &str, encoding: Encoding) -> bool {
 
 /// 0-based lines of `new` that are not unchanged lines of `old` (inserted or edited).
 pub fn changed_lines(old: &str, new: &str) -> HashSet<usize> {
-    let diff = similar::TextDiff::configure().timeout(std::time::Duration::from_millis(500)).diff_lines(old, new);
-    diff.iter_all_changes().filter(|c| c.tag() == similar::ChangeTag::Insert).filter_map(|c| c.new_index()).collect()
+    let diff = similar::TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(500))
+        .diff_lines(old, new);
+    diff.iter_all_changes()
+        .filter(|c| c.tag() == similar::ChangeTag::Insert)
+        .filter_map(|c| c.new_index())
+        .collect()
 }
 
 /// Ranges of Python string-literal tokens (their content may end lines with
 /// significant whitespace).
 pub fn python_string_ranges(text: &str) -> Vec<TextRange> {
     use rustpy_syntax::SyntaxKind;
-    rustpy_syntax::tokenize(text).0.into_iter().filter(|t| matches!(t.kind, SyntaxKind::STRING | SyntaxKind::FSTRING_MIDDLE | SyntaxKind::TSTRING_MIDDLE)).map(|t| t.range).collect()
+    rustpy_syntax::tokenize(text)
+        .0
+        .into_iter()
+        .filter(|t| {
+            matches!(
+                t.kind,
+                SyntaxKind::STRING | SyntaxKind::FSTRING_MIDDLE | SyntaxKind::TSTRING_MIDDLE
+            )
+        })
+        .map(|t| t.range)
+        .collect()
 }
 
 /// Deletions of trailing spaces and tabs on `lines` (every line when `None`),
 /// except on the `keep` lines (the caret lines) and where the whitespace lies
 /// inside one of the sorted `strings` ranges (multi-line string literals).
-pub fn trailing_ws_edits(doc: &Document, lines: Option<&HashSet<usize>>, keep: &HashSet<usize>, strings: &[TextRange]) -> Vec<Edit> {
+pub fn trailing_ws_edits(
+    doc: &Document,
+    lines: Option<&HashSet<usize>>,
+    keep: &HashSet<usize>,
+    strings: &[TextRange],
+) -> Vec<Edit> {
     let count = doc.line_count();
     let candidates: Vec<usize> = match lines {
         Some(set) => {
@@ -100,7 +129,10 @@ pub fn trailing_ws_edits(doc: &Document, lines: Option<&HashSet<usize>>, keep: &
             continue;
         }
         let start = doc.line_range(line).start();
-        let range = TextRange::new(start + TextSize::new(trimmed as u32), start + TextSize::new(text.len() as u32));
+        let range = TextRange::new(
+            start + TextSize::new(trimmed as u32),
+            start + TextSize::new(text.len() as u32),
+        );
         let i = strings.partition_point(|s| s.start() < range.end());
         if i > 0 && strings[i - 1].end() > range.start() {
             continue;
@@ -114,11 +146,21 @@ pub fn trailing_ws_edits(doc: &Document, lines: Option<&HashSet<usize>>, keep: &
 /// and the final line break, in document order. `disk_text` is the file's
 /// current content, which decides the "modified lines" (`None`: a new file,
 /// every line counts as modified).
-pub fn save_edits(doc: &Document, policy: &SavePolicy, disk_text: Option<&str>, keep: &HashSet<usize>, strings: &[TextRange]) -> Vec<Edit> {
+pub fn save_edits(
+    doc: &Document,
+    policy: &SavePolicy,
+    disk_text: Option<&str>,
+    keep: &HashSet<usize>,
+    strings: &[TextRange],
+) -> Vec<Edit> {
     let mut edits = match (policy.strip, disk_text) {
         (StripTrailing::None, _) => Vec::new(),
-        (StripTrailing::ModifiedLines, Some(old)) => trailing_ws_edits(doc, Some(&changed_lines(old, &doc.text())), keep, strings),
-        (StripTrailing::All | StripTrailing::ModifiedLines, _) => trailing_ws_edits(doc, None, keep, strings),
+        (StripTrailing::ModifiedLines, Some(old)) => {
+            trailing_ws_edits(doc, Some(&changed_lines(old, &doc.text())), keep, strings)
+        }
+        (StripTrailing::All | StripTrailing::ModifiedLines, _) => {
+            trailing_ws_edits(doc, None, keep, strings)
+        }
     };
     if policy.final_newline && !doc.is_empty() && doc.char_before(doc.len()) != Some('\n') {
         edits.push(Edit::insert(doc.len(), "\n"));
@@ -136,7 +178,13 @@ pub fn safe_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Rejects unacknowledged disk changes, preserving both disk and editor bytes.
 /// The revision is checked again before replacement. Portable filesystems offer
 /// no compare-and-swap rename: another process can still write after that check.
-pub fn checked_write(vfs: &rustpy_core::vfs::Vfs, path: &Path, bytes: &[u8], expected: Option<rustpy_core::vfs::ContentRevision>, limits: rustpy_core::vfs::ReadLimits) -> std::io::Result<rustpy_core::vfs::ContentRevision> {
+pub fn checked_write(
+    vfs: &rustpy_core::vfs::Vfs,
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<rustpy_core::vfs::ContentRevision>,
+    limits: rustpy_core::vfs::ReadLimits,
+) -> std::io::Result<rustpy_core::vfs::ContentRevision> {
     let check = || {
         let observed = match vfs.read(path, limits) {
             Ok(snapshot) => Some(snapshot.revision),
@@ -144,7 +192,10 @@ pub fn checked_write(vfs: &rustpy_core::vfs::Vfs, path: &Path, bytes: &[u8], exp
             Err(error) => return Err(error),
         };
         if observed != expected {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "file changed on disk; reload or explicitly Keep the editor version before saving"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "file changed on disk; reload or explicitly Keep the editor version before saving",
+            ));
         }
         Ok(())
     };
@@ -152,15 +203,33 @@ pub fn checked_write(vfs: &rustpy_core::vfs::Vfs, path: &Path, bytes: &[u8], exp
     write_impl(path, bytes, check)?;
     Ok(rustpy_core::vfs::ContentRevision::of(bytes))
 }
-fn write_impl(path: &Path, bytes: &[u8], check: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+fn write_impl(
+    path: &Path,
+    bytes: &[u8],
+    check: impl Fn() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let target = rustpy_core::vfs::normalize_path(path);
-    let meta = match std::fs::metadata(&target) { Ok(m) => Some(m), Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, Err(e) => return Err(e) };
+    let meta = match std::fs::metadata(&target) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
     let mut _original = None;
     if let Some(meta) = &meta {
-        if !meta.is_file() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")); }
-        if meta.permissions().readonly() { return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "file is read-only")); }
+        if !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        if meta.permissions().readonly() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "file is read-only",
+            ));
+        }
         _original = Some(rustpy_core::vfs::open_regular_file_for_write(&target)?);
     }
     #[cfg(unix)]
@@ -174,12 +243,24 @@ fn write_impl(path: &Path, bytes: &[u8], check: impl Fn() -> std::io::Result<()>
             return file.sync_all();
         }
     }
-    let dir = target.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no parent directory"))?;
-    let name = target.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
+    let dir = target.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "no parent directory")
+    })?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
     let (tmp, mut file) = loop {
         let nonce = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = dir.join(format!(".{}.rustpy-save-{}-{nonce}", name.to_string_lossy(), std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        let tmp = dir.join(format!(
+            ".{}.rustpy-save-{}-{nonce}",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
             Ok(file) => break (tmp, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -187,13 +268,17 @@ fn write_impl(path: &Path, bytes: &[u8], check: impl Fn() -> std::io::Result<()>
     };
     let result = (|| {
         file.write_all(bytes)?;
-        if let Some(meta) = &meta { file.set_permissions(meta.permissions())?; }
+        if let Some(meta) = &meta {
+            file.set_permissions(meta.permissions())?;
+        }
         file.sync_all()?;
         check()?;
         std::fs::rename(&tmp, &target)
     })();
     drop(file);
-    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
     result
 }
 
@@ -202,11 +287,17 @@ mod tests {
     use super::*;
 
     fn apply(doc: &mut Document, edits: Vec<Edit>) {
-        doc.edit(edits, &[], &[], rustpy_text::EditGroup::Separate, None).unwrap();
+        doc.edit(edits, &[], &[], rustpy_text::EditGroup::Separate, None)
+            .unwrap();
     }
 
     fn policy(strip: StripTrailing, final_newline: bool) -> SavePolicy {
-        SavePolicy { strip, final_newline, line_ending: None, encoding: None }
+        SavePolicy {
+            strip,
+            final_newline,
+            line_ending: None,
+            encoding: None,
+        }
     }
 
     #[test]
@@ -222,15 +313,37 @@ mod tests {
     fn strips_only_modified_lines() {
         let disk = "keep  \nold\n";
         let mut doc = Document::new("keep  \nnew  \nadded \n");
-        let edits = save_edits(&doc, &policy(StripTrailing::ModifiedLines, false), Some(disk), &HashSet::new(), &[]);
+        let edits = save_edits(
+            &doc,
+            &policy(StripTrailing::ModifiedLines, false),
+            Some(disk),
+            &HashSet::new(),
+            &[],
+        );
         apply(&mut doc, edits);
-        assert_eq!(doc.text(), "keep  \nnew\nadded\n", "the untouched line keeps its spaces");
+        assert_eq!(
+            doc.text(),
+            "keep  \nnew\nadded\n",
+            "the untouched line keeps its spaces"
+        );
         // A new file: every line counts as modified.
         let mut fresh = Document::new("x  \n");
-        let edits = save_edits(&fresh, &policy(StripTrailing::ModifiedLines, false), None, &HashSet::new(), &[]);
+        let edits = save_edits(
+            &fresh,
+            &policy(StripTrailing::ModifiedLines, false),
+            None,
+            &HashSet::new(),
+            &[],
+        );
         apply(&mut fresh, edits);
         assert_eq!(fresh.text(), "x\n");
-        let none = save_edits(&Document::new("x  \n"), &policy(StripTrailing::None, true), None, &HashSet::new(), &[]);
+        let none = save_edits(
+            &Document::new("x  \n"),
+            &policy(StripTrailing::None, true),
+            None,
+            &HashSet::new(),
+            &[],
+        );
         assert!(none.is_empty());
     }
 
@@ -239,7 +352,13 @@ mod tests {
         let text = "s = \"\"\"line  \nmore \"\"\"  \nx = 1  \n";
         let mut doc = Document::new(text);
         let strings = python_string_ranges(text);
-        let edits = save_edits(&doc, &policy(StripTrailing::All, true), None, &HashSet::new(), &strings);
+        let edits = save_edits(
+            &doc,
+            &policy(StripTrailing::All, true),
+            None,
+            &HashSet::new(),
+            &strings,
+        );
         apply(&mut doc, edits);
         assert_eq!(doc.text(), "s = \"\"\"line  \nmore \"\"\"\nx = 1\n");
     }
@@ -247,21 +366,69 @@ mod tests {
     #[test]
     fn final_newline_with_stripped_last_line() {
         let mut doc = Document::new("a\nb  ");
-        let edits = save_edits(&doc, &policy(StripTrailing::All, true), None, &HashSet::new(), &[]);
+        let edits = save_edits(
+            &doc,
+            &policy(StripTrailing::All, true),
+            None,
+            &HashSet::new(),
+            &[],
+        );
         apply(&mut doc, edits);
         assert_eq!(doc.text(), "a\nb\n");
-        assert!(save_edits(&Document::new(""), &policy(StripTrailing::All, true), None, &HashSet::new(), &[]).is_empty(), "empty files stay empty");
+        assert!(
+            save_edits(
+                &Document::new(""),
+                &policy(StripTrailing::All, true),
+                None,
+                &HashSet::new(),
+                &[]
+            )
+            .is_empty(),
+            "empty files stay empty"
+        );
     }
 
     #[test]
     fn editorconfig_wins_over_the_settings() {
-        let ec = EditorConfigProps { trim_trailing_whitespace: Some(false), insert_final_newline: Some(false), end_of_line: Some("CRLF".into()), charset: Some("utf-8-bom".into()), ..Default::default() };
+        let ec = EditorConfigProps {
+            trim_trailing_whitespace: Some(false),
+            insert_final_newline: Some(false),
+            end_of_line: Some("CRLF".into()),
+            charset: Some("utf-8-bom".into()),
+            ..Default::default()
+        };
         let p = SavePolicy::resolve(StripTrailing::All, true, &ec);
-        assert_eq!(p, SavePolicy { strip: StripTrailing::None, final_newline: false, line_ending: Some(LineEnding::CrLf), encoding: Some(Encoding::Utf8Bom) });
-        let ec = EditorConfigProps { trim_trailing_whitespace: Some(true), ..Default::default() };
-        assert_eq!(SavePolicy::resolve(StripTrailing::ModifiedLines, true, &ec).strip, StripTrailing::All);
-        let p = SavePolicy::resolve(StripTrailing::ModifiedLines, true, &EditorConfigProps::default());
-        assert_eq!(p, SavePolicy { strip: StripTrailing::ModifiedLines, final_newline: true, line_ending: None, encoding: None });
+        assert_eq!(
+            p,
+            SavePolicy {
+                strip: StripTrailing::None,
+                final_newline: false,
+                line_ending: Some(LineEnding::CrLf),
+                encoding: Some(Encoding::Utf8Bom)
+            }
+        );
+        let ec = EditorConfigProps {
+            trim_trailing_whitespace: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            SavePolicy::resolve(StripTrailing::ModifiedLines, true, &ec).strip,
+            StripTrailing::All
+        );
+        let p = SavePolicy::resolve(
+            StripTrailing::ModifiedLines,
+            true,
+            &EditorConfigProps::default(),
+        );
+        assert_eq!(
+            p,
+            SavePolicy {
+                strip: StripTrailing::ModifiedLines,
+                final_newline: true,
+                line_ending: None,
+                encoding: None
+            }
+        );
         assert_eq!(parse_charset("latin1"), Some(Encoding::Latin1));
         assert!(can_encode("café", Encoding::Latin1) && !can_encode("€", Encoding::Latin1));
     }
@@ -270,7 +437,11 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("rustpy-{name}-{}-{:?}", std::process::id(), std::thread::current().id()));
+            let dir = std::env::temp_dir().join(format!(
+                "rustpy-{name}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -288,26 +459,51 @@ mod tests {
 
     #[test]
     fn checked_save_conflicts_and_atomic_failures_leave_original_bytes() {
-        let dir = TempDir::new("checked-write"); let path = dir.path().join("m.py");
+        let dir = TempDir::new("checked-write");
+        let path = dir.path().join("m.py");
         std::fs::write(&path, b"initial").unwrap();
-        let vfs = rustpy_core::vfs::Vfs::new(); let limits = rustpy_core::vfs::ReadLimits::default();
-        let first = vfs.read(&path, limits).unwrap(); std::fs::write(&path, b"external").unwrap();
+        let vfs = rustpy_core::vfs::Vfs::new();
+        let limits = rustpy_core::vfs::ReadLimits::default();
+        let first = vfs.read(&path, limits).unwrap();
+        std::fs::write(&path, b"external").unwrap();
         assert!(checked_write(&vfs, &path, b"editor", Some(first.revision), limits).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"external");
-        let result = write_impl(&path, b"replacement", || Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "late failure")));
-        assert!(result.is_err()); assert_eq!(std::fs::read(&path).unwrap(), b"external");
+        let result = write_impl(&path, b"replacement", || {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "late failure",
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"external");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        let current = vfs.read(&path, limits).unwrap(); assert!(checked_write(&vfs, &path, b"editor", Some(current.revision), limits).is_ok());
+        let current = vfs.read(&path, limits).unwrap();
+        assert!(checked_write(&vfs, &path, b"editor", Some(current.revision), limits).is_ok());
         assert_eq!(std::fs::read(&path).unwrap(), b"editor");
     }
     #[test]
     fn concurrent_safe_writes_use_unique_temps_and_never_partial_replacements() {
-        let dir = TempDir::new("concurrent-write"); let path = dir.path().join("m.py"); std::fs::write(&path, b"initial").unwrap();
-        let old_temp = dir.path().join(format!(".m.py.rustpy-save-{}", std::process::id())); std::fs::write(&old_temp, b"sentinel").unwrap();
-        let threads: Vec<_> = (1u8..=8).map(|byte| { let path = path.clone(); std::thread::spawn(move || safe_write(&path, &vec![byte; 65536]).unwrap()) }).collect();
-        for thread in threads { thread.join().unwrap(); }
-        let bytes = std::fs::read(&path).unwrap(); assert_eq!(bytes.len(), 65536); assert!(bytes.iter().all(|b| *b == bytes[0]));
-        assert_eq!(std::fs::read(old_temp).unwrap(), b"sentinel"); assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        let dir = TempDir::new("concurrent-write");
+        let path = dir.path().join("m.py");
+        std::fs::write(&path, b"initial").unwrap();
+        let old_temp = dir
+            .path()
+            .join(format!(".m.py.rustpy-save-{}", std::process::id()));
+        std::fs::write(&old_temp, b"sentinel").unwrap();
+        let threads: Vec<_> = (1u8..=8)
+            .map(|byte| {
+                let path = path.clone();
+                std::thread::spawn(move || safe_write(&path, &vec![byte; 65536]).unwrap())
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), 65536);
+        assert!(bytes.iter().all(|b| *b == bytes[0]));
+        assert_eq!(std::fs::read(old_temp).unwrap(), b"sentinel");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -322,21 +518,36 @@ mod tests {
         }
         safe_write(&path, b"new").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temporary file left behind");
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no temporary file left behind"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o750);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o750
+            );
             // A symlink stays a symlink; its target gets the content.
             let link = dir.path().join("link.py");
             std::os::unix::fs::symlink(&path, &link).unwrap();
             safe_write(&link, b"via link").unwrap();
-            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert!(std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "via link");
             // A dangling symlink keeps its identity and creates its target.
-            let missing = dir.path().join("missing.py"); let dangling = dir.path().join("dangling.py");
-            std::os::unix::fs::symlink(&missing, &dangling).unwrap(); safe_write(&dangling, b"created").unwrap();
-            assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+            let missing = dir.path().join("missing.py");
+            let dangling = dir.path().join("dangling.py");
+            std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+            safe_write(&dangling, b"created").unwrap();
+            assert!(std::fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink());
             assert_eq!(std::fs::read(&missing).unwrap(), b"created");
             // Hard links keep sharing the content.
             let hard = dir.path().join("hard.py");

@@ -106,7 +106,13 @@ pub(crate) enum RunMismatch {
 /// `stop == tokens.len()`). Returns a `MODULE`/`BLOCK` node built from
 /// `tokens[..stop]` whose children are the parsed elements, plus the parser
 /// errors; an error if the loop did not stop exactly before `tokens[stop]`.
-pub(crate) fn parse_statement_run(text: &str, tokens: &[Token], list: StatementList, stop: usize, ctx: RunContext) -> Result<(GreenNode, Vec<Diagnostic>), RunMismatch> {
+pub(crate) fn parse_statement_run(
+    text: &str,
+    tokens: &[Token],
+    list: StatementList,
+    stop: usize,
+    ctx: RunContext,
+) -> Result<(GreenNode, Vec<Diagnostic>), RunMismatch> {
     debug_assert!(stop <= tokens.len());
     let mut p = Parser::new(text, tokens);
     p.depth = ctx.depth;
@@ -123,7 +129,14 @@ pub(crate) fn parse_statement_run(text: &str, tokens: &[Token], list: StatementL
     if p.pos != stop_sig {
         return Err(RunMismatch::Overran);
     }
-    m.complete(&mut p, if list == StatementList::Module { MODULE } else { BLOCK });
+    m.complete(
+        &mut p,
+        if list == StatementList::Module {
+            MODULE
+        } else {
+            BLOCK
+        },
+    );
     // The full parse may start the run up to `slack` deeper: it must not reach
     // the nesting limit either.
     if p.max_depth + ctx.slack > MAX_DEPTH {
@@ -183,9 +196,14 @@ impl TokenSet {
 
 #[derive(Debug, Clone)]
 enum Event {
-    Start { kind: SyntaxKind, forward_parent: Option<u32> },
+    Start {
+        kind: SyntaxKind,
+        forward_parent: Option<u32>,
+    },
     Finish,
-    Token { kind: SyntaxKind },
+    Token {
+        kind: SyntaxKind,
+    },
 }
 
 const TOMBSTONE: SyntaxKind = SyntaxKind::__LAST;
@@ -203,13 +221,20 @@ impl Marker {
             _ => unreachable!(),
         }
         p.events.push(Event::Finish);
-        CompletedMarker { pos: self.pos, kind }
+        CompletedMarker {
+            pos: self.pos,
+            kind,
+        }
     }
 
     pub fn abandon(self, p: &mut Parser<'_>) {
         let idx = self.pos as usize;
         if idx == p.events.len() - 1 {
-            if let Some(Event::Start { kind: TOMBSTONE, forward_parent: None }) = p.events.pop() {
+            if let Some(Event::Start {
+                kind: TOMBSTONE,
+                forward_parent: None,
+            }) = p.events.pop()
+            {
                 return;
             }
             unreachable!()
@@ -293,8 +318,25 @@ pub(crate) const BRACKET_COST: u32 = 8;
 
 impl<'a> Parser<'a> {
     fn new(text: &'a str, tokens: &'a [Token]) -> Self {
-        let sig = tokens.iter().enumerate().filter(|(_, t)| !t.kind.is_trivia()).map(|(i, _)| i).collect();
-        Self { text, sig, tokens, pos: 0, events: Vec::with_capacity(tokens.len() * 2), errors: Vec::new(), stall_pos: usize::MAX, stall_steps: 0, depth: 0, max_depth: 0, barry_as_flufl: false }
+        let sig = tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.kind.is_trivia())
+            .map(|(i, _)| i)
+            .collect();
+        Self {
+            text,
+            sig,
+            tokens,
+            pos: 0,
+            events: Vec::with_capacity(tokens.len() * 2),
+            errors: Vec::new(),
+            stall_pos: usize::MAX,
+            stall_steps: 0,
+            depth: 0,
+            max_depth: 0,
+            barry_as_flufl: false,
+        }
     }
 
     fn finish(self) -> (Vec<Event>, Vec<Diagnostic>) {
@@ -342,11 +384,15 @@ impl<'a> Parser<'a> {
 
     /// Byte offset where the current token starts (or EOF).
     pub fn current_start(&self) -> TextSize {
-        self.token(0).map(|t| t.range.start()).unwrap_or_else(|| TextSize::new(self.text.len() as u32))
+        self.token(0)
+            .map(|t| t.range.start())
+            .unwrap_or_else(|| TextSize::new(self.text.len() as u32))
     }
 
     pub fn current_range(&self) -> TextRange {
-        self.token(0).map(|t| t.range).unwrap_or_else(|| TextRange::empty(TextSize::new(self.text.len() as u32)))
+        self.token(0)
+            .map(|t| t.range)
+            .unwrap_or_else(|| TextRange::empty(TextSize::new(self.text.len() as u32)))
     }
 
     /// End offset of the previously consumed token.
@@ -361,7 +407,10 @@ impl<'a> Parser<'a> {
 
     pub fn start(&mut self) -> Marker {
         let pos = self.events.len() as u32;
-        self.events.push(Event::Start { kind: TOMBSTONE, forward_parent: None });
+        self.events.push(Event::Start {
+            kind: TOMBSTONE,
+            forward_parent: None,
+        });
         Marker { pos }
     }
 
@@ -381,7 +430,11 @@ impl<'a> Parser<'a> {
     }
 
     pub fn bump(&mut self, kind: SyntaxKind) {
-        debug_assert!(self.at(kind), "expected {kind:?} but at {:?}", self.current());
+        debug_assert!(
+            self.at(kind),
+            "expected {kind:?} but at {:?}",
+            self.current()
+        );
         self.bump_any();
     }
 
@@ -398,16 +451,27 @@ impl<'a> Parser<'a> {
         if self.eat(kind) {
             return true;
         }
-        let what = kind.text().map(|t| format!("'{t}'")).unwrap_or_else(|| format!("{kind:?}").to_lowercase());
+        let what = kind
+            .text()
+            .map(|t| format!("'{t}'"))
+            .unwrap_or_else(|| format!("{kind:?}").to_lowercase());
         self.push_error(format!("expected {what}"));
         false
     }
 
     /// Records an error at the current token without consuming anything.
     pub fn push_error(&mut self, msg: impl Into<String>) {
-        let range = if self.at(EOF) || self.at(NEWLINE) || self.at(DEDENT) { TextRange::empty(self.prev_end()) } else { self.current_range() };
+        let range = if self.at(EOF) || self.at(NEWLINE) || self.at(DEDENT) {
+            TextRange::empty(self.prev_end())
+        } else {
+            self.current_range()
+        };
         // Avoid duplicate errors at the same position.
-        if self.errors.last().is_some_and(|e| e.range.start() == range.start()) {
+        if self
+            .errors
+            .last()
+            .is_some_and(|e| e.range.start() == range.start())
+        {
             return;
         }
         self.errors.push(Diagnostic::error(range, "syntax", msg));
@@ -437,7 +501,11 @@ impl<'a> Parser<'a> {
     }
 
     pub fn checkpoint(&self) -> Checkpoint {
-        Checkpoint { pos: self.pos, events: self.events.len(), errors: self.errors.len() }
+        Checkpoint {
+            pos: self.pos,
+            events: self.events.len(),
+            errors: self.errors.len(),
+        }
     }
 
     pub fn rewind(&mut self, cp: Checkpoint) {
@@ -578,14 +646,18 @@ impl<'t> TreeBuilder<'t> {
             GreenNode::new(kind.into(), self.children.drain(first..).map(|(_, e)| e))
         } else {
             let bucket = self.nodes.entry(hash).or_default();
-            match bucket.iter().find(|n| n.kind() == kind.into() && same_children(n, &self.children[first..])) {
+            match bucket
+                .iter()
+                .find(|n| n.kind() == kind.into() && same_children(n, &self.children[first..]))
+            {
                 Some(n) => {
                     let n = n.clone();
                     self.children.truncate(first);
                     n
                 }
                 None => {
-                    let n = GreenNode::new(kind.into(), self.children.drain(first..).map(|(_, e)| e));
+                    let n =
+                        GreenNode::new(kind.into(), self.children.drain(first..).map(|(_, e)| e));
                     bucket.push(n.clone());
                     n
                 }
@@ -606,11 +678,14 @@ impl<'t> TreeBuilder<'t> {
 /// Whether `node` has exactly these children (by identity: they are interned).
 fn same_children(node: &GreenNodeData, children: &[(u64, GreenElement)]) -> bool {
     node.children().len() == children.len()
-        && node.children().zip(children).all(|(a, (_, b))| match (a, b) {
-            (NodeOrToken::Node(a), NodeOrToken::Node(b)) => std::ptr::eq(a, &**b),
-            (NodeOrToken::Token(a), NodeOrToken::Token(b)) => std::ptr::eq(a, &**b),
-            _ => false,
-        })
+        && node
+            .children()
+            .zip(children)
+            .all(|(a, (_, b))| match (a, b) {
+                (NodeOrToken::Node(a), NodeOrToken::Node(b)) => std::ptr::eq(a, &**b),
+                (NodeOrToken::Token(a), NodeOrToken::Token(b)) => std::ptr::eq(a, &**b),
+                _ => false,
+            })
 }
 
 // ---------------------------------------------------------------------------
@@ -638,7 +713,14 @@ struct Sink<'a> {
 
 impl<'a> Sink<'a> {
     fn new(text: &'a str, tokens: &'a [Token], events: Vec<Event>) -> Self {
-        Self { text, tokens, token_pos: 0, events, builder: TreeBuilder::default(), depth_offset: 0 }
+        Self {
+            text,
+            tokens,
+            token_pos: 0,
+            events,
+            builder: TreeBuilder::default(),
+            depth_offset: 0,
+        }
     }
 
     /// Builds the tree; a diagnostic is added to `errors` if it had to be
@@ -657,15 +739,24 @@ impl<'a> Sink<'a> {
         for i in 0..events.len() {
             let Some(ev) = events[i].take() else { continue };
             match ev {
-                Event::Start { kind: TOMBSTONE, forward_parent: None } => {}
-                Event::Start { kind, forward_parent } => {
+                Event::Start {
+                    kind: TOMBSTONE,
+                    forward_parent: None,
+                } => {}
+                Event::Start {
+                    kind,
+                    forward_parent,
+                } => {
                     forward_parents.push(kind);
                     let mut idx = i;
                     let mut fp = forward_parent;
                     while let Some(fwd) = fp {
                         idx += fwd as usize;
                         fp = match events[idx].take() {
-                            Some(Event::Start { kind, forward_parent }) => {
+                            Some(Event::Start {
+                                kind,
+                                forward_parent,
+                            }) => {
                                 if kind != TOMBSTONE {
                                     forward_parents.push(kind);
                                 }
@@ -684,7 +775,10 @@ impl<'a> Sink<'a> {
                             depth += 1;
                             opened.push(true);
                         } else {
-                            let here = self.tokens.get(self.token_pos).map_or_else(|| TextRange::empty(TextSize::new(self.text.len() as u32)), |t| t.range);
+                            let here = self.tokens.get(self.token_pos).map_or_else(
+                                || TextRange::empty(TextSize::new(self.text.len() as u32)),
+                                |t| t.range,
+                            );
                             flattened_at.get_or_insert(here);
                             opened.push(false);
                         }
@@ -709,9 +803,17 @@ impl<'a> Sink<'a> {
                 }
             }
         }
-        debug_assert_eq!(self.token_pos, self.tokens.len(), "all tokens must be consumed");
+        debug_assert_eq!(
+            self.token_pos,
+            self.tokens.len(),
+            "all tokens must be consumed"
+        );
         if let Some(range) = flattened_at {
-            errors.push(Diagnostic::error(range, "syntax", "too many nested expressions or blocks"));
+            errors.push(Diagnostic::error(
+                range,
+                "syntax",
+                "too many nested expressions or blocks",
+            ));
         }
         self.builder.finish()
     }
@@ -734,7 +836,11 @@ impl<'a> Sink<'a> {
 
 /// Debug rendering of a syntax tree (used by tests): one node/token per line.
 pub fn debug_tree(node: &SyntaxNode) -> String {
-    fn go(el: rowan::NodeOrToken<SyntaxNode, crate::syntax_kind::SyntaxToken>, depth: usize, out: &mut String) {
+    fn go(
+        el: rowan::NodeOrToken<SyntaxNode, crate::syntax_kind::SyntaxToken>,
+        depth: usize,
+        out: &mut String,
+    ) {
         let pad = "  ".repeat(depth);
         match el {
             rowan::NodeOrToken::Node(n) => {
@@ -745,7 +851,12 @@ pub fn debug_tree(node: &SyntaxNode) -> String {
             }
             rowan::NodeOrToken::Token(t) => {
                 if !t.kind().is_trivia() {
-                    out.push_str(&format!("{pad}{:?}@{:?} {:?}\n", t.kind(), t.text_range(), t.text()));
+                    out.push_str(&format!(
+                        "{pad}{:?}@{:?} {:?}\n",
+                        t.kind(),
+                        t.text_range(),
+                        t.text()
+                    ));
                 }
             }
         }

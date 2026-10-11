@@ -3,7 +3,10 @@
 //! `RustPy/<key>` and persisted per user on this machine.
 
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
-use windows_sys::Win32::Security::Credentials::{CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
+use windows_sys::Win32::Security::Credentials::{
+    CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW,
+    CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+};
 
 use crate::{Backend, SafeError};
 
@@ -60,16 +63,24 @@ impl Backend for CredentialManager {
         // whose blob has `CredentialBlobSize` bytes; it is freed with CredFree.
         let bytes = unsafe {
             let c = &*cred;
-            let blob = if c.CredentialBlob.is_null() { Vec::new() } else { std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec() };
+            let blob = if c.CredentialBlob.is_null() {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec()
+            };
             CredFree(cred as *const _);
             blob
         };
-        String::from_utf8(bytes).map(Some).map_err(|_| SafeError::Failed("Credential Manager: the stored secret is not UTF-8 text".into()))
+        String::from_utf8(bytes).map(Some).map_err(|_| {
+            SafeError::Failed("Credential Manager: the stored secret is not UTF-8 text".into())
+        })
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), SafeError> {
         if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
-            return Err(SafeError::Failed(format!("Credential Manager: secrets are limited to {CRED_MAX_CREDENTIAL_BLOB_SIZE} bytes")));
+            return Err(SafeError::Failed(format!(
+                "Credential Manager: secrets are limited to {CRED_MAX_CREDENTIAL_BLOB_SIZE} bytes"
+            )));
         }
         let mut target = wide(&format!("{PREFIX}{key}"));
         let mut user = wide("RustPy");

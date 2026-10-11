@@ -41,15 +41,24 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub use config::{default_excluded, AutoUpload, DeploymentConfig, Mapping, Server, ServerKind, DEFAULT_EXCLUDED, PLAINTEXT_PASSWORD_WARNING};
+pub use config::{
+    default_excluded, AutoUpload, DeploymentConfig, Mapping, Server, ServerKind, DEFAULT_EXCLUDED,
+    PLAINTEXT_PASSWORD_WARNING,
+};
 pub use exec::{sh_quote, CommandSpec, ExecError, Output};
 pub use ftp::{FtpTarget, FtpTransport};
 pub use glob::{glob_match, is_excluded, ExcludeSet};
 pub use listing::{parse_find_output, parse_list_line, parse_ls_output, parse_mlsd_output};
 pub use local::LocalTransport;
-pub use paths::{join_remote, local_path, mapping_local_root, mapping_remote_root, normalize_remote, remote_file_name, remote_parent, remote_path, web_url};
+pub use paths::{
+    join_remote, local_path, mapping_local_root, mapping_remote_root, normalize_remote,
+    remote_file_name, remote_parent, remote_path, web_url,
+};
 pub use ssh::{RsyncTransport, ScpMode, SftpTransport, SshTarget};
-pub use sync::{collect_files, download_paths, execute_sync, plan_server_sync, plan_sync, plan_sync_with, upload_paths, SyncAction, SyncDirection, SyncItem, SyncOptions};
+pub use sync::{
+    collect_files, download_paths, execute_sync, plan_server_sync, plan_sync, plan_sync_with,
+    upload_paths, SyncAction, SyncDirection, SyncItem, SyncOptions,
+};
 
 /// One entry of a remote directory listing.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -65,11 +74,21 @@ pub struct RemoteEntry {
 
 impl RemoteEntry {
     pub fn file(name: impl Into<String>, size: u64, mtime: Option<i64>) -> Self {
-        Self { name: name.into(), is_dir: false, size, mtime }
+        Self {
+            name: name.into(),
+            is_dir: false,
+            size,
+            mtime,
+        }
     }
 
     pub fn dir(name: impl Into<String>) -> Self {
-        Self { name: name.into(), is_dir: true, size: 0, mtime: None }
+        Self {
+            name: name.into(),
+            is_dir: true,
+            size: 0,
+            mtime: None,
+        }
     }
 }
 
@@ -107,7 +126,11 @@ pub trait Transport: Send + Sync {
 
     /// Every entry below `remote_dir` (names are `/`-separated paths relative to it), skipping
     /// excluded paths; empty when `remote_dir` does not exist.
-    fn list_recursive(&self, remote_dir: &str, excluded: &[String]) -> anyhow::Result<Vec<RemoteEntry>> {
+    fn list_recursive(
+        &self,
+        remote_dir: &str,
+        excluded: &[String],
+    ) -> anyhow::Result<Vec<RemoteEntry>> {
         walk_recursive(self, remote_dir, excluded)
     }
 
@@ -126,13 +149,22 @@ const MAX_WALK_DEPTH: usize = 64;
 pub(crate) const MAX_ENTRIES: usize = 500_000;
 
 /// Generic recursive listing built on [`Transport::list`].
-pub(crate) fn walk_recursive<T: Transport + ?Sized>(transport: &T, remote_dir: &str, excluded: &[String]) -> anyhow::Result<Vec<RemoteEntry>> {
+pub(crate) fn walk_recursive<T: Transport + ?Sized>(
+    transport: &T,
+    remote_dir: &str,
+    excluded: &[String],
+) -> anyhow::Result<Vec<RemoteEntry>> {
     let first = transport.list(remote_dir)?;
     walk_with_root(transport, remote_dir, excluded, first)
 }
 
 /// [`walk_recursive`] with the listing of `remote_dir` itself already done.
-pub(crate) fn walk_with_root<T: Transport + ?Sized>(transport: &T, remote_dir: &str, excluded: &[String], root_entries: Vec<RemoteEntry>) -> anyhow::Result<Vec<RemoteEntry>> {
+pub(crate) fn walk_with_root<T: Transport + ?Sized>(
+    transport: &T,
+    remote_dir: &str,
+    excluded: &[String],
+    root_entries: Vec<RemoteEntry>,
+) -> anyhow::Result<Vec<RemoteEntry>> {
     let set = ExcludeSet::new(excluded);
     let mut out = Vec::new();
     let mut stack: Vec<(String, usize)> = Vec::new();
@@ -149,7 +181,11 @@ pub(crate) fn walk_with_root<T: Transport + ?Sized>(transport: &T, remote_dir: &
             },
         };
         for e in entries {
-            let child = if rel.is_empty() { e.name.clone() } else { format!("{rel}/{}", e.name) };
+            let child = if rel.is_empty() {
+                e.name.clone()
+            } else {
+                format!("{rel}/{}", e.name)
+            };
             if set.is_excluded(&child) {
                 continue;
             }
@@ -169,16 +205,41 @@ pub(crate) fn walk_with_root<T: Transport + ?Sized>(transport: &T, remote_dir: &
 /// Creates the transport for a configured server.
 pub fn transport_for(server: &Server) -> anyhow::Result<Box<dyn Transport>> {
     Ok(match &server.kind {
-        ServerKind::Local { root } => Box::new(LocalTransport::new(root.clone()).with_root_path(&server.root_path)),
-        ServerKind::Sftp { host, port, user, key_file } => Box::new(SftpTransport::new(SshTarget::new(host, *port, user, key_file.clone()), &server.root_path)?),
-        ServerKind::Rsync { host, user, port } => Box::new(RsyncTransport::new(SshTarget::new(host, *port, user, None), &server.root_path)?),
-        ServerKind::Ftp { host, port, user, password, .. } => Box::new(FtpTransport::new(FtpTarget::new(host, *port, user, password.clone()), &server.root_path)?),
+        ServerKind::Local { root } => {
+            Box::new(LocalTransport::new(root.clone()).with_root_path(&server.root_path))
+        }
+        ServerKind::Sftp {
+            host,
+            port,
+            user,
+            key_file,
+        } => Box::new(SftpTransport::new(
+            SshTarget::new(host, *port, user, key_file.clone()),
+            &server.root_path,
+        )?),
+        ServerKind::Rsync { host, user, port } => Box::new(RsyncTransport::new(
+            SshTarget::new(host, *port, user, None),
+            &server.root_path,
+        )?),
+        ServerKind::Ftp {
+            host,
+            port,
+            user,
+            password,
+            ..
+        } => Box::new(FtpTransport::new(
+            FtpTarget::new(host, *port, user, password.clone()),
+            &server.root_path,
+        )?),
     })
 }
 
 /// Current time as Unix seconds.
 pub(crate) fn unix_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Modification time of file metadata as Unix seconds.
@@ -192,11 +253,19 @@ pub(crate) fn mtime_secs(meta: &std::fs::Metadata) -> Option<i64> {
 
 /// Runs `transfer` against a temporary sibling of `local` and moves it into place on success,
 /// so a failed download never clobbers the existing file.
-pub(crate) fn download_via_temp(local: &Path, transfer: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<()> {
+pub(crate) fn download_via_temp(
+    local: &Path,
+    transfer: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     use anyhow::Context as _;
-    let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).ok_or_else(|| anyhow::anyhow!("invalid local path {}", local.display()))?;
+    let name = local
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("invalid local path {}", local.display()))?;
     if let Some(parent) = local.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
     }
     let tmp = local.with_file_name(format!(".{name}.rustpy-part"));
     let _ = std::fs::remove_file(&tmp);
@@ -205,7 +274,8 @@ pub(crate) fn download_via_temp(local: &Path, transfer: impl FnOnce(&Path) -> an
             if !tmp.exists() {
                 anyhow::bail!("the transfer did not create {}", local.display());
             }
-            std::fs::rename(&tmp, local).with_context(|| format!("cannot replace {}", local.display()))
+            std::fs::rename(&tmp, local)
+                .with_context(|| format!("cannot replace {}", local.display()))
         }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -235,7 +305,10 @@ mod tests {
         }
         fn list(&self, dir: &str) -> anyhow::Result<Vec<RemoteEntry>> {
             self.listed.lock().unwrap().push(dir.to_string());
-            self.dirs.get(dir).cloned().ok_or_else(|| anyhow::anyhow!("no such dir {dir}"))
+            self.dirs
+                .get(dir)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("no such dir {dir}"))
         }
         fn delete(&self, _: &str) -> anyhow::Result<()> {
             unimplemented!()
@@ -254,15 +327,52 @@ mod tests {
     #[test]
     fn default_recursive_walk() {
         let mut dirs = HashMap::new();
-        dirs.insert("/srv".to_string(), vec![RemoteEntry::dir("pkg"), RemoteEntry::dir(".git"), RemoteEntry::file("a.py", 1, Some(5))]);
-        dirs.insert("/srv/pkg".to_string(), vec![RemoteEntry::file("m.py", 2, Some(6)), RemoteEntry::file("m.pyc", 2, None), RemoteEntry::dir("sub dir")]);
-        dirs.insert("/srv/pkg/sub dir".to_string(), vec![RemoteEntry::file("x y.txt", 3, None)]);
-        let fake = FakeTree { dirs, listed: Mutex::new(Vec::new()) };
+        dirs.insert(
+            "/srv".to_string(),
+            vec![
+                RemoteEntry::dir("pkg"),
+                RemoteEntry::dir(".git"),
+                RemoteEntry::file("a.py", 1, Some(5)),
+            ],
+        );
+        dirs.insert(
+            "/srv/pkg".to_string(),
+            vec![
+                RemoteEntry::file("m.py", 2, Some(6)),
+                RemoteEntry::file("m.pyc", 2, None),
+                RemoteEntry::dir("sub dir"),
+            ],
+        );
+        dirs.insert(
+            "/srv/pkg/sub dir".to_string(),
+            vec![RemoteEntry::file("x y.txt", 3, None)],
+        );
+        let fake = FakeTree {
+            dirs,
+            listed: Mutex::new(Vec::new()),
+        };
         let got = fake.list_recursive("/srv", &default_excluded()).unwrap();
         let names: Vec<&str> = got.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, ["a.py", "pkg", "pkg/m.py", "pkg/sub dir", "pkg/sub dir/x y.txt"]);
+        assert_eq!(
+            names,
+            [
+                "a.py",
+                "pkg",
+                "pkg/m.py",
+                "pkg/sub dir",
+                "pkg/sub dir/x y.txt"
+            ]
+        );
         assert_eq!(got[2], RemoteEntry::file("pkg/m.py", 2, Some(6)));
-        assert!(!fake.listed.lock().unwrap().iter().any(|d| d.contains(".git")), "excluded dirs are not listed");
+        assert!(
+            !fake
+                .listed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| d.contains(".git")),
+            "excluded dirs are not listed"
+        );
         assert!(fake.list_recursive("/missing", &[]).is_err());
         assert!(!fake.creates_parent_dirs());
     }
@@ -275,7 +385,14 @@ mod tests {
         assert_eq!(t.describe(), "sftp://me@example.com:22");
         let t = transport_for(&Server::rsync("r", "example.com", "", "/srv")).unwrap();
         assert_eq!(t.describe(), "rsync://example.com:22");
-        let t = transport_for(&Server::ftp("f", "ftp.example.com", "bob", Some("pw".into()), "/")).unwrap();
+        let t = transport_for(&Server::ftp(
+            "f",
+            "ftp.example.com",
+            "bob",
+            Some("pw".into()),
+            "/",
+        ))
+        .unwrap();
         assert_eq!(t.describe(), "ftp://bob@ftp.example.com:21");
         assert!(t.creates_parent_dirs());
         assert!(transport_for(&Server::sftp("bad", "-oProxyCommand=x", "me", "/")).is_err());

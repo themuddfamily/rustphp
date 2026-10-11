@@ -36,7 +36,11 @@ pub struct PypiProject {
 
 /// Agent for PyPI with the IDE's proxy and certificate settings (`rustpy_net`).
 fn agent() -> ureq::Agent {
-    rustpy_net::agent_builder(PYPI_URL).timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(15)).user_agent("rustpy-ide/0.1 (+https://github.com/rustpy/rustpy)").build()
+    rustpy_net::agent_builder(PYPI_URL)
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .user_agent("rustpy-ide/0.1 (+https://github.com/rustpy/rustpy)")
+        .build()
 }
 
 /// Fetches the project JSON; `Ok(None)` when the project does not exist.
@@ -49,18 +53,31 @@ fn fetch_project_json(name: &str) -> Result<Option<serde_json::Value>> {
     match agent().get(&url).set("Accept", "application/json").call() {
         Ok(resp) => {
             let mut text = String::new();
-            resp.into_reader().take(64 * 1024 * 1024).read_to_string(&mut text).context("cannot read PyPI response")?;
-            let v: serde_json::Value = serde_json::from_str(&text).context("cannot parse PyPI JSON")?;
+            resp.into_reader()
+                .take(64 * 1024 * 1024)
+                .read_to_string(&mut text)
+                .context("cannot read PyPI response")?;
+            let v: serde_json::Value =
+                serde_json::from_str(&text).context("cannot parse PyPI JSON")?;
             Ok(Some(v))
         }
         Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(ureq::Error::Status(code, resp)) => bail!("PyPI returned HTTP {code} for {name}: {}", resp.status_text()),
-        Err(ureq::Error::Transport(t)) => bail!("cannot reach PyPI: {}", rustpy_net::describe_transport_error(&t)),
+        Err(ureq::Error::Status(code, resp)) => bail!(
+            "PyPI returned HTTP {code} for {name}: {}",
+            resp.status_text()
+        ),
+        Err(ureq::Error::Transport(t)) => bail!(
+            "cannot reach PyPI: {}",
+            rustpy_net::describe_transport_error(&t)
+        ),
     }
 }
 
 fn str_field(info: &serde_json::Value, key: &str) -> String {
-    info.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    info.get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Sorts release strings newest first (PEP 440 order).
@@ -71,7 +88,10 @@ fn sorted_versions(releases: &serde_json::Value) -> Vec<String> {
             m.iter()
                 .filter(|(_, files)| {
                     // Skip releases whose files were all yanked (or that have no files).
-                    files.as_array().is_some_and(|fs| fs.iter().any(|f| !f.get("yanked").and_then(|y| y.as_bool()).unwrap_or(false)))
+                    files.as_array().is_some_and(|fs| {
+                        fs.iter()
+                            .any(|f| !f.get("yanked").and_then(|y| y.as_bool()).unwrap_or(false))
+                    })
                 })
                 .map(|(v, _)| v.clone())
                 .collect()
@@ -83,13 +103,22 @@ fn sorted_versions(releases: &serde_json::Value) -> Vec<String> {
 
 /// Full project information for an exact (normalized) name.
 pub fn pypi_project(name: &str) -> Result<PypiProject> {
-    let json = fetch_project_json(name)?.ok_or_else(|| anyhow!("package `{}` not found on PyPI", name.trim()))?;
+    let json = fetch_project_json(name)?
+        .ok_or_else(|| anyhow!("package `{}` not found on PyPI", name.trim()))?;
     let info = json.get("info").cloned().unwrap_or_default();
     let versions = sorted_versions(json.get("releases").unwrap_or(&serde_json::Value::Null));
     let home_page = {
         let hp = str_field(&info, "home_page");
         if hp.is_empty() {
-            info.get("project_urls").and_then(|u| u.as_object()).and_then(|u| u.get("Homepage").or_else(|| u.get("Home").or_else(|| u.values().next()))).and_then(|v| v.as_str()).unwrap_or("").to_string()
+            info.get("project_urls")
+                .and_then(|u| u.as_object())
+                .and_then(|u| {
+                    u.get("Homepage")
+                        .or_else(|| u.get("Home").or_else(|| u.values().next()))
+                })
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
         } else {
             hp
         }
@@ -110,7 +139,15 @@ pub fn pypi_project(name: &str) -> Result<PypiProject> {
         author: str_field(&info, "author"),
         license,
         requires_python: str_field(&info, "requires_python"),
-        requires_dist: info.get("requires_dist").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        requires_dist: info
+            .get("requires_dist")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
         versions,
     })
 }
@@ -120,12 +157,20 @@ pub fn pypi_project(name: &str) -> Result<PypiProject> {
 /// `Err` only for network/transport problems.
 pub fn search_pypi(query: &str) -> Result<Vec<PypiSummary>> {
     let mut out = Vec::new();
-    for name in query.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).take(5) {
+    for name in query
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .take(5)
+    {
         if let Some(json) = fetch_project_json(name)? {
             let info = json.get("info").cloned().unwrap_or_default();
             let name = str_field(&info, "name");
             if !name.is_empty() && !out.iter().any(|s: &PypiSummary| s.name == name) {
-                out.push(PypiSummary { name, version: str_field(&info, "version"), summary: str_field(&info, "summary") });
+                out.push(PypiSummary {
+                    name,
+                    version: str_field(&info, "version"),
+                    summary: str_field(&info, "summary"),
+                });
             }
         }
     }
@@ -134,8 +179,11 @@ pub fn search_pypi(query: &str) -> Result<Vec<PypiSummary>> {
 
 /// Available (non-yanked) versions of a project, newest first.
 pub fn pypi_versions(name: &str) -> Result<Vec<String>> {
-    let json = fetch_project_json(name)?.ok_or_else(|| anyhow!("package `{}` not found on PyPI", name.trim()))?;
-    Ok(sorted_versions(json.get("releases").unwrap_or(&serde_json::Value::Null)))
+    let json = fetch_project_json(name)?
+        .ok_or_else(|| anyhow!("package `{}` not found on PyPI", name.trim()))?;
+    Ok(sorted_versions(
+        json.get("releases").unwrap_or(&serde_json::Value::Null),
+    ))
 }
 
 #[cfg(test)]
@@ -152,7 +200,10 @@ mod tests {
             "1.5": [{"yanked": true}],
             "0.1": []
         });
-        assert_eq!(sorted_versions(&releases), vec!["2.0rc1", "1.10", "1.2", "1.0"]);
+        assert_eq!(
+            sorted_versions(&releases),
+            vec!["2.0rc1", "1.10", "1.2", "1.0"]
+        );
     }
 
     /// Needs network access: `cargo test -p rustpy-packages -- --ignored`.
@@ -164,7 +215,9 @@ mod tests {
         assert!(!p.versions.is_empty());
         assert!(p.versions.iter().any(|v| v == "2.31.0"));
         assert_eq!(pypi_versions("requests").unwrap()[..3].len(), 3);
-        assert!(search_pypi("definitely-not-a-package-name-xyz-123456").unwrap().is_empty());
+        assert!(search_pypi("definitely-not-a-package-name-xyz-123456")
+            .unwrap()
+            .is_empty());
         assert_eq!(search_pypi("requests").unwrap().len(), 1);
     }
 }

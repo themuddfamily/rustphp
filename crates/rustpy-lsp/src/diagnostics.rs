@@ -6,9 +6,11 @@
 use std::sync::Arc;
 
 use lsp_types::{Diagnostic, DiagnosticSeverity, DiagnosticTag, NumberOrString};
-use rustpy_core::Severity;
-use rustpy_analysis::file_analysis::{self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy};
 pub use rustpy_analysis::file_analysis::Problem;
+use rustpy_analysis::file_analysis::{
+    self, DictionaryActionPolicy, FileAnalysisOptions, StubSupplementPolicy,
+};
+use rustpy_core::Severity;
 
 use crate::snapshot::{DocView, HResult, LspError, Snapshot};
 
@@ -20,8 +22,16 @@ pub fn problems(snap: &Snapshot, doc: &DocView) -> HResult<FileProblems> {
     let file = &doc.file;
     let settings = &snap.config.settings;
     // "Add import" fixes only concern names the file uses.
-    let referenced: std::collections::HashSet<&str> = file.scopes.references.iter().map(|r| r.name.as_str()).collect();
-    let opts = snap.config.inspection_options(snap.index.project_symbols(|n| referenced.contains(n)), snap.python_version);
+    let referenced: std::collections::HashSet<&str> = file
+        .scopes
+        .references
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    let opts = snap.config.inspection_options(
+        snap.index.project_symbols(|n| referenced.contains(n)),
+        snap.python_version,
+    );
     let dictionary = (settings.inspections.spelling && !file.is_stub).then(spell_dictionary);
     let options = FileAnalysisOptions {
         inspections: &opts,
@@ -30,9 +40,12 @@ pub fn problems(snap: &Snapshot, doc: &DocView) -> HResult<FileProblems> {
         stub_supplements: StubSupplementPolicy::InspectionOnly,
         dictionary_actions: DictionaryActionPolicy::ReplacementsOnly,
     };
-    let mut out = file_analysis::analyze_python(&snap.analysis, file, &options, &snap.cancel).map_err(|_| LspError::cancelled())?;
+    let mut out = file_analysis::analyze_python(&snap.analysis, file, &options, &snap.cancel)
+        .map_err(|_| LspError::cancelled())?;
     // Preserve the legacy stub early return and stable supplemental text order.
-    if !file.is_stub { out.sort_by_key(|p| p.diagnostic.range.start()); }
+    if !file.is_stub {
+        out.sort_by_key(|p| p.diagnostic.range.start());
+    }
     snap.check_cancelled()?;
     Ok(out)
 }
@@ -42,7 +55,8 @@ type CachedDictionary = Option<(Option<std::time::SystemTime>, Arc<rustpy_spell:
 
 /// The user dictionary the IDE's spell checker uses (`<config>/dictionary.txt`).
 fn spell_dictionary() -> Arc<rustpy_spell::Dictionary> {
-    static DICT: std::sync::OnceLock<parking_lot::Mutex<CachedDictionary>> = std::sync::OnceLock::new();
+    static DICT: std::sync::OnceLock<parking_lot::Mutex<CachedDictionary>> =
+        std::sync::OnceLock::new();
     let path = rustpy_settings::Settings::config_dir().join("dictionary.txt");
     let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     let mut cell = DICT.get_or_init(Default::default).lock();
@@ -69,7 +83,10 @@ pub fn severity(s: Severity) -> DiagnosticSeverity {
 /// The LSP form of an IDE diagnostic: severity, inspection id as the code,
 /// and the "unnecessary" tag for code PyCharm greys out.
 pub fn to_lsp(d: &rustpy_core::Diagnostic, doc: &DocView, snap: &Snapshot) -> Diagnostic {
-    let unnecessary = matches!(d.code.as_str(), "PyUnusedImports" | "PyUnusedLocal" | "PyUnreachableCode" | "PyRedundantParentheses");
+    let unnecessary = matches!(
+        d.code.as_str(),
+        "PyUnusedImports" | "PyUnusedLocal" | "PyUnreachableCode" | "PyRedundantParentheses"
+    );
     let tags = (unnecessary && snap.caps.diagnostic_tags).then(|| vec![DiagnosticTag::UNNECESSARY]);
     Diagnostic {
         range: doc.index.range(d.range, snap.enc),
@@ -86,7 +103,10 @@ pub fn to_lsp(d: &rustpy_core::Diagnostic, doc: &DocView, snap: &Snapshot) -> Di
 
 pub fn compute(snap: &Snapshot, doc: &DocView) -> HResult<(Vec<Diagnostic>, Arc<FileProblems>)> {
     let problems = problems(snap, doc)?;
-    let diags = problems.iter().map(|p| to_lsp(&p.diagnostic, doc, snap)).collect();
+    let diags = problems
+        .iter()
+        .map(|p| to_lsp(&p.diagnostic, doc, snap))
+        .collect();
     snap.check_cancelled()?;
     Ok((diags, Arc::new(problems)))
 }

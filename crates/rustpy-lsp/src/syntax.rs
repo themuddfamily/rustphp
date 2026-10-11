@@ -40,14 +40,23 @@ pub fn fold_regions(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<F
                 let range = TextRange::new(run[0].start(), run[run.len() - 1].end());
                 let (a, b) = (line_of(range.start()), line_of(range.end()));
                 if b > a {
-                    out.push(FoldRegion { range, first_line: a, last_line: b, placeholder: "import ...".into(), kind: FoldKind::Imports });
+                    out.push(FoldRegion {
+                        range,
+                        first_line: a,
+                        last_line: b,
+                        placeholder: "import ...".into(),
+                        kind: FoldKind::Imports,
+                    });
                 }
             }
             run.clear();
         };
         for stmt in module.statements() {
             match stmt {
-                ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => run.push(TextRange::new(trimmed_start(stmt.syntax()), trimmed_end(stmt.syntax()))),
+                ast::Stmt::Import(_) | ast::Stmt::ImportFrom(_) => run.push(TextRange::new(
+                    trimmed_start(stmt.syntax()),
+                    trimmed_end(stmt.syntax()),
+                )),
                 _ => flush(&mut run, &mut out),
             }
         }
@@ -56,28 +65,80 @@ pub fn fold_regions(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<F
     for node in root.descendants() {
         let kind = node.kind();
         let colon_to_body = |node: &SyntaxNode| {
-            let colon = node.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::COLON)?;
+            let colon = node
+                .children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .find(|t| t.kind() == SyntaxKind::COLON)?;
             let body = node.children().find(|c| c.kind() == SyntaxKind::BLOCK)?;
-            Some(TextRange::new(colon.text_range().end(), trimmed_end(&body).max(colon.text_range().end())))
+            Some(TextRange::new(
+                colon.text_range().end(),
+                trimmed_end(&body).max(colon.text_range().end()),
+            ))
         };
         let region = match kind {
-            SyntaxKind::FUNC_DEF => colon_to_body(&node).map(|r| (r, "...".to_string(), FoldKind::Function)),
-            SyntaxKind::CLASS_DEF => colon_to_body(&node).map(|r| (r, "...".to_string(), FoldKind::Class)),
-            SyntaxKind::IF_STMT | SyntaxKind::FOR_STMT | SyntaxKind::WHILE_STMT | SyntaxKind::WITH_STMT | SyntaxKind::TRY_STMT | SyntaxKind::MATCH_STMT | SyntaxKind::ELIF_CLAUSE | SyntaxKind::ELSE_CLAUSE | SyntaxKind::EXCEPT_CLAUSE | SyntaxKind::FINALLY_CLAUSE | SyntaxKind::CASE_CLAUSE => colon_to_body(&node).map(|r| (r, "...".to_string(), FoldKind::Block)),
+            SyntaxKind::FUNC_DEF => {
+                colon_to_body(&node).map(|r| (r, "...".to_string(), FoldKind::Function))
+            }
+            SyntaxKind::CLASS_DEF => {
+                colon_to_body(&node).map(|r| (r, "...".to_string(), FoldKind::Class))
+            }
+            SyntaxKind::IF_STMT
+            | SyntaxKind::FOR_STMT
+            | SyntaxKind::WHILE_STMT
+            | SyntaxKind::WITH_STMT
+            | SyntaxKind::TRY_STMT
+            | SyntaxKind::MATCH_STMT
+            | SyntaxKind::ELIF_CLAUSE
+            | SyntaxKind::ELSE_CLAUSE
+            | SyntaxKind::EXCEPT_CLAUSE
+            | SyntaxKind::FINALLY_CLAUSE
+            | SyntaxKind::CASE_CLAUSE => {
+                colon_to_body(&node).map(|r| (r, "...".to_string(), FoldKind::Block))
+            }
             SyntaxKind::STRING_EXPR => {
                 let text = node.text().to_string();
-                let is_doc = node.parent().is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT) && (text.contains("\"\"\"") || text.contains("'''"));
+                let is_doc = node
+                    .parent()
+                    .is_some_and(|p| p.kind() == SyntaxKind::EXPR_STMT)
+                    && (text.contains("\"\"\"") || text.contains("'''"));
                 is_doc.then(|| {
                     let first_line = text.lines().next().unwrap_or("").trim().to_string();
-                    let placeholder = if first_line.len() > 3 { format!("{}...\"\"\"", first_line.trim_end_matches(['"', '\''])) } else { "\"\"\"...\"\"\"".to_string() };
+                    let placeholder = if first_line.len() > 3 {
+                        format!("{}...\"\"\"", first_line.trim_end_matches(['"', '\'']))
+                    } else {
+                        "\"\"\"...\"\"\"".to_string()
+                    };
                     (node.text_range(), placeholder, FoldKind::Docstring)
                 })
             }
-            SyntaxKind::ARG_LIST | SyntaxKind::LIST_EXPR | SyntaxKind::DICT_EXPR | SyntaxKind::SET_EXPR | SyntaxKind::TUPLE_EXPR | SyntaxKind::PARAM_LIST | SyntaxKind::LIST_COMP | SyntaxKind::DICT_COMP | SyntaxKind::SET_COMP | SyntaxKind::GENERATOR_EXPR => {
-                let open = node.first_token().filter(|t| matches!(t.kind(), SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_BRACE));
-                let close = node.last_token().filter(|t| matches!(t.kind(), SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_BRACE));
+            SyntaxKind::ARG_LIST
+            | SyntaxKind::LIST_EXPR
+            | SyntaxKind::DICT_EXPR
+            | SyntaxKind::SET_EXPR
+            | SyntaxKind::TUPLE_EXPR
+            | SyntaxKind::PARAM_LIST
+            | SyntaxKind::LIST_COMP
+            | SyntaxKind::DICT_COMP
+            | SyntaxKind::SET_COMP
+            | SyntaxKind::GENERATOR_EXPR => {
+                let open = node.first_token().filter(|t| {
+                    matches!(
+                        t.kind(),
+                        SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_BRACE
+                    )
+                });
+                let close = node.last_token().filter(|t| {
+                    matches!(
+                        t.kind(),
+                        SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_BRACE
+                    )
+                });
                 match (open, close) {
-                    (Some(o), Some(c)) if o.text_range().end() <= c.text_range().start() => Some((TextRange::new(o.text_range().end(), c.text_range().start()), "...".to_string(), FoldKind::Brackets)),
+                    (Some(o), Some(c)) if o.text_range().end() <= c.text_range().start() => Some((
+                        TextRange::new(o.text_range().end(), c.text_range().start()),
+                        "...".to_string(),
+                        FoldKind::Brackets,
+                    )),
                     _ => None,
                 }
             }
@@ -86,24 +147,56 @@ pub fn fold_regions(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<F
         if let Some((range, placeholder, kind)) = region {
             let (a, b) = (line_of(range.start()), line_of(range.end()));
             if b > a {
-                out.push(FoldRegion { range, first_line: a, last_line: b, placeholder, kind });
+                out.push(FoldRegion {
+                    range,
+                    first_line: a,
+                    last_line: b,
+                    placeholder,
+                    kind,
+                });
             }
         }
     }
     // `# region` / `# endregion` and `# <editor-fold>` comments.
     let mut stack: Vec<(usize, TextSize, String)> = Vec::new();
-    for tok in root.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::COMMENT) {
+    for tok in root
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| t.kind() == SyntaxKind::COMMENT)
+    {
         let text = tok.text().trim_start_matches('#').trim();
         let lower = text.to_ascii_lowercase();
         if lower.starts_with("region") || lower.starts_with("<editor-fold") {
-            let desc = text.split_once(' ').map(|(_, d)| d).unwrap_or("").trim().trim_start_matches("desc=").trim_matches('"').trim_end_matches('>').to_string();
-            stack.push((line_of(tok.text_range().start()), tok.text_range().end(), desc));
+            let desc = text
+                .split_once(' ')
+                .map(|(_, d)| d)
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches("desc=")
+                .trim_matches('"')
+                .trim_end_matches('>')
+                .to_string();
+            stack.push((
+                line_of(tok.text_range().start()),
+                tok.text_range().end(),
+                desc,
+            ));
         } else if lower.starts_with("endregion") || lower.starts_with("</editor-fold") {
             if let Some((first_line, start, desc)) = stack.pop() {
                 let end = tok.text_range().end();
                 let last_line = line_of(end);
                 if last_line > first_line {
-                    out.push(FoldRegion { range: TextRange::new(start, end), first_line, last_line, placeholder: if desc.is_empty() { "region...".into() } else { desc }, kind: FoldKind::Region });
+                    out.push(FoldRegion {
+                        range: TextRange::new(start, end),
+                        first_line,
+                        last_line,
+                        placeholder: if desc.is_empty() {
+                            "region...".into()
+                        } else {
+                            desc
+                        },
+                        kind: FoldKind::Region,
+                    });
                 }
             }
         }
@@ -114,14 +207,20 @@ pub fn fold_regions(parse: &Parse, line_of: &dyn Fn(TextSize) -> usize) -> Vec<F
 }
 
 fn is_layout(kind: SyntaxKind) -> bool {
-    kind.is_trivia() || matches!(kind, SyntaxKind::NEWLINE | SyntaxKind::DEDENT | SyntaxKind::INDENT)
+    kind.is_trivia()
+        || matches!(
+            kind,
+            SyntaxKind::NEWLINE | SyntaxKind::DEDENT | SyntaxKind::INDENT
+        )
 }
 
 /// Start of a node ignoring leading newline/indent/trivia tokens.
 pub fn trimmed_start(node: &SyntaxNode) -> TextSize {
     let mut start = node.text_range().start();
     let mut tok = node.first_token();
-    while let Some(t) = tok.filter(|t| is_layout(t.kind()) && node.text_range().contains_range(t.text_range())) {
+    while let Some(t) =
+        tok.filter(|t| is_layout(t.kind()) && node.text_range().contains_range(t.text_range()))
+    {
         start = t.text_range().end();
         tok = t.next_token();
     }
@@ -132,7 +231,9 @@ pub fn trimmed_start(node: &SyntaxNode) -> TextSize {
 pub fn trimmed_end(node: &SyntaxNode) -> TextSize {
     let mut end = node.text_range().end();
     let mut tok = node.last_token();
-    while let Some(t) = tok.filter(|t| is_layout(t.kind()) && node.text_range().contains_range(t.text_range())) {
+    while let Some(t) =
+        tok.filter(|t| is_layout(t.kind()) && node.text_range().contains_range(t.text_range()))
+    {
         end = t.text_range().start();
         tok = t.prev_token();
     }
@@ -148,7 +249,14 @@ pub fn extend_selection(parse: &Parse, range: TextRange) -> Option<TextRange> {
     for anc in tok.parent_ancestors() {
         // Also offer the "inside the brackets" range for bracketed nodes.
         if let (Some(f), Some(l)) = (anc.first_token(), anc.last_token()) {
-            if matches!(f.kind(), SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_BRACE) && matches!(l.kind(), SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_BRACE) && f.text_range().end() <= l.text_range().start() {
+            if matches!(
+                f.kind(),
+                SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_BRACE
+            ) && matches!(
+                l.kind(),
+                SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_BRACE
+            ) && f.text_range().end() <= l.text_range().start()
+            {
                 candidates.push(TextRange::new(f.text_range().end(), l.text_range().start()));
             }
         }
@@ -162,7 +270,9 @@ pub fn extend_selection(parse: &Parse, range: TextRange) -> Option<TextRange> {
         }
     }
     candidates.sort_by_key(|r| (r.len(), r.start()));
-    candidates.into_iter().find(|c| c.contains_range(range) && *c != range && c.len() > range.len())
+    candidates
+        .into_iter()
+        .find(|c| c.contains_range(range) && *c != range && c.len() > range.len())
 }
 
 /// The chain of selection ranges at `offset`, innermost first: the word or
@@ -170,7 +280,11 @@ pub fn extend_selection(parse: &Parse, range: TextRange) -> Option<TextRange> {
 pub fn selection_chain(parse: &Parse, offset: TextSize) -> Vec<TextRange> {
     let root = parse.syntax_node();
     let at = root.token_at_offset(offset);
-    let word = at.clone().right_biased().filter(|t| !is_layout(t.kind())).or_else(|| at.left_biased().filter(|t| !is_layout(t.kind())));
+    let word = at
+        .clone()
+        .right_biased()
+        .filter(|t| !is_layout(t.kind()))
+        .or_else(|| at.left_biased().filter(|t| !is_layout(t.kind())));
     let mut out: Vec<TextRange> = Vec::new();
     let mut cur = match word {
         Some(t) => t.text_range(),
@@ -201,15 +315,24 @@ pub fn breadcrumbs(parse: &Parse, offset: TextSize) -> Vec<(String, TextRange)> 
     let root = parse.syntax_node();
     let at = root.token_at_offset(offset);
     let tok = match (at.clone().left_biased(), at.right_biased()) {
-        (Some(l), Some(r)) if l != r && !r.kind().is_trivia() && !matches!(r.kind(), SyntaxKind::NEWLINE | SyntaxKind::DEDENT) => Some(r),
+        (Some(l), Some(r))
+            if l != r
+                && !r.kind().is_trivia()
+                && !matches!(r.kind(), SyntaxKind::NEWLINE | SyntaxKind::DEDENT) =>
+        {
+            Some(r)
+        }
         (l, r) => l.or(r),
     };
     let Some(tok) = tok else { return Vec::new() };
     let mut crumbs: Vec<(String, TextRange)> = tok
         .parent_ancestors()
         .filter_map(|n| match n.kind() {
-            SyntaxKind::FUNC_DEF => ast::FuncDef::cast(n.clone()).map(|f| (format!("{}()", f.name_text()), n.text_range())),
-            SyntaxKind::CLASS_DEF => ast::ClassDef::cast(n.clone()).map(|c| (c.name_text(), n.text_range())),
+            SyntaxKind::FUNC_DEF => ast::FuncDef::cast(n.clone())
+                .map(|f| (format!("{}()", f.name_text()), n.text_range())),
+            SyntaxKind::CLASS_DEF => {
+                ast::ClassDef::cast(n.clone()).map(|c| (c.name_text(), n.text_range()))
+            }
             _ => None,
         })
         .collect();
@@ -270,9 +393,24 @@ fn collect(stmt: &ast::Stmt, scope: Scope, out: &mut Vec<OutlineItem>) {
     match stmt {
         ast::Stmt::ClassDef(c) => {
             let Some(name) = c.name() else { return };
-            let bases: Vec<String> = c.bases().iter().map(|b| b.syntax().text().to_string()).collect();
-            let detail = if bases.is_empty() { String::new() } else { format!("({})", bases.join(", ")) };
-            let mut item = OutlineItem { name: name.text().to_string(), detail, kind: OutlineKind::Class, range: range(c.syntax()), name_range: name.text_range(), children: Vec::new() };
+            let bases: Vec<String> = c
+                .bases()
+                .iter()
+                .map(|b| b.syntax().text().to_string())
+                .collect();
+            let detail = if bases.is_empty() {
+                String::new()
+            } else {
+                format!("({})", bases.join(", "))
+            };
+            let mut item = OutlineItem {
+                name: name.text().to_string(),
+                detail,
+                kind: OutlineKind::Class,
+                range: range(c.syntax()),
+                name_range: name.text_range(),
+                children: Vec::new(),
+            };
             if let Some(body) = c.body() {
                 for s in body.statements() {
                     collect(&s, Scope::Class, &mut item.children);
@@ -282,18 +420,43 @@ fn collect(stmt: &ast::Stmt, scope: Scope, out: &mut Vec<OutlineItem>) {
         }
         ast::Stmt::FuncDef(f) => {
             let Some(name) = f.name() else { return };
-            let params = f.params().map(|p| p.syntax().text().to_string()).unwrap_or_else(|| "()".into());
-            let detail = format!("{}{}", params.split_whitespace().collect::<Vec<_>>().join(" "), f.return_annotation().map(|r| format!(" -> {}", r.syntax().text())).unwrap_or_default());
+            let params = f
+                .params()
+                .map(|p| p.syntax().text().to_string())
+                .unwrap_or_else(|| "()".into());
+            let detail = format!(
+                "{}{}",
+                params.split_whitespace().collect::<Vec<_>>().join(" "),
+                f.return_annotation()
+                    .map(|r| format!(" -> {}", r.syntax().text()))
+                    .unwrap_or_default()
+            );
             let kind = if scope != Scope::Class {
                 OutlineKind::Function
             } else if f.name_text() == "__init__" {
                 OutlineKind::Constructor
-            } else if f.has_decorator("property") || f.decorators().any(|d| d.name_text().is_some_and(|n| n.ends_with(".setter") || n.ends_with(".getter") || n.ends_with(".deleter") || n.ends_with("cached_property"))) {
+            } else if f.has_decorator("property")
+                || f.decorators().any(|d| {
+                    d.name_text().is_some_and(|n| {
+                        n.ends_with(".setter")
+                            || n.ends_with(".getter")
+                            || n.ends_with(".deleter")
+                            || n.ends_with("cached_property")
+                    })
+                })
+            {
                 OutlineKind::Property
             } else {
                 OutlineKind::Method
             };
-            let mut item = OutlineItem { name: name.text().to_string(), detail, kind, range: range(f.syntax()), name_range: name.text_range(), children: Vec::new() };
+            let mut item = OutlineItem {
+                name: name.text().to_string(),
+                detail,
+                kind,
+                range: range(f.syntax()),
+                name_range: name.text_range(),
+                children: Vec::new(),
+            };
             if let Some(body) = f.body() {
                 for s in body.statements() {
                     if matches!(s, ast::Stmt::FuncDef(_) | ast::Stmt::ClassDef(_)) {
@@ -307,28 +470,60 @@ fn collect(stmt: &ast::Stmt, scope: Scope, out: &mut Vec<OutlineItem>) {
             for t in a.targets() {
                 let names: Vec<ast::NameExpr> = match t {
                     ast::Expr::Name(n) => vec![n],
-                    ast::Expr::Tuple(tu) => tu.elements().filter_map(|e| match e {
-                        ast::Expr::Name(n) => Some(n),
-                        _ => None,
-                    }).collect(),
+                    ast::Expr::Tuple(tu) => tu
+                        .elements()
+                        .filter_map(|e| match e {
+                            ast::Expr::Name(n) => Some(n),
+                            _ => None,
+                        })
+                        .collect(),
                     _ => Vec::new(),
                 };
                 for n in names {
-                    if out.iter().any(|o| o.name == n.name_text() && matches!(o.kind, OutlineKind::Variable | OutlineKind::Constant | OutlineKind::Field)) {
+                    if out.iter().any(|o| {
+                        o.name == n.name_text()
+                            && matches!(
+                                o.kind,
+                                OutlineKind::Variable | OutlineKind::Constant | OutlineKind::Field
+                            )
+                    }) {
                         continue;
                     }
                     let kind = variable_kind(&n.name_text(), scope);
-                    out.push(OutlineItem { name: n.name_text(), detail: String::new(), kind, range: range(a.syntax()), name_range: n.syntax().text_range(), children: Vec::new() });
+                    out.push(OutlineItem {
+                        name: n.name_text(),
+                        detail: String::new(),
+                        kind,
+                        range: range(a.syntax()),
+                        name_range: n.syntax().text_range(),
+                        children: Vec::new(),
+                    });
                 }
             }
         }
         ast::Stmt::AnnAssign(a) if scope != Scope::Function => {
             if let Some(ast::Expr::Name(n)) = a.target() {
-                if out.iter().any(|o| o.name == n.name_text() && matches!(o.kind, OutlineKind::Variable | OutlineKind::Constant | OutlineKind::Field)) {
+                if out.iter().any(|o| {
+                    o.name == n.name_text()
+                        && matches!(
+                            o.kind,
+                            OutlineKind::Variable | OutlineKind::Constant | OutlineKind::Field
+                        )
+                }) {
                     return;
                 }
-                let detail = a.annotation().map(|t| format!(": {}", t.syntax().text())).unwrap_or_default();
-                out.push(OutlineItem { name: n.name_text(), detail, kind: variable_kind(&n.name_text(), scope), range: range(a.syntax()), name_range: n.syntax().text_range(), children: Vec::new() });
+                let detail = a
+                    .annotation()
+                    .map(|t| format!(": {}", t.syntax().text()))
+                    .unwrap_or_default();
+                out.push(OutlineItem {
+                    name: n.name_text(),
+                    detail,
+                    kind: variable_kind(&n.name_text(), scope),
+                    range: range(a.syntax()),
+                    name_range: n.syntax().text_range(),
+                    children: Vec::new(),
+                });
             }
         }
         ast::Stmt::If(i) if scope == Scope::Module => {
@@ -362,7 +557,12 @@ fn collect(stmt: &ast::Stmt, scope: Scope, out: &mut Vec<OutlineItem>) {
 fn variable_kind(name: &str, scope: Scope) -> OutlineKind {
     if scope == Scope::Class {
         OutlineKind::Field
-    } else if name.len() > 1 && name.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()) && name.chars().any(|c| c.is_alphabetic()) {
+    } else if name.len() > 1
+        && name
+            .chars()
+            .all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit())
+        && name.chars().any(|c| c.is_alphabetic())
+    {
         OutlineKind::Constant
     } else {
         OutlineKind::Variable
@@ -384,7 +584,10 @@ mod tests {
         let p = parse(src);
         let line_of = lines(src);
         let folds = fold_regions(&p, &line_of);
-        let kinds: Vec<(FoldKind, usize, usize)> = folds.iter().map(|f| (f.kind, f.first_line, f.last_line)).collect();
+        let kinds: Vec<(FoldKind, usize, usize)> = folds
+            .iter()
+            .map(|f| (f.kind, f.first_line, f.last_line))
+            .collect();
         assert!(kinds.contains(&(FoldKind::Imports, 0, 1)), "{kinds:?}");
         assert!(kinds.contains(&(FoldKind::Class, 3, 9)), "{kinds:?}");
         assert!(kinds.contains(&(FoldKind::Docstring, 4, 5)), "{kinds:?}");
@@ -398,8 +601,14 @@ mod tests {
         let src = "def f(a):\n    return foo(a + 1)\n";
         let p = parse(src);
         let at = TextSize::new(src.find("a + 1").unwrap() as u32);
-        let chain: Vec<&str> = selection_chain(&p, at).into_iter().map(|r| &src[r]).collect();
-        assert_eq!(chain[..5], ["a", "a + 1", "(a + 1)", "foo(a + 1)", "return foo(a + 1)"]);
+        let chain: Vec<&str> = selection_chain(&p, at)
+            .into_iter()
+            .map(|r| &src[r])
+            .collect();
+        assert_eq!(
+            chain[..5],
+            ["a", "a + 1", "(a + 1)", "foo(a + 1)", "return foo(a + 1)"]
+        );
         assert_eq!(*chain.last().unwrap(), "def f(a):\n    return foo(a + 1)");
     }
 
@@ -407,12 +616,32 @@ mod tests {
     fn outline_nests_members() {
         let src = "XS = 1\nclass C(Base):\n    y: int = 2\n    def __init__(self):\n        def inner():\n            pass\n    @property\n    def p(self):\n        return 1\nif TYPE_CHECKING:\n    def g(): ...\ndef f(a, b) -> int:\n    z = 1\n";
         let items = outline(&parse(src));
-        let top: Vec<(&str, OutlineKind)> = items.iter().map(|i| (i.name.as_str(), i.kind)).collect();
-        assert_eq!(top, vec![("XS", OutlineKind::Constant), ("C", OutlineKind::Class), ("g", OutlineKind::Function), ("f", OutlineKind::Function)]);
+        let top: Vec<(&str, OutlineKind)> =
+            items.iter().map(|i| (i.name.as_str(), i.kind)).collect();
+        assert_eq!(
+            top,
+            vec![
+                ("XS", OutlineKind::Constant),
+                ("C", OutlineKind::Class),
+                ("g", OutlineKind::Function),
+                ("f", OutlineKind::Function)
+            ]
+        );
         let c = &items[1];
         assert_eq!(c.detail, "(Base)");
-        let members: Vec<(&str, OutlineKind)> = c.children.iter().map(|i| (i.name.as_str(), i.kind)).collect();
-        assert_eq!(members, vec![("y", OutlineKind::Field), ("__init__", OutlineKind::Constructor), ("p", OutlineKind::Property)]);
+        let members: Vec<(&str, OutlineKind)> = c
+            .children
+            .iter()
+            .map(|i| (i.name.as_str(), i.kind))
+            .collect();
+        assert_eq!(
+            members,
+            vec![
+                ("y", OutlineKind::Field),
+                ("__init__", OutlineKind::Constructor),
+                ("p", OutlineKind::Property)
+            ]
+        );
         assert_eq!(c.children[1].children[0].name, "inner");
         assert_eq!(items[3].detail, "(a, b) -> int");
         assert!(items[3].children.is_empty(), "locals are not listed");

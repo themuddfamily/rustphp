@@ -163,16 +163,12 @@ fn failed_planning_and_unpublished_write_failures_leave_document_history_and_mar
         document.is_modified(),
         document.marker(marker).unwrap(),
     );
-    assert!(
-        document
-            .prepare_encoding_conversion(Encoding::Latin1, SourcePolicy::Generic)
-            .is_err()
-    );
-    assert!(
-        document
-            .prepare_encoding_conversion(Encoding::Utf16Le, SourcePolicy::Python)
-            .is_err()
-    );
+    assert!(document
+        .prepare_encoding_conversion(Encoding::Latin1, SourcePolicy::Generic)
+        .is_err());
+    assert!(document
+        .prepare_encoding_conversion(Encoding::Utf16Le, SourcePolicy::Python)
+        .is_err());
     let plan = document
         .prepare_encoding_conversion(Encoding::Utf8Bom, SourcePolicy::Generic)
         .unwrap();

@@ -98,7 +98,19 @@ pub(super) struct LayoutState {
 
 impl Default for LayoutState {
     fn default() -> Self {
-        Self { left_visible: true, left_width: 260.0, bottom_height: 300.0, hidden_all: None, last_tool: None, seen: None, view_mode: ViewMode::Normal, mode_stash: None, exit_prompt: None, resize_panels: false, memory: None }
+        Self {
+            left_visible: true,
+            left_width: 260.0,
+            bottom_height: 300.0,
+            hidden_all: None,
+            last_tool: None,
+            seen: None,
+            view_mode: ViewMode::Normal,
+            mode_stash: None,
+            exit_prompt: None,
+            resize_panels: false,
+            memory: None,
+        }
     }
 }
 
@@ -125,14 +137,22 @@ const BOTTOM_TOOLS: &[BottomTool] = &[
     BottomTool::Notifications,
 ];
 
-const LEFT_TOOLS: [(LeftTool, &str); 3] = [(LeftTool::Project, "Project"), (LeftTool::Structure, "Structure"), (LeftTool::Bookmarks, "Bookmarks")];
+const LEFT_TOOLS: [(LeftTool, &str); 3] = [
+    (LeftTool::Project, "Project"),
+    (LeftTool::Structure, "Structure"),
+    (LeftTool::Bookmarks, "Bookmarks"),
+];
 
 pub(super) fn bottom_tool_by_title(title: &str) -> Option<BottomTool> {
     BOTTOM_TOOLS.iter().copied().find(|t| t.title() == title)
 }
 
 fn left_tool_name(tool: LeftTool) -> &'static str {
-    LEFT_TOOLS.iter().find(|(t, _)| *t == tool).map(|(_, n)| *n).unwrap_or("Project")
+    LEFT_TOOLS
+        .iter()
+        .find(|(t, _)| *t == tool)
+        .map(|(_, n)| *n)
+        .unwrap_or("Project")
 }
 
 fn left_tool_by_name(name: &str) -> Option<LeftTool> {
@@ -150,7 +170,9 @@ fn tool_ref_by_id(id: &str) -> Option<ToolRef> {
     if let Some(name) = id.strip_prefix("left:") {
         return left_tool_by_name(name).map(ToolRef::Left);
     }
-    id.strip_prefix("bottom:").and_then(bottom_tool_by_title).map(ToolRef::Bottom)
+    id.strip_prefix("bottom:")
+        .and_then(bottom_tool_by_title)
+        .map(ToolRef::Bottom)
 }
 
 /// Zoom for Presentation mode: editor text of at least [`PRESENTATION_FONT_SIZE`]
@@ -183,7 +205,13 @@ pub(super) fn resident_memory_bytes() -> Option<u64> {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_vm_rss(status: &str) -> Option<u64> {
     let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
-    let kb: u64 = line.trim_start_matches("VmRSS:").trim().trim_end_matches("kB").trim().parse().ok()?;
+    let kb: u64 = line
+        .trim_start_matches("VmRSS:")
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse()
+        .ok()?;
     Some(kb * 1024)
 }
 
@@ -209,7 +237,10 @@ fn windows_working_set() -> Option<u64> {
         fn GetCurrentProcess() -> isize;
         fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
     }
-    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+    let mut c = Counters {
+        cb: std::mem::size_of::<Counters>() as u32,
+        ..Default::default()
+    };
     // SAFETY: the pseudo handle of the current process and a correctly sized struct.
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
     (ok != 0).then_some(c.working_set_size as u64)
@@ -242,12 +273,26 @@ fn macos_resident_size() -> Option<u64> {
     }
     const PROC_PIDTASKINFO: i32 = 4;
     extern "C" {
-        fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut std::ffi::c_void, size: i32) -> i32;
+        fn proc_pidinfo(
+            pid: i32,
+            flavor: i32,
+            arg: u64,
+            buffer: *mut std::ffi::c_void,
+            size: i32,
+        ) -> i32;
     }
     let mut info = TaskInfo::default();
     let size = std::mem::size_of::<TaskInfo>() as i32;
     // SAFETY: the buffer is a correctly sized `proc_taskinfo`.
-    let n = unsafe { proc_pidinfo(std::process::id() as i32, PROC_PIDTASKINFO, 0, (&mut info as *mut TaskInfo).cast(), size) };
+    let n = unsafe {
+        proc_pidinfo(
+            std::process::id() as i32,
+            PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut TaskInfo).cast(),
+            size,
+        )
+    };
     (n == size).then_some(info.resident_size)
 }
 
@@ -257,7 +302,11 @@ fn macos_resident_size() -> Option<u64> {
 fn takes_keyboard(e: &egui::Event) -> bool {
     match e {
         egui::Event::Key { key, .. } => !matches!(key, egui::Key::Tab | egui::Key::Space),
-        egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_) => true,
+        egui::Event::Text(_)
+        | egui::Event::Paste(_)
+        | egui::Event::Copy
+        | egui::Event::Cut
+        | egui::Event::Ime(_) => true,
         _ => false,
     }
 }
@@ -274,7 +323,12 @@ pub(super) fn format_memory(bytes: u64) -> String {
 
 impl IdeApp {
     fn shown_tool_windows(&self) -> Shown {
-        Shown { left: self.layout.left_visible, bottom: self.bottom, ai: self.ai_panel.visible, learn: self.learn.visible }
+        Shown {
+            left: self.layout.left_visible,
+            bottom: self.bottom,
+            ai: self.ai_panel.visible,
+            learn: self.learn.visible,
+        }
     }
 
     fn show_tool_windows(&mut self, s: &Shown) {
@@ -285,13 +339,24 @@ impl IdeApp {
     }
 
     fn hide_tool_windows(&mut self) {
-        self.show_tool_windows(&Shown { left: false, bottom: None, ai: false, learn: false });
+        self.show_tool_windows(&Shown {
+            left: false,
+            bottom: None,
+            ai: false,
+            learn: false,
+        });
         self.focus_editor = true;
     }
 
     /// The layout to save: what Hide All Tool Windows or a view mode hid counts as shown.
     pub(super) fn tool_window_layout(&self) -> ToolWindowLayout {
-        let shown = self.layout.mode_stash.as_ref().map(|m| m.shown.clone()).or_else(|| self.layout.hidden_all.clone()).unwrap_or_else(|| self.shown_tool_windows());
+        let shown = self
+            .layout
+            .mode_stash
+            .as_ref()
+            .map(|m| m.shown.clone())
+            .or_else(|| self.layout.hidden_all.clone())
+            .unwrap_or_else(|| self.shown_tool_windows());
         let bottom_tab = shown.bottom.or(match self.layout.last_tool {
             Some(ToolRef::Bottom(t)) => Some(t),
             _ => None,
@@ -302,7 +367,10 @@ impl IdeApp {
             structure_visible: self.left_tool == LeftTool::Structure,
             bottom_visible: shown.bottom.is_some(),
             bottom_height: self.layout.bottom_height,
-            bottom_tab: bottom_tab.unwrap_or(BottomTool::Terminal).title().to_string(),
+            bottom_tab: bottom_tab
+                .unwrap_or(BottomTool::Terminal)
+                .title()
+                .to_string(),
             left_tool: left_tool_name(self.left_tool).to_string(),
             bottom_floating: self.floating_bottom,
             bottom_maximized: self.bottom_maximized,
@@ -316,12 +384,28 @@ impl IdeApp {
         self.layout.mode_stash = None;
         self.layout.hidden_all = None;
         self.layout.left_visible = l.project_visible;
-        self.left_tool = left_tool_by_name(&l.left_tool).unwrap_or(if l.structure_visible { LeftTool::Structure } else { LeftTool::Project });
-        self.bottom = if l.bottom_visible { bottom_tool_by_title(&l.bottom_tab) } else { None };
+        self.left_tool = left_tool_by_name(&l.left_tool).unwrap_or(if l.structure_visible {
+            LeftTool::Structure
+        } else {
+            LeftTool::Project
+        });
+        self.bottom = if l.bottom_visible {
+            bottom_tool_by_title(&l.bottom_tab)
+        } else {
+            None
+        };
         self.floating_bottom = l.bottom_floating && self.bottom.is_some();
         self.bottom_maximized = l.bottom_maximized;
-        self.layout.left_width = if l.project_width.is_finite() { l.project_width.clamp(140.0, 1200.0) } else { 260.0 };
-        self.layout.bottom_height = if l.bottom_height.is_finite() { l.bottom_height.clamp(80.0, 1600.0) } else { 300.0 };
+        self.layout.left_width = if l.project_width.is_finite() {
+            l.project_width.clamp(140.0, 1200.0)
+        } else {
+            260.0
+        };
+        self.layout.bottom_height = if l.bottom_height.is_finite() {
+            l.bottom_height.clamp(80.0, 1600.0)
+        } else {
+            300.0
+        };
         self.layout.last_tool = tool_ref_by_id(&l.last_tool);
         self.layout.seen = None;
         self.layout.resize_panels = true;
@@ -361,7 +445,11 @@ impl IdeApp {
 
     /// F12: opens and focuses the tool window used last (Project when none was).
     pub(super) fn jump_to_last_tool_window(&mut self) {
-        match self.layout.last_tool.unwrap_or(ToolRef::Left(LeftTool::Project)) {
+        match self
+            .layout
+            .last_tool
+            .unwrap_or(ToolRef::Left(LeftTool::Project))
+        {
             ToolRef::Left(t) => {
                 self.left_tool = t;
                 self.layout.left_visible = true;
@@ -384,7 +472,9 @@ impl IdeApp {
 
     /// Alt+0: the Commit view (Git › Local Changes); hides it when it is shown.
     pub(super) fn toggle_commit_view(&mut self) {
-        if self.bottom == Some(BottomTool::Git) && self.git_panel.tab == crate::git_panel::GitTab::LocalChanges {
+        if self.bottom == Some(BottomTool::Git)
+            && self.git_panel.tab == crate::git_panel::GitTab::LocalChanges
+        {
             self.bottom = None;
             self.focus_editor = true;
             return;
@@ -409,7 +499,11 @@ impl IdeApp {
             self.exit_view_mode(ctx);
         }
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        self.layout.mode_stash = Some(ModeStash { shown: self.shown_tool_windows(), fullscreen, zoom: self.zoom });
+        self.layout.mode_stash = Some(ModeStash {
+            shown: self.shown_tool_windows(),
+            fullscreen,
+            zoom: self.zoom,
+        });
         self.hide_tool_windows();
         if mode == ViewMode::Presentation {
             if !fullscreen {
@@ -418,14 +512,22 @@ impl IdeApp {
             self.zoom = presentation_zoom(self.settings.editor.font_size, self.zoom);
         }
         self.layout.view_mode = mode;
-        let name = if mode == ViewMode::Presentation { "Presentation mode" } else { "Distraction-free mode" };
-        self.set_status(format!("{name}: press Esc or use View › Appearance to exit"));
+        let name = if mode == ViewMode::Presentation {
+            "Presentation mode"
+        } else {
+            "Distraction-free mode"
+        };
+        self.set_status(format!(
+            "{name}: press Esc or use View › Appearance to exit"
+        ));
     }
 
     /// Leaves Distraction-Free or Presentation mode, restoring the previous layout.
     pub(super) fn exit_view_mode(&mut self, ctx: &egui::Context) {
         let mode = std::mem::take(&mut self.layout.view_mode);
-        let Some(st) = self.layout.mode_stash.take() else { return };
+        let Some(st) = self.layout.mode_stash.take() else {
+            return;
+        };
         if mode == ViewMode::Presentation {
             if !st.fullscreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -438,7 +540,9 @@ impl IdeApp {
     /// Menu text for the view-mode actions ("Exit …" while the mode is on).
     pub(super) fn view_mode_menu_text(&self, action: Action) -> &'static str {
         match (action, self.layout.view_mode) {
-            (Action::ToggleDistractionFree, ViewMode::DistractionFree) => "Exit Distraction Free Mode",
+            (Action::ToggleDistractionFree, ViewMode::DistractionFree) => {
+                "Exit Distraction Free Mode"
+            }
             (Action::TogglePresentationMode, ViewMode::Presentation) => "Exit Presentation Mode",
             _ => action.text(),
         }
@@ -455,10 +559,30 @@ impl IdeApp {
 
     /// Nothing else would take an Escape press (popups, dialogs, selections, a focused terminal).
     fn escape_is_free(&self, ctx: &egui::Context) -> bool {
-        let popups_closed = matches!(self.dialog, Dialog::None) && !self.completion.visible && !self.find.visible && self.choice.is_none() && self.quick_doc.is_none() && self.param_info.is_none() && self.intentions.is_none() && !self.everywhere.visible && !self.find_in_files.visible && self.template_session.is_none() && self.inplace_rename.is_none() && self.layout.exit_prompt.is_none();
-        let terminal_focused = (self.bottom == Some(BottomTool::Terminal) && self.terminal_panel.focused) || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
-        let editor_plain = self.active.and_then(|i| self.tabs.get(i)).is_none_or(|t| t.state.carets.len() == 1 && !t.state.has_selection());
-        let text_field = ctx.memory(|m| m.focused()).is_some_and(|id| self.active.and_then(|i| self.tabs.get(i)).is_none_or(|t| t.view.id != id));
+        let popups_closed = matches!(self.dialog, Dialog::None)
+            && !self.completion.visible
+            && !self.find.visible
+            && self.choice.is_none()
+            && self.quick_doc.is_none()
+            && self.param_info.is_none()
+            && self.intentions.is_none()
+            && !self.everywhere.visible
+            && !self.find_in_files.visible
+            && self.template_session.is_none()
+            && self.inplace_rename.is_none()
+            && self.layout.exit_prompt.is_none();
+        let terminal_focused = (self.bottom == Some(BottomTool::Terminal)
+            && self.terminal_panel.focused)
+            || (self.bottom == Some(BottomTool::PythonConsole) && self.py_console.focused);
+        let editor_plain = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .is_none_or(|t| t.state.carets.len() == 1 && !t.state.has_selection());
+        let text_field = ctx.memory(|m| m.focused()).is_some_and(|id| {
+            self.active
+                .and_then(|i| self.tabs.get(i))
+                .is_none_or(|t| t.view.id != id)
+        });
         popups_closed && !terminal_focused && editor_plain && !text_field
     }
 
@@ -473,7 +597,10 @@ impl IdeApp {
                 d.remove::<egui::containers::panel::PanelState>(egui::Id::new("bottom_tools"));
             });
         }
-        if self.layout.view_mode != ViewMode::Normal && ctx.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none()) && self.escape_is_free(ctx) {
+        if self.layout.view_mode != ViewMode::Normal
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape) && i.modifiers.is_none())
+            && self.escape_is_free(ctx)
+        {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             self.exit_view_mode(ctx);
         }
@@ -494,18 +621,24 @@ impl IdeApp {
         if self.layout.view_mode != ViewMode::Normal || self.project.is_none() {
             return;
         }
-        let left = egui::containers::panel::PanelState::load(ctx, egui::Id::new("project_panel")).map(|s| s.outer_rect);
-        let bottom = egui::containers::panel::PanelState::load(ctx, egui::Id::new("bottom_tools")).map(|s| s.outer_rect);
+        let left = egui::containers::panel::PanelState::load(ctx, egui::Id::new("project_panel"))
+            .map(|s| s.outer_rect);
+        let bottom = egui::containers::panel::PanelState::load(ctx, egui::Id::new("bottom_tools"))
+            .map(|s| s.outer_rect);
         if let Some(r) = left.filter(|_| self.layout.left_visible) {
             self.layout.left_width = r.width().round();
         }
-        let docked_bottom = self.bottom.is_some() && !self.floating_bottom && !self.bottom_maximized;
+        let docked_bottom =
+            self.bottom.is_some() && !self.floating_bottom && !self.bottom_maximized;
         if let Some(r) = bottom.filter(|_| docked_bottom) {
             self.layout.bottom_height = r.height().round();
         }
         if ctx.input(|i| i.pointer.any_pressed()) {
             if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                if let (Some(b), Some(r)) = (self.bottom, bottom.filter(|_| self.bottom.is_some() && !self.floating_bottom)) {
+                if let (Some(b), Some(r)) = (
+                    self.bottom,
+                    bottom.filter(|_| self.bottom.is_some() && !self.floating_bottom),
+                ) {
                     if r.contains(pos) {
                         self.layout.last_tool = Some(ToolRef::Bottom(b));
                     }
@@ -531,37 +664,59 @@ impl IdeApp {
         let avail = ui.available_rect_before_wrap();
         let width = (columns * char_w + 8.0 * char_w + 32.0).min(avail.width());
         let rect = egui::Rect::from_center_size(avail.center(), egui::vec2(width, avail.height()));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| self.editor_area(ui));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            self.editor_area(ui)
+        });
     }
 
     /// Tool-window bar on the left while the left tool window is hidden
     /// (Appearance › Show tool window bars): buttons that bring it back.
     pub(super) fn tool_window_stripe(&mut self, ui: &mut egui::Ui) {
-        if self.layout.left_visible || self.project.is_none() || !self.settings.appearance.show_tool_window_bars || !self.shows_chrome() {
+        if self.layout.left_visible
+            || self.project.is_none()
+            || !self.settings.appearance.show_tool_window_bars
+            || !self.shows_chrome()
+        {
             return;
         }
         let theme = self.theme.clone();
         let mut open: Option<LeftTool> = None;
-        egui::Panel::left("tool_window_stripe").resizable(false).exact_size(22.0).frame(egui::Frame::new().fill(theme.panel_bg)).show(ui, |ui| {
-            let mut y = ui.max_rect().top() + 6.0;
-            let x = ui.max_rect().center().x;
-            for (tool, name) in LEFT_TOOLS {
-                let galley = ui.painter().layout_no_wrap(name.to_string(), egui::FontId::proportional(12.0), theme.text);
-                let h = galley.size().x + 12.0;
-                let rect = egui::Rect::from_min_size(Pos2::new(ui.max_rect().left(), y), Vec2::new(22.0, h));
-                let resp = ui.interact(rect, ui.id().with(name), Sense::click()).on_hover_text(format!("Show {name}"));
-                if resp.hovered() {
-                    ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+        egui::Panel::left("tool_window_stripe")
+            .resizable(false)
+            .exact_size(22.0)
+            .frame(egui::Frame::new().fill(theme.panel_bg))
+            .show(ui, |ui| {
+                let mut y = ui.max_rect().top() + 6.0;
+                let x = ui.max_rect().center().x;
+                for (tool, name) in LEFT_TOOLS {
+                    let galley = ui.painter().layout_no_wrap(
+                        name.to_string(),
+                        egui::FontId::proportional(12.0),
+                        theme.text,
+                    );
+                    let h = galley.size().x + 12.0;
+                    let rect = egui::Rect::from_min_size(
+                        Pos2::new(ui.max_rect().left(), y),
+                        Vec2::new(22.0, h),
+                    );
+                    let resp = ui
+                        .interact(rect, ui.id().with(name), Sense::click())
+                        .on_hover_text(format!("Show {name}"));
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+                    }
+                    // Text rotated a quarter turn, read bottom-up like PyCharm's stripes.
+                    let pos = Pos2::new(x - galley.size().y / 2.0, y + h - 6.0);
+                    ui.painter().add(
+                        egui::epaint::TextShape::new(pos, galley, theme.text)
+                            .with_angle(-std::f32::consts::FRAC_PI_2),
+                    );
+                    if resp.clicked() {
+                        open = Some(tool);
+                    }
+                    y += h + 4.0;
                 }
-                // Text rotated a quarter turn, read bottom-up like PyCharm's stripes.
-                let pos = Pos2::new(x - galley.size().y / 2.0, y + h - 6.0);
-                ui.painter().add(egui::epaint::TextShape::new(pos, galley, theme.text).with_angle(-std::f32::consts::FRAC_PI_2));
-                if resp.clicked() {
-                    open = Some(tool);
-                }
-                y += h + 4.0;
-            }
-        });
+            });
         if let Some(t) = open {
             self.left_tool = t;
             self.layout.left_visible = true;
@@ -572,7 +727,13 @@ impl IdeApp {
 
     /// Processes that exiting would terminate.
     fn running_processes(&mut self) -> (Vec<String>, usize) {
-        let mut out: Vec<String> = self.run_panel.sessions.iter().filter(|s| s.is_running()).map(|s| format!("Run '{}'", s.name)).collect();
+        let mut out: Vec<String> = self
+            .run_panel
+            .sessions
+            .iter()
+            .filter(|s| s.is_running())
+            .map(|s| format!("Run '{}'", s.name))
+            .collect();
         if self.debug.as_ref().is_some_and(|d| d.is_active()) {
             out.push("Debug session".into());
         }
@@ -589,9 +750,19 @@ impl IdeApp {
             out.push("Python Console".into());
         }
         let mut count = out.len();
-        let terminals = self.terminal_panel.tabs.iter_mut().map(|t| t.terminal.is_alive()).filter(|alive| *alive).count();
+        let terminals = self
+            .terminal_panel
+            .tabs
+            .iter_mut()
+            .map(|t| t.terminal.is_alive())
+            .filter(|alive| *alive)
+            .count();
         if terminals > 0 {
-            out.push(if terminals == 1 { "Terminal session".to_string() } else { format!("{terminals} terminal sessions") });
+            out.push(if terminals == 1 {
+                "Terminal session".to_string()
+            } else {
+                format!("{terminals} terminal sessions")
+            });
             count += terminals;
         }
         (out, count)
@@ -600,13 +771,25 @@ impl IdeApp {
     /// The question to ask before exiting, if any (Confirm before exiting, or processes running).
     fn exit_prompt_needed(&mut self) -> Option<ExitPrompt> {
         let (processes, process_count) = self.running_processes();
-        (self.settings.confirm_exit || !processes.is_empty()).then_some(ExitPrompt { processes, process_count, dont_ask: false, cancel_id: None })
+        (self.settings.confirm_exit || !processes.is_empty()).then_some(ExitPrompt {
+            processes,
+            process_count,
+            dont_ask: false,
+            cancel_id: None,
+        })
     }
 
     /// An exit is waiting for an answer: the exit question, or the unsaved-changes
     /// question of an editor while exiting.
     fn exit_questions_open(&self) -> bool {
-        self.layout.exit_prompt.is_some() || matches!(self.dialog, Dialog::ConfirmClose { then_exit: true, .. })
+        self.layout.exit_prompt.is_some()
+            || matches!(
+                self.dialog,
+                Dialog::ConfirmClose {
+                    then_exit: true,
+                    ..
+                }
+            )
     }
 
     /// The window is closing (title bar, Alt+F4): the same questions as File ›
@@ -645,7 +828,12 @@ impl IdeApp {
     /// console and terminal session alive.
     pub(super) fn continue_exit(&mut self) {
         match self.tabs.iter().position(|t| t.state.doc.is_modified()) {
-            Some(i) => self.dialog = Dialog::ConfirmClose { tab: i, then_exit: true },
+            Some(i) => {
+                self.dialog = Dialog::ConfirmClose {
+                    tab: i,
+                    then_exit: true,
+                }
+            }
             None => {
                 self.terminate_processes();
                 self.exit_requested = true;
@@ -656,7 +844,12 @@ impl IdeApp {
     /// The unsaved-changes question about `tab` was answered. During an exit
     /// (`then_exit`) Save and Don't Save go on to the next unsaved editor and
     /// Cancel ends the exit with every process still running.
-    pub(super) fn answer_confirm_close(&mut self, tab: usize, then_exit: bool, answer: CloseAnswer) {
+    pub(super) fn answer_confirm_close(
+        &mut self,
+        tab: usize,
+        then_exit: bool,
+        answer: CloseAnswer,
+    ) {
         match answer {
             CloseAnswer::Save => {
                 if self.save_tab(tab) {
@@ -698,10 +891,30 @@ impl IdeApp {
     /// moving between and pressing the question's own buttons, which hold the
     /// keyboard focus).
     fn exit_prompt_keys(&mut self, ctx: &egui::Context) {
-        let Some(cancel_id) = self.layout.exit_prompt.as_ref().map(|p| p.cancel_id) else { return };
+        let Some(cancel_id) = self.layout.exit_prompt.as_ref().map(|p| p.cancel_id) else {
+            return;
+        };
         let (enter, escape) = ctx.input_mut(|i| {
-            let enter = i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. }));
-            let escape = i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
+            let enter = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
+            let escape = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    }
+                )
+            });
             i.events.retain(|e| !takes_keyboard(e));
             (enter, escape)
         });
@@ -714,7 +927,12 @@ impl IdeApp {
     }
 
     fn terminate_processes(&mut self) {
-        for s in self.run_panel.sessions.iter_mut().filter(|s| s.is_running()) {
+        for s in self
+            .run_panel
+            .sessions
+            .iter_mut()
+            .filter(|s| s.is_running())
+        {
             s.stop();
         }
         if let Some(d) = &mut self.debug {
@@ -744,7 +962,9 @@ impl IdeApp {
     /// keyboard focus, so a focused editor, terminal or console gets no keys
     /// while it is open (Enter and Escape: [`Self::exit_prompt_keys`]).
     pub(super) fn draw_exit_prompt(&mut self, ctx: &egui::Context) {
-        let Some(mut prompt) = self.layout.exit_prompt.take() else { return };
+        let Some(mut prompt) = self.layout.exit_prompt.take() else {
+            return;
+        };
         let theme = self.theme.clone();
         let mut decision: Option<bool> = None;
         egui::Modal::new(egui::Id::new("exit_prompt")).show(ctx, |ui| {
@@ -757,7 +977,11 @@ impl IdeApp {
                 focusable.push(ui.checkbox(&mut prompt.dont_ask, "Do not ask again"));
             } else {
                 let n = prompt.process_count;
-                ui.label(if n == 1 { "A process is still running:".to_string() } else { format!("{n} processes are still running:") });
+                ui.label(if n == 1 {
+                    "A process is still running:".to_string()
+                } else {
+                    format!("{n} processes are still running:")
+                });
                 for p in &prompt.processes {
                     ui.label(egui::RichText::new(format!("  • {p}")).color(theme.text));
                 }
@@ -765,7 +989,11 @@ impl IdeApp {
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let label = if prompt.processes.is_empty() { "Exit" } else { "Terminate and Exit" };
+                let label = if prompt.processes.is_empty() {
+                    "Exit"
+                } else {
+                    "Terminate and Exit"
+                };
                 let exit = ui.button(label);
                 let cancel = ui.button("Cancel");
                 prompt.cancel_id = Some(cancel.id);
@@ -775,7 +1003,10 @@ impl IdeApp {
                     decision = Some(false);
                 }
                 // Keyboard focus stays in the question (Enter: the default button).
-                if !exit.has_focus() && !cancel.has_focus() && !focusable.iter().any(|r| r.has_focus()) {
+                if !exit.has_focus()
+                    && !cancel.has_focus()
+                    && !focusable.iter().any(|r| r.has_focus())
+                {
                     exit.request_focus();
                 }
             });
@@ -792,9 +1023,27 @@ impl IdeApp {
     pub(super) fn status_bar_widgets(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme.clone();
         let unread = self.notifications.unread();
-        let color = if self.notifications.unread_errors() > 0 { theme.error } else if unread > 0 { theme.accent } else { theme.text_dim };
-        let text = if unread > 0 { format!("🔔 {unread}") } else { "🔔".to_string() };
-        if ui.add(egui::Label::new(egui::RichText::new(text).color(color)).sense(Sense::click())).on_hover_text(if unread > 0 { format!("{unread} unread notification(s): click to show them") } else { "Notifications".to_string() }).clicked() {
+        let color = if self.notifications.unread_errors() > 0 {
+            theme.error
+        } else if unread > 0 {
+            theme.accent
+        } else {
+            theme.text_dim
+        };
+        let text = if unread > 0 {
+            format!("🔔 {unread}")
+        } else {
+            "🔔".to_string()
+        };
+        if ui
+            .add(egui::Label::new(egui::RichText::new(text).color(color)).sense(Sense::click()))
+            .on_hover_text(if unread > 0 {
+                format!("{unread} unread notification(s): click to show them")
+            } else {
+                "Notifications".to_string()
+            })
+            .clicked()
+        {
             self.toggle_bottom(BottomTool::Notifications);
         }
         if !self.settings.appearance.show_memory_indicator {
@@ -805,9 +1054,11 @@ impl IdeApp {
         if self.layout.memory.is_none_or(|(at, _)| now - at >= 2.0) {
             self.layout.memory = Some((now, resident_memory_bytes()));
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(2));
         if let Some((_, Some(bytes))) = self.layout.memory {
-            ui.label(egui::RichText::new(format_memory(bytes)).color(theme.text_dim)).on_hover_text("Memory used by RustPy (resident set size)");
+            ui.label(egui::RichText::new(format_memory(bytes)).color(theme.text_dim))
+                .on_hover_text("Memory used by RustPy (resident set size)");
         }
     }
 }
@@ -820,10 +1071,16 @@ mod tests {
     fn layout_ids_round_trip() {
         for t in BOTTOM_TOOLS {
             assert_eq!(bottom_tool_by_title(t.title()), Some(*t));
-            assert_eq!(tool_ref_by_id(&tool_ref_id(ToolRef::Bottom(*t))), Some(ToolRef::Bottom(*t)));
+            assert_eq!(
+                tool_ref_by_id(&tool_ref_id(ToolRef::Bottom(*t))),
+                Some(ToolRef::Bottom(*t))
+            );
         }
         for (t, _) in LEFT_TOOLS {
-            assert_eq!(tool_ref_by_id(&tool_ref_id(ToolRef::Left(t))), Some(ToolRef::Left(t)));
+            assert_eq!(
+                tool_ref_by_id(&tool_ref_id(ToolRef::Left(t))),
+                Some(ToolRef::Left(t))
+            );
         }
         assert_eq!(bottom_tool_by_title("No Such Tool"), None);
         assert_eq!(tool_ref_by_id(""), None);
@@ -832,7 +1089,11 @@ mod tests {
     #[test]
     fn presentation_zoom_makes_text_large() {
         assert_eq!(presentation_zoom(13.0, 0.0), 11.0);
-        assert_eq!(presentation_zoom(13.0, 10.0), 14.0, "at least 4 points more than the current zoom");
+        assert_eq!(
+            presentation_zoom(13.0, 10.0),
+            14.0,
+            "at least 4 points more than the current zoom"
+        );
         assert_eq!(presentation_zoom(30.0, 0.0), 4.0);
     }
 
@@ -843,7 +1104,8 @@ mod tests {
         fn new() -> Self {
             static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let dir = std::env::temp_dir().join(format!("rustpy-layout-test-{}-{n}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("rustpy-layout-test-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir.canonicalize().unwrap())
@@ -873,22 +1135,43 @@ mod tests {
         app.push_tab(state);
         let state = &mut app.tabs.last_mut().unwrap().state;
         let end = state.doc.len();
-        state.apply(vec![rustpy_text::Edit::insert(end, "y = 2\n")], vec![crate::editor::Caret::at(end)], rustpy_text::EditGroup::Separate, Some("type"));
+        state.apply(
+            vec![rustpy_text::Edit::insert(end, "y = 2\n")],
+            vec![crate::editor::Caret::at(end)],
+            rustpy_text::EditGroup::Separate,
+            Some("type"),
+        );
         assert!(state.doc.is_modified());
     }
 
     fn key(key: egui::Key) -> egui::Event {
-        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
     }
 
     /// Runs the start of a frame with `events` as input; returns the events
     /// left for the rest of the frame (editors, terminals, shortcuts).
-    fn frame_start(app: &mut IdeApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<egui::Event> {
+    fn frame_start(
+        app: &mut IdeApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::Event> {
         let mut left = Vec::new();
-        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-            app.layout_frame_start(ui.ctx());
-            left = ui.input(|i| i.events.clone());
-        })
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.layout_frame_start(ui.ctx());
+                left = ui.input(|i| i.events.clone());
+            },
+        )
         .drop_without_applying_deltas();
         left
     }
@@ -902,34 +1185,87 @@ mod tests {
         let ctx = egui::Context::default();
         app.request_exit();
         assert!(app.layout.exit_prompt.is_some(), "Confirm before exiting");
-        assert!(!app.editor_keyboard(), "editors take no keys while the question is open");
+        assert!(
+            !app.editor_keyboard(),
+            "editors take no keys while the question is open"
+        );
         // Typing while the question is open reaches nothing behind it (a focused
         // editor or terminal would get `rm -rf x` and the paste).
-        let left = frame_start(&mut app, &ctx, vec![egui::Event::Text("rm -rf x".into()), key(egui::Key::Backspace), egui::Event::Paste("p".into()), key(egui::Key::Tab)]);
-        assert_eq!(left, vec![key(egui::Key::Tab)], "only Tab is left, for the question's own buttons");
+        let left = frame_start(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::Text("rm -rf x".into()),
+                key(egui::Key::Backspace),
+                egui::Event::Paste("p".into()),
+                key(egui::Key::Tab),
+            ],
+        );
+        assert_eq!(
+            left,
+            vec![key(egui::Key::Tab)],
+            "only Tab is left, for the question's own buttons"
+        );
         assert!(app.layout.exit_prompt.is_some());
         // Enter answers the question and is taken out of the input: the editor
         // gets no newline, a terminal no command.
-        let left = frame_start(&mut app, &ctx, vec![key(egui::Key::Enter), egui::Event::Text("\n".into())]);
+        let left = frame_start(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter), egui::Event::Text("\n".into())],
+        );
         assert!(left.is_empty(), "{left:?}");
         assert!(app.layout.exit_prompt.is_none());
-        assert!(matches!(app.dialog, Dialog::ConfirmClose { tab: 0, then_exit: true }), "then the unsaved editor is asked about");
-        assert_eq!(app.tabs[0].state.doc.text(), "x = 1\ny = 2\n", "the editor text is unchanged");
+        assert!(
+            matches!(
+                app.dialog,
+                Dialog::ConfirmClose {
+                    tab: 0,
+                    then_exit: true
+                }
+            ),
+            "then the unsaved editor is asked about"
+        );
+        assert_eq!(
+            app.tabs[0].state.doc.text(),
+            "x = 1\ny = 2\n",
+            "the editor text is unchanged"
+        );
         assert!(!app.exit_requested);
         // Escape cancels.
         app.dialog = Dialog::None;
         app.request_exit();
         let left = frame_start(&mut app, &ctx, vec![key(egui::Key::Escape)]);
-        assert!(left.is_empty() && app.layout.exit_prompt.is_none() && matches!(app.dialog, Dialog::None) && !app.exit_requested);
+        assert!(
+            left.is_empty()
+                && app.layout.exit_prompt.is_none()
+                && matches!(app.dialog, Dialog::None)
+                && !app.exit_requested
+        );
         // The question takes the keyboard focus (its Exit button); after Tab to
         // Cancel, Enter presses Cancel.
         app.request_exit();
-        ctx.run_ui(Default::default(), |ui| app.draw_exit_prompt(ui.ctx())).drop_without_applying_deltas();
-        let cancel = app.layout.exit_prompt.as_ref().and_then(|p| p.cancel_id).expect("the question was drawn");
-        assert!(ctx.memory(|m| m.focused()).is_some_and(|f| f != cancel), "the default button has the focus");
+        ctx.run_ui(Default::default(), |ui| app.draw_exit_prompt(ui.ctx()))
+            .drop_without_applying_deltas();
+        let cancel = app
+            .layout
+            .exit_prompt
+            .as_ref()
+            .and_then(|p| p.cancel_id)
+            .expect("the question was drawn");
+        assert!(
+            ctx.memory(|m| m.focused()).is_some_and(|f| f != cancel),
+            "the default button has the focus"
+        );
         ctx.memory_mut(|m| m.request_focus(cancel));
         let left = frame_start(&mut app, &ctx, vec![key(egui::Key::Enter)]);
-        assert!(left.is_empty() && app.layout.exit_prompt.is_none() && matches!(app.dialog, Dialog::None) && !app.exit_requested, "Enter on the focused Cancel button cancels");
+        assert!(
+            left.is_empty()
+                && app.layout.exit_prompt.is_none()
+                && matches!(app.dialog, Dialog::None)
+                && !app.exit_requested,
+            "Enter on the focused Cancel button cancels"
+        );
     }
 
     #[test]
@@ -940,28 +1276,63 @@ mod tests {
         edited_tab(&mut app, &dir.path().join("main.py"));
         edited_tab(&mut app, &dir.path().join("app.py"));
         // A terminal session: exiting would terminate it.
-        app.terminal_panel.open_command("sh", "/bin/sh", &[], dir.path(), &[]).unwrap();
+        app.terminal_panel
+            .open_command("sh", "/bin/sh", &[], dir.path(), &[])
+            .unwrap();
         let alive = |app: &mut IdeApp| app.terminal_panel.tabs[0].terminal.is_alive();
         app.request_exit();
-        assert_eq!(app.layout.exit_prompt.as_ref().map(|p| (p.processes.clone(), p.process_count)), Some((vec!["Terminal session".to_string()], 1)));
+        assert_eq!(
+            app.layout
+                .exit_prompt
+                .as_ref()
+                .map(|p| (p.processes.clone(), p.process_count)),
+            Some((vec!["Terminal session".to_string()], 1))
+        );
         // Terminate and Exit, then Cancel on "Save changes to main.py?": nothing
         // was stopped and nothing exits.
         let prompt = app.layout.exit_prompt.take().unwrap();
         app.answer_exit_prompt(prompt, true);
-        assert!(matches!(app.dialog, Dialog::ConfirmClose { tab: 0, then_exit: true }));
-        assert!(alive(&mut app), "processes run until every question is answered");
+        assert!(matches!(
+            app.dialog,
+            Dialog::ConfirmClose {
+                tab: 0,
+                then_exit: true
+            }
+        ));
+        assert!(
+            alive(&mut app),
+            "processes run until every question is answered"
+        );
         app.dialog = Dialog::None;
         app.answer_confirm_close(0, true, CloseAnswer::Cancel);
-        assert!(alive(&mut app) && !app.exit_requested && app.tabs.len() == 2, "a cancelled exit stops nothing");
+        assert!(
+            alive(&mut app) && !app.exit_requested && app.tabs.len() == 2,
+            "a cancelled exit stops nothing"
+        );
         // Again: Don't Save on main.py asks about app.py next (it is not discarded silently).
         app.request_exit();
         let prompt = app.layout.exit_prompt.take().unwrap();
         app.answer_exit_prompt(prompt, true);
         app.dialog = Dialog::None;
         app.answer_confirm_close(0, true, CloseAnswer::Discard);
-        assert!(matches!(app.dialog, Dialog::ConfirmClose { tab: 0, then_exit: true }), "the next unsaved editor is asked about");
-        assert_eq!(app.tabs[0].state.path.as_deref(), Some(dir.path().join("app.py").as_path()));
-        assert!(app.layout.exit_prompt.is_none(), "the exit question is not asked twice");
+        assert!(
+            matches!(
+                app.dialog,
+                Dialog::ConfirmClose {
+                    tab: 0,
+                    then_exit: true
+                }
+            ),
+            "the next unsaved editor is asked about"
+        );
+        assert_eq!(
+            app.tabs[0].state.path.as_deref(),
+            Some(dir.path().join("app.py").as_path())
+        );
+        assert!(
+            app.layout.exit_prompt.is_none(),
+            "the exit question is not asked twice"
+        );
         assert!(alive(&mut app) && !app.exit_requested);
         // The last answer exits and only then terminates the session.
         app.dialog = Dialog::None;
@@ -969,7 +1340,10 @@ mod tests {
         assert!(app.exit_requested);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while alive(&mut app) {
-            assert!(std::time::Instant::now() < deadline, "the terminal session was not stopped");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the terminal session was not stopped"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
@@ -982,15 +1356,32 @@ mod tests {
         let ctx = egui::Context::default();
         let close = |app: &mut IdeApp| {
             let mut cancelled = false;
-            ctx.run_ui(Default::default(), |ui| cancelled = app.intercept_close(ui.ctx())).drop_without_applying_deltas();
+            ctx.run_ui(Default::default(), |ui| {
+                cancelled = app.intercept_close(ui.ctx())
+            })
+            .drop_without_applying_deltas();
             cancelled
         };
         assert!(!close(&mut app), "nothing to ask: the window closes");
         edited_tab(&mut app, &dir.path().join("main.py"));
         assert!(close(&mut app));
-        assert!(matches!(app.dialog, Dialog::ConfirmClose { tab: 0, then_exit: true }));
+        assert!(matches!(
+            app.dialog,
+            Dialog::ConfirmClose {
+                tab: 0,
+                then_exit: true
+            }
+        ));
         assert!(close(&mut app), "a second click keeps the question");
-        assert!(matches!(app.dialog, Dialog::ConfirmClose { tab: 0, then_exit: true }) && app.layout.exit_prompt.is_none());
+        assert!(
+            matches!(
+                app.dialog,
+                Dialog::ConfirmClose {
+                    tab: 0,
+                    then_exit: true
+                }
+            ) && app.layout.exit_prompt.is_none()
+        );
         app.dialog = Dialog::None;
         app.answer_confirm_close(0, true, CloseAnswer::Discard);
         assert!(app.exit_requested);
@@ -1001,19 +1392,35 @@ mod tests {
     fn a_restored_terminal_starts_no_shell_in_an_untrusted_project() {
         let dir = Scratch::new();
         let mut app = test_app();
-        let layout = ToolWindowLayout { bottom_visible: true, bottom_tab: "Terminal".into(), ..Default::default() };
+        let layout = ToolWindowLayout {
+            bottom_visible: true,
+            bottom_tab: "Terminal".into(),
+            ..Default::default()
+        };
         app.safe_mode = true;
         app.restore_tool_window_layout(&layout);
-        assert_eq!(app.bottom, Some(BottomTool::Terminal), "the layout is restored");
+        assert_eq!(
+            app.bottom,
+            Some(BottomTool::Terminal),
+            "the layout is restored"
+        );
         assert!(!app.terminal_panel.auto_shell());
         // Showing the Terminal tool window starts nothing.
         let ctx = egui::Context::default();
         let theme = app.theme.clone();
         let draw = |app: &mut IdeApp| {
-            ctx.run_ui(Default::default(), |ui| app.terminal_panel.ui(ui, &theme, egui::FontId::monospace(12.0), dir.path(), &[])).drop_without_applying_deltas();
+            ctx.run_ui(Default::default(), |ui| {
+                app.terminal_panel
+                    .ui(ui, &theme, egui::FontId::monospace(12.0), dir.path(), &[])
+            })
+            .drop_without_applying_deltas();
         };
         draw(&mut app);
-        assert_eq!(app.terminal_panel.tab_count(), 0, "no shell runs in the untrusted project");
+        assert_eq!(
+            app.terminal_panel.tab_count(),
+            0,
+            "no shell runs in the untrusted project"
+        );
         // The Terminal action (Alt+F12) asks for one explicitly.
         let ctx2 = egui::Context::default();
         app.handle_action(Action::ToggleTerminal, &ctx2);
@@ -1027,11 +1434,17 @@ mod tests {
 
     #[test]
     fn memory_is_read_and_formatted() {
-        assert_eq!(parse_vm_rss("Name:\trustpy\nVmRSS:\t  20480 kB\nVmSwap: 0 kB\n"), Some(20480 * 1024));
+        assert_eq!(
+            parse_vm_rss("Name:\trustpy\nVmRSS:\t  20480 kB\nVmSwap: 0 kB\n"),
+            Some(20480 * 1024)
+        );
         assert_eq!(parse_vm_rss("Name: x\n"), None);
         assert_eq!(format_memory(312 * 1024 * 1024), "312 MB");
         assert_eq!(format_memory(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
         #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-        assert!(resident_memory_bytes().is_some_and(|b| b > 1024 * 1024), "this test process uses more than 1 MB");
+        assert!(
+            resident_memory_bytes().is_some_and(|b| b > 1024 * 1024),
+            "this test process uses more than 1 MB"
+        );
     }
 }

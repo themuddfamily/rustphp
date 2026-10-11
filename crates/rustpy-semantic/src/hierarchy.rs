@@ -30,21 +30,39 @@ fn expr_at_range(root: &rustpy_syntax::SyntaxNode, range: TextRange) -> Option<a
         rowan::NodeOrToken::Node(n) => n,
         rowan::NodeOrToken::Token(t) => t.parent()?,
     };
-    start.ancestors().find(|a| a.text_range() == range && ast::Expr::can_cast(a.kind())).and_then(ast::Expr::cast)
+    start
+        .ancestors()
+        .find(|a| a.text_range() == range && ast::Expr::can_cast(a.kind()))
+        .and_then(ast::Expr::cast)
 }
 
 pub(crate) fn class_name_range(file: &FileInfo, class: &ClassRef) -> TextRange {
     let root = file.parse.syntax_node();
     root.covering_element(class.range)
         .into_node()
-        .and_then(|n| n.ancestors().find(|a| a.kind() == SyntaxKind::CLASS_DEF).or(Some(n)))
-        .and_then(|n| n.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == SyntaxKind::IDENT).map(|t| t.text_range()))
+        .and_then(|n| {
+            n.ancestors()
+                .find(|a| a.kind() == SyntaxKind::CLASS_DEF)
+                .or(Some(n))
+        })
+        .and_then(|n| {
+            n.children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .find(|t| t.kind() == SyntaxKind::IDENT)
+                .map(|t| t.text_range())
+        })
         .unwrap_or(class.range)
 }
 
 fn node_for_class(db: &Analysis, class: &ClassRef, detail: String) -> Option<HierarchyNode> {
     let file = db.file(class.file)?;
-    Some(HierarchyNode { name: class.name.to_string(), path: file.path.clone(), range: class_name_range(&file, class), detail, children: Vec::new() })
+    Some(HierarchyNode {
+        name: class.name.to_string(),
+        path: file.path.clone(),
+        range: class_name_range(&file, class),
+        detail,
+        children: Vec::new(),
+    })
 }
 
 /// The class definition enclosing (or at) `offset`, if any.
@@ -61,16 +79,29 @@ pub fn class_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option
             }
             // The name of a class definition.
             if parent.kind() == SyntaxKind::CLASS_DEF {
-                return Some(ClassRef { file: file.id, range: parent.text_range(), name: tok.text().into() });
+                return Some(ClassRef {
+                    file: file.id,
+                    range: parent.text_range(),
+                    name: tok.text().into(),
+                });
             }
         }
     }
     // Otherwise the enclosing class definition.
     let root = file.parse.syntax_node();
-    let tok = root.token_at_offset(offset).left_biased().or_else(|| root.token_at_offset(offset).right_biased())?;
-    let def = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::CLASS_DEF)?;
+    let tok = root
+        .token_at_offset(offset)
+        .left_biased()
+        .or_else(|| root.token_at_offset(offset).right_biased())?;
+    let def = tok
+        .parent_ancestors()
+        .find(|n| n.kind() == SyntaxKind::CLASS_DEF)?;
     let name = ast::ClassDef::cast(def.clone())?.name_text();
-    Some(ClassRef { file: file.id, range: def.text_range(), name: name.into() })
+    Some(ClassRef {
+        file: file.id,
+        range: def.text_range(),
+        name: name.into(),
+    })
 }
 
 /// Supertypes tree rooted at the class at `offset` (bases recursively).
@@ -87,7 +118,9 @@ pub fn supertypes(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Opti
             let file = db.file(c.file)?;
             let root = file.parse.syntax_node();
             for base in &info.base_exprs {
-                let Some(expr) = expr_at_range(&root, *base) else { continue };
+                let Some(expr) = expr_at_range(&root, *base) else {
+                    continue;
+                };
                 if let Type::Class(bc, _) = inf.type_of_expr(&file, &expr) {
                     if let Some(child) = build(db, inf, &bc, depth + 1) {
                         node.children.push(child);
@@ -101,20 +134,37 @@ pub fn supertypes(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Opti
 }
 
 /// Direct subclasses of `class` across `files` (project files, plus open files).
-pub fn direct_subclasses(db: &Analysis, class: &ClassRef, files: &[Arc<FileInfo>]) -> Vec<ClassRef> {
+pub fn direct_subclasses(
+    db: &Analysis,
+    class: &ClassRef,
+    files: &[Arc<FileInfo>],
+) -> Vec<ClassRef> {
     let inf = Inferer::new(db);
     let mut out = Vec::new();
     for f in files {
         let root = f.parse.syntax_node();
-        for node in root.descendants().filter(|n| n.kind() == SyntaxKind::CLASS_DEF) {
-            let Some(def) = ast::ClassDef::cast(node.clone()) else { continue };
-            let candidate = ClassRef { file: f.id, range: node.text_range(), name: def.name_text().into() };
+        for node in root
+            .descendants()
+            .filter(|n| n.kind() == SyntaxKind::CLASS_DEF)
+        {
+            let Some(def) = ast::ClassDef::cast(node.clone()) else {
+                continue;
+            };
+            let candidate = ClassRef {
+                file: f.id,
+                range: node.text_range(),
+                name: def.name_text().into(),
+            };
             if candidate == *class {
                 continue;
             }
-            let Some(info) = inf.class_info(&candidate) else { continue };
+            let Some(info) = inf.class_info(&candidate) else {
+                continue;
+            };
             for base in &info.base_exprs {
-                let Some(expr) = expr_at_range(&root, *base) else { continue };
+                let Some(expr) = expr_at_range(&root, *base) else {
+                    continue;
+                };
                 if let Type::Class(bc, _) = inf.type_of_expr(f, &expr) {
                     if bc == *class {
                         out.push(candidate.clone());
@@ -128,11 +178,21 @@ pub fn direct_subclasses(db: &Analysis, class: &ClassRef, files: &[Arc<FileInfo>
 }
 
 /// Subtypes tree rooted at the class at `offset`.
-pub fn subtypes(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Option<HierarchyNode> {
+pub fn subtypes(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[PathBuf],
+) -> Option<HierarchyNode> {
     let offset = crate::clamp_offset(file, offset);
     let class = class_at(db, file, offset)?;
     let files = load_files(db, project_files);
-    fn build(db: &Analysis, c: &ClassRef, files: &[Arc<FileInfo>], depth: usize) -> Option<HierarchyNode> {
+    fn build(
+        db: &Analysis,
+        c: &ClassRef,
+        files: &[Arc<FileInfo>],
+        depth: usize,
+    ) -> Option<HierarchyNode> {
         let mut node = node_for_class(db, c, String::new())?;
         if depth > 12 {
             return Some(node);
@@ -170,13 +230,28 @@ fn load_files(db: &Analysis, project_files: &[PathBuf]) -> Vec<Arc<FileInfo>> {
 /// The method definition enclosing `offset`: (class, method name, name range).
 fn method_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Option<(ClassRef, String)> {
     let root = file.parse.syntax_node();
-    let tok = root.token_at_offset(offset).left_biased().or_else(|| root.token_at_offset(offset).right_biased())?;
-    let func = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF)?;
+    let tok = root
+        .token_at_offset(offset)
+        .left_biased()
+        .or_else(|| root.token_at_offset(offset).right_biased())?;
+    let func = tok
+        .parent_ancestors()
+        .find(|n| n.kind() == SyntaxKind::FUNC_DEF)?;
     let name = ast::FuncDef::cast(func.clone())?.name_text();
-    let class = func.ancestors().skip(1).find(|n| n.kind() == SyntaxKind::CLASS_DEF)?;
+    let class = func
+        .ancestors()
+        .skip(1)
+        .find(|n| n.kind() == SyntaxKind::CLASS_DEF)?;
     let cname = ast::ClassDef::cast(class.clone())?.name_text();
     let _ = db;
-    Some((ClassRef { file: file.id, range: class.text_range(), name: cname.into() }, name))
+    Some((
+        ClassRef {
+            file: file.id,
+            range: class.text_range(),
+            name: cname.into(),
+        },
+        name,
+    ))
 }
 
 fn member_location(db: &Analysis, class: &ClassRef, name: &str) -> Option<Location> {
@@ -184,13 +259,19 @@ fn member_location(db: &Analysis, class: &ClassRef, name: &str) -> Option<Locati
     let info = inf.class_info(class)?;
     let m = info.members.get(name)?;
     let f = db.file(m.file)?;
-    Some(Location { path: f.path.clone(), range: m.range, is_stub: f.path.starts_with("<typeshed>") })
+    Some(Location {
+        path: f.path.clone(),
+        range: m.range,
+        is_stub: f.path.starts_with("<typeshed>"),
+    })
 }
 
 /// Ctrl+U: the same-named methods in base classes (nearest first).
 pub fn super_methods(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);
-    let Some((class, name)) = method_at(db, file, offset) else { return Vec::new() };
+    let Some((class, name)) = method_at(db, file, offset) else {
+        return Vec::new();
+    };
     let inf = Inferer::new(db);
     let mro = inf.mro(&class);
     let mut out = Vec::new();
@@ -203,7 +284,12 @@ pub fn super_methods(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> V
 }
 
 /// Ctrl+Alt+B: subclasses (for a class) or overriding methods (for a method).
-pub fn implementations(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Vec<Location> {
+pub fn implementations(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[PathBuf],
+) -> Vec<Location> {
     let offset = crate::clamp_offset(file, offset);
     let files = load_files(db, project_files);
     if let Some((class, name)) = method_at(db, file, offset) {
@@ -229,13 +315,19 @@ pub fn implementations(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, pr
             return out;
         }
     }
-    let Some(class) = class_at(db, file, offset) else { return Vec::new() };
+    let Some(class) = class_at(db, file, offset) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     let mut stack = vec![class];
     while let Some(c) = stack.pop() {
         for sub in direct_subclasses(db, &c, &files) {
             if let Some(f) = db.file(sub.file) {
-                let loc = Location { path: f.path.clone(), range: class_name_range(&f, &sub), is_stub: false };
+                let loc = Location {
+                    path: f.path.clone(),
+                    range: class_name_range(&f, &sub),
+                    is_stub: false,
+                };
                 if !out.contains(&loc) {
                     out.push(loc);
                 }
@@ -247,18 +339,38 @@ pub fn implementations(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, pr
 }
 
 /// Method hierarchy: the method at `offset` with its overriding methods in subclasses.
-pub fn method_hierarchy(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, project_files: &[PathBuf]) -> Option<HierarchyNode> {
+pub fn method_hierarchy(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    project_files: &[PathBuf],
+) -> Option<HierarchyNode> {
     let offset = crate::clamp_offset(file, offset);
     let (class, name) = method_at(db, file, offset)?;
     let files = load_files(db, project_files);
-    fn build(db: &Analysis, c: &ClassRef, name: &str, files: &[Arc<FileInfo>], depth: usize) -> Option<HierarchyNode> {
+    fn build(
+        db: &Analysis,
+        c: &ClassRef,
+        name: &str,
+        files: &[Arc<FileInfo>],
+        depth: usize,
+    ) -> Option<HierarchyNode> {
         let f = db.file(c.file)?;
         let loc = member_location(db, c, name);
         let (range, detail) = match loc.filter(|l| l.path == f.path) {
             Some(l) => (l.range, format!("{}.{}", c.name, name)),
-            None => (class_name_range(&f, c), format!("{} (inherits {})", c.name, name)),
+            None => (
+                class_name_range(&f, c),
+                format!("{} (inherits {})", c.name, name),
+            ),
         };
-        let mut node = HierarchyNode { name: c.name.to_string(), path: f.path.clone(), range, detail, children: Vec::new() };
+        let mut node = HierarchyNode {
+            name: c.name.to_string(),
+            path: f.path.clone(),
+            range,
+            detail,
+            children: Vec::new(),
+        };
         if depth > 12 {
             return Some(node);
         }
@@ -274,12 +386,22 @@ pub fn method_hierarchy(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, p
 
 fn enclosing_function_name(file: &FileInfo, range: TextRange) -> String {
     let root = file.parse.syntax_node();
-    let Some(tok) = root.token_at_offset(range.start()).right_biased() else { return "<module>".into() };
+    let Some(tok) = root.token_at_offset(range.start()).right_biased() else {
+        return "<module>".into();
+    };
     let mut parts = Vec::new();
     for n in tok.parent_ancestors() {
         match n.kind() {
-            SyntaxKind::FUNC_DEF => parts.push(ast::FuncDef::cast(n.clone()).map(|f| f.name_text()).unwrap_or_default()),
-            SyntaxKind::CLASS_DEF => parts.push(ast::ClassDef::cast(n.clone()).map(|c| c.name_text()).unwrap_or_default()),
+            SyntaxKind::FUNC_DEF => parts.push(
+                ast::FuncDef::cast(n.clone())
+                    .map(|f| f.name_text())
+                    .unwrap_or_default(),
+            ),
+            SyntaxKind::CLASS_DEF => parts.push(
+                ast::ClassDef::cast(n.clone())
+                    .map(|c| c.name_text())
+                    .unwrap_or_default(),
+            ),
             _ => {}
         }
     }
@@ -330,25 +452,59 @@ pub fn caller_in_file(f: &FileInfo, u: &usages::Usage) -> Option<HierarchyNode> 
 pub fn callees(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Vec<HierarchyNode> {
     let offset = crate::clamp_offset(file, offset);
     let root = file.parse.syntax_node();
-    let Some(tok) = root.token_at_offset(offset).left_biased().or_else(|| root.token_at_offset(offset).right_biased()) else { return Vec::new() };
-    let Some(func) = tok.parent_ancestors().find(|n| n.kind() == SyntaxKind::FUNC_DEF) else { return Vec::new() };
+    let Some(tok) = root
+        .token_at_offset(offset)
+        .left_biased()
+        .or_else(|| root.token_at_offset(offset).right_biased())
+    else {
+        return Vec::new();
+    };
+    let Some(func) = tok
+        .parent_ancestors()
+        .find(|n| n.kind() == SyntaxKind::FUNC_DEF)
+    else {
+        return Vec::new();
+    };
     let mut out: Vec<HierarchyNode> = Vec::new();
-    for call in func.descendants().filter(|n| n.kind() == SyntaxKind::CALL_EXPR) {
-        let Some(c) = ast::CallExpr::cast(call.clone()) else { continue };
+    for call in func
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::CALL_EXPR)
+    {
+        let Some(c) = ast::CallExpr::cast(call.clone()) else {
+            continue;
+        };
         let Some(callee) = c.callee() else { continue };
         let name_range = match &callee {
             ast::Expr::Name(n) => n.syntax().text_range(),
-            ast::Expr::Attribute(a) => a.syntax().last_token().map(|t| t.text_range()).unwrap_or(a.syntax().text_range()),
+            ast::Expr::Attribute(a) => a
+                .syntax()
+                .last_token()
+                .map(|t| t.text_range())
+                .unwrap_or(a.syntax().text_range()),
             _ => continue,
         };
-        let name = file.text[usize::from(name_range.start())..usize::from(name_range.end())].to_string();
+        let name =
+            file.text[usize::from(name_range.start())..usize::from(name_range.end())].to_string();
         let locs = features::definition_at(db, file, name_range.start());
         let Some(loc) = locs.first() else { continue };
-        if out.iter().any(|n| n.path == loc.path && n.range == loc.range) {
+        if out
+            .iter()
+            .any(|n| n.path == loc.path && n.range == loc.range)
+        {
             continue;
         }
-        let detail = loc.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        out.push(HierarchyNode { name, path: loc.path.clone(), range: loc.range, detail, children: Vec::new() });
+        let detail = loc
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        out.push(HierarchyNode {
+            name,
+            path: loc.path.clone(),
+            range: loc.range,
+            detail,
+            children: Vec::new(),
+        });
     }
     out
 }

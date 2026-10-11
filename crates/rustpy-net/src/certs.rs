@@ -32,7 +32,10 @@ const MAX_FILE: u64 = 4 * 1024 * 1024;
 
 /// All `CERTIFICATE` blocks of a PEM text, as DER.
 pub fn pem_certificates(data: &[u8]) -> Vec<Vec<u8>> {
-    CertificateDer::pem_slice_iter(data).filter_map(Result::ok).map(|c| c.as_ref().to_vec()).collect()
+    CertificateDer::pem_slice_iter(data)
+        .filter_map(Result::ok)
+        .map(|c| c.as_ref().to_vec())
+        .collect()
 }
 
 /// Certificates in a file's contents: PEM blocks, or a single DER certificate.
@@ -87,22 +90,37 @@ static PINNED: RwLock<Option<HashMap<[u8; 32], HashSet<String>>>> = RwLock::new(
 /// Whether the certificate with this SHA-256 fingerprint was accepted for `host`.
 pub(crate) fn is_accepted_for(fingerprint: &[u8; 32], host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    PINNED.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(fingerprint)).is_some_and(|hosts| hosts.contains(&host))
+    PINNED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(fingerprint))
+        .is_some_and(|hosts| hosts.contains(&host))
 }
 
 /// Reloads the pinned certificates from `store`.
 pub(crate) fn refresh_accepted(store: &CertStore) {
-    let map = store.list().into_iter().filter(|c| !c.hosts.is_empty()).map(|c| (c.info.sha256, c.hosts.into_iter().collect())).collect();
+    let map = store
+        .list()
+        .into_iter()
+        .filter(|c| !c.hosts.is_empty())
+        .map(|c| (c.info.sha256, c.hosts.into_iter().collect()))
+        .collect();
     *PINNED.write().unwrap_or_else(|e| e.into_inner()) = Some(map);
 }
 
 /// The comment lines of a certificate file (`# …`, trimmed).
 fn comments(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter_map(|l| l.trim_start().strip_prefix('#')).map(str::trim)
+    text.lines()
+        .filter_map(|l| l.trim_start().strip_prefix('#'))
+        .map(str::trim)
 }
 
 fn note_of(text: &str) -> String {
-    comments(text).find(|l| l.starts_with("Accepted") || l.starts_with("Imported")).unwrap_or_default().to_string()
+    comments(text)
+        .find(|l| l.starts_with("Accepted") || l.starts_with("Imported"))
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Hosts of `# Host:` lines, and whether the file is a trust anchor: marked as
@@ -134,12 +152,21 @@ fn certificate_file(der: &[u8], note: &str, hosts: &[String], anchor: bool) -> S
     if anchor {
         text.push_str(&format!("# {ANCHOR_LINE}\n"));
     }
-    text.push_str(&format!("# Subject: {}\n# Issuer: {}\n# SHA-256: {}\n{}", info.subject, info.issuer, info.sha256_hex(), to_pem(der)));
+    text.push_str(&format!(
+        "# Subject: {}\n# Issuer: {}\n# SHA-256: {}\n{}",
+        info.subject,
+        info.issuer,
+        info.sha256_hex(),
+        to_pem(der)
+    ));
     text
 }
 
 fn now_unix() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Accepted certificates: a folder (`<config dir>/certs`), or memory only.
@@ -158,9 +185,26 @@ impl CertStore {
     }
 
     fn files(&self) -> Vec<PathBuf> {
-        let Some(dir) = &self.dir else { return Vec::new() };
-        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-        let mut files: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file() && matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("pem" | "crt" | "cer" | "der"))).collect();
+        let Some(dir) = &self.dir else {
+            return Vec::new();
+        };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && matches!(
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| e.to_ascii_lowercase())
+                            .as_deref(),
+                        Some("pem" | "crt" | "cer" | "der")
+                    )
+            })
+            .collect();
         files.sort();
         files
     }
@@ -169,7 +213,10 @@ impl CertStore {
     /// several files is listed once, with the hosts and trust of all of them.
     pub fn list(&self) -> Vec<AcceptedCertificate> {
         let mut out: Vec<AcceptedCertificate> = Vec::new();
-        let mut merge = |cert: AcceptedCertificate| match out.iter_mut().find(|c| c.info.sha256 == cert.info.sha256) {
+        let mut merge = |cert: AcceptedCertificate| match out
+            .iter_mut()
+            .find(|c| c.info.sha256 == cert.info.sha256)
+        {
             Some(existing) => {
                 existing.anchor |= cert.anchor;
                 for h in cert.hosts {
@@ -181,15 +228,27 @@ impl CertStore {
             None => out.push(cert),
         };
         for path in self.files() {
-            if std::fs::metadata(&path).map(|m| m.len() > MAX_FILE).unwrap_or(true) {
+            if std::fs::metadata(&path)
+                .map(|m| m.len() > MAX_FILE)
+                .unwrap_or(true)
+            {
                 continue;
             }
-            let Ok(data) = std::fs::read(&path) else { continue };
+            let Ok(data) = std::fs::read(&path) else {
+                continue;
+            };
             let text = String::from_utf8_lossy(&data);
             let note = note_of(&text);
             let (hosts, anchor) = trust_of(&text);
             for der in read_certificates(&data) {
-                merge(AcceptedCertificate { path: Some(path.clone()), info: CertificateInfo::from_der(&der), der, note: note.clone(), hosts: hosts.clone(), anchor });
+                merge(AcceptedCertificate {
+                    path: Some(path.clone()),
+                    info: CertificateInfo::from_der(&der),
+                    der,
+                    note: note.clone(),
+                    hosts: hosts.clone(),
+                    anchor,
+                });
             }
         }
         for cert in SESSION.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -201,7 +260,11 @@ impl CertStore {
 
     /// DER of the certificates trusted as certificate authorities.
     pub fn anchors(&self) -> Vec<Vec<u8>> {
-        self.list().into_iter().filter(|c| c.anchor).map(|c| c.der).collect()
+        self.list()
+            .into_iter()
+            .filter(|c| c.anchor)
+            .map(|c| c.der)
+            .collect()
     }
 
     /// Accepts a certificate: for the server `host` (pinned to it), or with an
@@ -211,17 +274,26 @@ impl CertStore {
         let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
         let fp = sha256(der);
         let existing = self.list().into_iter().find(|c| c.info.sha256 == fp);
-        let mut hosts = existing.as_ref().map(|c| c.hosts.clone()).unwrap_or_default();
+        let mut hosts = existing
+            .as_ref()
+            .map(|c| c.hosts.clone())
+            .unwrap_or_default();
         let mut anchor = existing.as_ref().is_some_and(|c| c.anchor);
         if host.is_empty() {
             anchor = true;
         } else if !hosts.contains(&host) {
             hosts.push(host.clone());
         }
-        let unchanged = existing.as_ref().is_some_and(|c| c.anchor == anchor && c.hosts == hosts);
+        let unchanged = existing
+            .as_ref()
+            .is_some_and(|c| c.anchor == anchor && c.hosts == hosts);
         if !unchanged {
             let date = &format_time(now_unix())[..10];
-            let note = match existing.as_ref().map(|c| c.note.clone()).filter(|n| !n.is_empty()) {
+            let note = match existing
+                .as_ref()
+                .map(|c| c.note.clone())
+                .filter(|n| !n.is_empty())
+            {
                 Some(n) => n,
                 None if host.is_empty() => format!("Imported on {date}"),
                 None => format!("Accepted for {host} on {date}"),
@@ -238,13 +310,28 @@ impl CertStore {
                 None => {
                     let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
                     session.retain(|c| c.info.sha256 != fp);
-                    let note = if note.ends_with("(this session only)") { note } else { format!("{note} (this session only)") };
-                    session.push(AcceptedCertificate { path: None, der: der.to_vec(), info: CertificateInfo::from_der(der), note, hosts: hosts.clone(), anchor });
+                    let note = if note.ends_with("(this session only)") {
+                        note
+                    } else {
+                        format!("{note} (this session only)")
+                    };
+                    session.push(AcceptedCertificate {
+                        path: None,
+                        der: der.to_vec(),
+                        info: CertificateInfo::from_der(der),
+                        note,
+                        hosts: hosts.clone(),
+                        anchor,
+                    });
                 }
             }
         }
         if !hosts.is_empty() {
-            PINNED.write().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(fp, hosts.into_iter().collect());
+            PINNED
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(HashMap::new)
+                .insert(fp, hosts.into_iter().collect());
         }
         crate::bump_generation();
         Ok(())
@@ -253,17 +340,26 @@ impl CertStore {
     /// Imports the certificates of a PEM/DER file as certificate authorities;
     /// returns how many were added.
     pub fn import_file(&self, path: &Path) -> Result<usize, String> {
-        let meta = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let meta =
+            std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         if meta.len() > MAX_FILE {
-            return Err(format!("{} is too large for a certificate file", path.display()));
+            return Err(format!(
+                "{} is too large for a certificate file",
+                path.display()
+            ));
         }
-        let data = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let data =
+            std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let ders = read_certificates(&data);
         if ders.is_empty() {
-            return Err(format!("{} contains no PEM or DER certificate", path.display()));
+            return Err(format!(
+                "{} contains no PEM or DER certificate",
+                path.display()
+            ));
         }
         for der in &ders {
-            self.add(der, "").map_err(|e| format!("cannot store the certificate: {e}"))?;
+            self.add(der, "")
+                .map_err(|e| format!("cannot store the certificate: {e}"))?;
         }
         Ok(ders.len())
     }
@@ -272,7 +368,9 @@ impl CertStore {
     /// certificate is dropped from a multi-certificate file).
     pub fn remove(&self, fingerprint: &[u8; 32]) -> io::Result<()> {
         for path in self.files() {
-            let Ok(data) = std::fs::read(&path) else { continue };
+            let Ok(data) = std::fs::read(&path) else {
+                continue;
+            };
             let ders = read_certificates(&data);
             if !ders.iter().any(|d| sha256(d) == *fingerprint) {
                 continue;
@@ -282,12 +380,19 @@ impl CertStore {
                 std::fs::remove_file(&path)?;
             } else {
                 // Keep the comment lines: they say how the other certificates are trusted.
-                let header: String = String::from_utf8_lossy(&data).lines().filter(|l| l.trim_start().starts_with('#')).map(|l| format!("{l}\n")).collect();
+                let header: String = String::from_utf8_lossy(&data)
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with('#'))
+                    .map(|l| format!("{l}\n"))
+                    .collect();
                 let text: String = header + &rest.iter().map(|d| to_pem(d)).collect::<String>();
                 std::fs::write(&path, text)?;
             }
         }
-        SESSION.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.info.sha256 != *fingerprint);
+        SESSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|c| c.info.sha256 != *fingerprint);
         if let Some(map) = PINNED.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
             map.remove(fingerprint);
         }
@@ -320,7 +425,12 @@ pub fn system_certificates() -> &'static [Vec<u8>] {
     static CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     CERTS.get_or_init(|| {
         let env = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty());
-        let file = env("SSL_CERT_FILE").map(PathBuf::from).or_else(|| SYSTEM_BUNDLES.iter().map(PathBuf::from).find(|p| p.is_file()));
+        let file = env("SSL_CERT_FILE").map(PathBuf::from).or_else(|| {
+            SYSTEM_BUNDLES
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_file())
+        });
         let mut out = Vec::new();
         if let Some(f) = file {
             if let Ok(data) = std::fs::read(&f) {
@@ -329,7 +439,9 @@ pub fn system_certificates() -> &'static [Vec<u8>] {
         }
         if let Some(dirs) = env("SSL_CERT_DIR") {
             for dir in std::env::split_paths(&dirs) {
-                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                let Ok(rd) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
                 for entry in rd.flatten() {
                     let p = entry.path();
                     if p.is_file() && std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX_FILE) {
@@ -341,7 +453,11 @@ pub fn system_certificates() -> &'static [Vec<u8>] {
             }
         }
         let platform = crate::system_store::platform_certificates();
-        log::debug!("{} system CA certificates ({} from the platform's store)", out.len() + platform.len(), platform.len());
+        log::debug!(
+            "{} system CA certificates ({} from the platform's store)",
+            out.len() + platform.len(),
+            platform.len()
+        );
         out.extend(platform);
         out
     })
@@ -377,17 +493,36 @@ mod tests {
         store.add(&der, "self.test").unwrap();
         let list = store.list();
         assert_eq!(list.len(), 1, "accepting twice keeps one file");
-        assert!(list[0].note.starts_with("Accepted for self.test on "), "{}", list[0].note);
+        assert!(
+            list[0].note.starts_with("Accepted for self.test on "),
+            "{}",
+            list[0].note
+        );
         assert_eq!(list[0].info.subject.common_name(), Some("localhost"));
-        assert_eq!((list[0].hosts.clone(), list[0].anchor), (vec!["self.test".to_string()], false), "pinned to its host, not a CA");
+        assert_eq!(
+            (list[0].hosts.clone(), list[0].anchor),
+            (vec!["self.test".to_string()], false),
+            "pinned to its host, not a CA"
+        );
         assert!(is_accepted_for(&fp, "self.test") && is_accepted_for(&fp, "SELF.test."));
-        assert!(!is_accepted_for(&fp, "localhost"), "another name is not covered");
+        assert!(
+            !is_accepted_for(&fp, "localhost"),
+            "another name is not covered"
+        );
         assert!(store.anchors().is_empty());
         let file = std::fs::read_to_string(list[0].path.as_ref().unwrap()).unwrap();
-        assert!(file.contains("# Host: self.test\n") && file.contains("# SHA-256: ") && file.contains("BEGIN CERTIFICATE"), "{file}");
+        assert!(
+            file.contains("# Host: self.test\n")
+                && file.contains("# SHA-256: ")
+                && file.contains("BEGIN CERTIFICATE"),
+            "{file}"
+        );
         // Accepted for a second host: one file, both hosts.
         store.add(&der, "127.0.0.1").unwrap();
-        assert_eq!(store.list()[0].hosts, vec!["self.test".to_string(), "127.0.0.1".to_string()]);
+        assert_eq!(
+            store.list()[0].hosts,
+            vec!["self.test".to_string(), "127.0.0.1".to_string()]
+        );
         assert!(is_accepted_for(&fp, "127.0.0.1"));
         // The pins survive a restart (reload from the folder).
         *PINNED.write().unwrap() = None;
@@ -396,17 +531,33 @@ mod tests {
         // Importing it as well makes it a certificate authority and keeps the hosts.
         store.add(&der, "").unwrap();
         let list = store.list();
-        assert!(list[0].anchor && list[0].hosts.len() == 2, "{:?}", (list[0].anchor, &list[0].hosts));
+        assert!(
+            list[0].anchor && list[0].hosts.len() == 2,
+            "{:?}",
+            (list[0].anchor, &list[0].hosts)
+        );
         assert_eq!(store.anchors(), vec![der.clone()]);
         // A bundle file put into the folder by hand: certificate authorities.
-        std::fs::write(dir.path().join("certs/corp.crt"), format!("# Company roots\n{CA_PEM}{LEAF_PEM}")).unwrap();
+        std::fs::write(
+            dir.path().join("certs/corp.crt"),
+            format!("# Company roots\n{CA_PEM}{LEAF_PEM}"),
+        )
+        .unwrap();
         assert_eq!(store.list().len(), 3);
         assert!(store.list().iter().all(|c| c.anchor));
         let ca = pem_to_der(CA_PEM);
         store.remove(&sha256(&ca)).unwrap();
         let names: Vec<String> = store.list().iter().map(|c| c.info.display_name()).collect();
-        assert_eq!(names, vec!["leaf.test".to_string(), "localhost".to_string()]);
-        assert!(std::fs::read_to_string(dir.path().join("certs/corp.crt")).unwrap().starts_with("# Company roots\n"), "comments are kept");
+        assert_eq!(
+            names,
+            vec!["leaf.test".to_string(), "localhost".to_string()]
+        );
+        assert!(
+            std::fs::read_to_string(dir.path().join("certs/corp.crt"))
+                .unwrap()
+                .starts_with("# Company roots\n"),
+            "comments are kept"
+        );
         store.remove(&fp).unwrap();
         assert!(!is_accepted_for(&fp, "self.test"));
         assert_eq!(store.list().len(), 1);
@@ -414,19 +565,42 @@ mod tests {
         let src = dir.path().join("rsa.pem");
         std::fs::write(&src, RSA_PEM).unwrap();
         assert_eq!(store.import_file(&src).unwrap(), 1);
-        let rsa = store.list().into_iter().find(|c| c.info.subject.common_name() == Some("rsa.test")).unwrap();
-        assert!(rsa.anchor && rsa.hosts.is_empty() && rsa.note.starts_with("Imported on "), "{rsa:?}");
+        let rsa = store
+            .list()
+            .into_iter()
+            .find(|c| c.info.subject.common_name() == Some("rsa.test"))
+            .unwrap();
+        assert!(
+            rsa.anchor && rsa.hosts.is_empty() && rsa.note.starts_with("Imported on "),
+            "{rsa:?}"
+        );
         assert!(store.import_file(&dir.path().join("missing.pem")).is_err());
         std::fs::write(dir.path().join("empty.pem"), "nothing").unwrap();
-        assert!(store.import_file(&dir.path().join("empty.pem")).unwrap_err().contains("no PEM"));
+        assert!(store
+            .import_file(&dir.path().join("empty.pem"))
+            .unwrap_err()
+            .contains("no PEM"));
     }
 
     #[test]
     fn trust_comments() {
-        assert_eq!(trust_of("# Host: a.test\n# Host: B.test.\n-----BEGIN"), (vec!["a.test".to_string(), "b.test".to_string()], false));
-        assert_eq!(trust_of("# Host: a.test\n# Trust: certificate authority\n"), (vec!["a.test".to_string()], true));
-        assert_eq!(trust_of("-----BEGIN CERTIFICATE-----"), (Vec::<String>::new(), true), "plain files are CAs");
-        assert_eq!(note_of("# Imported on 2026-10-10\n# Subject: x"), "Imported on 2026-10-10");
+        assert_eq!(
+            trust_of("# Host: a.test\n# Host: B.test.\n-----BEGIN"),
+            (vec!["a.test".to_string(), "b.test".to_string()], false)
+        );
+        assert_eq!(
+            trust_of("# Host: a.test\n# Trust: certificate authority\n"),
+            (vec!["a.test".to_string()], true)
+        );
+        assert_eq!(
+            trust_of("-----BEGIN CERTIFICATE-----"),
+            (Vec::<String>::new(), true),
+            "plain files are CAs"
+        );
+        assert_eq!(
+            note_of("# Imported on 2026-10-10\n# Subject: x"),
+            "Imported on 2026-10-10"
+        );
     }
 
     #[test]

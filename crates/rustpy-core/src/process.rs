@@ -48,7 +48,10 @@ pub const TERMINATE_GRACE: Duration = Duration::from_secs(2);
 /// [`Command::output`], but kills the process as soon as `token` is
 /// cancelled. Stdout and stderr are captured; stdin is whatever `cmd` sets
 /// (background commands should use `Stdio::null()`).
-pub fn output_cancellable(cmd: &mut Command, token: &CancellationToken) -> Result<Output, ProcessError> {
+pub fn output_cancellable(
+    cmd: &mut Command,
+    token: &CancellationToken,
+) -> Result<Output, ProcessError> {
     if token.is_cancelled() {
         return Err(ProcessError::Cancelled);
     }
@@ -63,12 +66,28 @@ pub fn output_cancellable(cmd: &mut Command, token: &CancellationToken) -> Resul
             })
         })
     };
-    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     loop {
         if let Some(status) = child.try_wait()? {
-            let collect = |h: Option<std::thread::JoinHandle<Vec<u8>>>| h.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
-            return Ok(Output { status, stdout: collect(stdout), stderr: collect(stderr) });
+            let collect = |h: Option<std::thread::JoinHandle<Vec<u8>>>| {
+                h.map(|h| h.join().unwrap_or_default()).unwrap_or_default()
+            };
+            return Ok(Output {
+                status,
+                stdout: collect(stdout),
+                stderr: collect(stderr),
+            });
         }
         if token.is_cancelled() {
             terminate(&mut child, TERMINATE_GRACE);
@@ -87,7 +106,9 @@ pub fn output_cancellable(cmd: &mut Command, token: &CancellationToken) -> Resul
 pub fn terminate_owned(child: &mut Child, grace: Duration) {
     // A cached exited Child may already have been reaped. Its numeric PID
     // is then no longer ours; never pass it to the Unix signal helper.
-    if matches!(child.try_wait(), Ok(Some(_))) { return; }
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
     terminate(child, grace);
 }
 
@@ -96,7 +117,13 @@ fn terminate(child: &mut Child, grace: Duration) {
     {
         // `child` itself cannot be confused with another process until it is
         // reaped (`try_wait`); its helpers are checked before every signal.
-        let (main, helpers) = (Proc { pid: child.id(), start: None }, helper_processes(child.id()));
+        let (main, helpers) = (
+            Proc {
+                pid: child.id(),
+                start: None,
+            },
+            helper_processes(child.id()),
+        );
         signal(std::slice::from_ref(&main), sys::SIGTERM);
         signal(&helpers, sys::SIGTERM);
         let deadline = Instant::now() + grace;
@@ -138,12 +165,24 @@ fn helper_processes(pid: u32) -> Vec<Proc> {
     #[cfg(target_os = "linux")]
     {
         // Parent and start time of every process.
-        let mut children: std::collections::HashMap<u32, Vec<Proc>> = std::collections::HashMap::new();
+        let mut children: std::collections::HashMap<u32, Vec<Proc>> =
+            std::collections::HashMap::new();
         for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-            let Some(p) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+            let Some(p) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
             if let Some((ppid, start)) = parse_stat(&stat) {
-                children.entry(ppid).or_default().push(Proc { pid: p, start: Some(start) });
+                children.entry(ppid).or_default().push(Proc {
+                    pid: p,
+                    start: Some(start),
+                });
             }
         }
         let mut parents = vec![pid];
@@ -178,14 +217,19 @@ fn parse_stat(stat: &str) -> Option<(u32, u64)> {
 fn still_running(p: &Proc) -> bool {
     match p.start {
         None => true,
-        Some(start) => std::fs::read_to_string(format!("/proc/{}/stat", p.pid)).ok().and_then(|s| parse_stat(&s)).is_some_and(|(_, now)| now == start),
+        Some(start) => std::fs::read_to_string(format!("/proc/{}/stat", p.pid))
+            .ok()
+            .and_then(|s| parse_stat(&s))
+            .is_some_and(|(_, now)| now == start),
     }
 }
 
 #[cfg(unix)]
 fn signal(procs: &[Proc], sig: i32) {
     for p in procs {
-        let Ok(pid) = i32::try_from(p.pid) else { continue };
+        let Ok(pid) = i32::try_from(p.pid) else {
+            continue;
+        };
         if pid <= 0 || !still_running(p) {
             continue;
         }
@@ -212,7 +256,11 @@ mod tests {
 
     #[test]
     fn collects_output_and_status() {
-        let out = output_cancellable(Command::new("sh").args(["-c", "echo out; echo err >&2; exit 3"]), &CancellationToken::new()).unwrap();
+        let out = output_cancellable(
+            Command::new("sh").args(["-c", "echo out; echo err >&2; exit 3"]),
+            &CancellationToken::new(),
+        )
+        .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "out\n");
         assert_eq!(String::from_utf8_lossy(&out.stderr), "err\n");
         assert_eq!(out.status.code(), Some(3));
@@ -220,7 +268,11 @@ mod tests {
 
     #[test]
     fn large_output_does_not_deadlock() {
-        let out = output_cancellable(Command::new("sh").args(["-c", "head -c 300000 /dev/zero"]), &CancellationToken::new()).unwrap();
+        let out = output_cancellable(
+            Command::new("sh").args(["-c", "head -c 300000 /dev/zero"]),
+            &CancellationToken::new(),
+        )
+        .unwrap();
         assert_eq!(out.stdout.len(), 300_000);
     }
 
@@ -236,9 +288,16 @@ mod tests {
         let r = output_cancellable(Command::new("sleep").arg("30"), &token);
         canceller.join().unwrap();
         assert!(matches!(r, Err(ProcessError::Cancelled)), "{r:?}");
-        assert!(start.elapsed() < Duration::from_secs(10), "killed promptly: {:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "killed promptly: {:?}",
+            start.elapsed()
+        );
         // Already cancelled: nothing is started.
-        assert!(matches!(output_cancellable(&mut Command::new("true"), &token), Err(ProcessError::Cancelled)));
+        assert!(matches!(
+            output_cancellable(&mut Command::new("true"), &token),
+            Err(ProcessError::Cancelled)
+        ));
     }
 
     /// Whether `pid` is gone (or a zombie waiting for its new parent to reap it).
@@ -246,7 +305,11 @@ mod tests {
     fn is_gone(pid: u32) -> bool {
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Err(_) => true,
-            Ok(stat) => stat.rfind(')').and_then(|i| stat[i + 1..].split_whitespace().next()) == Some("Z"),
+            Ok(stat) => {
+                stat.rfind(')')
+                    .and_then(|i| stat[i + 1..].split_whitespace().next())
+                    == Some("Z")
+            }
         }
     }
 
@@ -264,7 +327,9 @@ mod tests {
         let watched = pidfile.clone();
         let canceller = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
-            while std::fs::read_to_string(&watched).map_or(true, |s| s.trim().is_empty()) && Instant::now() < deadline {
+            while std::fs::read_to_string(&watched).map_or(true, |s| s.trim().is_empty())
+                && Instant::now() < deadline
+            {
                 std::thread::sleep(Duration::from_millis(5));
             }
             t2.cancel();
@@ -273,11 +338,22 @@ mod tests {
         let r = output_cancellable(Command::new("sh").args(["-c", &script]), &token);
         canceller.join().unwrap();
         assert!(matches!(r, Err(ProcessError::Cancelled)), "{r:?}");
-        assert!(start.elapsed() < TERMINATE_GRACE + Duration::from_secs(5), "{:?}", start.elapsed());
-        let helper: u32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        assert!(
+            start.elapsed() < TERMINATE_GRACE + Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        let helper: u32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !is_gone(helper) {
-            assert!(Instant::now() < deadline, "the helper process {helper} survived the cancel");
+            assert!(
+                Instant::now() < deadline,
+                "the helper process {helper} survived the cancel"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -300,15 +376,28 @@ mod tests {
     fn reused_pids_are_not_signalled() {
         let mut bystander = Command::new("sleep").arg("30").spawn().unwrap();
         let pid = bystander.id();
-        let start = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| parse_stat(&s)).map(|(_, start)| start).unwrap();
+        let start = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| parse_stat(&s))
+            .map(|(_, start)| start)
+            .unwrap();
         // Recorded with another start time: a different process that had this pid.
-        let stale = Proc { pid, start: Some(start + 1) };
+        let stale = Proc {
+            pid,
+            start: Some(start + 1),
+        };
         assert!(!still_running(&stale));
         signal(&[stale], sys::SIGKILL);
         std::thread::sleep(Duration::from_millis(100));
-        assert!(matches!(bystander.try_wait(), Ok(None)), "an unrelated process was killed");
+        assert!(
+            matches!(bystander.try_wait(), Ok(None)),
+            "an unrelated process was killed"
+        );
         // The process it was found as is signalled.
-        let same = Proc { pid, start: Some(start) };
+        let same = Proc {
+            pid,
+            start: Some(start),
+        };
         assert!(still_running(&same));
         signal(&[same], sys::SIGKILL);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -317,24 +406,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         // A pid nobody has any more is skipped too.
-        assert!(!still_running(&Proc { pid, start: Some(start) }));
+        assert!(!still_running(&Proc {
+            pid,
+            start: Some(start)
+        }));
     }
 
     #[test]
     fn a_command_ignoring_sigterm_is_killed_after_the_grace_period() {
-        let mut child = Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new("sh")
+            .args(["-c", "trap '' TERM; sleep 30"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         let start = Instant::now();
         terminate(&mut child, Duration::from_millis(300));
-        assert!(start.elapsed() >= Duration::from_millis(250), "it waited for the grace period: {:?}", start.elapsed());
+        assert!(
+            start.elapsed() >= Duration::from_millis(250),
+            "it waited for the grace period: {:?}",
+            start.elapsed()
+        );
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(matches!(child.try_wait(), Ok(Some(_))));
     }
 
     #[test]
     fn missing_programs_are_io_errors() {
-        let r = output_cancellable(&mut Command::new("/nonexistent/program-xyz"), &CancellationToken::new());
+        let r = output_cancellable(
+            &mut Command::new("/nonexistent/program-xyz"),
+            &CancellationToken::new(),
+        );
         assert!(matches!(r, Err(ProcessError::Io(_))));
-        assert!(matches!(TaskError::from(r.unwrap_err()), TaskError::Failed(_)));
+        assert!(matches!(
+            TaskError::from(r.unwrap_err()),
+            TaskError::Failed(_)
+        ));
     }
 }

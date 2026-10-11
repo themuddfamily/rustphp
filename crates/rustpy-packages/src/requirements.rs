@@ -57,8 +57,13 @@ pub fn parse_requirements(text: &str) -> Vec<Requirement> {
     let mut pending: Option<(usize, String)> = None;
     for (idx, line) in text.lines().enumerate() {
         let line_no = idx + 1;
-        let continued = line.trim_end().ends_with('\\') && strip_comment(line).trim_end().ends_with('\\');
-        let content = if continued { line.trim_end().trim_end_matches('\\').to_string() } else { line.to_string() };
+        let continued =
+            line.trim_end().ends_with('\\') && strip_comment(line).trim_end().ends_with('\\');
+        let content = if continued {
+            line.trim_end().trim_end_matches('\\').to_string()
+        } else {
+            line.to_string()
+        };
         match pending.take() {
             Some((start, mut acc)) => {
                 acc.push_str(&content);
@@ -101,7 +106,9 @@ pub fn parse_requirement(raw: &str, line: usize) -> Option<Requirement> {
         return None; // paths, URLs, options
     }
     let mut i = 0;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_' | b'-')) {
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_' | b'-'))
+    {
         i += 1;
     }
     let name = raw[..i].to_string();
@@ -112,20 +119,37 @@ pub fn parse_requirement(raw: &str, line: usize) -> Option<Requirement> {
     let mut extras = Vec::new();
     if let Some(after) = rest.strip_prefix('[') {
         let end = after.find(']')?;
-        extras = after[..end].split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
+        extras = after[..end]
+            .split(',')
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect();
         rest = after[end + 1..].trim_start();
     }
     let (spec_part, marker) = match rest.split_once(';') {
-        Some((s, m)) => (s.trim(), Some(m.trim().to_string()).filter(|m| !m.is_empty())),
+        Some((s, m)) => (
+            s.trim(),
+            Some(m.trim().to_string()).filter(|m| !m.is_empty()),
+        ),
         None => (rest.trim(), None),
     };
     let specifier = if spec_part.starts_with('@') {
         None // direct reference: `name @ https://…`
     } else {
-        let s: String = spec_part.chars().filter(|c| !c.is_whitespace() && *c != '(' && *c != ')').collect();
+        let s: String = spec_part
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '(' && *c != ')')
+            .collect();
         Some(s).filter(|s| !s.is_empty())
     };
-    Some(Requirement { name, specifier, extras, marker, line, raw: raw.to_string() })
+    Some(Requirement {
+        name,
+        specifier,
+        extras,
+        marker,
+        line,
+        raw: raw.to_string(),
+    })
 }
 
 /// True when an installed version satisfies the requirement's specifier.
@@ -138,7 +162,10 @@ pub fn is_satisfied_by(req: &Requirement, installed_version: &str) -> bool {
 
 /// Requirements that are missing (`None`) or installed in a version that does
 /// not match the specifier (`Some(installed version)`).
-pub fn unsatisfied(reqs: &[Requirement], installed: &[InstalledPackage]) -> Vec<(Requirement, Option<String>)> {
+pub fn unsatisfied(
+    reqs: &[Requirement],
+    installed: &[InstalledPackage],
+) -> Vec<(Requirement, Option<String>)> {
     let mut out = Vec::new();
     for req in reqs {
         let key = normalize_name(&req.name);
@@ -173,7 +200,10 @@ mod tests {
         let text = "# deps\nrequests>=2.0,<3 # http\nDjango == 4.2 ; python_version >= \"3.8\"\n-r other.txt\n-e .\n--index-url https://example.invalid/simple\nnumpy[all,extra] ~= 1.26\nflask\n\n  \nblack @ https://example.invalid/black.whl\ngit+https://github.com/x/y.git#egg=y\n./local/path\nurllib3 (>=1.21.1)\ncoverage>=7 \\\n  ,<8\n";
         let reqs = parse_requirements(text);
         let names: Vec<&str> = reqs.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, vec!["requests", "Django", "numpy", "flask", "black", "urllib3", "coverage"]);
+        assert_eq!(
+            names,
+            vec!["requests", "Django", "numpy", "flask", "black", "urllib3", "coverage"]
+        );
         assert_eq!(reqs[0].specifier.as_deref(), Some(">=2.0,<3"));
         assert_eq!(reqs[0].line, 2);
         assert_eq!(reqs[0].raw, "requests>=2.0,<3");
@@ -190,11 +220,30 @@ mod tests {
 
     #[test]
     fn reports_unsatisfied() {
-        let reqs = parse_requirements("requests>=2.0\nDjango==4.2\nzope.interface\nmissing-pkg>=1\n");
+        let reqs =
+            parse_requirements("requests>=2.0\nDjango==4.2\nzope.interface\nmissing-pkg>=1\n");
         let installed = vec![
-            InstalledPackage { name: "Requests".into(), version: "2.31.0".into(), location: Some(PathBuf::from("/x")), editable: false, summary: None },
-            InstalledPackage { name: "django".into(), version: "5.0".into(), location: None, editable: false, summary: None },
-            InstalledPackage { name: "zope_interface".into(), version: "6.0".into(), location: None, editable: false, summary: None },
+            InstalledPackage {
+                name: "Requests".into(),
+                version: "2.31.0".into(),
+                location: Some(PathBuf::from("/x")),
+                editable: false,
+                summary: None,
+            },
+            InstalledPackage {
+                name: "django".into(),
+                version: "5.0".into(),
+                location: None,
+                editable: false,
+                summary: None,
+            },
+            InstalledPackage {
+                name: "zope_interface".into(),
+                version: "6.0".into(),
+                location: None,
+                editable: false,
+                summary: None,
+            },
         ];
         let bad = unsatisfied(&reqs, &installed);
         assert_eq!(bad.len(), 2);

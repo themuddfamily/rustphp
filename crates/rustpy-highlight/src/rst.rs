@@ -9,13 +9,17 @@ const ADORNMENT: &str = "=-`:'\"~^_*+#<>";
 fn is_adornment(line: &str) -> bool {
     let t = line.trim_end();
     let mut chars = t.chars();
-    let Some(first) = chars.next() else { return false };
+    let Some(first) = chars.next() else {
+        return false;
+    };
     t.len() >= 3 && ADORNMENT.contains(first) && chars.all(|c| c == first)
 }
 
 fn is_table_line(line: &str) -> bool {
     let t = line.trim();
-    t.len() >= 3 && t.chars().all(|c| matches!(c, '+' | '-' | '=' | '|' | ' ')) && (t.starts_with('+') || t.starts_with('|') || t.starts_with('='))
+    t.len() >= 3
+        && t.chars().all(|c| matches!(c, '+' | '-' | '=' | '|' | ' '))
+        && (t.starts_with('+') || t.starts_with('|') || t.starts_with('='))
 }
 
 /// Inline markup in `start..end`.
@@ -45,7 +49,11 @@ fn inline(sink: &mut Sink, src: &str, start: usize, end: usize) {
                         while e < end && bytes[e] == b'_' {
                             e += 1;
                         }
-                        let tag = if is_link { HighlightTag::Link } else { HighlightTag::String };
+                        let tag = if is_link {
+                            HighlightTag::Link
+                        } else {
+                            HighlightTag::String
+                        };
                         sink.push(i, e, tag);
                         i = e;
                     }
@@ -55,7 +63,10 @@ fn inline(sink: &mut Sink, src: &str, start: usize, end: usize) {
             b':' if i + 1 < end && bytes[i + 1].is_ascii_alphabetic() => {
                 // :role:`text` or :field: (only roles here; fields handled per line)
                 let mut j = i + 1;
-                while j < end && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_' | b'.' | b'+')) {
+                while j < end
+                    && (bytes[j].is_ascii_alphanumeric()
+                        || matches!(bytes[j], b'-' | b'_' | b'.' | b'+'))
+                {
                     j += 1;
                 }
                 if j + 1 < end && bytes[j] == b':' && bytes[j + 1] == b'`' {
@@ -66,14 +77,26 @@ fn inline(sink: &mut Sink, src: &str, start: usize, end: usize) {
                 }
             }
             b'*' => {
-                let n = if i + 1 < end && bytes[i + 1] == b'*' { 2 } else { 1 };
+                let n = if i + 1 < end && bytes[i + 1] == b'*' {
+                    2
+                } else {
+                    1
+                };
                 let marker = &src[i..i + n];
                 let search = i + n;
                 if search < end && !bytes[search].is_ascii_whitespace() {
                     if let Some(p) = src[search..end].find(marker) {
                         let e = search + p + n;
                         if !src[search..search + p].contains('\n') && search + p > search {
-                            sink.push(i, e, if n == 2 { HighlightTag::Strong } else { HighlightTag::Emphasis });
+                            sink.push(
+                                i,
+                                e,
+                                if n == 2 {
+                                    HighlightTag::Strong
+                                } else {
+                                    HighlightTag::Emphasis
+                                },
+                            );
                             i = e;
                             continue;
                         }
@@ -155,7 +178,10 @@ pub fn highlight_rst(src: &str) -> Vec<Span> {
             if idx + 1 < all.len() {
                 let (ts, te) = all[idx];
                 let (us, ue) = all[idx + 1];
-                if ts < te && is_adornment(&src[us..ue]) && src[us..ue].trim_end() == rest.trim_end() {
+                if ts < te
+                    && is_adornment(&src[us..ue])
+                    && src[us..ue].trim_end() == rest.trim_end()
+                {
                     sink.push(content_start, end, HighlightTag::Heading);
                     sink.push(ts, te, HighlightTag::Heading);
                     sink.push(us, ue, HighlightTag::Heading);
@@ -168,13 +194,19 @@ pub fn highlight_rst(src: &str) -> Vec<Span> {
                 let (ps, pe) = all[idx - 2];
                 let prev = &src[ps..pe];
                 if !prev.trim().is_empty() && !is_adornment(prev) && !is_table_line(prev) {
-                    sink.spans.retain(|s| usize::from(s.range.start()) < ps || usize::from(s.range.start()) >= pe);
+                    sink.spans.retain(|s| {
+                        usize::from(s.range.start()) < ps || usize::from(s.range.start()) >= pe
+                    });
                     sink.push(ps, pe, HighlightTag::Heading);
                     sink.push(content_start, end, HighlightTag::Heading);
                     continue;
                 }
             }
-            if rest.trim_end().chars().all(|c| c == '-' || c == '=' || c == '+') {
+            if rest
+                .trim_end()
+                .chars()
+                .all(|c| c == '-' || c == '=' || c == '+')
+            {
                 sink.push(content_start, end, HighlightTag::Punctuation);
             }
             continue;
@@ -189,13 +221,22 @@ pub fn highlight_rst(src: &str) -> Vec<Span> {
             let body_start = content_start + (rest.len() - body.len());
             if let Some(p) = body.find("::") {
                 let name = &body[..p];
-                if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '|' | ' ')) && !name.contains("  ") {
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '|' | ' '))
+                    && !name.contains("  ")
+                {
                     if let Some(after_bar) = name.strip_prefix('|') {
                         // Substitution definition `.. |name| directive::`
                         if let Some(q) = after_bar.find('|') {
                             sink.push(body_start, body_start + q + 2, HighlightTag::Variable);
                             sink.push(content_start, body_start, HighlightTag::Keyword);
-                            sink.push(body_start + q + 2, body_start + p + 2, HighlightTag::Keyword);
+                            sink.push(
+                                body_start + q + 2,
+                                body_start + p + 2,
+                                HighlightTag::Keyword,
+                            );
                         }
                     } else {
                         sink.push(content_start, body_start + p + 2, HighlightTag::Keyword);
@@ -328,7 +369,13 @@ mod tests {
     #[test]
     fn invariants_and_truncation() {
         check_all(highlight_rst, SAMPLE);
-        check_all(highlight_rst, "Title\n=====\n``open\n.. x::\n   :a:\n\nText::\n\n  lit\n*open");
-        check_all(highlight_rst, "Заголовок\n=========\n\nТекст *курсив* ``код``\n");
+        check_all(
+            highlight_rst,
+            "Title\n=====\n``open\n.. x::\n   :a:\n\nText::\n\n  lit\n*open",
+        );
+        check_all(
+            highlight_rst,
+            "Заголовок\n=========\n\nТекст *курсив* ``код``\n",
+        );
     }
 }

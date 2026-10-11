@@ -18,9 +18,12 @@ impl IdeApp {
     /// Status-bar indentation widget for the active editor: shows the effective
     /// indentation and where it comes from; its menu changes it for this file only.
     pub(super) fn indent_status_widget(&mut self, ui: &mut egui::Ui) {
-        let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else { return };
+        let Some(i) = self.active.filter(|i| *i < self.tabs.len()) else {
+            return;
+        };
         let theme = self.theme.clone();
-        let (opts, source) = indent_options::file_edit_options(&self.settings.editor, &self.tabs[i].state);
+        let (opts, source) =
+            indent_options::file_edit_options(&self.settings.editor, &self.tabs[i].state);
         let current = indent_options::style_of(&opts);
         let label = match source {
             IndentSource::Settings => current.label(),
@@ -31,32 +34,70 @@ impl IdeApp {
         let file_name = self.tabs[i].state.title();
         let mut open_settings = false;
         let resp = ui.menu_button(egui::RichText::new(label).color(theme.text), |ui| {
-            ui.label(egui::RichText::new(format!("Indent for {file_name}")).color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new(format!("Indent for {file_name}"))
+                    .color(theme.text_dim)
+                    .small(),
+            );
             let tab = &mut self.tabs[i];
-            for style in [IndentStyle::Spaces(2), IndentStyle::Spaces(4), IndentStyle::Spaces(8), IndentStyle::Tabs] {
-                if ui.selectable_label(current == style, style.label()).clicked() {
+            for style in [
+                IndentStyle::Spaces(2),
+                IndentStyle::Spaces(4),
+                IndentStyle::Spaces(8),
+                IndentStyle::Tabs,
+            ] {
+                if ui
+                    .selectable_label(current == style, style.label())
+                    .clicked()
+                {
                     tab.state.indent_override = Some(style);
                     ui.close();
                 }
             }
-            if tab.state.indent_override.is_some() && ui.button("Use Default Indent (settings, detected or EditorConfig)").clicked() {
+            if tab.state.indent_override.is_some()
+                && ui
+                    .button("Use Default Indent (settings, detected or EditorConfig)")
+                    .clicked()
+            {
                 tab.state.indent_override = None;
                 ui.close();
             }
             ui.separator();
-            for (to_tabs, text) in [(false, "Convert Indents to Spaces"), (true, "Convert Indents to Tabs")] {
+            for (to_tabs, text) in [
+                (false, "Convert Indents to Spaces"),
+                (true, "Convert Indents to Tabs"),
+            ] {
                 if ui.button(text).clicked() {
                     // The whole file: drop selections first (the command converts selected lines only).
-                    let carets: Vec<crate::editor::Caret> = tab.state.carets.iter().map(|c| crate::editor::Caret::at(c.head())).collect();
+                    let carets: Vec<crate::editor::Caret> = tab
+                        .state
+                        .carets
+                        .iter()
+                        .map(|c| crate::editor::Caret::at(c.head()))
+                        .collect();
                     tab.state.set_carets(carets);
                     tab.state.convert_indents(to_tabs, &opts);
-                    let size = if opts.use_tabs { opts.tab_size } else { opts.indent_size };
-                    tab.state.indent_override = Some(if to_tabs { IndentStyle::Tabs } else { IndentStyle::Spaces(size.max(1)) });
+                    let size = if opts.use_tabs {
+                        opts.tab_size
+                    } else {
+                        opts.indent_size
+                    };
+                    tab.state.indent_override = Some(if to_tabs {
+                        IndentStyle::Tabs
+                    } else {
+                        IndentStyle::Spaces(size.max(1))
+                    });
                     ui.close();
                 }
             }
             ui.separator();
-            if ui.checkbox(&mut self.settings.editor.detect_indents, "Detect and use existing file indents").changed() {
+            if ui
+                .checkbox(
+                    &mut self.settings.editor.detect_indents,
+                    "Detect and use existing file indents",
+                )
+                .changed()
+            {
                 let _ = self.settings.save();
             }
             if ui.button("Configure Indents…").clicked() {
@@ -64,7 +105,11 @@ impl IdeApp {
                 ui.close();
             }
         });
-        resp.response.on_hover_text(format!("Indent: {}, {}. Click to change it for this file.", current.label(), source.describe()));
+        resp.response.on_hover_text(format!(
+            "Indent: {}, {}. Click to change it for this file.",
+            current.label(),
+            source.describe()
+        ));
         if open_settings {
             self.settings_ui.page = settings_ui::SettingsPage::CodeStyle;
             self.dialog = Dialog::Settings;

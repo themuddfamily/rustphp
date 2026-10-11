@@ -136,7 +136,10 @@ pub fn provider_for_module(module: &str) -> Option<Provider> {
     let mut prefix = module;
     loop {
         if let Some((_, dist)) = KNOWN.iter().find(|(name, _)| *name == prefix) {
-            return Some(Provider { distribution: (*dist).to_string(), package: prefix.to_string() });
+            return Some(Provider {
+                distribution: (*dist).to_string(),
+                package: prefix.to_string(),
+            });
         }
         match prefix.rfind('.') {
             Some(i) => prefix = &prefix[..i],
@@ -145,14 +148,31 @@ pub fn provider_for_module(module: &str) -> Option<Provider> {
     }
     let top = module.split('.').next().unwrap_or(module);
     // The longest namespace `module` lies in.
-    let namespace = NAMESPACES.iter().filter(|(ns, _)| module.strip_prefix(ns).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))).max_by_key(|(ns, _)| ns.len());
+    let namespace = NAMESPACES
+        .iter()
+        .filter(|(ns, _)| {
+            module
+                .strip_prefix(ns)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+        .max_by_key(|(ns, _)| ns.len());
     match namespace {
         Some((ns, naming)) => {
-            let sub = module[ns.len()..].trim_start_matches('.').split('.').next().filter(|s| !s.is_empty())?;
+            let sub = module[ns.len()..]
+                .trim_start_matches('.')
+                .split('.')
+                .next()
+                .filter(|s| !s.is_empty())?;
             let dist_prefix = (*naming)?;
-            Some(Provider { distribution: format!("{dist_prefix}{}", sub.replace('_', "-")), package: format!("{ns}.{sub}") })
+            Some(Provider {
+                distribution: format!("{dist_prefix}{}", sub.replace('_', "-")),
+                package: format!("{ns}.{sub}"),
+            })
         }
-        None => Some(Provider { distribution: top.to_string(), package: top.to_string() }),
+        None => Some(Provider {
+            distribution: top.to_string(),
+            package: top.to_string(),
+        }),
     }
 }
 
@@ -185,19 +205,49 @@ mod tests {
     fn namespace_packages_map_to_their_subpackage_distribution() {
         let p = |m: &str| provider_for_module(m).map(|p| (p.distribution, p.package));
         let pair = |d: &str, pkg: &str| Some((d.to_string(), pkg.to_string()));
-        assert_eq!(p("google.cloud.firestore"), pair("google-cloud-firestore", "google.cloud.firestore"));
-        assert_eq!(p("google.cloud.secret_manager.v1"), pair("google-cloud-secret-manager", "google.cloud.secret_manager"));
-        assert_eq!(p("google.oauth2.service_account"), pair("google-auth", "google.oauth2"));
-        assert_eq!(p("azure.storage.blob.aio"), pair("azure-storage-blob", "azure.storage.blob"));
-        assert_eq!(p("azure.mgmt.compute"), pair("azure-mgmt-compute", "azure.mgmt.compute"));
-        assert_eq!(p("zope.interface"), pair("zope.interface", "zope.interface"));
-        assert_eq!(p("sphinxcontrib.napoleon"), pair("sphinxcontrib-napoleon", "sphinxcontrib.napoleon"));
+        assert_eq!(
+            p("google.cloud.firestore"),
+            pair("google-cloud-firestore", "google.cloud.firestore")
+        );
+        assert_eq!(
+            p("google.cloud.secret_manager.v1"),
+            pair("google-cloud-secret-manager", "google.cloud.secret_manager")
+        );
+        assert_eq!(
+            p("google.oauth2.service_account"),
+            pair("google-auth", "google.oauth2")
+        );
+        assert_eq!(
+            p("azure.storage.blob.aio"),
+            pair("azure-storage-blob", "azure.storage.blob")
+        );
+        assert_eq!(
+            p("azure.mgmt.compute"),
+            pair("azure-mgmt-compute", "azure.mgmt.compute")
+        );
+        assert_eq!(
+            p("zope.interface"),
+            pair("zope.interface", "zope.interface")
+        );
+        assert_eq!(
+            p("sphinxcontrib.napoleon"),
+            pair("sphinxcontrib-napoleon", "sphinxcontrib.napoleon")
+        );
         // Unknown parts of a namespace never fall back to the unrelated top-level project.
-        for m in ["google", "google.colab", "google.cloud", "azure.something", "azure"] {
+        for m in [
+            "google",
+            "google.colab",
+            "google.cloud",
+            "azure.something",
+            "azure",
+        ] {
             assert_eq!(p(m), None, "{m}");
         }
         assert_eq!(p("yaml.loader"), pair("PyYAML", "yaml"));
-        assert_eq!(p("googleapiclient.discovery"), pair("google-api-python-client", "googleapiclient"));
+        assert_eq!(
+            p("googleapiclient.discovery"),
+            pair("google-api-python-client", "googleapiclient")
+        );
         assert_eq!(p("requests"), pair("requests", "requests"));
     }
 }

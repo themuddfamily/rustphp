@@ -76,7 +76,9 @@ pub fn uri_path(rel: &str) -> String {
     let mut out = String::new();
     for b in rel.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -106,8 +108,22 @@ fn by_inspection(findings: &[Finding]) -> BTreeMap<&str, Vec<&Finding>> {
 
 /// The inspections listed in the descriptions file: every catalog entry the
 /// profile enables, plus any other id with findings.
-fn described(profile: &Profile, findings: &[Finding]) -> Vec<(String, String, &'static str, Severity, bool)> {
-    let mut out: Vec<(String, String, &'static str, Severity, bool)> = CATALOG.iter().map(|(id, name, group, sev)| (id.to_string(), name.to_string(), *group, profile.severity_of(id, *sev), profile.is_enabled(id))).collect();
+fn described(
+    profile: &Profile,
+    findings: &[Finding],
+) -> Vec<(String, String, &'static str, Severity, bool)> {
+    let mut out: Vec<(String, String, &'static str, Severity, bool)> = CATALOG
+        .iter()
+        .map(|(id, name, group, sev)| {
+            (
+                id.to_string(),
+                name.to_string(),
+                *group,
+                profile.severity_of(id, *sev),
+                profile.is_enabled(id),
+            )
+        })
+        .collect();
     for f in findings {
         if !out.iter().any(|(id, ..)| *id == f.inspection) {
             let (name, group) = describe(&f.inspection);
@@ -118,7 +134,10 @@ fn described(profile: &Profile, findings: &[Finding]) -> Vec<(String, String, &'
 }
 
 fn module_name(project: &Path) -> String {
-    project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into())
+    project
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "project".into())
 }
 
 fn problem_xml(f: &Finding, module: &str) -> String {
@@ -163,7 +182,15 @@ fn problem_json(f: &Finding, module: &str) -> Value {
 
 /// One line of the plain format: `path:line:column: SEVERITY: message [id]`.
 pub fn plain_line(f: &Finding) -> String {
-    format!("{}:{}:{}: {}: {} [{}]", f.rel, f.line, f.column, severity_name(f.severity), f.message, f.inspection)
+    format!(
+        "{}:{}:{}: {}: {} [{}]",
+        f.rel,
+        f.line,
+        f.column,
+        severity_name(f.severity),
+        f.message,
+        f.inspection
+    )
 }
 
 pub fn plain_text(findings: &[Finding]) -> String {
@@ -175,8 +202,16 @@ pub fn sarif(project: &Path, profile: &Profile, findings: &[Finding], files: usi
     let mut rules: Vec<(String, String, Severity)> = Vec::new();
     for f in findings {
         if !rules.iter().any(|(id, ..)| *id == f.inspection) {
-            let default = CATALOG.iter().find(|(id, ..)| *id == f.inspection).map(|(.., s)| *s).unwrap_or(f.severity);
-            rules.push((f.inspection.clone(), describe(&f.inspection).0, profile.severity_of(&f.inspection, default)));
+            let default = CATALOG
+                .iter()
+                .find(|(id, ..)| *id == f.inspection)
+                .map(|(.., s)| *s)
+                .unwrap_or(f.severity);
+            rules.push((
+                f.inspection.clone(),
+                describe(&f.inspection).0,
+                profile.severity_of(&f.inspection, default),
+            ));
         }
     }
     rules.sort();
@@ -195,7 +230,10 @@ pub fn sarif(project: &Path, profile: &Profile, findings: &[Finding], files: usi
     let results: Vec<Value> = findings
         .iter()
         .map(|f| {
-            let index = rules.iter().position(|(id, ..)| *id == f.inspection).unwrap_or(0);
+            let index = rules
+                .iter()
+                .position(|(id, ..)| *id == f.inspection)
+                .unwrap_or(0);
             json!({
                 "ruleId": f.inspection,
                 "ruleIndex": index,
@@ -243,21 +281,38 @@ fn write_file(path: &Path, text: &str) -> io::Result<()> {
 
 /// Whether `path` is a result file this module wrote (by name and content).
 fn is_old_result(path: &Path, ext: &str) -> bool {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let Some(stem) = name.strip_suffix(&format!(".{ext}")) else { return false };
-    if stem != ".descriptions" && !(stem.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && stem.chars().all(|c| c.is_ascii_alphanumeric())) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Some(stem) = name.strip_suffix(&format!(".{ext}")) else {
+        return false;
+    };
+    if stem != ".descriptions"
+        && !(stem.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && stem.chars().all(|c| c.is_ascii_alphanumeric()))
+    {
         return false;
     }
-    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
     match ext {
-        "xml" => text.starts_with("<?xml") && (text.contains("<problems>") || text.contains("<inspections profile=")),
-        _ => serde_json::from_str::<Value>(&text).is_ok_and(|v| v.get("problems").is_some() || (v.get("profile").is_some() && v.get("groups").is_some())),
+        "xml" => {
+            text.starts_with("<?xml")
+                && (text.contains("<problems>") || text.contains("<inspections profile="))
+        }
+        _ => serde_json::from_str::<Value>(&text).is_ok_and(|v| {
+            v.get("problems").is_some() || (v.get("profile").is_some() && v.get("groups").is_some())
+        }),
     }
 }
 
 /// Removes result files of an earlier run, so the folder shows this run only.
 fn clear_old_results(out_dir: &Path, ext: &str) -> io::Result<()> {
-    let Ok(entries) = std::fs::read_dir(out_dir) else { return Ok(()) };
+    let Ok(entries) = std::fs::read_dir(out_dir) else {
+        return Ok(());
+    };
     for e in entries.flatten() {
         let path = e.path();
         if e.file_type().is_ok_and(|t| t.is_file()) && is_old_result(&path, ext) {
@@ -268,7 +323,14 @@ fn clear_old_results(out_dir: &Path, ext: &str) -> io::Result<()> {
 }
 
 /// Writes the results of a run to `out_dir`; returns the files written.
-pub fn write(format: ReportFormat, out_dir: &Path, project: &Path, profile: &Profile, findings: &[Finding], files: usize) -> io::Result<Vec<PathBuf>> {
+pub fn write(
+    format: ReportFormat,
+    out_dir: &Path,
+    project: &Path,
+    profile: &Profile,
+    findings: &[Finding],
+    files: usize,
+) -> io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(out_dir)?;
     let module = module_name(project);
     let mut written = Vec::new();
@@ -276,7 +338,8 @@ pub fn write(format: ReportFormat, out_dir: &Path, project: &Path, profile: &Pro
         ReportFormat::Xml => {
             clear_old_results(out_dir, "xml")?;
             for (id, list) in by_inspection(findings) {
-                let mut text = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<problems>\n");
+                let mut text =
+                    String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<problems>\n");
                 for f in list {
                     text.push_str(&problem_xml(f, &module));
                 }
@@ -294,9 +357,15 @@ pub fn write(format: ReportFormat, out_dir: &Path, project: &Path, profile: &Pro
                     xml_escape(&name)
                 ));
             }
-            let mut text = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<inspections profile=\"{}\">\n", xml_escape(&profile.name));
+            let mut text = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<inspections profile=\"{}\">\n",
+                xml_escape(&profile.name)
+            );
             for (group, entries) in groups {
-                text.push_str(&format!("  <group name=\"{0}\" path=\"{0}\">\n", xml_escape(group)));
+                text.push_str(&format!(
+                    "  <group name=\"{0}\" path=\"{0}\">\n",
+                    xml_escape(group)
+                ));
                 for e in entries {
                     text.push_str(&e);
                 }
@@ -312,7 +381,10 @@ pub fn write(format: ReportFormat, out_dir: &Path, project: &Path, profile: &Pro
             for (id, list) in by_inspection(findings) {
                 let doc = json!({"version": "3", "problems": list.iter().map(|f| problem_json(f, &module)).collect::<Vec<_>>()});
                 let path = out_dir.join(format!("{id}.json"));
-                write_file(&path, &serde_json::to_string_pretty(&doc).map_err(io::Error::other)?)?;
+                write_file(
+                    &path,
+                    &serde_json::to_string_pretty(&doc).map_err(io::Error::other)?,
+                )?;
                 written.push(path);
             }
             let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
@@ -321,7 +393,10 @@ pub fn write(format: ReportFormat, out_dir: &Path, project: &Path, profile: &Pro
             }
             let doc = json!({"profile": profile.name, "groups": groups.into_iter().map(|(name, inspections)| json!({"name": name, "inspections": inspections})).collect::<Vec<_>>()});
             let path = out_dir.join(".descriptions.json");
-            write_file(&path, &serde_json::to_string_pretty(&doc).map_err(io::Error::other)?)?;
+            write_file(
+                &path,
+                &serde_json::to_string_pretty(&doc).map_err(io::Error::other)?,
+            )?;
             written.push(path);
         }
         ReportFormat::Plain => {
@@ -331,7 +406,11 @@ pub fn write(format: ReportFormat, out_dir: &Path, project: &Path, profile: &Pro
         }
         ReportFormat::Sarif => {
             let path = out_dir.join("results.sarif");
-            write_file(&path, &serde_json::to_string_pretty(&sarif(project, profile, findings, files)).map_err(io::Error::other)?)?;
+            write_file(
+                &path,
+                &serde_json::to_string_pretty(&sarif(project, profile, findings, files))
+                    .map_err(io::Error::other)?,
+            )?;
             written.push(path);
         }
     }
@@ -343,13 +422,28 @@ mod tests {
     use super::*;
 
     fn finding(id: &str, sev: Severity, rel: &str, line: usize, message: &str) -> Finding {
-        Finding { inspection: id.into(), severity: sev, path: PathBuf::from("/p").join(rel), rel: rel.into(), line, column: 3, end_line: line, end_column: 6, length: 3, message: message.into(), snippet: "foo".into() }
+        Finding {
+            inspection: id.into(),
+            severity: sev,
+            path: PathBuf::from("/p").join(rel),
+            rel: rel.into(),
+            line,
+            column: 3,
+            end_line: line,
+            end_column: 6,
+            length: 3,
+            message: message.into(),
+            snippet: "foo".into(),
+        }
     }
 
     #[test]
     fn escapes_and_uris() {
         assert_eq!(xml_escape("a<b>&\"'\u{1}"), "a&lt;b&gt;&amp;&quot;&apos; ");
-        assert_eq!(uri_path("dir with space/ä.py"), "dir%20with%20space/%C3%A4.py");
+        assert_eq!(
+            uri_path("dir with space/ä.py"),
+            "dir%20with%20space/%C3%A4.py"
+        );
         assert_eq!(folder_uri(Path::new("/tmp/p q")), "file:///tmp/p%20q/");
     }
 
@@ -357,18 +451,69 @@ mod tests {
     fn xml_reports_replace_older_results() {
         let dir = tempfile::tempdir().unwrap();
         let profile = Profile::from_groups("Project Default", "test", Default::default());
-        std::fs::write(dir.path().join("PyRedeclaration.xml"), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<problems>\n</problems>\n").unwrap();
-        std::fs::write(dir.path().join("PyMine.xml"), "<?xml version=\"1.0\"?><config/>").unwrap();
+        std::fs::write(
+            dir.path().join("PyRedeclaration.xml"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<problems>\n</problems>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("PyMine.xml"),
+            "<?xml version=\"1.0\"?><config/>",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("keep.txt"), "mine").unwrap();
-        let findings = vec![finding("PyUnusedLocal", Severity::Warning, "a.py", 2, "Local variable 'x' value is not used"), finding("PyUnusedLocal", Severity::Warning, "b/c.py", 7, "<odd> & \"quoted\"")];
-        let written = write(ReportFormat::Xml, dir.path(), Path::new("/p/proj"), &profile, &findings, 2).unwrap();
-        assert_eq!(written, vec![dir.path().join("PyUnusedLocal.xml"), dir.path().join(".descriptions.xml")]);
-        assert!(!dir.path().join("PyRedeclaration.xml").exists(), "results of an earlier run are removed");
-        assert!(dir.path().join("keep.txt").exists() && dir.path().join("PyMine.xml").exists(), "other files stay");
+        let findings = vec![
+            finding(
+                "PyUnusedLocal",
+                Severity::Warning,
+                "a.py",
+                2,
+                "Local variable 'x' value is not used",
+            ),
+            finding(
+                "PyUnusedLocal",
+                Severity::Warning,
+                "b/c.py",
+                7,
+                "<odd> & \"quoted\"",
+            ),
+        ];
+        let written = write(
+            ReportFormat::Xml,
+            dir.path(),
+            Path::new("/p/proj"),
+            &profile,
+            &findings,
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            written,
+            vec![
+                dir.path().join("PyUnusedLocal.xml"),
+                dir.path().join(".descriptions.xml")
+            ]
+        );
+        assert!(
+            !dir.path().join("PyRedeclaration.xml").exists(),
+            "results of an earlier run are removed"
+        );
+        assert!(
+            dir.path().join("keep.txt").exists() && dir.path().join("PyMine.xml").exists(),
+            "other files stay"
+        );
         let xml = std::fs::read_to_string(dir.path().join("PyUnusedLocal.xml")).unwrap();
         assert_eq!(xml.matches("<problem>").count(), 2);
-        assert!(xml.contains("<module>proj</module>") && xml.contains("<file>file://$PROJECT_DIR$/b/c.py</file>") && xml.contains("&lt;odd&gt; &amp; &quot;quoted&quot;"), "{xml}");
-        assert!(xml.contains("<offset>2</offset>") && xml.contains("<length>3</length>"), "{xml}");
+        assert!(
+            xml.contains("<module>proj</module>")
+                && xml.contains("<file>file://$PROJECT_DIR$/b/c.py</file>")
+                && xml.contains("&lt;odd&gt; &amp; &quot;quoted&quot;"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<offset>2</offset>") && xml.contains("<length>3</length>"),
+            "{xml}"
+        );
         assert!(crate::mini_xml::tags(&xml).is_ok(), "well-formed");
         let desc = std::fs::read_to_string(dir.path().join(".descriptions.xml")).unwrap();
         assert!(crate::mini_xml::tags(&desc).is_ok());
@@ -378,10 +523,28 @@ mod tests {
     #[test]
     fn sarif_log_structure() {
         let profile = Profile::from_groups("CI", "test", Default::default());
-        let findings = vec![finding("PyUnresolvedReferences", Severity::Error, "src/m.py", 4, "Unresolved reference 'x'"), finding("PyPep8", Severity::WeakWarning, "src/m.py", 9, "PEP 8: E501 line too long")];
+        let findings = vec![
+            finding(
+                "PyUnresolvedReferences",
+                Severity::Error,
+                "src/m.py",
+                4,
+                "Unresolved reference 'x'",
+            ),
+            finding(
+                "PyPep8",
+                Severity::WeakWarning,
+                "src/m.py",
+                9,
+                "PEP 8: E501 line too long",
+            ),
+        ];
         let log = sarif(Path::new("/w/proj"), &profile, &findings, 1);
         let run = &log["runs"][0];
-        assert_eq!(run["originalUriBaseIds"]["PROJECT_DIR"]["uri"], "file:///w/proj/");
+        assert_eq!(
+            run["originalUriBaseIds"]["PROJECT_DIR"]["uri"],
+            "file:///w/proj/"
+        );
         let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
         assert_eq!(rules.len(), 2);
         for r in run["results"].as_array().unwrap() {
@@ -390,12 +553,24 @@ mod tests {
         }
         assert_eq!(run["results"][0]["level"], "error");
         assert_eq!(run["results"][1]["level"], "note");
-        assert_eq!(run["results"][0]["locations"][0]["physicalLocation"]["region"]["endColumn"], 6);
+        assert_eq!(
+            run["results"][0]["locations"][0]["physicalLocation"]["region"]["endColumn"],
+            6
+        );
     }
 
     #[test]
     fn plain_lines() {
-        let f = finding("PyUnusedImports", Severity::Warning, "a/x.py", 1, "Unused import statement 'import os'");
-        assert_eq!(plain_line(&f), "a/x.py:1:3: WARNING: Unused import statement 'import os' [PyUnusedImports]");
+        let f = finding(
+            "PyUnusedImports",
+            Severity::Warning,
+            "a/x.py",
+            1,
+            "Unused import statement 'import os'",
+        );
+        assert_eq!(
+            plain_line(&f),
+            "a/x.py:1:3: WARNING: Unused import statement 'import os' [PyUnusedImports]"
+        );
     }
 }

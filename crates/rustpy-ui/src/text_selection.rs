@@ -38,7 +38,11 @@ pub struct TextSelection {
 
 impl TextSelection {
     pub fn new(unit: SelectUnit, span: (TextPos, TextPos)) -> Self {
-        Self { unit, origin: span, extent: span }
+        Self {
+            unit,
+            origin: span,
+            extent: span,
+        }
     }
 
     /// Moves the pointer end of the selection to `span` (a span of the same unit).
@@ -48,7 +52,10 @@ impl TextSelection {
 
     /// The selected range `[start, end)` in reading order.
     pub fn range(&self) -> (TextPos, TextPos) {
-        (self.origin.0.min(self.extent.0), self.origin.1.max(self.extent.1))
+        (
+            self.origin.0.min(self.extent.0),
+            self.origin.1.max(self.extent.1),
+        )
     }
 
     pub fn is_empty(&self) -> bool {
@@ -85,13 +92,18 @@ pub fn unit_span(unit: SelectUnit, pos: TextPos, chars: &[char]) -> (TextPos, Te
             let (s, e) = word_at(chars, pos.col);
             (TextPos::new(pos.line, s), TextPos::new(pos.line, e))
         }
-        SelectUnit::Line => (TextPos::new(pos.line, 0), TextPos::new(pos.line, usize::MAX)),
+        SelectUnit::Line => (
+            TextPos::new(pos.line, 0),
+            TextPos::new(pos.line, usize::MAX),
+        ),
     }
 }
 
 /// Characters besides letters and digits that a double click keeps inside a
 /// word, so paths, URLs and `file.py:12` select as one piece.
-const WORD_PUNCT: &[char] = &['_', '-', '.', '/', '\\', '~', ':', '@', '%', '+', '=', '#', '?', '&'];
+const WORD_PUNCT: &[char] = &[
+    '_', '-', '.', '/', '\\', '~', ':', '@', '%', '+', '=', '#', '?', '&',
+];
 
 pub fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || WORD_PUNCT.contains(&c)
@@ -105,7 +117,15 @@ pub fn word_at(chars: &[char], col: usize) -> (usize, usize) {
     if col >= chars.len() {
         return (chars.len(), chars.len());
     }
-    let class = |c: char| if c.is_whitespace() { 0 } else if is_word_char(c) { 1 } else { 2 };
+    let class = |c: char| {
+        if c.is_whitespace() {
+            0
+        } else if is_word_char(c) {
+            1
+        } else {
+            2
+        }
+    };
     let k = class(chars[col]);
     if k == 2 {
         return (col, col + 1);
@@ -145,8 +165,14 @@ mod tests {
         assert_eq!(s.cols_on(4, 7), Some((0, 7)));
         assert_eq!(s.cols_on(5, 10), Some((0, 4)));
         assert_eq!(s.cols_on(5, 2), Some((0, 2)), "clamped to a short line");
-        assert_eq!(s.cols_on(4, 0), None, "an empty line has no selected columns");
-        assert!(s.includes_break_after(4) && s.includes_break_after(3) && !s.includes_break_after(5));
+        assert_eq!(
+            s.cols_on(4, 0),
+            None,
+            "an empty line has no selected columns"
+        );
+        assert!(
+            s.includes_break_after(4) && s.includes_break_after(3) && !s.includes_break_after(5)
+        );
         assert_eq!(s.cols_on(2, 10), None);
         assert_eq!(s.cols_on(6, 10), None);
     }
@@ -154,19 +180,32 @@ mod tests {
     #[test]
     fn word_and_line_units_grow_by_whole_units() {
         let line = chars("see /tmp/x/main.py:12: error");
-        let mut s = TextSelection::new(SelectUnit::Word, unit_span(SelectUnit::Word, TextPos::new(0, 8), &line));
-        assert_eq!(s.range(), (TextPos::new(0, 4), TextPos::new(0, 21)), "path with line number, without the trailing colon");
+        let mut s = TextSelection::new(
+            SelectUnit::Word,
+            unit_span(SelectUnit::Word, TextPos::new(0, 8), &line),
+        );
+        assert_eq!(
+            s.range(),
+            (TextPos::new(0, 4), TextPos::new(0, 21)),
+            "path with line number, without the trailing colon"
+        );
         s.extend_to(unit_span(SelectUnit::Word, TextPos::new(0, 25), &line));
         assert_eq!(s.range(), (TextPos::new(0, 4), TextPos::new(0, 28)));
         // Dragging back before the origin keeps the origin word selected.
         s.extend_to(unit_span(SelectUnit::Word, TextPos::new(0, 1), &line));
         assert_eq!(s.range(), (TextPos::new(0, 0), TextPos::new(0, 21)));
 
-        let mut l = TextSelection::new(SelectUnit::Line, unit_span(SelectUnit::Line, TextPos::new(7, 3), &line));
+        let mut l = TextSelection::new(
+            SelectUnit::Line,
+            unit_span(SelectUnit::Line, TextPos::new(7, 3), &line),
+        );
         l.extend_to(unit_span(SelectUnit::Line, TextPos::new(9, 0), &line));
         assert_eq!(l.range().0, TextPos::new(7, 0));
         assert_eq!(l.cols_on(9, 12), Some((0, 12)));
-        assert!(!l.includes_break_after(9), "a line selection does not take the last line break");
+        assert!(
+            !l.includes_break_after(9),
+            "a line selection does not take the last line break"
+        );
     }
 
     #[test]
@@ -176,7 +215,11 @@ mod tests {
         assert_eq!(word_at(&line, 11), (11, 12), "punctuation selects itself");
         assert_eq!(word_at(&line, 14), (14, 16), "a run of blanks");
         assert_eq!(word_at(&line, 17), (16, 20), "sentence period dropped");
-        assert_eq!(word_at(&line, 20), (16, 21), "clicking the period itself keeps it");
+        assert_eq!(
+            word_at(&line, 20),
+            (16, 21),
+            "clicking the period itself keeps it"
+        );
         assert_eq!(word_at(&line, 99), (21, 21), "past the end selects nothing");
         assert_eq!(word_at(&[], 0), (0, 0));
         assert_eq!(word_at(&chars("https://x.org/a?b=1"), 3), (0, 19), "URL");

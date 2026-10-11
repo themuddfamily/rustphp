@@ -67,7 +67,11 @@ pub fn filter_files(files: &[FileEntry], query: &str, edited_only: bool) -> Vec<
                 return true;
             }
             if q.contains('/') {
-                let full = if f.dir.is_empty() { f.name.clone() } else { format!("{}/{}", f.dir.replace('\\', "/"), f.name) };
+                let full = if f.dir.is_empty() {
+                    f.name.clone()
+                } else {
+                    format!("{}/{}", f.dir.replace('\\', "/"), f.name)
+                };
                 rustpy_search::fuzzy_score(&full, q).is_some()
             } else {
                 rustpy_search::fuzzy_score(&f.name, q).is_some()
@@ -93,7 +97,11 @@ pub fn filter_places(places: &[PlaceEntry], query: &str) -> Vec<usize> {
     places
         .iter()
         .enumerate()
-        .filter(|(_, p)| q.is_empty() || p.title.to_lowercase().contains(&q) || p.lines.iter().any(|(_, t)| t.to_lowercase().contains(&q)))
+        .filter(|(_, p)| {
+            q.is_empty()
+                || p.title.to_lowercase().contains(&q)
+                || p.lines.iter().any(|(_, t)| t.to_lowercase().contains(&q))
+        })
         .map(|(i, _)| i)
         .collect()
 }
@@ -101,7 +109,9 @@ pub fn filter_places(places: &[PlaceEntry], query: &str) -> Vec<usize> {
 /// Removes the first press of `key` from this frame's events; returns its modifiers.
 fn take_key(ctx: &egui::Context, key: Key) -> Option<Modifiers> {
     ctx.input_mut(|i| {
-        let pos = i.events.iter().position(|e| matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key))?;
+        let pos = i.events.iter().position(
+            |e| matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key),
+        )?;
         match i.events.remove(pos) {
             egui::Event::Key { modifiers, .. } => Some(modifiers),
             _ => None,
@@ -119,7 +129,9 @@ fn take_chord(ctx: &egui::Context, chords: &[KeyChord]) -> bool {
 
 /// True when the pointer was pressed outside `rect` this frame.
 fn pressed_outside(ctx: &egui::Context, rect: Rect) -> bool {
-    ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)))
+    ctx.input(|i| {
+        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))
+    })
 }
 
 fn row_bg(ui: &egui::Ui, rect: Rect, selected: bool, hovered: bool, theme: &UiTheme) {
@@ -132,29 +144,79 @@ fn row_bg(ui: &egui::Ui, rect: Rect, selected: bool, hovered: bool, theme: &UiTh
 
 /// Draws a file row; true when clicked.
 fn file_row(ui: &mut egui::Ui, f: &FileEntry, selected: bool, theme: &UiTheme) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
     row_bg(ui, rect, selected, resp.hovered(), theme);
-    let fg = if selected { Color32::WHITE } else if f.modified { theme.modified } else { theme.text };
-    let dim = if selected { Color32::from_gray(225) } else { theme.text_dim };
+    let fg = if selected {
+        Color32::WHITE
+    } else if f.modified {
+        theme.modified
+    } else {
+        theme.text
+    };
+    let dim = if selected {
+        Color32::from_gray(225)
+    } else {
+        theme.text_dim
+    };
     let y = rect.center().y;
-    let name = if f.modified { format!("*{}", f.name) } else { f.name.clone() };
+    let name = if f.modified {
+        format!("*{}", f.name)
+    } else {
+        f.name.clone()
+    };
     let g = ui.fonts_mut(|fo| fo.layout_no_wrap(name, egui::FontId::proportional(13.5), fg));
-    ui.painter().galley(Pos2::new(rect.left() + 8.0, y - g.size().y / 2.0), g.clone(), fg);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 8.0, y - g.size().y / 2.0),
+        g.clone(),
+        fg,
+    );
     if f.edited {
-        ui.painter().circle_filled(Pos2::new(rect.left() + 14.0 + g.size().x, y), 2.5, if selected { Color32::WHITE } else { theme.accent });
+        ui.painter().circle_filled(
+            Pos2::new(rect.left() + 14.0 + g.size().x, y),
+            2.5,
+            if selected {
+                Color32::WHITE
+            } else {
+                theme.accent
+            },
+        );
     }
-    ui.painter().text(Pos2::new(rect.right() - 8.0, y), Align2::RIGHT_CENTER, &f.dir, egui::FontId::proportional(11.5), dim);
+    ui.painter().text(
+        Pos2::new(rect.right() - 8.0, y),
+        Align2::RIGHT_CENTER,
+        &f.dir,
+        egui::FontId::proportional(11.5),
+        dim,
+    );
     resp
 }
 
 /// Draws a tool window row; true when clicked.
 fn tool_row(ui: &mut egui::Ui, t: &ToolEntry, selected: bool, theme: &UiTheme) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
     row_bg(ui, rect, selected, resp.hovered(), theme);
     let fg = if selected { Color32::WHITE } else { theme.text };
-    let dim = if selected { Color32::from_gray(225) } else { theme.text_dim };
-    ui.painter().text(Pos2::new(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER, &t.label, egui::FontId::proportional(13.0), fg);
-    ui.painter().text(Pos2::new(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, &t.shortcut, egui::FontId::proportional(11.0), dim);
+    let dim = if selected {
+        Color32::from_gray(225)
+    } else {
+        theme.text_dim
+    };
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        &t.label,
+        egui::FontId::proportional(13.0),
+        fg,
+    );
+    ui.painter().text(
+        Pos2::new(rect.right() - 6.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        &t.shortcut,
+        egui::FontId::proportional(11.0),
+        dim,
+    );
     resp
 }
 
@@ -179,22 +241,39 @@ pub struct RecentFilesPopup {
 
 impl RecentFilesPopup {
     pub fn open(&mut self, files: Vec<FileEntry>, tools: Vec<ToolEntry>, edited_only: bool) {
-        *self = Self { visible: true, edited_only, files, tools, focus: true, fresh: true, ..Default::default() };
+        *self = Self {
+            visible: true,
+            edited_only,
+            files,
+            tools,
+            focus: true,
+            fresh: true,
+            ..Default::default()
+        };
         self.refilter();
     }
 
     /// The title, reflecting *Show edited only*.
     pub fn title(&self) -> &'static str {
-        if self.edited_only { "Recently Edited Files" } else { "Recent Files" }
+        if self.edited_only {
+            "Recently Edited Files"
+        } else {
+            "Recent Files"
+        }
     }
 
     /// Rows currently listed (paths), for tests and smoke logs.
     pub fn shown_paths(&self) -> Vec<PathBuf> {
-        self.shown.iter().map(|&i| self.files[i].path.clone()).collect()
+        self.shown
+            .iter()
+            .map(|&i| self.files[i].path.clone())
+            .collect()
     }
 
     pub fn selected_path(&self) -> Option<PathBuf> {
-        self.shown.get(self.selected).map(|&i| self.files[i].path.clone())
+        self.shown
+            .get(self.selected)
+            .map(|&i| self.files[i].path.clone())
     }
 
     pub fn set_query(&mut self, q: &str) {
@@ -213,7 +292,11 @@ impl RecentFilesPopup {
             return;
         }
         self.shown = filter_files(&self.files, &self.query, self.edited_only);
-        self.selected = if self.query.trim().is_empty() { initial_selection(&self.files, &self.shown) } else { 0 };
+        self.selected = if self.query.trim().is_empty() {
+            initial_selection(&self.files, &self.shown)
+        } else {
+            0
+        };
         self.filter_key = Some(key);
     }
 
@@ -222,12 +305,18 @@ impl RecentFilesPopup {
         if self.shown.is_empty() {
             return;
         }
-        self.selected = (self.selected as i32 + delta).clamp(0, self.shown.len() as i32 - 1) as usize;
+        self.selected =
+            (self.selected as i32 + delta).clamp(0, self.shown.len() as i32 - 1) as usize;
     }
 
     /// Draws the popup; `toggle` are the Recent Files shortcuts (pressing one
     /// again toggles *Show edited only*).
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, toggle: &[KeyChord]) -> Option<PopupOutcome> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        toggle: &[KeyChord],
+    ) -> Option<PopupOutcome> {
         if !self.visible {
             return None;
         }
@@ -256,60 +345,104 @@ impl RecentFilesPopup {
                 None => PopupOutcome::Cancel,
             });
         }
-        let area = egui::Area::new(egui::Id::new("recent_files_popup")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 90.0)).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                ui.set_width(660.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(self.title()).strong().color(theme.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let hint = toggle.first().map(|c| format!("({c})")).unwrap_or_default();
-                        ui.label(egui::RichText::new(hint).small().color(theme.text_dim));
-                        let mut edited = self.edited_only;
-                        if ui.checkbox(&mut edited, "Show edited only").changed() {
-                            self.toggle_edited();
-                        }
-                    });
-                });
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(f32::INFINITY).hint_text("Type to search (speed search)"));
-                if self.focus {
-                    resp.request_focus();
-                    self.focus = false;
-                }
-                if resp.changed() {
-                    self.refilter();
-                }
-                ui.separator();
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(170.0);
-                        ui.label(egui::RichText::new("Tool Windows").small().color(theme.text_dim));
-                        for (i, t) in self.tools.iter().enumerate() {
-                            if tool_row(ui, t, false, theme).clicked() {
-                                outcome = Some(PopupOutcome::Tool(i));
-                            }
-                        }
-                    });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        egui::ScrollArea::vertical().id_salt("recent_files_rows").max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-                            for (row, &i) in self.shown.iter().enumerate() {
-                                let resp = file_row(ui, &self.files[i], row == self.selected, theme);
-                                if row == self.selected && self.fresh {
-                                    resp.scroll_to_me(None);
-                                }
-                                if resp.clicked() {
-                                    outcome = Some(PopupOutcome::File(self.files[i].path.clone()));
-                                }
-                            }
-                            if self.shown.is_empty() {
-                                ui.label(egui::RichText::new(if self.edited_only { "No edited files" } else { "Nothing found" }).color(theme.text_dim));
-                            }
+        let area = egui::Area::new(egui::Id::new("recent_files_popup"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 90.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.panel_bg)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(660.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(self.title()).strong().color(theme.text));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let hint = toggle
+                                        .first()
+                                        .map(|c| format!("({c})"))
+                                        .unwrap_or_default();
+                                    ui.label(
+                                        egui::RichText::new(hint).small().color(theme.text_dim),
+                                    );
+                                    let mut edited = self.edited_only;
+                                    if ui.checkbox(&mut edited, "Show edited only").changed() {
+                                        self.toggle_edited();
+                                    }
+                                },
+                            );
                         });
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.query)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Type to search (speed search)"),
+                        );
+                        if self.focus {
+                            resp.request_focus();
+                            self.focus = false;
+                        }
+                        if resp.changed() {
+                            self.refilter();
+                        }
+                        ui.separator();
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(170.0);
+                                ui.label(
+                                    egui::RichText::new("Tool Windows")
+                                        .small()
+                                        .color(theme.text_dim),
+                                );
+                                for (i, t) in self.tools.iter().enumerate() {
+                                    if tool_row(ui, t, false, theme).clicked() {
+                                        outcome = Some(PopupOutcome::Tool(i));
+                                    }
+                                }
+                            });
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("recent_files_rows")
+                                    .max_height(380.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        for (row, &i) in self.shown.iter().enumerate() {
+                                            let resp = file_row(
+                                                ui,
+                                                &self.files[i],
+                                                row == self.selected,
+                                                theme,
+                                            );
+                                            if row == self.selected && self.fresh {
+                                                resp.scroll_to_me(None);
+                                            }
+                                            if resp.clicked() {
+                                                outcome = Some(PopupOutcome::File(
+                                                    self.files[i].path.clone(),
+                                                ));
+                                            }
+                                        }
+                                        if self.shown.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(if self.edited_only {
+                                                    "No edited files"
+                                                } else {
+                                                    "Nothing found"
+                                                })
+                                                .color(theme.text_dim),
+                                            );
+                                        }
+                                    });
+                            });
+                        });
+                        ui.label(
+                            egui::RichText::new("Up/Down select · Enter open · Esc close")
+                                .small()
+                                .color(theme.text_dim),
+                        );
                     });
-                });
-                ui.label(egui::RichText::new("Up/Down select · Enter open · Esc close").small().color(theme.text_dim));
             });
-        });
         if !self.fresh && outcome.is_none() && pressed_outside(ctx, area.response.rect) {
             outcome = Some(PopupOutcome::Cancel);
         }
@@ -344,14 +477,36 @@ impl SwitcherPopup {
     /// Opens with `hold` = the modifiers held by the opening shortcut
     /// (none when opened from a menu: then it stays until Enter or a click).
     pub fn open(&mut self, files: Vec<FileEntry>, tools: Vec<ToolEntry>, hold: Modifiers) {
-        let hold = Modifiers { ctrl: hold.ctrl, alt: hold.alt, command: hold.command, mac_cmd: hold.mac_cmd, shift: false };
+        let hold = Modifiers {
+            ctrl: hold.ctrl,
+            alt: hold.alt,
+            command: hold.command,
+            mac_cmd: hold.mac_cmd,
+            shift: false,
+        };
         let col = usize::from(!files.is_empty());
-        let selected = if col == 1 && files.len() > 1 && files[0].current { 1 } else { 0 };
-        *self = Self { visible: true, files, tools, col, selected, hold, fresh: true };
+        let selected = if col == 1 && files.len() > 1 && files[0].current {
+            1
+        } else {
+            0
+        };
+        *self = Self {
+            visible: true,
+            files,
+            tools,
+            col,
+            selected,
+            hold,
+            fresh: true,
+        };
     }
 
     fn len(&self, col: usize) -> usize {
-        if col == 0 { self.tools.len() } else { self.files.len() }
+        if col == 0 {
+            self.tools.len()
+        } else {
+            self.files.len()
+        }
     }
 
     /// Next/previous row, wrapping around within the column.
@@ -372,12 +527,20 @@ impl SwitcherPopup {
     pub fn selection(&self) -> Option<PopupOutcome> {
         match self.col {
             0 => (self.selected < self.tools.len()).then_some(PopupOutcome::Tool(self.selected)),
-            _ => self.files.get(self.selected).map(|f| PopupOutcome::File(f.path.clone())),
+            _ => self
+                .files
+                .get(self.selected)
+                .map(|f| PopupOutcome::File(f.path.clone())),
         }
     }
 
     /// Draws the popup; `cycle` are the Switcher shortcuts (each press moves on).
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, cycle: &[KeyChord]) -> Option<PopupOutcome> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        cycle: &[KeyChord],
+    ) -> Option<PopupOutcome> {
         if !self.visible {
             return None;
         }
@@ -407,60 +570,108 @@ impl SwitcherPopup {
             outcome = Some(self.selection().unwrap_or(PopupOutcome::Cancel));
         }
         // Released the held modifier (Ctrl): activate.
-        let held = ctx.input(|i| (self.hold.ctrl && i.modifiers.ctrl) || (self.hold.alt && i.modifiers.alt) || ((self.hold.command || self.hold.mac_cmd) && (i.modifiers.command || i.modifiers.mac_cmd)));
+        let held = ctx.input(|i| {
+            (self.hold.ctrl && i.modifiers.ctrl)
+                || (self.hold.alt && i.modifiers.alt)
+                || ((self.hold.command || self.hold.mac_cmd)
+                    && (i.modifiers.command || i.modifiers.mac_cmd))
+        });
         if self.hold.any() && !held && outcome.is_none() {
             outcome = Some(self.selection().unwrap_or(PopupOutcome::Cancel));
         }
         let focus_id = egui::Id::new("switcher_focus");
-        let area = egui::Area::new(egui::Id::new("switcher_popup")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 110.0)).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                ui.set_width(620.0);
-                // Holds keyboard focus so the editor below does not react to Tab/arrows/Enter.
-                let focus = ui.interact(ui.max_rect(), focus_id, Sense::focusable_noninteractive());
-                if self.fresh {
-                    focus.request_focus();
-                }
-                ui.memory_mut(|m| m.set_focus_lock_filter(focus_id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Switcher").strong().color(theme.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let hint = if self.hold.any() { "Tab / Shift+Tab to move · release to open" } else { "Arrows select · Enter open · Esc close" };
-                        ui.label(egui::RichText::new(hint).small().color(theme.text_dim));
-                    });
-                });
-                ui.separator();
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(180.0);
-                        ui.label(egui::RichText::new("Tool Windows").small().color(theme.text_dim));
-                        for (i, t) in self.tools.iter().enumerate() {
-                            if tool_row(ui, t, self.col == 0 && self.selected == i, theme).clicked() {
-                                outcome = Some(PopupOutcome::Tool(i));
-                            }
+        let area = egui::Area::new(egui::Id::new("switcher_popup"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 110.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.panel_bg)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(620.0);
+                        // Holds keyboard focus so the editor below does not react to Tab/arrows/Enter.
+                        let focus =
+                            ui.interact(ui.max_rect(), focus_id, Sense::focusable_noninteractive());
+                        if self.fresh {
+                            focus.request_focus();
                         }
-                    });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("Open Files").small().color(theme.text_dim));
-                        egui::ScrollArea::vertical().id_salt("switcher_rows").max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-                            for (i, f) in self.files.iter().enumerate() {
-                                let sel = self.col == 1 && self.selected == i;
-                                let resp = file_row(ui, f, sel, theme);
-                                if sel {
-                                    resp.scroll_to_me(None);
+                        ui.memory_mut(|m| {
+                            m.set_focus_lock_filter(
+                                focus_id,
+                                egui::EventFilter {
+                                    tab: true,
+                                    horizontal_arrows: true,
+                                    vertical_arrows: true,
+                                    escape: true,
+                                },
+                            )
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Switcher").strong().color(theme.text));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let hint = if self.hold.any() {
+                                        "Tab / Shift+Tab to move · release to open"
+                                    } else {
+                                        "Arrows select · Enter open · Esc close"
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(hint).small().color(theme.text_dim),
+                                    );
+                                },
+                            );
+                        });
+                        ui.separator();
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(180.0);
+                                ui.label(
+                                    egui::RichText::new("Tool Windows")
+                                        .small()
+                                        .color(theme.text_dim),
+                                );
+                                for (i, t) in self.tools.iter().enumerate() {
+                                    if tool_row(ui, t, self.col == 0 && self.selected == i, theme)
+                                        .clicked()
+                                    {
+                                        outcome = Some(PopupOutcome::Tool(i));
+                                    }
                                 }
-                                if resp.clicked() {
-                                    outcome = Some(PopupOutcome::File(f.path.clone()));
-                                }
-                            }
-                            if self.files.is_empty() {
-                                ui.label(egui::RichText::new("No open files").color(theme.text_dim));
-                            }
+                            });
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Open Files")
+                                        .small()
+                                        .color(theme.text_dim),
+                                );
+                                egui::ScrollArea::vertical()
+                                    .id_salt("switcher_rows")
+                                    .max_height(380.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        for (i, f) in self.files.iter().enumerate() {
+                                            let sel = self.col == 1 && self.selected == i;
+                                            let resp = file_row(ui, f, sel, theme);
+                                            if sel {
+                                                resp.scroll_to_me(None);
+                                            }
+                                            if resp.clicked() {
+                                                outcome = Some(PopupOutcome::File(f.path.clone()));
+                                            }
+                                        }
+                                        if self.files.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new("No open files")
+                                                    .color(theme.text_dim),
+                                            );
+                                        }
+                                    });
+                            });
                         });
                     });
-                });
             });
-        });
         if !self.fresh && outcome.is_none() && pressed_outside(ctx, area.response.rect) {
             outcome = Some(PopupOutcome::Cancel);
         }
@@ -496,12 +707,24 @@ impl RecentLocationsPopup {
     /// `recent` and `changed` are most recent first; `skip_first` preselects
     /// row 1 of the recent list when row 0 is where the caret already is.
     pub fn open(&mut self, recent: Vec<PlaceEntry>, changed: Vec<PlaceEntry>, changed_only: bool) {
-        *self = Self { visible: true, changed_only, recent, changed, focus: true, fresh: true, ..Default::default() };
+        *self = Self {
+            visible: true,
+            changed_only,
+            recent,
+            changed,
+            focus: true,
+            fresh: true,
+            ..Default::default()
+        };
         self.refilter();
     }
 
     fn places(&self) -> &[PlaceEntry] {
-        if self.changed_only { &self.changed } else { &self.recent }
+        if self.changed_only {
+            &self.changed
+        } else {
+            &self.recent
+        }
     }
 
     pub fn toggle_changed(&mut self) {
@@ -515,7 +738,10 @@ impl RecentLocationsPopup {
     }
 
     pub fn shown_titles(&self) -> Vec<String> {
-        self.shown.iter().map(|&i| self.places()[i].title.clone()).collect()
+        self.shown
+            .iter()
+            .map(|&i| self.places()[i].title.clone())
+            .collect()
     }
 
     fn refilter(&mut self) {
@@ -530,11 +756,18 @@ impl RecentLocationsPopup {
 
     fn move_selection(&mut self, delta: i32) {
         if !self.shown.is_empty() {
-            self.selected = (self.selected as i32 + delta).clamp(0, self.shown.len() as i32 - 1) as usize;
+            self.selected =
+                (self.selected as i32 + delta).clamp(0, self.shown.len() as i32 - 1) as usize;
         }
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, toggle: &[KeyChord], mono: egui::FontId) -> Option<PopupOutcome> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        toggle: &[KeyChord],
+        mono: egui::FontId,
+    ) -> Option<PopupOutcome> {
         if !self.visible {
             return None;
         }
@@ -558,61 +791,134 @@ impl RecentLocationsPopup {
             });
         }
         let line_h = mono.size + 5.0;
-        let area = egui::Area::new(egui::Id::new("recent_locations_popup")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 80.0)).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                ui.set_width(720.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(if self.changed_only { "Recently Changed Locations" } else { "Recent Locations" }).strong().color(theme.text));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let hint = toggle.first().map(|c| format!("({c})")).unwrap_or_default();
-                        ui.label(egui::RichText::new(hint).small().color(theme.text_dim));
-                        let mut changed = self.changed_only;
-                        if ui.checkbox(&mut changed, "Show changed only").changed() {
-                            self.toggle_changed();
+        let area = egui::Area::new(egui::Id::new("recent_locations_popup"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 80.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.panel_bg)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(720.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(if self.changed_only {
+                                    "Recently Changed Locations"
+                                } else {
+                                    "Recent Locations"
+                                })
+                                .strong()
+                                .color(theme.text),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let hint = toggle
+                                        .first()
+                                        .map(|c| format!("({c})"))
+                                        .unwrap_or_default();
+                                    ui.label(
+                                        egui::RichText::new(hint).small().color(theme.text_dim),
+                                    );
+                                    let mut changed = self.changed_only;
+                                    if ui.checkbox(&mut changed, "Show changed only").changed() {
+                                        self.toggle_changed();
+                                    }
+                                },
+                            );
+                        });
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.query)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Type to search file names and code"),
+                        );
+                        if self.focus {
+                            resp.request_focus();
+                            self.focus = false;
                         }
+                        if resp.changed() {
+                            self.refilter();
+                        }
+                        ui.separator();
+                        let places = if self.changed_only {
+                            &self.changed
+                        } else {
+                            &self.recent
+                        };
+                        egui::ScrollArea::vertical()
+                            .id_salt("recent_locations_rows")
+                            .max_height(460.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (row, &i) in self.shown.iter().enumerate() {
+                                    let p = &places[i];
+                                    let h = 24.0 + line_h * p.lines.len() as f32 + 4.0;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), h),
+                                        Sense::click(),
+                                    );
+                                    let sel = row == self.selected;
+                                    row_bg(ui, rect, sel, resp.hovered(), theme);
+                                    if sel && self.fresh {
+                                        resp.scroll_to_me(None);
+                                    }
+                                    let fg = if sel { Color32::WHITE } else { theme.text };
+                                    let dim = if sel {
+                                        Color32::from_gray(225)
+                                    } else {
+                                        theme.text_dim
+                                    };
+                                    ui.painter().text(
+                                        Pos2::new(rect.left() + 8.0, rect.top() + 12.0),
+                                        Align2::LEFT_CENTER,
+                                        &p.title,
+                                        egui::FontId::proportional(13.5),
+                                        fg,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(rect.right() - 8.0, rect.top() + 12.0),
+                                        Align2::RIGHT_CENTER,
+                                        &p.dir,
+                                        egui::FontId::proportional(11.5),
+                                        dim,
+                                    );
+                                    for (k, (line, text)) in p.lines.iter().enumerate() {
+                                        let y =
+                                            rect.top() + 24.0 + line_h * k as f32 + line_h / 2.0;
+                                        let here = *line == p.point.line;
+                                        ui.painter().text(
+                                            Pos2::new(rect.left() + 46.0, y),
+                                            Align2::RIGHT_CENTER,
+                                            format!("{}", line + 1),
+                                            mono.clone(),
+                                            dim,
+                                        );
+                                        let shown: String = text.chars().take(110).collect();
+                                        ui.painter().text(
+                                            Pos2::new(rect.left() + 56.0, y),
+                                            Align2::LEFT_CENTER,
+                                            shown,
+                                            mono.clone(),
+                                            if here { fg } else { dim },
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        outcome = Some(PopupOutcome::Place(p.point.clone()));
+                                    }
+                                }
+                                if self.shown.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(if self.changed_only {
+                                            "No changed locations"
+                                        } else {
+                                            "No recent locations"
+                                        })
+                                        .color(theme.text_dim),
+                                    );
+                                }
+                            });
                     });
-                });
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(f32::INFINITY).hint_text("Type to search file names and code"));
-                if self.focus {
-                    resp.request_focus();
-                    self.focus = false;
-                }
-                if resp.changed() {
-                    self.refilter();
-                }
-                ui.separator();
-                let places = if self.changed_only { &self.changed } else { &self.recent };
-                egui::ScrollArea::vertical().id_salt("recent_locations_rows").max_height(460.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for (row, &i) in self.shown.iter().enumerate() {
-                        let p = &places[i];
-                        let h = 24.0 + line_h * p.lines.len() as f32 + 4.0;
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
-                        let sel = row == self.selected;
-                        row_bg(ui, rect, sel, resp.hovered(), theme);
-                        if sel && self.fresh {
-                            resp.scroll_to_me(None);
-                        }
-                        let fg = if sel { Color32::WHITE } else { theme.text };
-                        let dim = if sel { Color32::from_gray(225) } else { theme.text_dim };
-                        ui.painter().text(Pos2::new(rect.left() + 8.0, rect.top() + 12.0), Align2::LEFT_CENTER, &p.title, egui::FontId::proportional(13.5), fg);
-                        ui.painter().text(Pos2::new(rect.right() - 8.0, rect.top() + 12.0), Align2::RIGHT_CENTER, &p.dir, egui::FontId::proportional(11.5), dim);
-                        for (k, (line, text)) in p.lines.iter().enumerate() {
-                            let y = rect.top() + 24.0 + line_h * k as f32 + line_h / 2.0;
-                            let here = *line == p.point.line;
-                            ui.painter().text(Pos2::new(rect.left() + 46.0, y), Align2::RIGHT_CENTER, format!("{}", line + 1), mono.clone(), dim);
-                            let shown: String = text.chars().take(110).collect();
-                            ui.painter().text(Pos2::new(rect.left() + 56.0, y), Align2::LEFT_CENTER, shown, mono.clone(), if here { fg } else { dim });
-                        }
-                        if resp.clicked() {
-                            outcome = Some(PopupOutcome::Place(p.point.clone()));
-                        }
-                    }
-                    if self.shown.is_empty() {
-                        ui.label(egui::RichText::new(if self.changed_only { "No changed locations" } else { "No recent locations" }).color(theme.text_dim));
-                    }
-                });
             });
-        });
         if !self.fresh && outcome.is_none() && pressed_outside(ctx, area.response.rect) {
             outcome = Some(PopupOutcome::Cancel);
         }
@@ -629,28 +935,73 @@ mod tests {
     use super::*;
 
     fn file(name: &str, dir: &str, current: bool, edited: bool) -> FileEntry {
-        FileEntry { path: PathBuf::from(format!("/p/{dir}/{name}")), name: name.into(), dir: dir.into(), edited, modified: false, current }
+        FileEntry {
+            path: PathBuf::from(format!("/p/{dir}/{name}")),
+            name: name.into(),
+            dir: dir.into(),
+            edited,
+            modified: false,
+            current,
+        }
     }
 
     #[test]
     fn recent_files_preselect_the_previous_file_and_filter_by_speed_search() {
-        let files = vec![file("main.py", "", true, false), file("models.py", "app", false, true), file("views.py", "app", false, false), file("test_models.py", "tests", false, true)];
+        let files = vec![
+            file("main.py", "", true, false),
+            file("models.py", "app", false, true),
+            file("views.py", "app", false, false),
+            file("test_models.py", "tests", false, true),
+        ];
         let mut p = RecentFilesPopup::default();
         p.open(files, Vec::new(), false);
         assert!(p.visible);
-        assert_eq!(p.selected_path(), Some(PathBuf::from("/p/app/models.py")), "row 1: Ctrl+E, Enter goes back");
+        assert_eq!(
+            p.selected_path(),
+            Some(PathBuf::from("/p/app/models.py")),
+            "row 1: Ctrl+E, Enter goes back"
+        );
         p.set_query("mod");
-        assert_eq!(p.shown_paths(), vec![PathBuf::from("/p/app/models.py"), PathBuf::from("/p/tests/test_models.py")], "MRU order kept");
-        assert_eq!(p.selected_path(), Some(PathBuf::from("/p/app/models.py")), "first match selected");
+        assert_eq!(
+            p.shown_paths(),
+            vec![
+                PathBuf::from("/p/app/models.py"),
+                PathBuf::from("/p/tests/test_models.py")
+            ],
+            "MRU order kept"
+        );
+        assert_eq!(
+            p.selected_path(),
+            Some(PathBuf::from("/p/app/models.py")),
+            "first match selected"
+        );
         p.set_query("tests/");
-        assert_eq!(p.shown_paths(), vec![PathBuf::from("/p/tests/test_models.py")], "a slash matches directories");
+        assert_eq!(
+            p.shown_paths(),
+            vec![PathBuf::from("/p/tests/test_models.py")],
+            "a slash matches directories"
+        );
         p.set_query("");
         p.toggle_edited();
         assert_eq!(p.title(), "Recently Edited Files");
-        assert_eq!(p.shown_paths(), vec![PathBuf::from("/p/app/models.py"), PathBuf::from("/p/tests/test_models.py")]);
-        assert_eq!(p.selected_path(), Some(PathBuf::from("/p/app/models.py")), "no current row here: the first one");
+        assert_eq!(
+            p.shown_paths(),
+            vec![
+                PathBuf::from("/p/app/models.py"),
+                PathBuf::from("/p/tests/test_models.py")
+            ]
+        );
+        assert_eq!(
+            p.selected_path(),
+            Some(PathBuf::from("/p/app/models.py")),
+            "no current row here: the first one"
+        );
         p.move_selection(5);
-        assert_eq!(p.selected_path(), Some(PathBuf::from("/p/tests/test_models.py")), "clamped to the last row");
+        assert_eq!(
+            p.selected_path(),
+            Some(PathBuf::from("/p/tests/test_models.py")),
+            "clamped to the last row"
+        );
     }
 
     #[test]
@@ -663,17 +1014,37 @@ mod tests {
 
     #[test]
     fn switcher_starts_on_the_previous_editor_and_wraps() {
-        let files = vec![file("a.py", "", true, false), file("b.py", "", false, false), file("c.py", "", false, false)];
-        let tools = vec![ToolEntry { label: "Project".into(), shortcut: "Alt+1".into() }];
+        let files = vec![
+            file("a.py", "", true, false),
+            file("b.py", "", false, false),
+            file("c.py", "", false, false),
+        ];
+        let tools = vec![ToolEntry {
+            label: "Project".into(),
+            shortcut: "Alt+1".into(),
+        }];
         let mut s = SwitcherPopup::default();
         s.open(files.clone(), tools.clone(), Modifiers::CTRL);
-        assert_eq!(s.selection(), Some(PopupOutcome::File(PathBuf::from("/p//b.py"))));
+        assert_eq!(
+            s.selection(),
+            Some(PopupOutcome::File(PathBuf::from("/p//b.py")))
+        );
         s.step(1);
-        assert_eq!(s.selection(), Some(PopupOutcome::File(PathBuf::from("/p//c.py"))));
+        assert_eq!(
+            s.selection(),
+            Some(PopupOutcome::File(PathBuf::from("/p//c.py")))
+        );
         s.step(1);
-        assert_eq!(s.selection(), Some(PopupOutcome::File(PathBuf::from("/p//a.py"))), "wraps around");
+        assert_eq!(
+            s.selection(),
+            Some(PopupOutcome::File(PathBuf::from("/p//a.py"))),
+            "wraps around"
+        );
         s.step(-1);
-        assert_eq!(s.selection(), Some(PopupOutcome::File(PathBuf::from("/p//c.py"))));
+        assert_eq!(
+            s.selection(),
+            Some(PopupOutcome::File(PathBuf::from("/p//c.py")))
+        );
         s.switch_column(0);
         assert_eq!(s.selection(), Some(PopupOutcome::Tool(0)));
         // No open editors: the tool windows column.
@@ -683,9 +1054,21 @@ mod tests {
 
     #[test]
     fn recent_locations_filter_on_code_and_toggle_changed_only() {
-        let place = |f: &str, line: usize, code: &str| PlaceEntry { point: NavPoint::new(format!("/p/{f}"), line, 0), title: format!("{f}:{}", line + 1), dir: String::new(), lines: vec![(line, code.to_string())] };
+        let place = |f: &str, line: usize, code: &str| PlaceEntry {
+            point: NavPoint::new(format!("/p/{f}"), line, 0),
+            title: format!("{f}:{}", line + 1),
+            dir: String::new(),
+            lines: vec![(line, code.to_string())],
+        };
         let mut p = RecentLocationsPopup::default();
-        p.open(vec![place("a.py", 3, "def load():"), place("b.py", 9, "x = compute()")], vec![place("c.py", 1, "edited = True")], false);
+        p.open(
+            vec![
+                place("a.py", 3, "def load():"),
+                place("b.py", 9, "x = compute()"),
+            ],
+            vec![place("c.py", 1, "edited = True")],
+            false,
+        );
         assert_eq!(p.shown_titles(), vec!["a.py:4", "b.py:10"]);
         p.set_query("COMPUTE");
         assert_eq!(p.shown_titles(), vec!["b.py:10"]);

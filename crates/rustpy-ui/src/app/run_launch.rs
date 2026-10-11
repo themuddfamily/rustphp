@@ -6,21 +6,30 @@
 //! picker and the Run/Debug Configurations dialog.
 
 use super::*;
-use crate::run_anything::{quote_args, CommandPlan, CommandSpec, LauncherEvent, LauncherInput, StopItem};
+use crate::run_anything::{
+    quote_args, CommandPlan, CommandSpec, LauncherEvent, LauncherInput, StopItem,
+};
 use crate::run_config_dialog::{DialogInput, RunCfgEvent};
 use crate::run_context::{self, RunMode};
 use crate::run_panel::RerunPlan;
 use rustpy_test::{Framework, TestRunOptions};
 
-const SAFE_MODE: &str = "Safe mode: this project is not trusted yet (File → Trust Project to allow running code)";
+const SAFE_MODE: &str =
+    "Safe mode: this project is not trusted yet (File → Trust Project to allow running code)";
 
 fn is_test_kind(cfg: &RunConfig) -> bool {
-    matches!(cfg.kind, RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. })
+    matches!(
+        cfg.kind,
+        RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. }
+    )
 }
 
 impl IdeApp {
     fn project_root(&self) -> PathBuf {
-        self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default()
+        self.project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default()
     }
 
     /// The configuration as launched: macros expanded in parameters and the
@@ -29,18 +38,25 @@ impl IdeApp {
     /// its `.env` files sets it. The result is never persisted.
     pub(super) fn launch_cfg(&self, cfg: &RunConfig) -> RunConfig {
         let mut launch = cfg.clone();
-        let file = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()).filter(|p| !p.starts_with("<typeshed>"));
+        let file = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.state.path.clone())
+            .filter(|p| !p.starts_with("<typeshed>"));
         if launch.parameters.contains('$') {
             launch.parameters = self.expand_macros(&launch.parameters, file.as_deref());
         }
         if let Some(wd) = launch.working_dir.clone() {
             let text = wd.to_string_lossy();
             if text.contains('$') {
-                launch.working_dir = Some(PathBuf::from(self.expand_macros(&text, file.as_deref())));
+                launch.working_dir =
+                    Some(PathBuf::from(self.expand_macros(&text, file.as_deref())));
             }
         }
         let root = self.project_root();
-        if !launch.env.contains_key("PYTHONPATH") && !launch.load_env(&root).0.contains_key("PYTHONPATH") {
+        if !launch.env.contains_key("PYTHONPATH")
+            && !launch.load_env(&root).0.contains_key("PYTHONPATH")
+        {
             if let Some(pp) = self.pythonpath_for(cfg) {
                 launch.env.insert("PYTHONPATH".into(), pp);
             }
@@ -51,7 +67,13 @@ impl IdeApp {
     /// Test Runner options for runs without a configuration (Run All Tests,
     /// tests of the current file, behave scenarios): Sources Roots on `PYTHONPATH`.
     pub(super) fn default_test_options(&self) -> TestRunOptions {
-        TestRunOptions { env: self.pythonpath_for(&RunConfig::default()).map(|pp| vec![("PYTHONPATH".to_string(), pp)]).unwrap_or_default(), ..Default::default() }
+        TestRunOptions {
+            env: self
+                .pythonpath_for(&RunConfig::default())
+                .map(|pp| vec![("PYTHONPATH".to_string(), pp)])
+                .unwrap_or_default(),
+            ..Default::default()
+        }
     }
 
     /// Saves `cfg` as the selected configuration and launches it in `mode`
@@ -77,7 +99,13 @@ impl IdeApp {
     /// `replaces`: the Run session a Rerun replaces. It is stopped and its
     /// tab closed only when the launch starts ([`Self::launch_now`]), so it
     /// keeps running when the launch cannot start or its `$Prompt$` is cancelled.
-    fn launch_resolved(&mut self, cfg: RunConfig, mode: RunMode, reuse: bool, replaces: Option<u64>) {
+    fn launch_resolved(
+        &mut self,
+        cfg: RunConfig,
+        mode: RunMode,
+        reuse: bool,
+        replaces: Option<u64>,
+    ) {
         if self.safe_mode {
             self.set_status(SAFE_MODE);
             return;
@@ -87,7 +115,9 @@ impl IdeApp {
                 let mut cfg = p.run_configs.resolve_temporary(cfg, reuse, &p.root);
                 // Scratch files run from the project root (with the project
                 // interpreter) so they can import its modules.
-                if cfg.temporary && matches!(&cfg.kind, RunConfigKind::Python { script } if crate::scratches::is_scratch(script)) {
+                if cfg.temporary
+                    && matches!(&cfg.kind, RunConfigKind::Python { script } if crate::scratches::is_scratch(script))
+                {
                     cfg.working_dir = Some(p.root.clone());
                 }
                 p.run_configs.upsert(cfg.clone());
@@ -96,7 +126,11 @@ impl IdeApp {
             }
             None => cfg,
         };
-        let prompt = cfg.parameters.contains("$Prompt$") || cfg.working_dir.as_ref().is_some_and(|w| w.to_string_lossy().contains("$Prompt$"));
+        let prompt = cfg.parameters.contains("$Prompt$")
+            || cfg
+                .working_dir
+                .as_ref()
+                .is_some_and(|w| w.to_string_lossy().contains("$Prompt$"));
         if prompt {
             self.run_panel.launcher.open_prompt(cfg, mode, replaces);
             return;
@@ -122,7 +156,12 @@ impl IdeApp {
             return;
         }
         if let Some(id) = replaces {
-            if let Some(old) = self.run_panel.sessions.iter_mut().find(|s| s.id == id && s.is_running()) {
+            if let Some(old) = self
+                .run_panel
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == id && s.is_running())
+            {
                 old.stop();
             }
         }
@@ -145,7 +184,9 @@ impl IdeApp {
             self.run_test_config(&cfg);
             return;
         }
-        if !self.save_all() { return; }
+        if !self.save_all() {
+            return;
+        }
         let launch = self.launch_cfg(&cfg);
         self.report_env_errors(&launch);
         if launch.emulate_terminal {
@@ -166,7 +207,11 @@ impl IdeApp {
         let Some(p) = &self.project else { return };
         let id = self.next_session_id;
         self.next_session_id += 1;
-        let session = if self.settings.collect_runtime_types { rustpy_run::typecollect::spawn_collecting(id, &launch, p.interpreter.as_ref(), &p.root) } else { RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root) };
+        let session = if self.settings.collect_runtime_types {
+            rustpy_run::typecollect::spawn_collecting(id, &launch, p.interpreter.as_ref(), &p.root)
+        } else {
+            RunSession::spawn(id, &launch, p.interpreter.as_ref(), &p.root)
+        };
         // Preserve the old tab and its output if spawning the replacement failed.
         if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
             if let Some(old) = replaces {
@@ -183,22 +228,40 @@ impl IdeApp {
     /// interpreter options and working directory. A temporary (context)
     /// pytest configuration runs with the detected framework.
     fn run_test_config(&mut self, cfg: &RunConfig) {
-        if !self.save_all() { return; }
+        if !self.save_all() {
+            return;
+        }
         let Some(p) = &self.project else { return };
         let root = p.root.clone();
-        let Some(interp) = cfg.interpreter.clone().or_else(|| p.interpreter.as_ref().map(|i| i.path.clone())) else {
+        let Some(interp) = cfg
+            .interpreter
+            .clone()
+            .or_else(|| p.interpreter.as_ref().map(|i| i.path.clone()))
+        else {
             self.set_status("No Python interpreter configured");
             return;
         };
         let launch = self.launch_cfg(cfg);
-        let target_list = |t: &str| if t.trim().is_empty() { Vec::new() } else { vec![t.trim().to_string()] };
+        let target_list = |t: &str| {
+            if t.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![t.trim().to_string()]
+            }
+        };
         let (targets, keywords, framework) = match &launch.kind {
             RunConfigKind::Pytest { target, keywords } => {
                 let targets = target_list(target);
-                let framework = if cfg.temporary { rustpy_test::detect_framework_for(&root, &targets, Some(&interp)) } else { Framework::Pytest };
+                let framework = if cfg.temporary {
+                    rustpy_test::detect_framework_for(&root, &targets, Some(&interp))
+                } else {
+                    Framework::Pytest
+                };
                 (targets, keywords.clone(), framework)
             }
-            RunConfigKind::Unittest { target } => (target_list(target), String::new(), Framework::Unittest),
+            RunConfigKind::Unittest { target } => {
+                (target_list(target), String::new(), Framework::Unittest)
+            }
             _ => return,
         };
         let mut args = Vec::new();
@@ -211,9 +274,16 @@ impl IdeApp {
         if let Some(e) = errors.into_iter().next() {
             self.set_status(e);
         }
-        let options = TestRunOptions { env: env.into_iter().collect(), cwd: launch.working_dir.clone(), interpreter_options: RunConfig::split_args(&launch.interpreter_options) };
+        let options = TestRunOptions {
+            env: env.into_iter().collect(),
+            cwd: launch.working_dir.clone(),
+            interpreter_options: RunConfig::split_args(&launch.interpreter_options),
+        };
         self.bottom = Some(BottomTool::Tests);
-        if let Err(e) = self.test_panel.start_with(framework, &interp, &root, targets, args, options) {
+        if let Err(e) = self
+            .test_panel
+            .start_with(framework, &interp, &root, targets, args, options)
+        {
             self.set_status(e);
         }
     }
@@ -222,22 +292,37 @@ impl IdeApp {
     /// processes (`python -m pytest …` / `python -m unittest …`); a context
     /// (temporary) pytest configuration follows the detected framework.
     fn process_test_cfg(&mut self, cfg: RunConfig) -> Option<RunConfig> {
-        let RunConfigKind::Pytest { target, .. } = &cfg.kind else { return Some(cfg) };
+        let RunConfigKind::Pytest { target, .. } = &cfg.kind else {
+            return Some(cfg);
+        };
         if !cfg.temporary {
             return Some(cfg);
         }
         let root = self.project_root();
-        let interp = cfg.interpreter.clone().or_else(|| self.project.as_ref().and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone())));
-        let targets = if target.trim().is_empty() { Vec::new() } else { vec![target.trim().to_string()] };
+        let interp = cfg.interpreter.clone().or_else(|| {
+            self.project
+                .as_ref()
+                .and_then(|p| p.interpreter.as_ref().map(|i| i.path.clone()))
+        });
+        let targets = if target.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![target.trim().to_string()]
+        };
         match rustpy_test::detect_framework_for(&root, &targets, interp.as_deref()) {
             Framework::Pytest => Some(cfg),
             Framework::Unittest => {
                 let mut c = cfg.clone();
-                c.kind = RunConfigKind::Unittest { target: target.clone() };
+                c.kind = RunConfigKind::Unittest {
+                    target: target.clone(),
+                };
                 Some(c)
             }
             other => {
-                self.set_status(format!("Debugging, coverage and profiling are not available for {} tests yet", other.label()));
+                self.set_status(format!(
+                    "Debugging, coverage and profiling are not available for {} tests yet",
+                    other.label()
+                ));
                 None
             }
         }
@@ -245,9 +330,13 @@ impl IdeApp {
 
     /// Starts a debug session for a configuration (without saving it).
     pub(super) fn start_debug(&mut self, cfg: RunConfig) {
-        if !self.save_all() { return; }
+        if !self.save_all() {
+            return;
+        }
         let requested = cfg.clone();
-        let Some(cfg) = self.process_test_cfg(cfg) else { return };
+        let Some(cfg) = self.process_test_cfg(cfg) else {
+            return;
+        };
         let launch = self.launch_cfg(&cfg);
         self.report_env_errors(&launch);
         let Some(p) = &self.project else { return };
@@ -263,7 +352,11 @@ impl IdeApp {
             Ok(mut s) => {
                 let ws = Workspace::load(&root);
                 for w in ws.watches {
-                    s.watches.push(rustpy_debug::session::Watch { expression: w, result: None, error: None });
+                    s.watches.push(rustpy_debug::session::Watch {
+                        expression: w,
+                        result: None,
+                        error: None,
+                    });
                 }
                 self.debug = Some(s);
                 self.debug_panel = DebugPanel::default();
@@ -276,8 +369,12 @@ impl IdeApp {
 
     /// Run with Coverage / Profile.
     fn start_measured(&mut self, cfg: RunConfig, mode: RunMode) {
-        if !self.save_all() { return; }
-        let Some(cfg) = self.process_test_cfg(cfg) else { return };
+        if !self.save_all() {
+            return;
+        }
+        let Some(cfg) = self.process_test_cfg(cfg) else {
+            return;
+        };
         let launch = self.launch_cfg(&cfg);
         self.report_env_errors(&launch);
         let Some(p) = &self.project else { return };
@@ -286,7 +383,13 @@ impl IdeApp {
         let id = self.next_session_id;
         self.next_session_id += 1;
         if mode == RunMode::Coverage {
-            match rustpy_run::coverage::run_with_coverage_opts(id, &launch, interp.as_ref(), &root, &self.coverage_panel.options()) {
+            match rustpy_run::coverage::run_with_coverage_opts(
+                id,
+                &launch,
+                interp.as_ref(),
+                &root,
+                &self.coverage_panel.options(),
+            ) {
                 Ok(run) => {
                     self.coverage_panel.start(run);
                     self.bottom = Some(BottomTool::Coverage);
@@ -307,9 +410,16 @@ impl IdeApp {
     /// "Emulate terminal in output console": the process runs in a terminal tab.
     fn run_in_terminal(&mut self, launch: &RunConfig) {
         let Some(p) = &self.project else { return };
-        let (program, args, cwd, env) = RunSession::command_for(launch, p.interpreter.as_ref(), &p.root);
+        let (program, args, cwd, env) =
+            RunSession::command_for(launch, p.interpreter.as_ref(), &p.root);
         let env: Vec<(String, String)> = env.into_iter().collect();
-        match self.terminal_panel.open_command(&launch.name, &program.to_string_lossy(), &args, &cwd, &env) {
+        match self.terminal_panel.open_command(
+            &launch.name,
+            &program.to_string_lossy(),
+            &args,
+            &cwd,
+            &env,
+        ) {
             Ok(()) => {
                 if launch.redirect_input.is_some() {
                     self.set_status("Input redirection is not used when the terminal is emulated");
@@ -324,18 +434,29 @@ impl IdeApp {
     /// cached per tab and document version.
     pub(super) fn python_run_lines(&mut self, i: usize) -> Vec<usize> {
         let tab = &self.tabs[i];
-        let (id, version, path) = (tab.view.id, tab.state.doc.version(), tab.state.path.clone().unwrap_or_default());
+        let (id, version, path) = (
+            tab.view.id,
+            tab.state.doc.version(),
+            tab.state.path.clone().unwrap_or_default(),
+        );
         let cache = &mut self.run_panel.launcher.gutter_cache;
         if let Some((v, p, lines)) = cache.get(&id) {
             if *v == version && *p == path {
                 return lines.clone();
             }
         }
-        let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+        let root = self
+            .project
+            .as_ref()
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
         let text = tab.state.doc.text();
         // The editor's syntax tree for this version: typing does not parse the file again.
         let parse = self.tabs[i].state.syntax().clone();
-        let mut lines: Vec<usize> = run_context::gutter_targets_in(&root, &path, &text, &parse).into_iter().map(|(l, _)| l).collect();
+        let mut lines: Vec<usize> = run_context::gutter_targets_in(&root, &path, &text, &parse)
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect();
         lines.extend(crate::editor::console_code::cell_marker_lines(&text));
         lines.sort_unstable();
         lines.dedup();
@@ -353,22 +474,38 @@ impl IdeApp {
             self.run_http_at(i, line);
             return;
         }
-        if language == Language::Python && crate::editor::console_code::is_cell_marker(&self.tabs[i].state.doc.line_text(line)) {
+        if language == Language::Python
+            && crate::editor::console_code::is_cell_marker(&self.tabs[i].state.doc.line_text(line))
+        {
             // A `#%%` cell runs in the Python Console (console_exec.rs).
             self.run_cell(i, line, false);
             return;
         }
-        let Some(path) = self.tabs[i].state.path.clone() else { return };
+        let Some(path) = self.tabs[i].state.path.clone() else {
+            return;
+        };
         let root = self.project_root();
         if language == Language::Gherkin {
             if mode != RunMode::Run {
-                self.set_status(format!("{} is not available for behave scenarios yet", mode.label()));
+                self.set_status(format!(
+                    "{} is not available for behave scenarios yet",
+                    mode.label()
+                ));
                 return;
             }
             // behave: whole feature from its Feature line, else feature:LINE for one scenario.
-            let rel = path.strip_prefix(&root).map(|p| p.to_path_buf()).unwrap_or(path.clone()).to_string_lossy().into_owned();
+            let rel = path
+                .strip_prefix(&root)
+                .map(|p| p.to_path_buf())
+                .unwrap_or(path.clone())
+                .to_string_lossy()
+                .into_owned();
             let is_feature = rustpy_gherkin::parse(&self.tabs[i].state.doc.text()).line == line + 1;
-            let target = if is_feature { rel } else { format!("{rel}:{}", line + 1) };
+            let target = if is_feature {
+                rel
+            } else {
+                format!("{rel}:{}", line + 1)
+            };
             self.run_tests(vec![target], "");
             return;
         }
@@ -384,9 +521,20 @@ impl IdeApp {
     /// the caret (`caret`), else the whole file ("Current File").
     pub(super) fn context_cfg(&self, caret: bool) -> Option<RunConfig> {
         let tab = self.active.and_then(|i| self.tabs.get(i))?;
-        let path = tab.state.path.clone().filter(|p| !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()) == Some("py"))?;
+        let path = tab.state.path.clone().filter(|p| {
+            !p.starts_with("<typeshed>") && p.extension().and_then(|e| e.to_str()) == Some("py")
+        })?;
         let (root, text) = (self.project_root(), tab.state.doc.text());
-        Some(if caret { run_context::context_config(&root, &path, &text, tab.state.doc.line_of(tab.state.primary().head())) } else { run_context::file_config(&root, &path, &text) })
+        Some(if caret {
+            run_context::context_config(
+                &root,
+                &path,
+                &text,
+                tab.state.doc.line_of(tab.state.primary().head()),
+            )
+        } else {
+            run_context::file_config(&root, &path, &text)
+        })
     }
 
     /// Run / Debug for the toolbar, Shift+F10 / Shift+F9 (`context` false:
@@ -394,14 +542,21 @@ impl IdeApp {
     /// all tests of a test file) and Ctrl+Shift+F10 / Ctrl+Shift+F9
     /// (`context` true: the test at the caret). "Current File" stays selected.
     pub(super) fn launch_selected_or_context(&mut self, context: bool, mode: RunMode) {
-        let selected = self.project.as_ref().and_then(|p| p.run_configs.selected_config().cloned());
+        let selected = self
+            .project
+            .as_ref()
+            .and_then(|p| p.run_configs.selected_config().cloned());
         let current_file_mode = selected.is_none();
         if let (false, Some(sel)) = (context, selected) {
             self.launch_config(sel, mode);
             return;
         }
         let Some(cfg) = self.context_cfg(context) else {
-            self.set_status(if mode == RunMode::Debug { "Nothing to debug: open a Python file or create a run configuration" } else { "Nothing to run: open a Python file or create a run configuration" });
+            self.set_status(if mode == RunMode::Debug {
+                "Nothing to debug: open a Python file or create a run configuration"
+            } else {
+                "Nothing to run: open a Python file or create a run configuration"
+            });
             return;
         };
         self.launch_context(cfg, mode);
@@ -420,22 +575,39 @@ impl IdeApp {
 
     /// Debug a node of the Tests tool window with the last run's interpreter and options.
     pub(super) fn debug_test_node(&mut self, id: String) {
-        let Some(last) = self.test_panel.last_run().cloned() else { return };
+        let Some(last) = self.test_panel.last_run().cloned() else {
+            return;
+        };
         let kind = match last.framework {
-            Framework::Pytest => RunConfigKind::Pytest { target: id.clone(), keywords: String::new() },
+            Framework::Pytest => RunConfigKind::Pytest {
+                target: id.clone(),
+                keywords: String::new(),
+            },
             Framework::Unittest => RunConfigKind::Unittest { target: id.clone() },
             other => {
-                self.set_status(format!("Debugging {} tests is not available yet", other.label()));
+                self.set_status(format!(
+                    "Debugging {} tests is not available yet",
+                    other.label()
+                ));
                 return;
             }
         };
-        let label = if last.framework == Framework::Unittest { "Unittests" } else { "pytest" };
+        let label = if last.framework == Framework::Unittest {
+            "Unittests"
+        } else {
+            "pytest"
+        };
         let cfg = RunConfig {
             name: format!("{label} for {}", run_context::dotted_test_name(&id)),
             kind,
             interpreter: Some(last.interpreter.clone()),
             env: last.options.env.iter().cloned().collect(),
-            working_dir: Some(last.options.cwd.clone().unwrap_or_else(|| last.root.clone())),
+            working_dir: Some(
+                last.options
+                    .cwd
+                    .clone()
+                    .unwrap_or_else(|| last.root.clone()),
+            ),
             interpreter_options: quote_args(&last.options.interpreter_options),
             temporary: true,
             ..Default::default()
@@ -452,10 +624,21 @@ impl IdeApp {
         }
         if self.bottom == Some(BottomTool::Debug) {
             if let Some(name) = self.debug.as_ref().map(|d| d.name.clone()) {
-                let own = self.run_panel.launcher.debug_launched.clone().filter(|c| c.name == name);
-                match self.project.as_ref().and_then(|p| p.run_configs.config_for_rerun(&name, own.as_ref())) {
+                let own = self
+                    .run_panel
+                    .launcher
+                    .debug_launched
+                    .clone()
+                    .filter(|c| c.name == name);
+                match self
+                    .project
+                    .as_ref()
+                    .and_then(|p| p.run_configs.config_for_rerun(&name, own.as_ref()))
+                {
                     Some(cfg) => self.launch_config(cfg, RunMode::Debug),
-                    None => self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists")),
+                    None => self.set_status(format!(
+                        "Cannot rerun '{name}': its configuration no longer exists"
+                    )),
                 }
                 return;
             }
@@ -489,15 +672,32 @@ impl IdeApp {
             return;
         }
         // An External Tool's session repeats its command line (tools_ui.rs).
-        if let Some(cfg) = self.run_panel.sessions.iter().find(|s| s.id == id).and_then(|s| s.config.clone()).filter(|c| matches!(c.kind, RunConfigKind::Program { .. })) {
+        if let Some(cfg) = self
+            .run_panel
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.config.clone())
+            .filter(|c| matches!(c.kind, RunConfigKind::Program { .. }))
+        {
             self.start_program_session(cfg, true);
             return;
         }
-        let Some(name) = self.run_panel.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()) else { return };
+        let Some(name) = self
+            .run_panel
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.clone())
+        else {
+            return;
+        };
         let none = RunConfigStore::default();
         let store = self.project.as_ref().map_or(&none, |p| &p.run_configs);
         let Some(plan) = self.run_panel.rerun_plan(id, store) else {
-            self.set_status(format!("Cannot rerun '{name}': its configuration no longer exists"));
+            self.set_status(format!(
+                "Cannot rerun '{name}': its configuration no longer exists"
+            ));
             return;
         };
         match plan {
@@ -512,22 +712,36 @@ impl IdeApp {
         self.spawn_command_session_replacing(name, spec, None);
     }
 
-    fn spawn_command_session_replacing(&mut self, name: &str, spec: CommandSpec, replaces: Option<u64>) {
+    fn spawn_command_session_replacing(
+        &mut self,
+        name: &str,
+        spec: CommandSpec,
+        replaces: Option<u64>,
+    ) {
         let id = self.next_session_id;
         self.next_session_id += 1;
         let env: std::collections::BTreeMap<String, String> = spec.env.iter().cloned().collect();
         if let Some(old) = replaces {
-            if let Some(session) = self.run_panel.sessions.iter_mut().find(|s| s.id == old && s.is_running()) {
+            if let Some(session) = self
+                .run_panel
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == old && s.is_running())
+            {
                 session.stop();
             }
         }
-        let session = RunSession::spawn_command(id, name, &spec.program, &spec.args, &spec.cwd, &env);
+        let session =
+            RunSession::spawn_command(id, name, &spec.program, &spec.args, &spec.cwd, &env);
         if !matches!(session.status, rustpy_run::SessionStatus::Failed(_)) {
             if let Some(old) = replaces {
                 self.run_panel.sessions.retain(|s| s.id != old);
             }
         }
-        self.run_panel.launcher.commands.insert(name.to_string(), spec);
+        self.run_panel
+            .launcher
+            .commands
+            .insert(name.to_string(), spec);
         self.run_panel.add_session(session);
         self.bottom = Some(BottomTool::Run);
     }
@@ -535,7 +749,13 @@ impl IdeApp {
     /// Stop (Ctrl+F2): stops the only running process, or offers a picker
     /// when several are running.
     pub(super) fn stop_or_pick(&mut self) {
-        let mut items: Vec<StopItem> = self.run_panel.sessions.iter().filter(|s| s.is_running()).map(|s| StopItem::Session(s.id, s.name.clone())).collect();
+        let mut items: Vec<StopItem> = self
+            .run_panel
+            .sessions
+            .iter()
+            .filter(|s| s.is_running())
+            .map(|s| StopItem::Session(s.id, s.name.clone()))
+            .collect();
         if let Some(d) = self.debug.as_ref().filter(|d| d.is_active()) {
             items.push(StopItem::Debug(d.name.clone()));
         }
@@ -585,8 +805,16 @@ impl IdeApp {
 
     /// File name of the active editor when it can be run as "Current File".
     fn current_file_label(&self) -> Option<String> {
-        let path = self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone())?;
-        (!path.starts_with("<typeshed>") && path.extension().and_then(|e| e.to_str()) == Some("py")).then(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+        let path = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| t.state.path.clone())?;
+        (!path.starts_with("<typeshed>") && path.extension().and_then(|e| e.to_str()) == Some("py"))
+            .then(|| {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
     }
 
     /// Opens the Run… (`debug` false) or Debug… configuration chooser.
@@ -594,10 +822,18 @@ impl IdeApp {
         let root = self.project_root();
         let current_file = self.current_file_label();
         let (configs, selected): (&[RunConfig], Option<&str>) = match &self.project {
-            Some(p) => (&p.run_configs.configs, p.run_configs.selected_config().map(|c| c.name.as_str())),
+            Some(p) => (
+                &p.run_configs.configs,
+                p.run_configs.selected_config().map(|c| c.name.as_str()),
+            ),
             None => (&[], None),
         };
-        let input = LauncherInput { root: &root, configs, selected_config: selected, current_file };
+        let input = LauncherInput {
+            root: &root,
+            configs,
+            selected_config: selected,
+            current_file,
+        };
         self.run_panel.launcher.open_chooser(debug, &input);
     }
 
@@ -613,7 +849,10 @@ impl IdeApp {
     /// Launcher keys: double Ctrl opens Run Anything; while a launcher popup
     /// is open it owns the keyboard (returns true: skip other shortcuts).
     pub(super) fn launcher_shortcuts(&mut self, ui: &mut egui::Ui) -> bool {
-        if self.run_panel.launcher.double_ctrl(ui) && matches!(self.dialog, Dialog::None) && !self.run_panel.launcher.is_open() {
+        if self.run_panel.launcher.double_ctrl(ui)
+            && matches!(self.dialog, Dialog::None)
+            && !self.run_panel.launcher.is_open()
+        {
             self.open_run_anything();
         }
         if !self.run_panel.launcher.is_open() {
@@ -623,10 +862,18 @@ impl IdeApp {
         let current_file = self.current_file_label();
         let (open, events) = {
             let (configs, selected): (&[RunConfig], Option<&str>) = match &self.project {
-                Some(p) => (&p.run_configs.configs, p.run_configs.selected_config().map(|c| c.name.as_str())),
+                Some(p) => (
+                    &p.run_configs.configs,
+                    p.run_configs.selected_config().map(|c| c.name.as_str()),
+                ),
                 None => (&[], None),
             };
-            let input = LauncherInput { root: &root, configs, selected_config: selected, current_file };
+            let input = LauncherInput {
+                root: &root,
+                configs,
+                selected_config: selected,
+                current_file,
+            };
             self.run_panel.launcher.intercept_keys(ui, &input)
         };
         for ev in events {
@@ -645,10 +892,18 @@ impl IdeApp {
         let current_file = self.current_file_label();
         let events = {
             let (configs, selected): (&[RunConfig], Option<&str>) = match &self.project {
-                Some(p) => (&p.run_configs.configs, p.run_configs.selected_config().map(|c| c.name.as_str())),
+                Some(p) => (
+                    &p.run_configs.configs,
+                    p.run_configs.selected_config().map(|c| c.name.as_str()),
+                ),
                 None => (&[], None),
             };
-            let input = LauncherInput { root: &root, configs, selected_config: selected, current_file };
+            let input = LauncherInput {
+                root: &root,
+                configs,
+                selected_config: selected,
+                current_file,
+            };
             self.run_panel.launcher.ui(ctx, &theme, &input)
         };
         if !self.run_panel.launcher.is_open() {
@@ -662,7 +917,13 @@ impl IdeApp {
     fn handle_launcher_event(&mut self, ev: LauncherEvent) {
         match ev {
             LauncherEvent::Launch(name, mode) => {
-                match self.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == name).cloned()) {
+                match self.project.as_ref().and_then(|p| {
+                    p.run_configs
+                        .configs
+                        .iter()
+                        .find(|c| c.name == name)
+                        .cloned()
+                }) {
                     Some(cfg) => self.launch_config(cfg, mode),
                     None => self.set_status(format!("No run configuration named '{name}'")),
                 }
@@ -674,11 +935,18 @@ impl IdeApp {
             LauncherEvent::EditConfigurations => self.dialog = Dialog::RunConfigurations,
             LauncherEvent::Command { line, debug } => self.run_anything_command(&line, debug),
             LauncherEvent::Stop(items) => self.stop_items(items),
-            LauncherEvent::Prompted { cfg, mode, answer, replaces } => {
+            LauncherEvent::Prompted {
+                cfg,
+                mode,
+                answer,
+                replaces,
+            } => {
                 let mut cfg = *cfg;
                 cfg.parameters = cfg.parameters.replace("$Prompt$", &answer);
                 if let Some(wd) = &cfg.working_dir {
-                    cfg.working_dir = Some(PathBuf::from(wd.to_string_lossy().replace("$Prompt$", &answer)));
+                    cfg.working_dir = Some(PathBuf::from(
+                        wd.to_string_lossy().replace("$Prompt$", &answer),
+                    ));
                 }
                 self.launch_now(cfg, mode, replaces);
             }
@@ -695,13 +963,28 @@ impl IdeApp {
         let root = p.root.clone();
         let interp = p.interpreter.clone();
         self.run_panel.launcher.remember(&root, line);
-        let Some(plan) = crate::run_anything::plan_command(line, &root) else { return };
-        let name: String = if line.chars().count() > 48 { format!("{}…", line.chars().take(47).collect::<String>()) } else { line.trim().to_string() };
+        let Some(plan) = crate::run_anything::plan_command(line, &root) else {
+            return;
+        };
+        let name: String = if line.chars().count() > 48 {
+            format!("{}…", line.chars().take(47).collect::<String>())
+        } else {
+            line.trim().to_string()
+        };
         match plan {
             CommandPlan::Pytest { targets, args } => {
                 if debug {
                     let all: Vec<String> = targets.into_iter().chain(args).collect();
-                    let cfg = RunConfig { name, kind: RunConfigKind::PythonModule { module: "pytest".into() }, parameters: quote_args(&all), working_dir: Some(root), temporary: true, ..Default::default() };
+                    let cfg = RunConfig {
+                        name,
+                        kind: RunConfigKind::PythonModule {
+                            module: "pytest".into(),
+                        },
+                        parameters: quote_args(&all),
+                        working_dir: Some(root),
+                        temporary: true,
+                        ..Default::default()
+                    };
                     self.launch_config(cfg, RunMode::Debug);
                     return;
                 }
@@ -709,15 +992,32 @@ impl IdeApp {
                     self.set_status("No Python interpreter configured");
                     return;
                 };
-                if !self.save_all() { return; }
+                if !self.save_all() {
+                    return;
+                }
                 let options = self.default_test_options();
                 self.bottom = Some(BottomTool::Tests);
-                if let Err(e) = self.test_panel.start_with(Framework::Pytest, &interp, &root, targets, args, options) {
+                if let Err(e) = self.test_panel.start_with(
+                    Framework::Pytest,
+                    &interp,
+                    &root,
+                    targets,
+                    args,
+                    options,
+                ) {
                     self.set_status(e);
                 }
             }
-            CommandPlan::Script { interpreter_options, script, args } => {
-                let path = if Path::new(&script).is_absolute() { PathBuf::from(&script) } else { root.join(&script) };
+            CommandPlan::Script {
+                interpreter_options,
+                script,
+                args,
+            } => {
+                let path = if Path::new(&script).is_absolute() {
+                    PathBuf::from(&script)
+                } else {
+                    root.join(&script)
+                };
                 let mut cfg = RunConfig::for_script(&path);
                 cfg.name = name;
                 cfg.working_dir = Some(root);
@@ -727,20 +1027,35 @@ impl IdeApp {
             }
             CommandPlan::Process { program, args } => {
                 if debug {
-                    self.set_status("Only Python scripts and pytest commands can be debugged; running instead");
+                    self.set_status(
+                        "Only Python scripts and pytest commands can be debugged; running instead",
+                    );
                 }
-                if !self.save_all() { return; }
+                if !self.save_all() {
+                    return;
+                }
                 let program = match program {
                     Some(p) => PathBuf::from(p),
-                    None => interp.as_ref().map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" })),
+                    None => interp.as_ref().map(|i| i.path.clone()).unwrap_or_else(|| {
+                        PathBuf::from(if cfg!(windows) { "python" } else { "python3" })
+                    }),
                 };
-                let mut env: Vec<(String, String)> = crate::terminal_panel::venv_env(interp.as_ref());
+                let mut env: Vec<(String, String)> =
+                    crate::terminal_panel::venv_env(interp.as_ref());
                 env.push(("PYTHONUNBUFFERED".into(), "1".into()));
                 env.push(("PYTHONIOENCODING".into(), "utf-8".into()));
                 if let Some(pp) = self.pythonpath_for(&RunConfig::default()) {
                     env.push(("PYTHONPATH".into(), pp));
                 }
-                self.spawn_command_session(&name, CommandSpec { program, args, cwd: root, env });
+                self.spawn_command_session(
+                    &name,
+                    CommandSpec {
+                        program,
+                        args,
+                        cwd: root,
+                        env,
+                    },
+                );
             }
         }
     }
@@ -749,9 +1064,15 @@ impl IdeApp {
     pub(super) fn run_configurations_dialog(&mut self, ctx: &egui::Context) -> bool {
         let mut open = true;
         let theme = self.theme.clone();
-        let Some(p) = &mut self.project else { return false };
+        let Some(p) = &mut self.project else {
+            return false;
+        };
         let events = {
-            let input = DialogInput { root: &p.root, interpreters: &p.interpreters, project_interpreter: p.interpreter.as_ref() };
+            let input = DialogInput {
+                root: &p.root,
+                interpreters: &p.interpreters,
+                project_interpreter: p.interpreter.as_ref(),
+            };
             crate::run_config_dialog::show(ctx, &theme, &mut p.run_configs, &input, &mut open)
         };
         let mut launch = None;
@@ -773,8 +1094,6 @@ impl IdeApp {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     /// Every action of the Run menu has its own `handle_action` arm ("Debug…"
     /// used to end in the "is not implemented yet" catch-all).
     #[test]
@@ -782,15 +1101,36 @@ mod tests {
         let src = include_str!("../app.rs");
         let start = src.find("ui.menu_button(\"Run\"").expect("Run menu");
         let menu = &src[start..start + src[start..].find(']').expect("Run menu actions")];
-        let body = &src[src.find("    fn handle_action(").expect("handle_action")..];
-        let body = &body[..body[1..].find("\n    fn ").map(|e| e + 1).unwrap_or(body.len())];
-        let arms: HashSet<&str> = body.lines().filter_map(|l| l.trim().split_once("=>")).flat_map(|(pattern, _)| pattern.split(" if ").next().unwrap_or("").split('|').map(str::trim)).collect();
-        let actions: Vec<String> = menu.match_indices("Action::").map(|(i, _)| menu[i + "Action::".len()..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect()).collect();
-        for expected in ["ChooseRunConfiguration", "ChooseDebugConfiguration", "Rerun", "RunAnything", "Stop"] {
-            assert!(actions.iter().any(|a| a == expected), "{expected} is not in the Run menu: {actions:?}");
+        let arms = super::super::source_inspection::handled_actions(src);
+        let actions: Vec<String> = menu
+            .match_indices("Action::")
+            .map(|(i, _)| {
+                menu[i + "Action::".len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .collect()
+            })
+            .collect();
+        for expected in [
+            "ChooseRunConfiguration",
+            "ChooseDebugConfiguration",
+            "Rerun",
+            "RunAnything",
+            "Stop",
+        ] {
+            assert!(
+                actions.iter().any(|a| a == expected),
+                "{expected} is not in the Run menu: {actions:?}"
+            );
         }
-        let missing: Vec<&String> = actions.iter().filter(|a| !arms.contains(a.as_str())).collect();
-        assert!(missing.is_empty(), "Run menu actions without a handle_action arm: {missing:?}");
+        let missing: Vec<&String> = actions
+            .iter()
+            .filter(|a| !arms.contains(a.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Run menu actions without a handle_action arm: {missing:?}"
+        );
     }
 }
 
@@ -819,7 +1159,18 @@ mod rerun_tests {
     /// An IDE window on the project `root`, without interpreter discovery or Git.
     fn app_with_project(root: &Path) -> IdeApp {
         let mut app = IdeApp::new(Settings::default(), None);
-        app.project = Some(Project { root: root.to_path_buf(), tree: ProjectTree::new(root.to_path_buf()), analysis: Arc::new(Analysis::for_project(root)), run_configs: RunConfigStore::load(root), interpreters: Vec::new(), interpreter: None, interpreter_rx: None, git: None, git_refreshed: -100.0, git_branch: None });
+        app.project = Some(Project {
+            root: root.to_path_buf(),
+            tree: ProjectTree::new(root.to_path_buf()),
+            analysis: Arc::new(Analysis::for_project(root)),
+            run_configs: RunConfigStore::load(root),
+            interpreters: Vec::new(),
+            interpreter: None,
+            interpreter_rx: None,
+            git: None,
+            git_refreshed: -100.0,
+            git_branch: None,
+        });
         app
     }
 
@@ -827,13 +1178,23 @@ mod rerun_tests {
     fn running(app: &mut IdeApp, cfg: &RunConfig) -> u64 {
         let id = app.next_session_id;
         app.next_session_id += 1;
-        app.run_panel.add_session(RunSession::spawn_command(id, &cfg.name, Path::new("sleep"), &["30".into()], Path::new("/"), &Default::default()));
+        app.run_panel.add_session(RunSession::spawn_command(
+            id,
+            &cfg.name,
+            Path::new("sleep"),
+            &["30".into()],
+            Path::new("/"),
+            &Default::default(),
+        ));
         app.run_panel.record_launch(id, cfg.clone());
         id
     }
 
     fn is_running(app: &IdeApp, id: u64) -> bool {
-        app.run_panel.sessions.iter().any(|s| s.id == id && s.is_running())
+        app.run_panel
+            .sessions
+            .iter()
+            .any(|s| s.id == id && s.is_running())
     }
 
     fn stop_all(app: &mut IdeApp) {
@@ -850,8 +1211,17 @@ mod rerun_tests {
     fn rerun_replaces_a_session_only_when_the_new_run_starts() {
         let dir = scratch("prompt");
         let mut app = app_with_project(&dir.0);
-        let cfg = RunConfig { name: "srv".into(), parameters: "--port $Prompt$".into(), temporary: false, ..RunConfig::for_script(&dir.0.join("srv.py")) };
-        app.project.as_mut().unwrap().run_configs.upsert(cfg.clone());
+        let cfg = RunConfig {
+            name: "srv".into(),
+            parameters: "--port $Prompt$".into(),
+            temporary: false,
+            ..RunConfig::for_script(&dir.0.join("srv.py"))
+        };
+        app.project
+            .as_mut()
+            .unwrap()
+            .run_configs
+            .upsert(cfg.clone());
         let id = running(&mut app, &cfg);
         app.rerun_session(id);
         let asked = app.run_panel.launcher.is_open();
@@ -860,18 +1230,43 @@ mod rerun_tests {
         let kept_after_cancel = is_running(&app, id);
         app.rerun_session(id);
         let answered = match app.run_panel.launcher.popup.take() {
-            Some(Popup::Prompt { cfg, mode, replaces, .. }) => {
-                app.handle_launcher_event(LauncherEvent::Prompted { cfg, mode, answer: "8080".into(), replaces });
+            Some(Popup::Prompt {
+                cfg,
+                mode,
+                replaces,
+                ..
+            }) => {
+                app.handle_launcher_event(LauncherEvent::Prompted {
+                    cfg,
+                    mode,
+                    answer: "8080".into(),
+                    replaces,
+                });
                 replaces
             }
             _ => None,
         };
-        let sessions: Vec<(u64, String)> = app.run_panel.sessions.iter().map(|s| (s.id, s.name.clone())).collect();
+        let sessions: Vec<(u64, String)> = app
+            .run_panel
+            .sessions
+            .iter()
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
         stop_all(&mut app);
         assert!(asked, "the prompt asks for the value");
-        assert!(kept_while_asking && kept_after_cancel, "nothing stops before the answer");
-        assert_eq!(answered, Some(id), "the prompt knows the session it replaces");
-        assert!(sessions.iter().all(|(s, _)| *s != id) && sessions.iter().any(|(_, n)| n == "srv"), "{sessions:?}");
+        assert!(
+            kept_while_asking && kept_after_cancel,
+            "nothing stops before the answer"
+        );
+        assert_eq!(
+            answered,
+            Some(id),
+            "the prompt knows the session it replaces"
+        );
+        assert!(
+            sessions.iter().all(|(s, _)| *s != id) && sessions.iter().any(|(_, n)| n == "srv"),
+            "{sessions:?}"
+        );
     }
 
     #[test]
@@ -882,7 +1277,11 @@ mod rerun_tests {
         drop(listener);
         std::fs::write(dir.0.join("srv.py"), "import os, signal, socket, time\nsignal.signal(signal.SIGTERM, lambda *_: time.sleep(30))\ns = socket.socket()\ns.bind(('127.0.0.1', int(__import__('sys').argv[1])))\ns.listen()\nopen('ready', 'w').write(str(os.getpid()))\ntime.sleep(30)\n").unwrap();
         let mut app = app_with_project(&dir.0);
-        let cfg = RunConfig { parameters: port.to_string(), working_dir: Some(dir.0.clone()), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        let cfg = RunConfig {
+            parameters: port.to_string(),
+            working_dir: Some(dir.0.clone()),
+            ..RunConfig::for_script(&dir.0.join("srv.py"))
+        };
         app.launch_config(cfg, RunMode::Run);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !dir.0.join("ready").exists() && std::time::Instant::now() < deadline {
@@ -898,31 +1297,67 @@ mod rerun_tests {
             second_pid = std::fs::read_to_string(dir.0.join("ready")).ok();
         }
         stop_all(&mut app);
-        assert!(first_pid.is_some() && second_pid.is_some() && first_pid != second_pid, "replacement must bind the same port after the old process exits");
+        assert!(
+            first_pid.is_some() && second_pid.is_some() && first_pid != second_pid,
+            "replacement must bind the same port after the old process exits"
+        );
     }
 
     #[test]
     fn failed_replacement_preserves_session_output() {
         let dir = scratch("spawn-failure");
         let mut app = app_with_project(&dir.0);
-        let cfg = RunConfig { interpreter: Some(dir.0.join("missing-python")), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        let cfg = RunConfig {
+            interpreter: Some(dir.0.join("missing-python")),
+            ..RunConfig::for_script(&dir.0.join("srv.py"))
+        };
         let id = running(&mut app, &cfg);
-        app.run_panel.sessions.iter_mut().find(|s| s.id == id).unwrap().output.push(rustpy_run::OutputChunk { kind: rustpy_run::OutputKind::Stdout, text: "valuable output".into() });
+        app.run_panel
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .unwrap()
+            .output
+            .push(rustpy_run::OutputChunk {
+                kind: rustpy_run::OutputKind::Stdout,
+                text: "valuable output".into(),
+            });
         app.rerun_session(id);
-        let kept = app.run_panel.sessions.iter().any(|s| s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output"));
-        let failed = app.run_panel.sessions.iter().any(|s| s.id != id && matches!(s.status, rustpy_run::SessionStatus::Failed(_)));
+        let kept =
+            app.run_panel.sessions.iter().any(|s| {
+                s.id == id && s.output.iter().any(|chunk| chunk.text == "valuable output")
+            });
+        let failed = app
+            .run_panel
+            .sessions
+            .iter()
+            .any(|s| s.id != id && matches!(s.status, rustpy_run::SessionStatus::Failed(_)));
         stop_all(&mut app);
-        assert!(kept && failed, "failed spawn must retain the original output and report the failure");
+        assert!(
+            kept && failed,
+            "failed spawn must retain the original output and report the failure"
+        );
     }
 
     #[test]
     fn failed_rerun_preserves_output_after_the_old_session_is_polled() {
         let dir = scratch("finished-output");
         let mut app = app_with_project(&dir.0);
-        let cfg = RunConfig { interpreter: Some(dir.0.join("missing-python")), ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        let cfg = RunConfig {
+            interpreter: Some(dir.0.join("missing-python")),
+            ..RunConfig::for_script(&dir.0.join("srv.py"))
+        };
         let id = running(&mut app, &cfg);
-        let old = app.run_panel.sessions.iter_mut().find(|s| s.id == id).unwrap();
-        old.output.push(rustpy_run::OutputChunk { kind: rustpy_run::OutputKind::Stdout, text: "valuable output".into() });
+        let old = app
+            .run_panel
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .unwrap();
+        old.output.push(rustpy_run::OutputChunk {
+            kind: rustpy_run::OutputKind::Stdout,
+            text: "valuable output".into(),
+        });
         old.stop();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while old.is_running() && std::time::Instant::now() < deadline {
@@ -943,7 +1378,15 @@ mod rerun_tests {
         let cfg = RunConfig::for_script(&dir.0.join("srv.py"));
         let id = running(&mut app, &cfg);
         app.run_panel.launcher.launched.remove(&id);
-        app.run_panel.launcher.commands.insert(cfg.name.clone(), CommandSpec { program: PathBuf::from("sleep"), args: vec!["30".into()], cwd: dir.0.clone(), env: vec![] });
+        app.run_panel.launcher.commands.insert(
+            cfg.name.clone(),
+            CommandSpec {
+                program: PathBuf::from("sleep"),
+                args: vec!["30".into()],
+                cwd: dir.0.clone(),
+                env: vec![],
+            },
+        );
         app.safe_mode = true;
         app.rerun_session(id);
         let kept = is_running(&app, id) && app.run_panel.sessions.len() == 1;
@@ -958,12 +1401,27 @@ mod rerun_tests {
         let cfg = RunConfig::for_script(&dir.0.join("srv.py"));
         let id = running(&mut app, &cfg);
         app.run_panel.launcher.launched.remove(&id);
-        app.run_panel.launcher.commands.insert(cfg.name.clone(), CommandSpec { program: dir.0.join("missing-command"), args: vec![], cwd: dir.0.clone(), env: vec![] });
+        app.run_panel.launcher.commands.insert(
+            cfg.name.clone(),
+            CommandSpec {
+                program: dir.0.join("missing-command"),
+                args: vec![],
+                cwd: dir.0.clone(),
+                env: vec![],
+            },
+        );
         app.rerun_session(id);
         let kept = app.run_panel.sessions.iter().any(|s| s.id == id);
-        let failed = app.run_panel.sessions.iter().any(|s| s.id != id && matches!(s.status, rustpy_run::SessionStatus::Failed(_)));
+        let failed = app
+            .run_panel
+            .sessions
+            .iter()
+            .any(|s| s.id != id && matches!(s.status, rustpy_run::SessionStatus::Failed(_)));
         stop_all(&mut app);
-        assert!(kept && failed, "failed command spawn must retain the original session");
+        assert!(
+            kept && failed,
+            "failed command spawn must retain the original session"
+        );
     }
 
     /// Rerun of a session whose permanent configuration was deleted runs it
@@ -973,15 +1431,30 @@ mod rerun_tests {
     fn rerun_of_a_deleted_configuration_does_not_store_it_again() {
         let dir = scratch("deleted");
         let mut app = app_with_project(&dir.0);
-        let cfg = RunConfig { name: "plain".into(), temporary: false, ..RunConfig::for_script(&dir.0.join("srv.py")) };
+        let cfg = RunConfig {
+            name: "plain".into(),
+            temporary: false,
+            ..RunConfig::for_script(&dir.0.join("srv.py"))
+        };
         // Started from `cfg`, which is no longer in the store.
         let id = running(&mut app, &cfg);
         app.rerun_session(id);
-        let stored = app.project.as_ref().and_then(|p| p.run_configs.configs.iter().find(|c| c.name == "plain")).map(|c| c.temporary);
-        let reran = app.run_panel.sessions.iter().any(|s| s.id != id && s.name == "plain");
+        let stored = app
+            .project
+            .as_ref()
+            .and_then(|p| p.run_configs.configs.iter().find(|c| c.name == "plain"))
+            .map(|c| c.temporary);
+        let reran = app
+            .run_panel
+            .sessions
+            .iter()
+            .any(|s| s.id != id && s.name == "plain");
         stop_all(&mut app);
         assert!(reran, "the configuration runs again");
         assert_eq!(stored, Some(true), "as a temporary configuration");
-        assert!(RunConfigStore::load(&dir.0).configs.is_empty(), "nothing is saved");
+        assert!(
+            RunConfigStore::load(&dir.0).configs.is_empty(),
+            "nothing is saved"
+        );
     }
 }

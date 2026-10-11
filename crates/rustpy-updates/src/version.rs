@@ -37,7 +37,9 @@ impl Version {
         let s = s.strip_prefix(['v', 'V']).unwrap_or(s);
         let (rest, build) = match s.split_once('+') {
             Some((r, b)) => {
-                if !b.split('.').all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
+                if !b.split('.').all(|p| {
+                    !p.is_empty() && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                }) {
                     return None;
                 }
                 (r, b)
@@ -59,7 +61,13 @@ impl Version {
             Some(p) => p.split('.').map(identifier).collect::<Option<Vec<_>>>()?,
             None => Vec::new(),
         };
-        Some(Version { major, minor, patch, pre, build: build.to_string() })
+        Some(Version {
+            major,
+            minor,
+            patch,
+            pre,
+            build: build.to_string(),
+        })
     }
 
     /// Whether this is a pre-release (`-eap.1`, `-beta.2`, `-rc.1`).
@@ -69,7 +77,13 @@ impl Version {
 
     /// The final release a pre-release leads to: `0.3.0` for `0.3.0-eap.1+abc`.
     pub fn release(&self) -> Version {
-        Version { major: self.major, minor: self.minor, patch: self.patch, pre: Vec::new(), build: String::new() }
+        Version {
+            major: self.major,
+            minor: self.minor,
+            patch: self.patch,
+            pre: Vec::new(),
+            build: String::new(),
+        }
     }
 }
 
@@ -146,12 +160,14 @@ impl PartialOrd for Identifier {
 
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)).then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
-            (true, true) => Ordering::Equal,
-            (true, false) => Ordering::Greater,
-            (false, true) => Ordering::Less,
-            (false, false) => self.pre.cmp(&other.pre),
-        })
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
     }
 }
 
@@ -204,7 +220,13 @@ mod tests {
     fn parses_tags_and_versions() {
         let x = v("v1.2.3-eap.4+git.abc");
         assert_eq!((x.major, x.minor, x.patch), (1, 2, 3));
-        assert_eq!(x.pre, vec![Identifier::Alphanumeric("eap".into()), Identifier::Numeric(4)]);
+        assert_eq!(
+            x.pre,
+            vec![
+                Identifier::Alphanumeric("eap".into()),
+                Identifier::Numeric(4)
+            ]
+        );
         assert_eq!(x.build, "git.abc");
         assert_eq!(x.to_string(), "1.2.3-eap.4+git.abc");
         assert_eq!(v("0.2").to_string(), "0.2.0");
@@ -212,7 +234,20 @@ mod tests {
         assert!(v("0.3.0-beta.1").is_prerelease());
         assert!(!v("0.3.0").is_prerelease());
         assert_eq!(v("0.3.0-rc.1+b5").release().to_string(), "0.3.0");
-        for bad in ["", "v", "nightly", "1.2.3.4", "1..2", "1.2.x", "1.2.3-", "1.2.3-eap..1", "1.2.3+", "1.2.3-é", "-1.0.0", "1.0.0 beta"] {
+        for bad in [
+            "",
+            "v",
+            "nightly",
+            "1.2.3.4",
+            "1..2",
+            "1.2.x",
+            "1.2.3-",
+            "1.2.3-eap..1",
+            "1.2.3+",
+            "1.2.3-é",
+            "-1.0.0",
+            "1.0.0 beta",
+        ] {
             assert!(Version::parse(bad).is_none(), "{bad:?} parsed");
         }
     }
@@ -220,7 +255,16 @@ mod tests {
     #[test]
     fn orders_by_semver_precedence() {
         // The precedence example from the SemVer 2.0 specification, in ascending order.
-        let ordered = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0"];
+        let ordered = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ];
         for w in ordered.windows(2) {
             assert!(v(w[0]) < v(w[1]), "{} < {}", w[0], w[1]);
         }

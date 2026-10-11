@@ -42,7 +42,12 @@ pub struct ConsoleLine {
 
 impl ConsoleLine {
     fn new(kind: OutputKind) -> Self {
-        Self { kind, text: String::new(), runs: Vec::new(), chars: 0 }
+        Self {
+            kind,
+            text: String::new(),
+            runs: Vec::new(),
+            chars: 0,
+        }
     }
 
     /// Length in characters.
@@ -52,12 +57,26 @@ impl ConsoleLine {
 
     /// Each style run as `(character range, style, stream)`.
     pub fn spans(&self) -> impl Iterator<Item = (Range<usize>, SgrState, OutputKind)> + '_ {
-        self.runs.iter().enumerate().map(|(i, r)| (r.start..self.runs.get(i + 1).map_or(self.chars, |n| n.start), r.style, r.kind))
+        self.runs.iter().enumerate().map(|(i, r)| {
+            (
+                r.start..self.runs.get(i + 1).map_or(self.chars, |n| n.start),
+                r.style,
+                r.kind,
+            )
+        })
     }
 
     fn push(&mut self, c: char, style: SgrState, kind: OutputKind) {
-        if self.runs.last().is_none_or(|r| r.style != style || r.kind != kind) {
-            self.runs.push(StyleRun { start: self.chars, style, kind });
+        if self
+            .runs
+            .last()
+            .is_none_or(|r| r.style != style || r.kind != kind)
+        {
+            self.runs.push(StyleRun {
+                start: self.chars,
+                style,
+                kind,
+            });
         }
         self.text.push(c);
         self.chars += 1;
@@ -126,7 +145,11 @@ enum Escape<'a> {
     /// The text ends before the sequence does.
     Incomplete,
     /// `ESC [ params final`.
-    Csi { params: &'a str, final_byte: u8, len: usize },
+    Csi {
+        params: &'a str,
+        final_byte: u8,
+        len: usize,
+    },
     /// Any other sequence (OSC titles, charset selection, …) to skip: its length.
     Other(usize),
 }
@@ -141,7 +164,13 @@ fn parse_escape(s: &str) -> Escape<'_> {
             for (j, &x) in b.iter().enumerate().skip(2) {
                 match x {
                     0x20..=0x3F => {}
-                    0x40..=0x7E => return Escape::Csi { params: &s[2..j], final_byte: x, len: j + 1 },
+                    0x40..=0x7E => {
+                        return Escape::Csi {
+                            params: &s[2..j],
+                            final_byte: x,
+                            len: j + 1,
+                        }
+                    }
                     // Malformed: drop the introducer and parameters, keep the rest as text.
                     _ => return Escape::Other(j),
                 }
@@ -168,7 +197,13 @@ fn parse_escape(s: &str) -> Escape<'_> {
 
 impl ConsoleBuffer {
     pub fn with_max_lines(max_lines: usize) -> Self {
-        Self { lines: VecDeque::new(), first: 0, max_lines: max_lines.max(1), streams: Default::default(), revision: 0 }
+        Self {
+            lines: VecDeque::new(),
+            first: 0,
+            max_lines: max_lines.max(1),
+            streams: Default::default(),
+            revision: 0,
+        }
     }
 
     pub fn max_lines(&self) -> usize {
@@ -207,7 +242,11 @@ impl ConsoleBuffer {
     /// The lines from absolute number `from` on, with their numbers.
     pub fn lines_from(&self, from: usize) -> impl Iterator<Item = (usize, &ConsoleLine)> + '_ {
         let first = self.first;
-        self.lines.iter().enumerate().skip(from.saturating_sub(first)).map(move |(i, l)| (first + i, l))
+        self.lines
+            .iter()
+            .enumerate()
+            .skip(from.saturating_sub(first))
+            .map(move |(i, l)| (first + i, l))
     }
 
     /// Increases whenever the text changes.
@@ -224,7 +263,11 @@ impl ConsoleBuffer {
     /// The oldest line a stream still writes to (no line break yet): it and
     /// any later line may change; every earlier line is final.
     pub fn oldest_open_line(&self) -> Option<usize> {
-        self.streams.iter().filter_map(|st| st.open).filter(|n| (self.first..self.end_line()).contains(n)).min()
+        self.streams
+            .iter()
+            .filter_map(|st| st.open)
+            .filter(|n| (self.first..self.end_line()).contains(n))
+            .min()
     }
 
     /// Plain text of all kept lines; terminated lines end with `\n`.
@@ -257,13 +300,19 @@ impl ConsoleBuffer {
             OutputKind::Stdout => 0,
             OutputKind::Stderr => 1,
             // Echoed input and status messages continue the newest open line.
-            OutputKind::System => (0..self.streams.len()).filter(|&s| self.open_index(s).is_some()).max_by_key(|&s| self.streams[s].open).unwrap_or(0),
+            OutputKind::System => (0..self.streams.len())
+                .filter(|&s| self.open_index(s).is_some())
+                .max_by_key(|&s| self.streams[s].open)
+                .unwrap_or(0),
         }
     }
 
     /// Index into `lines` of stream `s`'s open line, if it is still kept.
     fn open_index(&self, s: usize) -> Option<usize> {
-        self.streams[s].open.and_then(|n| n.checked_sub(self.first)).filter(|&i| i < self.lines.len())
+        self.streams[s]
+            .open
+            .and_then(|n| n.checked_sub(self.first))
+            .filter(|&i| i < self.lines.len())
     }
 
     /// Appends a chunk of output from `kind`'s stream. Chunks may end anywhere,
@@ -291,7 +340,11 @@ impl ConsoleBuffer {
                         }
                         break;
                     }
-                    Escape::Csi { params, final_byte, len } => {
+                    Escape::Csi {
+                        params,
+                        final_byte,
+                        len,
+                    } => {
                         self.csi(s, params, final_byte, kind);
                         i += len;
                         continue;
@@ -376,7 +429,11 @@ impl ConsoleBuffer {
             }
         };
         self.streams[s].pending_cr = false;
-        let style = if kind == OutputKind::System { SgrState::default() } else { self.streams[s].style };
+        let style = if kind == OutputKind::System {
+            SgrState::default()
+        } else {
+            self.streams[s].style
+        };
         self.lines[li].push(c, style, kind);
     }
 
@@ -410,7 +467,11 @@ mod tests {
         assert_eq!(b.text(), "hello\nworld\n\n");
         b.push(Stdout, "a\r\nb\r");
         b.push(Stdout, "\nc");
-        assert_eq!(texts(&b)[3..], ["a", "b", "c"], "CRLF, also split across chunks");
+        assert_eq!(
+            texts(&b)[3..],
+            ["a", "b", "c"],
+            "CRLF, also split across chunks"
+        );
         assert_eq!(b.text(), "hello\nworld\n\na\nb\nc");
     }
 
@@ -419,7 +480,11 @@ mod tests {
         let mut b = ConsoleBuffer::default();
         b.push(Stdout, "start\n");
         b.push(Stderr, "\r  0%|          | 0/10");
-        assert_eq!(texts(&b), ["start", "  0%|          | 0/10"], "shown before the line ends");
+        assert_eq!(
+            texts(&b),
+            ["start", "  0%|          | 0/10"],
+            "shown before the line ends"
+        );
         b.push(Stderr, "\r 50%|#####     | 5/10");
         b.push(Stderr, "\r100%|##########| 10/10");
         assert_eq!(texts(&b), ["start", "100%|##########| 10/10"]);
@@ -443,7 +508,10 @@ mod tests {
     fn styles_survive_escape_sequences_split_between_chunks() {
         let mut b = ConsoleBuffer::default();
         b.push(Stdout, "\x1b[3");
-        assert!(b.is_empty(), "an incomplete escape sequence waits for the rest");
+        assert!(
+            b.is_empty(),
+            "an incomplete escape sequence waits for the rest"
+        );
         b.push(Stdout, "1mred\x1b[0m plain\n");
         let line = b.line(0).unwrap();
         assert_eq!(line.text, "red plain");
@@ -495,7 +563,15 @@ mod tests {
         b.push(Stderr, "err213");
         b.push(Stderr, "\n");
         b.push(Stdout, "\n");
-        assert_eq!(texts(&b), ["epoch 81 loss=0.5", "WARNING slow batch 81", "out214", "err213"]);
+        assert_eq!(
+            texts(&b),
+            [
+                "epoch 81 loss=0.5",
+                "WARNING slow batch 81",
+                "out214",
+                "err213"
+            ]
+        );
         let kinds: Vec<_> = b.lines_from(0).map(|(_, l)| l.kind).collect();
         assert_eq!(kinds, [Stdout, Stderr, Stdout, Stderr]);
 
@@ -505,8 +581,15 @@ mod tests {
         b.push(Stderr, "Traceback\n");
         b.push(Stdout, "1mred\x1b[0m\n");
         assert_eq!(texts(&b), ["Traceback", "red"]);
-        assert_eq!(b.line(1).unwrap().spans().next().map(|(_, st, _)| st.fg), Some(Some(1)));
-        assert_eq!(b.line(0).unwrap().spans().next().map(|(_, st, _)| st.fg), Some(None), "stdout's color does not leak into stderr");
+        assert_eq!(
+            b.line(1).unwrap().spans().next().map(|(_, st, _)| st.fg),
+            Some(Some(1))
+        );
+        assert_eq!(
+            b.line(0).unwrap().spans().next().map(|(_, st, _)| st.fg),
+            Some(None),
+            "stdout's color does not leak into stderr"
+        );
 
         // Echoed input continues the prompt's line.
         let mut b = ConsoleBuffer::default();
@@ -529,7 +612,11 @@ mod tests {
         let rev = b.revision();
         b.clear();
         assert!(b.is_empty() && b.revision() > rev);
-        assert_eq!((b.first_line(), b.end_line()), (5, 5), "numbering continues after a clear");
+        assert_eq!(
+            (b.first_line(), b.end_line()),
+            (5, 5),
+            "numbering continues after a clear"
+        );
         b.push(Stdout, "next");
         assert_eq!(b.line(5).map(|l| l.text.as_str()), Some("next"));
         b.set_max_lines(1);

@@ -33,7 +33,9 @@ use rowan::{GreenNodeData, GreenToken, GreenTokenData, NodeOrToken, TokenAtOffse
 use rustpy_core::{Diagnostic, TextRange, TextSize};
 
 use crate::lexer::{tokenize, Token};
-use crate::parser::{parse, parse_statement_run, Parse, RunContext, RunMismatch, StatementList, BLOCK_COST};
+use crate::parser::{
+    parse, parse_statement_run, Parse, RunContext, RunMismatch, StatementList, BLOCK_COST,
+};
 use crate::syntax_kind::SyntaxKind::{self, *};
 use crate::syntax_kind::{SyntaxNode, SyntaxToken};
 
@@ -65,7 +67,11 @@ static FULL_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Snapshot of how often each [`ReparseKind`] was taken since program start.
 pub fn reparse_stats() -> ReparseStats {
-    ReparseStats { token: TOKEN_COUNT.load(Ordering::Relaxed), block: BLOCK_COUNT.load(Ordering::Relaxed), full: FULL_COUNT.load(Ordering::Relaxed) }
+    ReparseStats {
+        token: TOKEN_COUNT.load(Ordering::Relaxed),
+        block: BLOCK_COUNT.load(Ordering::Relaxed),
+        full: FULL_COUNT.load(Ordering::Relaxed),
+    }
 }
 
 /// Reparses after replacing `edit_range` of `old_text` (whose parse is `old`)
@@ -75,17 +81,31 @@ pub fn reparse_stats() -> ReparseStats {
 /// arguments that are cheap to detect (lengths, bounds, the inserted slice)
 /// fall back to a full parse of `new_text`. For several edits, call once per
 /// edit in order, or merge them into one covering edit (see [`diff_edit`]).
-pub fn reparse(old: &Parse, old_text: &str, edit_range: TextRange, inserted: &str, new_text: &str) -> Parse {
+pub fn reparse(
+    old: &Parse,
+    old_text: &str,
+    edit_range: TextRange,
+    inserted: &str,
+    new_text: &str,
+) -> Parse {
     reparse_with_kind(old, old_text, edit_range, inserted, new_text).0
 }
 
 /// Like [`reparse`], also telling which strategy was taken (for logging).
-pub fn reparse_with_kind(old: &Parse, old_text: &str, edit_range: TextRange, inserted: &str, new_text: &str) -> (Parse, ReparseKind) {
+pub fn reparse_with_kind(
+    old: &Parse,
+    old_text: &str,
+    edit_range: TextRange,
+    inserted: &str,
+    new_text: &str,
+) -> (Parse, ReparseKind) {
     let incremental = Edit::new(old, old_text, edit_range, inserted, new_text).and_then(|edit| {
         if edit.deleted() == inserted {
             return Some((old.clone(), ReparseKind::Token));
         }
-        reparse_token(old, &edit).map(|p| (p, ReparseKind::Token)).or_else(|| reparse_statements(old, &edit).map(|p| (p, ReparseKind::Block)))
+        reparse_token(old, &edit)
+            .map(|p| (p, ReparseKind::Token))
+            .or_else(|| reparse_statements(old, &edit).map(|p| (p, ReparseKind::Block)))
     });
     let (parse, kind) = incremental.unwrap_or_else(|| (parse(new_text), ReparseKind::Full));
     debug_assert_eq!(usize::from(parse.green().text_len()), new_text.len());
@@ -115,11 +135,22 @@ pub fn diff_edit<'a>(old_text: &str, new_text: &'a str) -> (TextRange, &'a str) 
         prefix -= 1;
     }
     let max_suffix = a.len().min(b.len()) - prefix;
-    let mut suffix = a.iter().rev().zip(b.iter().rev()).take(max_suffix).take_while(|(x, y)| x == y).count();
-    while !old_text.is_char_boundary(a.len() - suffix) || !new_text.is_char_boundary(b.len() - suffix) {
+    let mut suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(max_suffix)
+        .take_while(|(x, y)| x == y)
+        .count();
+    while !old_text.is_char_boundary(a.len() - suffix)
+        || !new_text.is_char_boundary(b.len() - suffix)
+    {
         suffix -= 1;
     }
-    (TextRange::new(offset(prefix), offset(a.len() - suffix)), &new_text[prefix..b.len() - suffix])
+    (
+        TextRange::new(offset(prefix), offset(a.len() - suffix)),
+        &new_text[prefix..b.len() - suffix],
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +166,13 @@ struct Edit<'a> {
 }
 
 impl<'a> Edit<'a> {
-    fn new(old: &Parse, old_text: &'a str, range: TextRange, inserted: &'a str, new_text: &'a str) -> Option<Edit<'a>> {
+    fn new(
+        old: &Parse,
+        old_text: &'a str,
+        range: TextRange,
+        inserted: &'a str,
+        new_text: &'a str,
+    ) -> Option<Edit<'a>> {
         let (start, old_end) = (usize::from(range.start()), usize::from(range.end()));
         let consistent = old_end <= old_text.len()
             && old_text.is_char_boundary(start)
@@ -146,8 +183,18 @@ impl<'a> Edit<'a> {
         if !consistent {
             return None;
         }
-        debug_assert!(new_text[..start] == old_text[..start] && new_text[start + inserted.len()..] == old_text[old_end..], "new_text must be old_text with the edit applied");
-        Some(Edit { old_text, new_text, start, old_end, inserted })
+        debug_assert!(
+            new_text[..start] == old_text[..start]
+                && new_text[start + inserted.len()..] == old_text[old_end..],
+            "new_text must be old_text with the edit applied"
+        );
+        Some(Edit {
+            old_text,
+            new_text,
+            start,
+            old_end,
+            inserted,
+        })
     }
 
     fn range(&self) -> TextRange {
@@ -167,7 +214,10 @@ impl<'a> Edit<'a> {
     /// An old diagnostic located after the edit, moved into `new_text`.
     fn shifted(&self, d: &Diagnostic) -> Diagnostic {
         let (s, e) = (usize::from(d.range.start()), usize::from(d.range.end()));
-        Diagnostic { range: TextRange::new(offset(self.to_new(s)), offset(self.to_new(e))), ..d.clone() }
+        Diagnostic {
+            range: TextRange::new(offset(self.to_new(s)), offset(self.to_new(e))),
+            ..d.clone()
+        }
     }
 }
 
@@ -192,9 +242,12 @@ fn lexed_kind(kind: SyntaxKind) -> SyntaxKind {
 /// (the zero-width `NEWLINE`/`DEDENT`s the lexer appends at EOF aside).
 fn single_token(text: &str) -> Option<(SyntaxKind, bool)> {
     let (tokens, diags) = tokenize(text);
-    let mut real = tokens.iter().filter(|t| !(t.range.is_empty() && matches!(t.kind, NEWLINE | DEDENT)));
+    let mut real = tokens
+        .iter()
+        .filter(|t| !(t.range.is_empty() && matches!(t.kind, NEWLINE | DEDENT)));
     let first = real.next()?;
-    (real.next().is_none() && first.range == TextRange::up_to(TextSize::of(text))).then_some((first.kind, !diags.is_empty()))
+    (real.next().is_none() && first.range == TextRange::up_to(TextSize::of(text)))
+        .then_some((first.kind, !diags.is_empty()))
 }
 
 /// True if some diagnostic of the sorted list `errors` starts in `lo..=hi`.
@@ -246,14 +299,31 @@ fn relex_token(old: &Parse, edit: &Edit<'_>, token: &SyntaxToken) -> Option<Pars
         return None;
     }
     let old_tok = token.text();
-    let new_tok = format!("{}{}{}", &old_tok[..edit.start - start], edit.inserted, &old_tok[edit.old_end - start..]);
+    let new_tok = format!(
+        "{}{}{}",
+        &old_tok[..edit.start - start],
+        edit.inserted,
+        &old_tok[edit.old_end - start..]
+    );
     match kind {
-        IDENT if TEXT_SENSITIVE_IDENTS.contains(&old_tok) || TEXT_SENSITIVE_IDENTS.contains(&new_tok.as_str()) => return None,
+        IDENT
+            if TEXT_SENSITIVE_IDENTS.contains(&old_tok)
+                || TEXT_SENSITIVE_IDENTS.contains(&new_tok.as_str()) =>
+        {
+            return None
+        }
         // Quotes, newlines and escapes can re-pair string delimiters.
-        STRING if [edit.deleted(), edit.inserted].iter().any(|s| s.contains(['\'', '"', '\n', '\r', '\\'])) => return None,
+        STRING
+            if [edit.deleted(), edit.inserted]
+                .iter()
+                .any(|s| s.contains(['\'', '"', '\n', '\r', '\\'])) =>
+        {
+            return None
+        }
         WHITESPACE => {
             // Indentation (and anything after a line continuation) is structural.
-            let at_line_start = start == 0 || matches!(edit.old_text.as_bytes()[start - 1], b'\n' | b'\r');
+            let at_line_start =
+                start == 0 || matches!(edit.old_text.as_bytes()[start - 1], b'\n' | b'\r');
             let blanks = |s: &str| !s.is_empty() && s.bytes().all(|b| b == b' ' || b == b'\t');
             if at_line_start || !blanks(old_tok) || !blanks(&new_tok) {
                 return None;
@@ -287,11 +357,25 @@ fn relex_token(old: &Parse, edit: &Edit<'_>, token: &SyntaxToken) -> Option<Pars
         }
     }
     // Diagnostics touching the token may depend on its extent: leave them to a reparse.
-    if old.errors().iter().any(|e| e.range.start() <= range.end() && e.range.end() >= range.start()) {
+    if old
+        .errors()
+        .iter()
+        .any(|e| e.range.start() <= range.end() && e.range.end() >= range.start())
+    {
         return None;
     }
     let green = token.replace_with(GreenToken::new(kind.into(), &new_tok));
-    let errors = old.errors().iter().map(|e| if e.range.start() > range.end() { edit.shifted(e) } else { e.clone() }).collect();
+    let errors = old
+        .errors()
+        .iter()
+        .map(|e| {
+            if e.range.start() > range.end() {
+                edit.shifted(e)
+            } else {
+                e.clone()
+            }
+        })
+        .collect();
     Some(Parse::new(green, errors))
 }
 
@@ -332,7 +416,12 @@ fn reparse_statements(old: &Parse, edit: &Edit<'_>) -> Option<Parse> {
     // Over-indented lines (and dedents to no outer level) leave levels on the
     // lexer's indentation stack that no BLOCK shows, so a run lexed on its own
     // could see different INDENT/DEDENT tokens.
-    if old.errors().iter().any(|e| e.message.starts_with("too many nested") || e.message.starts_with("unexpected indent") || e.message.starts_with("unindent does not match")) || edit.new_text.contains("barry_as_FLUFL") {
+    if old.errors().iter().any(|e| {
+        e.message.starts_with("too many nested")
+            || e.message.starts_with("unexpected indent")
+            || e.message.starts_with("unindent does not match")
+    }) || edit.new_text.contains("barry_as_FLUFL")
+    {
         return None;
     }
     if old.errors().iter().any(|e| is_bracket_error(&e.message)) {
@@ -419,13 +508,27 @@ impl<'g> List<'g> {
         let (first_item, end_item, level) = if module {
             (0, kids.len(), None)
         } else {
-            let indent_idx = kids.iter().position(|k| !kind_of(k.kind()).is_trivia() && kind_of(k.kind()) != NEWLINE)?;
-            let NodeOrToken::Token(indent) = kids[indent_idx] else { return None };
-            let framed = kind_of(kids[0].kind()) == NEWLINE && kind_of(indent.kind()) == INDENT && kind_of(kids[kids.len() - 1].kind()) == DEDENT && indent_idx + 1 < kids.len() - 1;
+            let indent_idx = kids
+                .iter()
+                .position(|k| !kind_of(k.kind()).is_trivia() && kind_of(k.kind()) != NEWLINE)?;
+            let NodeOrToken::Token(indent) = kids[indent_idx] else {
+                return None;
+            };
+            let framed = kind_of(kids[0].kind()) == NEWLINE
+                && kind_of(indent.kind()) == INDENT
+                && kind_of(kids[kids.len() - 1].kind()) == DEDENT
+                && indent_idx + 1 < kids.len() - 1;
             let col = indent_col(indent.text()).filter(|_| framed)?;
             (indent_idx + 1, kids.len() - 1, Some((indent.text(), col)))
         };
-        Some(List { module, kids, ranges, first_item, end_item, level })
+        Some(List {
+            module,
+            kids,
+            ranges,
+            first_item,
+            end_item,
+            level,
+        })
     }
 
     fn col(&self) -> usize {
@@ -441,7 +544,9 @@ impl<'g> List<'g> {
         if matches!(kind_of(first.kind()), INDENT | DEDENT | NEWLINE) {
             return None;
         }
-        let prev = TokensBefore::new(&self.kids, i).map(|t| kind_of(t.kind())).find(|k| !k.is_trivia());
+        let prev = TokensBefore::new(&self.kids, i)
+            .map(|t| kind_of(t.kind()))
+            .find(|k| !k.is_trivia());
         match prev {
             Some(NEWLINE | INDENT | DEDENT) => {}
             None if self.module => {}
@@ -456,7 +561,13 @@ impl<'g> List<'g> {
         if indent_col(&old_text[ls..s]) != Some(self.col()) {
             return None;
         }
-        Some(Boundary { idx: i, start, line_start: offset(ls), prev, first })
+        Some(Boundary {
+            idx: i,
+            start,
+            line_start: offset(ls),
+            prev,
+            first,
+        })
     }
 
     /// A run end at the end of the list, for an edit ending at `ee`.
@@ -476,7 +587,9 @@ impl<'g> List<'g> {
         if offset(ls) <= ee || indent_col(&old_text[ls..be]).is_none_or(|col| col >= self.col()) {
             return None;
         }
-        Some(RunEnd::Dedent { line_start: offset(ls) })
+        Some(RunEnd::Dedent {
+            line_start: offset(ls),
+        })
     }
 }
 
@@ -508,14 +621,22 @@ impl<'g> List<'g> {
 /// depends on the edit, an earlier `k` is tried. See [`attempt`] for one try.
 fn reparse_run(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode) -> Run {
     let green = node.green();
-    let Some(list) = List::new(node, &green) else { return Run::Skip };
+    let Some(list) = List::new(node, &green) else {
+        return Run::Skip;
+    };
     let old_text = edit.old_text;
     let (es, ee) = (offset(edit.start), offset(edit.old_end));
 
     // Start candidates, nearest first: boundaries whose first character and
     // indentation the edit leaves in place. A module run may also start at 0.
-    let upto = list.ranges.partition_point(|r| r.start() <= es).min(list.end_item);
-    let mut starts = (list.first_item..upto).rev().filter_map(|i| list.boundary(old_text, i)).filter(|b| b.start < es || starts_line_content(edit.new_text, edit.start));
+    let upto = list
+        .ranges
+        .partition_point(|r| r.start() <= es)
+        .min(list.end_item);
+    let mut starts = (list.first_item..upto)
+        .rev()
+        .filter_map(|i| list.boundary(old_text, i))
+        .filter(|b| b.start < es || starts_line_content(edit.new_text, edit.start));
     let mut start = starts.next();
     if start.is_none() && !list.module {
         return Run::Skip;
@@ -525,7 +646,9 @@ fn reparse_run(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode) -> Run {
     // break before it) the edit leaves in place, then the end of the list.
     // `async` is never an end: `@deco` + `async def` needs two tokens of lookahead.
     let from = list.ranges.partition_point(|r| r.start() <= ee);
-    let mut ends = (from..list.end_item).filter_map(|i| list.boundary(old_text, i)).filter(|b| b.line_start > ee && kind_of(b.first.kind()) != ASYNC_KW);
+    let mut ends = (from..list.end_item)
+        .filter_map(|i| list.boundary(old_text, i))
+        .filter(|b| b.line_start > ee && kind_of(b.first.kind()) != ASYNC_KW);
     let mut end = match ends.next() {
         Some(b) => RunEnd::Statement(b),
         None => match list.end_of_list(old_text, ee) {
@@ -546,7 +669,9 @@ fn reparse_run(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode) -> Run {
                 }
             }
             Attempt::LaterEnd => {
-                let RunEnd::Statement(j) = end else { return Run::Skip };
+                let RunEnd::Statement(j) = end else {
+                    return Run::Skip;
+                };
                 let fs = start.map_or(TextSize::new(0), |b| b.start);
                 let min_start = j.start + (j.start - fs);
                 end = loop {
@@ -590,18 +715,30 @@ fn reparse_run(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode) -> Run {
 ///   interaction across the boundaries;
 /// * at the end of a block, the old and new runs close the same indentation
 ///   levels, so the DEDENTs that close enclosing lists carry over.
-fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, start: Option<&Boundary<'_>>, end: &RunEnd<'_>) -> Attempt {
+fn attempt(
+    old: &Parse,
+    edit: &Edit<'_>,
+    node: &SyntaxNode,
+    list: &List<'_>,
+    start: Option<&Boundary<'_>>,
+    end: &RunEnd<'_>,
+) -> Attempt {
     let old_text = edit.old_text;
     let k_idx = start.map_or(0, |b| b.idx);
     let fs = start.map_or(TextSize::new(0), |b| b.start);
     let (j_idx, fe) = match end {
         RunEnd::Statement(b) => (b.idx, b.start),
         RunEnd::ModuleEof => (list.kids.len(), TextSize::of(old_text)),
-        RunEnd::Dedent { .. } | RunEnd::BlockEof => (list.end_item, list.ranges[list.end_item].start()),
+        RunEnd::Dedent { .. } | RunEnd::BlockEof => {
+            (list.end_item, list.ranges[list.end_item].start())
+        }
     };
     // A run over the whole module, or over most of a large file, is no
     // cheaper than (and is reported as) a full parse.
-    let whole_module = matches!(end, RunEnd::ModuleEof) && list.kids[..k_idx].iter().all(|k| matches!(k, NodeOrToken::Token(_)));
+    let whole_module = matches!(end, RunEnd::ModuleEof)
+        && list.kids[..k_idx]
+            .iter()
+            .all(|k| matches!(k, NodeOrToken::Token(_)));
     let run_len = usize::from(fe - fs);
     if whole_module || (run_len > MIN_ABANDON_BYTES && run_len * 2 > old_text.len()) {
         return Attempt::Abandon;
@@ -613,8 +750,12 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
         return Attempt::EarlierStart;
     }
     match end {
-        RunEnd::Statement(b) if any_error_starting_in(errors, b.line_start, fe) => return Attempt::LaterEnd,
-        RunEnd::Dedent { line_start } if any_error_starting_in(errors, *line_start, fe) => return Attempt::Skip,
+        RunEnd::Statement(b) if any_error_starting_in(errors, b.line_start, fe) => {
+            return Attempt::LaterEnd
+        }
+        RunEnd::Dedent { line_start } if any_error_starting_in(errors, *line_start, fe) => {
+            return Attempt::Skip
+        }
         RunEnd::BlockEof if any_error_starting_in(errors, fe, fe) => return Attempt::Skip,
         _ => {}
     }
@@ -628,9 +769,18 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
         // leave some: an unmatched dedent pushes a level without an INDENT,
         // and unexpected-indent recovery eats one DEDENT for nested levels).
         // The old run lexed alone ends with one DEDENT per level it leaves open.
-        let consumed = TokensBefore::new(&list.kids, list.end_item).take_while(|t| kind_of(t.kind()) == DEDENT).count();
-        let (old_tokens, _) = tokenize(&[prefix, &old_text[usize::from(fs)..usize::from(fe)]].concat());
-        if old_tokens.iter().rev().take_while(|t| t.kind == DEDENT).count() != consumed + 1 {
+        let consumed = TokensBefore::new(&list.kids, list.end_item)
+            .take_while(|t| kind_of(t.kind()) == DEDENT)
+            .count();
+        let (old_tokens, _) =
+            tokenize(&[prefix, &old_text[usize::from(fs)..usize::from(fe)]].concat());
+        if old_tokens
+            .iter()
+            .rev()
+            .take_while(|t| t.kind == DEDENT)
+            .count()
+            != consumed + 1
+        {
             return Attempt::Skip;
         }
     }
@@ -646,7 +796,11 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
     // A bracket left open in the run is cut off where the whole file's lexer
     // would cut it only if the rest of the file has balanced brackets (its
     // recovery passes look at every bracket still open at the end).
-    if lex_errors.iter().any(|d| d.message.ends_with("was never closed")) && old.errors().iter().any(|e| is_bracket_error(&e.message)) {
+    if lex_errors
+        .iter()
+        .any(|d| d.message.ends_with("was never closed"))
+        && old.errors().iter().any(|e| is_bracket_error(&e.message))
+    {
         return Attempt::Skip;
     }
     let base = TextSize::of(prefix);
@@ -661,14 +815,23 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
     };
     let stop = match end {
         RunEnd::Statement(b) => {
-            let Some(i) = tokens.iter().position(|t| t.range.start() >= body_end && t.kind != DEDENT) else { return Attempt::LaterEnd };
-            if tokens[i].range != TextRange::at(body_end, TextSize::of(sentinel)) || tokens[i].kind != lexed_kind(kind_of(b.first.kind())) {
+            let Some(i) = tokens
+                .iter()
+                .position(|t| t.range.start() >= body_end && t.kind != DEDENT)
+            else {
+                return Attempt::LaterEnd;
+            };
+            if tokens[i].range != TextRange::at(body_end, TextSize::of(sentinel))
+                || tokens[i].kind != lexed_kind(kind_of(b.first.kind()))
+            {
                 return Attempt::LaterEnd;
             }
             i
         }
         RunEnd::Dedent { .. } | RunEnd::BlockEof => match tokens.last() {
-            Some(t) if t.kind == DEDENT && t.range == TextRange::empty(body_end) => tokens.len() - 1,
+            Some(t) if t.kind == DEDENT && t.range == TextRange::empty(body_end) => {
+                tokens.len() - 1
+            }
             _ => return Attempt::Skip,
         },
         RunEnd::ModuleEof => tokens.len(),
@@ -676,8 +839,14 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
     if first > stop {
         return Attempt::Skip;
     }
-    if matches!(end, RunEnd::Statement(_) | RunEnd::Dedent { .. }) && !ends_at_line_boundary(&text, &tokens[first..stop], body_end) {
-        return if matches!(end, RunEnd::Statement(_)) { Attempt::LaterEnd } else { Attempt::Skip };
+    if matches!(end, RunEnd::Statement(_) | RunEnd::Dedent { .. })
+        && !ends_at_line_boundary(&text, &tokens[first..stop], body_end)
+    {
+        return if matches!(end, RunEnd::Statement(_)) {
+            Attempt::LaterEnd
+        } else {
+            Attempt::Skip
+        };
     }
     if let Some(b) = start {
         if !same_lookahead(old, edit, b, &tokens[first..stop]) {
@@ -685,40 +854,70 @@ fn attempt(old: &Parse, edit: &Edit<'_>, node: &SyntaxNode, list: &List<'_>, sta
         }
     }
 
-    let list_kind = if list.module { StatementList::Module } else { StatementList::Block };
+    let list_kind = if list.module {
+        StatementList::Module
+    } else {
+        StatementList::Block
+    };
     // Blocks entered through an unexpected indent use nesting budget without a
     // BLOCK node: the run may start up to that much deeper in the full parse.
-    let slack = old.errors().iter().filter(|e| e.message.starts_with("unexpected indent")).count() as u32 * BLOCK_COST;
-    let ctx = RunContext { depth: node.ancestors().filter(|a| a.kind() == BLOCK).count() as u32 * BLOCK_COST, slack, tree_depth: node.ancestors().count() };
-    let (run, parse_errors) = match parse_statement_run(&text, &tokens[first..], list_kind, stop - first, ctx) {
-        Ok(run) => run,
-        Err(RunMismatch::Overran) if matches!(end, RunEnd::Statement(_)) => return Attempt::LaterEnd,
-        Err(_) => return Attempt::Skip,
+    let slack = old
+        .errors()
+        .iter()
+        .filter(|e| e.message.starts_with("unexpected indent"))
+        .count() as u32
+        * BLOCK_COST;
+    let ctx = RunContext {
+        depth: node.ancestors().filter(|a| a.kind() == BLOCK).count() as u32 * BLOCK_COST,
+        slack,
+        tree_depth: node.ancestors().count(),
     };
+    let (run, parse_errors) =
+        match parse_statement_run(&text, &tokens[first..], list_kind, stop - first, ctx) {
+            Ok(run) => run,
+            Err(RunMismatch::Overran) if matches!(end, RunEnd::Statement(_)) => {
+                return Attempt::LaterEnd
+            }
+            Err(_) => return Attempt::Skip,
+        };
 
     // Diagnostics: kept before the run, the run's own, shifted after it. The
     // run's parser errors lie in the run (lookahead ones at the sentinel).
-    if parse_errors.iter().any(|d| d.range.start() < base || d.range.start() > body_end) {
+    if parse_errors
+        .iter()
+        .any(|d| d.range.start() < base || d.range.start() > body_end)
+    {
         return Attempt::Skip;
     }
     let to_eof = matches!(end, RunEnd::BlockEof | RunEnd::ModuleEof);
-    let mut own: Vec<Diagnostic> = lex_errors.into_iter().filter(|d| d.range.start() >= base && (to_eof || d.range.start() < body_end)).collect();
+    let mut own: Vec<Diagnostic> = lex_errors
+        .into_iter()
+        .filter(|d| d.range.start() >= base && (to_eof || d.range.start() < body_end))
+        .collect();
     own.extend(parse_errors);
     own.sort_by_key(|d| d.range.start()); // stable: lexer errors first, as in `parse`
     let kept = errors.partition_point(|e| e.range.start() < fs);
     let after = errors.partition_point(|e| e.range.start() <= fe);
-    let mut new_errors: Vec<Diagnostic> = Vec::with_capacity(kept + own.len() + errors.len() - after);
+    let mut new_errors: Vec<Diagnostic> =
+        Vec::with_capacity(kept + own.len() + errors.len() - after);
     new_errors.extend_from_slice(&errors[..kept]);
-    new_errors.extend(own.into_iter().map(|d| Diagnostic { range: d.range - base + fs, ..d }));
+    new_errors.extend(own.into_iter().map(|d| Diagnostic {
+        range: d.range - base + fs,
+        ..d
+    }));
     new_errors.extend(errors[after..].iter().map(|e| edit.shifted(e)));
 
-    let new_list = node.green().splice_children(k_idx..j_idx, run.children().map(|c| c.to_owned()));
+    let new_list = node
+        .green()
+        .splice_children(k_idx..j_idx, run.children().map(|c| c.to_owned()));
     Attempt::Done(Parse::new(node.replace_with(new_list), new_errors))
 }
 
 /// Lexer diagnostics about unbalanced brackets.
 fn is_bracket_error(message: &str) -> bool {
-    message.ends_with("was never closed") || message.starts_with("unmatched '") || message == "f-string: unmatched bracket"
+    message.ends_with("was never closed")
+        || message.starts_with("unmatched '")
+        || message == "f-string: unmatched bracket"
 }
 
 /// Checks that the parser and lexer decisions made *before* the run start
@@ -742,13 +941,21 @@ fn same_lookahead(old: &Parse, edit: &Edit<'_>, b: &Boundary<'_>, new_tokens: &[
     // next non-blank line (`Lexer::unclosed_bracket_recovery`, whose word lists
     // contain only keywords and soft keywords) and from a leading `@`. If it
     // closed a bracket by looking at `b`'s line, that decision must not flip.
-    let recovered_before = old.errors().iter().take_while(|e| e.range.start() < b.start).any(|e| e.message.ends_with("was never closed"));
+    let recovered_before = old
+        .errors()
+        .iter()
+        .take_while(|e| e.range.start() < b.start)
+        .any(|e| e.message.ends_with("was never closed"));
     if recovered_before {
         let s = usize::from(b.start);
         let (old_line, new_line) = (&edit.old_text[s..], &edit.new_text[s..]);
         let (ow, nw) = (first_word(old_line), first_word(new_line));
-        let keywordish = |w: &str| SyntaxKind::from_keyword(w).is_some() || SyntaxKind::from_soft_keyword(w).is_some();
-        if old_line.starts_with('@') != new_line.starts_with('@') || (ow != nw && (keywordish(ow) || keywordish(nw))) {
+        let keywordish = |w: &str| {
+            SyntaxKind::from_keyword(w).is_some() || SyntaxKind::from_soft_keyword(w).is_some()
+        };
+        if old_line.starts_with('@') != new_line.starts_with('@')
+            || (ow != nw && (keywordish(ow) || keywordish(nw)))
+        {
             return false;
         }
     }
@@ -791,7 +998,14 @@ fn indentation_processed<'a>(mut before: impl Iterator<Item = &'a GreenTokenData
     let Some(t) = t else { return true };
     match kind_of(t.kind()) {
         INDENT | NEWLINE | NL => true,
-        WHITESPACE => t.text().bytes().all(|b| matches!(b, b' ' | b'\t' | b'\x0c')) && before.next().is_none_or(|p| matches!(kind_of(p.kind()), NEWLINE | NL)),
+        WHITESPACE => {
+            t.text()
+                .bytes()
+                .all(|b| matches!(b, b' ' | b'\t' | b'\x0c'))
+                && before
+                    .next()
+                    .is_none_or(|p| matches!(kind_of(p.kind()), NEWLINE | NL))
+        }
         _ => false,
     }
 }
@@ -805,7 +1019,11 @@ struct TokensBefore<'k, 'a> {
 
 impl<'k, 'a> TokensBefore<'k, 'a> {
     fn new(kids: &'k [GreenElementRef<'a>], end: usize) -> Self {
-        TokensBefore { kids, next_kid: end, stack: Vec::new() }
+        TokensBefore {
+            kids,
+            next_kid: end,
+            stack: Vec::new(),
+        }
     }
 }
 
@@ -861,11 +1079,16 @@ fn indent_col(ws: &str) -> Option<usize> {
 /// True if `text[pos..]` starts with a character that makes its line a code
 /// line (not blank, comment, or continuation) without changing its indentation.
 fn starts_line_content(text: &str, pos: usize) -> bool {
-    text[pos..].chars().next().is_some_and(|c| !matches!(c, ' ' | '\t' | '\x0c' | '\n' | '\r' | '#' | '\\'))
+    text[pos..]
+        .chars()
+        .next()
+        .is_some_and(|c| !matches!(c, ' ' | '\t' | '\x0c' | '\n' | '\r' | '#' | '\\'))
 }
 
 /// The word the lexer's bracket recovery reads at the start of a line.
 fn first_word(line: &str) -> &str {
-    let end = line.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(line.len());
+    let end = line
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(line.len());
     &line[..end]
 }

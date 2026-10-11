@@ -3,8 +3,8 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustpy_core::{Cancelled, ProgressReporter, TextRange, TextSize};
@@ -512,9 +512,7 @@ mod tests {
         );
         assert_eq!(
             found.iter().map(|usage| &usage.path).collect::<Vec<_>>(),
-            vec![
-                &paths[0], &paths[2], &paths[2], &paths[1], &paths[1], &paths[1], &paths[1]
-            ]
+            vec![&paths[0], &paths[2], &paths[2], &paths[1], &paths[1], &paths[1], &paths[1]]
         );
         let background = find_usages_with_progress(
             &db,
@@ -537,12 +535,10 @@ mod tests {
                 ))
                 .collect::<Vec<_>>()
         );
-        assert!(
-            found
-                .iter()
-                .filter(|usage| usage.path == paths[1])
-                .any(|usage| usage.line_text.contains("😀"))
-        );
+        assert!(found
+            .iter()
+            .filter(|usage| usage.path == paths[1])
+            .any(|usage| usage.line_text.contains("😀")));
     }
     #[test]
     fn constructor_keywords_follow_inherited_classes_and_keep_dynamic_flags() {

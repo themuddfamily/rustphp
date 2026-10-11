@@ -34,7 +34,9 @@ fn marker_segment(sink: &mut Sink, src: &str, start: usize, end: usize) {
             }
             b if b.is_ascii_alphabetic() || b == b'_' => {
                 let mut j = i;
-                while j < end && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'.') {
+                while j < end
+                    && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'.')
+                {
                     j += 1;
                 }
                 let word = &src[i..j];
@@ -133,7 +135,11 @@ pub fn highlight_requirements(src: &str) -> Vec<Span> {
             let a = skip_blank(bytes, j);
             if a < trimmed_end {
                 let arg = &src[a..trimmed_end];
-                let tag = if arg.contains("://") { HighlightTag::Link } else { HighlightTag::String };
+                let tag = if arg.contains("://") {
+                    HighlightTag::Link
+                } else {
+                    HighlightTag::String
+                };
                 sink.push(a, trimmed_end, tag);
             }
             continue;
@@ -155,7 +161,11 @@ pub fn highlight_requirements(src: &str) -> Vec<Span> {
         // Extras.
         let mut k = skip_blank(bytes, j).min(trimmed_end);
         if k < trimmed_end && bytes[k] == b'[' {
-            let close = bytes[k..trimmed_end].iter().position(|c| *c == b']').map(|p| k + p + 1).unwrap_or(trimmed_end);
+            let close = bytes[k..trimmed_end]
+                .iter()
+                .position(|c| *c == b']')
+                .map(|p| k + p + 1)
+                .unwrap_or(trimmed_end);
             sink.push(k, k + 1, HighlightTag::Bracket);
             let mut m = k + 1;
             while m < close {
@@ -224,7 +234,11 @@ mod tests {
         assert!(has(&t, "\"3.8\"", HighlightTag::String));
         assert!(has(&t, "and", HighlightTag::Keyword));
         assert!(has(&t, "https://example.com/bar.whl", HighlightTag::Link));
-        assert!(has(&t, "git+https://github.com/u/r.git", HighlightTag::Link));
+        assert!(has(
+            &t,
+            "git+https://github.com/u/r.git",
+            HighlightTag::Link
+        ));
         assert!(has(&t, "./local/pkg", HighlightTag::String));
         assert!(has(&t, "baz", HighlightTag::Key));
     }
@@ -232,7 +246,10 @@ mod tests {
     #[test]
     fn invariants_and_truncation() {
         check_all(highlight_requirements, SAMPLE);
-        check_all(highlight_requirements, "pkg[; python_version == \"3\n--hash\n@\n");
+        check_all(
+            highlight_requirements,
+            "pkg[; python_version == \"3\n--hash\n@\n",
+        );
         check_all(highlight_requirements, "пакет>=1  # комментарий\n");
     }
 }

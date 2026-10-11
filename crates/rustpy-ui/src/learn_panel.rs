@@ -34,7 +34,10 @@ pub struct Lesson {
 
 macro_rules! step {
     ($t:expr, $e:expr) => {
-        Step { text: $t, expect: $e }
+        Step {
+            text: $t,
+            expect: $e,
+        }
     };
 }
 
@@ -89,7 +92,9 @@ pub fn render_text(text: &str, keymap: &Keymap) -> String {
     let mut rest = text;
     while let Some(open) = rest.find('{') {
         out.push_str(&rest[..open]);
-        let Some(close) = rest[open..].find('}') else { break };
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
         let id = &rest[open + 1..open + close];
         match Keymap::action_by_id(id) {
             Some(a) => {
@@ -121,11 +126,17 @@ impl LearnPanel {
 
     /// Advances the active lesson; returns true when it just completed.
     fn advance(&mut self, action: Option<Action>, text: Option<&str>) -> bool {
-        let Some(active) = &self.active else { return false };
+        let Some(active) = &self.active else {
+            return false;
+        };
         let (index, step) = (active.index, active.step);
         let lessons = self.lessons_cache.get_or_insert_with(lessons);
-        let Some(lesson) = lessons.get(index) else { return false };
-        let Some(s) = lesson.steps.get(step) else { return false };
+        let Some(lesson) = lessons.get(index) else {
+            return false;
+        };
+        let Some(s) = lesson.steps.get(step) else {
+            return false;
+        };
         if !Self::matches(s.expect, action, text) {
             return false;
         }
@@ -152,7 +163,12 @@ impl LearnPanel {
         self.active.as_ref().is_some_and(|a| a.path == path)
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, keymap: &Keymap) -> Option<LearnEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        keymap: &Keymap,
+    ) -> Option<LearnEvent> {
         let mut event = None;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Learn").strong());
@@ -169,15 +185,29 @@ impl LearnPanel {
             let (index, step_idx) = (active.index, active.step);
             let lessons = self.lessons_cache.get_or_insert_with(lessons);
             let lesson = &lessons[index];
-            ui.label(egui::RichText::new(lesson.module).color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new(lesson.module)
+                    .color(theme.text_dim)
+                    .small(),
+            );
             ui.label(egui::RichText::new(lesson.title).heading());
             ui.add_space(6.0);
             for (i, s) in lesson.steps.iter().enumerate() {
                 let text = render_text(s.text, keymap);
-                let (prefix, color) = if i < step_idx { ("done", theme.success) } else if i == step_idx { ("now", theme.accent) } else { ("", theme.text_dim) };
+                let (prefix, color) = if i < step_idx {
+                    ("done", theme.success)
+                } else if i == step_idx {
+                    ("now", theme.accent)
+                } else {
+                    ("", theme.text_dim)
+                };
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(format!("{}.", i + 1)).color(color));
-                    ui.label(egui::RichText::new(text).color(if i == step_idx { theme.text } else { theme.text_dim }));
+                    ui.label(egui::RichText::new(text).color(if i == step_idx {
+                        theme.text
+                    } else {
+                        theme.text_dim
+                    }));
                     if !prefix.is_empty() && i < step_idx {
                         ui.label(egui::RichText::new(prefix).color(color).small());
                     }
@@ -201,26 +231,35 @@ impl LearnPanel {
             });
             return event;
         }
-        ui.label(egui::RichText::new(format!("{} of {} lessons completed", completed.len().min(total), total)).color(theme.text_dim));
-        egui::ScrollArea::vertical().id_salt("learn_list").show(ui, |ui| {
-            let lessons = self.lessons_cache.get_or_insert_with(lessons);
-            let mut module = "";
-            for (i, l) in lessons.iter().enumerate() {
-                if l.module != module {
-                    module = l.module;
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(module).strong());
+        ui.label(
+            egui::RichText::new(format!(
+                "{} of {} lessons completed",
+                completed.len().min(total),
+                total
+            ))
+            .color(theme.text_dim),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("learn_list")
+            .show(ui, |ui| {
+                let lessons = self.lessons_cache.get_or_insert_with(lessons);
+                let mut module = "";
+                for (i, l) in lessons.iter().enumerate() {
+                    if l.module != module {
+                        module = l.module;
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(module).strong());
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.link(l.title).clicked() {
+                            event = Some(LearnEvent::Start(i));
+                        }
+                        if completed.contains(l.id) {
+                            ui.label(egui::RichText::new("done").color(theme.success).small());
+                        }
+                    });
                 }
-                ui.horizontal(|ui| {
-                    if ui.link(l.title).clicked() {
-                        event = Some(LearnEvent::Start(i));
-                    }
-                    if completed.contains(l.id) {
-                        ui.label(egui::RichText::new("done").color(theme.success).small());
-                    }
-                });
-            }
-        });
+            });
         event
     }
 }
@@ -237,13 +276,22 @@ mod tests {
             assert!(ids.insert(l.id), "duplicate lesson id {}", l.id);
             assert!(!l.steps.is_empty());
             let lines: Vec<&str> = l.code.lines().collect();
-            assert!((l.caret.0 as usize) < lines.len().max(1), "{}: caret line out of range", l.id);
+            assert!(
+                (l.caret.0 as usize) < lines.len().max(1),
+                "{}: caret line out of range",
+                l.id
+            );
             for s in &l.steps {
                 // Every placeholder must name a real action id.
                 let mut rest = s.text;
                 while let Some(o) = rest.find('{') {
                     let c = rest[o..].find('}').expect("closing brace");
-                    assert!(Keymap::action_by_id(&rest[o + 1..o + c]).is_some(), "{}: unknown action id {}", l.id, &rest[o + 1..o + c]);
+                    assert!(
+                        Keymap::action_by_id(&rest[o + 1..o + c]).is_some(),
+                        "{}: unknown action id {}",
+                        l.id,
+                        &rest[o + 1..o + c]
+                    );
                     rest = &rest[o + c + 1..];
                 }
             }
@@ -253,9 +301,20 @@ mod tests {
     #[test]
     fn steps_advance_and_complete() {
         let mut p = LearnPanel::default();
-        let idx = p.lessons().iter().position(|l| l.id == "duplicate-delete").unwrap();
-        p.active = Some(ActiveLesson { index: idx, step: 0, path: PathBuf::from("/tmp/x.py") });
-        assert!(!p.observe_action(Action::DeleteLine), "out-of-order action is ignored");
+        let idx = p
+            .lessons()
+            .iter()
+            .position(|l| l.id == "duplicate-delete")
+            .unwrap();
+        p.active = Some(ActiveLesson {
+            index: idx,
+            step: 0,
+            path: PathBuf::from("/tmp/x.py"),
+        });
+        assert!(
+            !p.observe_action(Action::DeleteLine),
+            "out-of-order action is ignored"
+        );
         assert!(!p.observe_action(Action::DuplicateLine));
         assert!(p.observe_action(Action::DeleteLine));
         assert!(p.completed.contains("duplicate-delete"));
@@ -265,11 +324,18 @@ mod tests {
     fn text_expectations_and_placeholders() {
         let mut p = LearnPanel::default();
         let idx = p.lessons().iter().position(|l| l.id == "comment").unwrap();
-        p.active = Some(ActiveLesson { index: idx, step: 0, path: PathBuf::new() });
+        p.active = Some(ActiveLesson {
+            index: idx,
+            step: 0,
+            path: PathBuf::new(),
+        });
         assert!(!p.observe_text("debug = True\nverbose = False\n"));
         assert!(!p.observe_text("debug = True\n# verbose = False\n"));
         assert!(p.observe_text("debug = True\nverbose = False\n"));
         let km = Keymap::default_keymap();
-        assert_eq!(render_text("Press {EditorDuplicate} now", &km), "Press Ctrl+D now");
+        assert_eq!(
+            render_text("Press {EditorDuplicate} now", &km),
+            "Press Ctrl+D now"
+        );
     }
 }

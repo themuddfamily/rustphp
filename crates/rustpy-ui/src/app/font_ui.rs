@@ -10,27 +10,44 @@ const FONT_SAMPLE: &str = "abc ABC 0O 1lI {}[] -> != >= === // ~\n中文 日本�
 
 /// A font family chooser: `default` (value, label) first, then `names`
 /// (`None` while the installed fonts are not known yet).
-fn family_combo(ui: &mut egui::Ui, id_salt: &str, value: &mut String, names: Option<&[String]>, default: (&str, &str)) -> bool {
+fn family_combo(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    value: &mut String,
+    names: Option<&[String]>,
+    default: (&str, &str),
+) -> bool {
     let is_default = |v: &str| v.trim().is_empty() || v.trim().eq_ignore_ascii_case(default.0);
-    let label = if is_default(value) { default.1.to_string() } else { value.clone() };
+    let label = if is_default(value) {
+        default.1.to_string()
+    } else {
+        value.clone()
+    };
     let before = value.clone();
-    egui::ComboBox::from_id_salt(id_salt).selected_text(label).width(260.0).height(420.0).show_ui(ui, |ui| {
-        if ui.selectable_label(is_default(value), default.1).clicked() {
-            *value = default.0.to_string();
-        }
-        match names {
-            None => {
-                ui.label("Looking for installed fonts…");
+    egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(label)
+        .width(260.0)
+        .height(420.0)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(is_default(value), default.1).clicked() {
+                *value = default.0.to_string();
             }
-            Some(list) => {
-                for name in list.iter().filter(|n| !is_default(n)) {
-                    if ui.selectable_label(value.trim().eq_ignore_ascii_case(name), name).clicked() {
-                        *value = name.clone();
+            match names {
+                None => {
+                    ui.label("Looking for installed fonts…");
+                }
+                Some(list) => {
+                    for name in list.iter().filter(|n| !is_default(n)) {
+                        if ui
+                            .selectable_label(value.trim().eq_ignore_ascii_case(name), name)
+                            .clicked()
+                        {
+                            *value = name.clone();
+                        }
                     }
                 }
             }
-        }
-    });
+        });
     *value != before
 }
 
@@ -66,7 +83,11 @@ impl IdeApp {
         };
         let family = self.settings.editor.font_family.trim().to_string();
         match fonts::is_installed(&family) {
-            Some(false) => note(ui, format!("\"{family}\" is not installed: the bundled rustphp Mono is used."), theme.warning),
+            Some(false) => note(
+                ui,
+                format!("\"{family}\" is not installed: the bundled rustphp Mono is used."),
+                theme.warning,
+            ),
             None => note(ui, "Looking for installed fonts…".into(), theme.text_dim),
             Some(true) => {}
         }
@@ -81,10 +102,21 @@ impl IdeApp {
         ui.add_space(4.0);
         let size = self.settings.editor.font_size.max(8.0);
         let fg = rgb(self.scheme.editor.foreground);
-        egui::Frame::new().fill(rgb(self.scheme.editor.background)).inner_margin(egui::Margin::same(8)).corner_radius(4).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(egui::RichText::new(FONT_SAMPLE).font(egui::FontId::new(size, crate::theme::mono_family(false, false))).color(fg));
-        });
+        egui::Frame::new()
+            .fill(rgb(self.scheme.editor.background))
+            .inner_margin(egui::Margin::same(8))
+            .corner_radius(4)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(FONT_SAMPLE)
+                        .font(egui::FontId::new(
+                            size,
+                            crate::theme::mono_family(false, false),
+                        ))
+                        .color(fg),
+                );
+            });
         ui.add_space(8.0);
     }
 
@@ -93,11 +125,23 @@ impl IdeApp {
         let names = fonts::family_names(false);
         ui.horizontal(|ui| {
             ui.label("UI font");
-            family_combo(ui, "ui_font_family", &mut self.settings.appearance.ui_font_family, names.as_deref(), ("", "Default"));
+            family_combo(
+                ui,
+                "ui_font_family",
+                &mut self.settings.appearance.ui_font_family,
+                names.as_deref(),
+                ("", "Default"),
+            );
         });
         let family = self.settings.appearance.ui_font_family.trim().to_string();
         if !family.is_empty() && fonts::is_installed(&family) == Some(false) {
-            ui.label(egui::RichText::new(format!("\"{family}\" is not installed: the default font is used.")).color(self.theme.warning).small());
+            ui.label(
+                egui::RichText::new(format!(
+                    "\"{family}\" is not installed: the default font is used."
+                ))
+                .color(self.theme.warning)
+                .small(),
+            );
         }
     }
 }

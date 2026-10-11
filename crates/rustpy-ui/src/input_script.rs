@@ -28,10 +28,17 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput};
 pub enum Step {
     Wait(f64),
     Move(Pos2),
-    Button { pos: Pos2, pressed: bool, mods: Modifiers },
+    Button {
+        pos: Pos2,
+        pressed: bool,
+        mods: Modifiers,
+    },
     /// Secondary (right) button press + release.
     RightClick(Pos2),
-    Key { key: Key, mods: Modifiers },
+    Key {
+        key: Key,
+        mods: Modifiers,
+    },
     Text(String),
     /// Clipboard paste (`\n` escapes allowed).
     Paste(String),
@@ -65,7 +72,12 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
             continue;
         }
         let words: Vec<&str> = line.split_whitespace().collect();
-        let num = |i: usize| -> Result<f32, String> { words.get(i).and_then(|w| w.parse::<f32>().ok()).ok_or_else(|| format!("line {}: expected a number in `{line}`", n + 1)) };
+        let num = |i: usize| -> Result<f32, String> {
+            words
+                .get(i)
+                .and_then(|w| w.parse::<f32>().ok())
+                .ok_or_else(|| format!("line {}: expected a number in `{line}`", n + 1))
+        };
         match words[0] {
             "wait" => out.push_back(Step::Wait(num(1)? as f64)),
             "move" => out.push_back(Step::Move(Pos2::new(num(1)?, num(2)?))),
@@ -74,7 +86,11 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                 let mods = parse_mods(&words[3..]);
                 out.push_back(Step::Mods(mods));
                 out.push_back(Step::Move(pos));
-                out.push_back(Step::Button { pos, pressed: words[0] == "down", mods });
+                out.push_back(Step::Button {
+                    pos,
+                    pressed: words[0] == "down",
+                    mods,
+                });
             }
             "click" | "dclick" => {
                 let pos = Pos2::new(num(1)?, num(2)?);
@@ -83,8 +99,16 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                 out.push_back(Step::Mods(mods));
                 out.push_back(Step::Move(pos));
                 for _ in 0..times {
-                    out.push_back(Step::Button { pos, pressed: true, mods });
-                    out.push_back(Step::Button { pos, pressed: false, mods });
+                    out.push_back(Step::Button {
+                        pos,
+                        pressed: true,
+                        mods,
+                    });
+                    out.push_back(Step::Button {
+                        pos,
+                        pressed: false,
+                        mods,
+                    });
                 }
                 out.push_back(Step::Mods(Modifiers::NONE));
             }
@@ -98,19 +122,33 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                 let mods = parse_mods(&words[5..]);
                 out.push_back(Step::Mods(mods));
                 out.push_back(Step::Move(a));
-                out.push_back(Step::Button { pos: a, pressed: true, mods });
+                out.push_back(Step::Button {
+                    pos: a,
+                    pressed: true,
+                    mods,
+                });
                 for i in 1..=8 {
                     out.push_back(Step::Move(a + (b - a) * (i as f32 / 8.0)));
                 }
-                out.push_back(Step::Button { pos: b, pressed: false, mods });
+                out.push_back(Step::Button {
+                    pos: b,
+                    pressed: false,
+                    mods,
+                });
                 out.push_back(Step::Mods(Modifiers::NONE));
             }
             "hold" => out.push_back(Step::Mods(parse_mods(&words[1..]))),
             "release" => out.push_back(Step::Mods(Modifiers::NONE)),
             "key" => {
-                let name = words.get(1).ok_or_else(|| format!("line {}: key name missing", n + 1))?;
-                let key = Key::from_name(name).ok_or_else(|| format!("line {}: unknown key `{name}`", n + 1))?;
-                out.push_back(Step::Key { key, mods: parse_mods(&words[2..]) });
+                let name = words
+                    .get(1)
+                    .ok_or_else(|| format!("line {}: key name missing", n + 1))?;
+                let key = Key::from_name(name)
+                    .ok_or_else(|| format!("line {}: unknown key `{name}`", n + 1))?;
+                out.push_back(Step::Key {
+                    key,
+                    mods: parse_mods(&words[2..]),
+                });
             }
             // One character per frame, like a real keyboard.
             "type" => {
@@ -118,8 +156,14 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
                     out.push_back(Step::Text(c.to_string()));
                 }
             }
-            "typefast" => out.push_back(Step::Text(line.trim_start_matches("typefast").trim_start().to_string())),
-            "paste" => out.push_back(Step::Paste(line.trim_start_matches("paste").trim_start().replace("\\n", "\n"))),
+            "typefast" => out.push_back(Step::Text(
+                line.trim_start_matches("typefast").trim_start().to_string(),
+            )),
+            "paste" => out.push_back(Step::Paste(
+                line.trim_start_matches("paste")
+                    .trim_start()
+                    .replace("\\n", "\n"),
+            )),
             other => return Err(format!("line {}: unknown command `{other}`", n + 1)),
         }
     }
@@ -132,9 +176,15 @@ pub fn parse(src: &str) -> Result<VecDeque<Step>, String> {
 /// clipboard contents, so it stays a key press here; use `paste` for that.
 fn clipboard_event(key: Key, mods: Modifiers) -> Option<Event> {
     let windows = cfg!(target_os = "windows");
-    if key == Key::Cut || (mods.command && key == Key::X) || (windows && mods.shift && key == Key::Delete) {
+    if key == Key::Cut
+        || (mods.command && key == Key::X)
+        || (windows && mods.shift && key == Key::Delete)
+    {
         Some(Event::Cut)
-    } else if key == Key::Copy || (mods.command && key == Key::C) || (windows && mods.ctrl && key == Key::Insert) {
+    } else if key == Key::Copy
+        || (mods.command && key == Key::C)
+        || (windows && mods.ctrl && key == Key::Insert)
+    {
         Some(Event::Copy)
     } else {
         None
@@ -152,7 +202,10 @@ pub struct InputPlayer {
 
 impl InputPlayer {
     pub fn new(steps: VecDeque<Step>) -> Self {
-        Self { steps, ..Default::default() }
+        Self {
+            steps,
+            ..Default::default()
+        }
     }
 
     pub fn is_active(&self) -> bool {
@@ -179,7 +232,9 @@ impl InputPlayer {
             self.set_mods(raw, m);
             self.steps.pop_front();
         }
-        let Some(step) = self.steps.pop_front() else { return false };
+        let Some(step) = self.steps.pop_front() else {
+            return false;
+        };
         match step {
             Step::Wait(s) => self.wait_until = now + s,
             Step::Move(p) => {
@@ -191,11 +246,26 @@ impl InputPlayer {
                     raw.events.push(Event::PointerMoved(pos));
                     self.last_pos = Some(pos);
                 }
-                raw.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: mods });
+                raw.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: mods,
+                });
             }
             Step::RightClick(pos) => {
-                raw.events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: true, modifiers: self.mods });
-                raw.events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed: false, modifiers: self.mods });
+                raw.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: self.mods,
+                });
+                raw.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: self.mods,
+                });
             }
             Step::Key { key, mods } => {
                 let held = self.mods;
@@ -205,8 +275,20 @@ impl InputPlayer {
                 if let Some(ev) = clipboard_event(key, mods) {
                     raw.events.push(ev);
                 } else {
-                    raw.events.push(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods });
-                    raw.events.push(Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: mods });
+                    raw.events.push(Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: mods,
+                    });
+                    raw.events.push(Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: false,
+                        repeat: false,
+                        modifiers: mods,
+                    });
                 }
                 if mods != held {
                     raw.events.push(Event::ModifiersChanged(held));
@@ -233,11 +315,18 @@ mod tests {
 
     #[test]
     fn parses_commands() {
-        let steps = parse("wait 0.5\nclick 10 20 ctrl # comment\nkey S ctrl\ntype hi there\n").unwrap();
+        let steps =
+            parse("wait 0.5\nclick 10 20 ctrl # comment\nkey S ctrl\ntype hi there\n").unwrap();
         assert_eq!(steps[0], Step::Wait(0.5));
         assert!(matches!(steps[1], Step::Mods(m) if m.ctrl));
-        assert!(steps.iter().any(|s| matches!(s, Step::Key { key: Key::S, mods } if mods.ctrl)));
-        assert_eq!(steps.back(), Some(&Step::Text("e".into())), "type sends one character per step");
+        assert!(steps
+            .iter()
+            .any(|s| matches!(s, Step::Key { key: Key::S, mods } if mods.ctrl)));
+        assert_eq!(
+            steps.back(),
+            Some(&Step::Text("e".into())),
+            "type sends one character per step"
+        );
         assert!(parse("bogus 1").is_err());
         assert_eq!(parse("paste a\\nb").unwrap()[0], Step::Paste("a\nb".into()));
         let held = parse("hold ctrl\nkey Tab ctrl\nrelease").unwrap();
@@ -248,14 +337,27 @@ mod tests {
     #[test]
     fn held_modifiers_stay_down_across_keys() {
         let mut p = InputPlayer::new(parse("hold ctrl\nkey Tab ctrl\nrelease\nwait 0").unwrap());
-        let mut raw = RawInput { time: Some(0.0), ..Default::default() };
+        let mut raw = RawInput {
+            time: Some(0.0),
+            ..Default::default()
+        };
         p.feed(&mut raw);
         // Ctrl goes down and stays down: no release after the Tab press.
         assert!(matches!(raw.events.first(), Some(Event::ModifiersChanged(m)) if m.ctrl));
-        assert!(!raw.events.iter().any(|e| matches!(e, Event::ModifiersChanged(m) if !m.ctrl)));
-        let mut raw = RawInput { time: Some(0.1), ..Default::default() };
+        assert!(!raw
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::ModifiersChanged(m) if !m.ctrl)));
+        let mut raw = RawInput {
+            time: Some(0.1),
+            ..Default::default()
+        };
         p.feed(&mut raw);
-        assert_eq!(raw.events, vec![Event::ModifiersChanged(Modifiers::NONE)], "release lets go of Ctrl");
+        assert_eq!(
+            raw.events,
+            vec![Event::ModifiersChanged(Modifiers::NONE)],
+            "release lets go of Ctrl"
+        );
     }
 
     #[test]
@@ -263,21 +365,35 @@ mod tests {
         let mut p = InputPlayer::new(parse("key A\nwait 1").unwrap());
         // The window of a headless X server never has focus.
         let mut feed = |t: f64| {
-            let mut raw = RawInput { time: Some(t), focused: false, ..Default::default() };
+            let mut raw = RawInput {
+                time: Some(t),
+                focused: false,
+                ..Default::default()
+            };
             let more = p.feed(&mut raw);
             (more, raw.focused)
         };
         assert_eq!(feed(0.0), (true, true), "the key");
         assert_eq!(feed(0.1), (true, true), "the wait starts");
-        assert_eq!(feed(0.6), (true, true), "still waiting: focus-bound popups stay open");
+        assert_eq!(
+            feed(0.6),
+            (true, true),
+            "still waiting: focus-bound popups stay open"
+        );
         assert_eq!(feed(1.2), (false, false), "done");
     }
 
     #[test]
     fn drag_expands_to_press_moves_release() {
         let steps = parse("drag 0 0 80 0").unwrap();
-        let presses = steps.iter().filter(|s| matches!(s, Step::Button { pressed: true, .. })).count();
-        let releases = steps.iter().filter(|s| matches!(s, Step::Button { pressed: false, .. })).count();
+        let presses = steps
+            .iter()
+            .filter(|s| matches!(s, Step::Button { pressed: true, .. }))
+            .count();
+        let releases = steps
+            .iter()
+            .filter(|s| matches!(s, Step::Button { pressed: false, .. }))
+            .count();
         let moves = steps.iter().filter(|s| matches!(s, Step::Move(_))).count();
         assert_eq!((presses, releases, moves), (1, 1, 9));
     }
@@ -286,35 +402,67 @@ mod tests {
     fn clipboard_shortcuts_arrive_as_copy_and_cut_events() {
         let frame = |script: &str| {
             let mut p = InputPlayer::new(parse(script).unwrap());
-            let mut raw = RawInput { time: Some(0.0), ..Default::default() };
+            let mut raw = RawInput {
+                time: Some(0.0),
+                ..Default::default()
+            };
             p.feed(&mut raw);
             raw.events
         };
         let is_key = |e: &Event| matches!(e, Event::Key { .. });
         let copy = frame("key C ctrl");
-        assert!(copy.contains(&Event::Copy) && !copy.iter().any(is_key), "{copy:?}");
+        assert!(
+            copy.contains(&Event::Copy) && !copy.iter().any(is_key),
+            "{copy:?}"
+        );
         let copy_shift = frame("key C ctrl shift");
-        assert!(copy_shift.contains(&Event::Copy), "Ctrl+Shift+C is a copy too: {copy_shift:?}");
+        assert!(
+            copy_shift.contains(&Event::Copy),
+            "Ctrl+Shift+C is a copy too: {copy_shift:?}"
+        );
         // The shift state is visible to the widget at the time of the event.
-        assert!(matches!(copy_shift.first(), Some(Event::ModifiersChanged(m)) if m.shift && m.ctrl));
+        assert!(
+            matches!(copy_shift.first(), Some(Event::ModifiersChanged(m)) if m.shift && m.ctrl)
+        );
         let cut = frame("key X ctrl");
-        assert!(cut.contains(&Event::Cut) && !cut.iter().any(is_key), "{cut:?}");
-        assert!(frame("key C").iter().any(is_key), "a plain C is a key press");
-        assert!(frame("key V ctrl").iter().any(is_key), "paste stays a key press");
+        assert!(
+            cut.contains(&Event::Cut) && !cut.iter().any(is_key),
+            "{cut:?}"
+        );
+        assert!(
+            frame("key C").iter().any(is_key),
+            "a plain C is a key press"
+        );
+        assert!(
+            frame("key V ctrl").iter().any(is_key),
+            "paste stays a key press"
+        );
     }
 
     #[test]
     fn player_feeds_one_step_per_frame_and_honours_waits() {
         let mut p = InputPlayer::new(parse("move 5 5\nwait 1\nmove 6 6").unwrap());
-        let mut raw = RawInput { time: Some(0.0), ..Default::default() };
+        let mut raw = RawInput {
+            time: Some(0.0),
+            ..Default::default()
+        };
         assert!(p.feed(&mut raw));
         assert_eq!(raw.events.len(), 1);
-        let mut raw = RawInput { time: Some(0.1), ..Default::default() };
+        let mut raw = RawInput {
+            time: Some(0.1),
+            ..Default::default()
+        };
         p.feed(&mut raw); // wait starts
-        let mut raw = RawInput { time: Some(0.5), ..Default::default() };
+        let mut raw = RawInput {
+            time: Some(0.5),
+            ..Default::default()
+        };
         p.feed(&mut raw);
         assert!(raw.events.is_empty(), "still waiting");
-        let mut raw = RawInput { time: Some(1.2), ..Default::default() };
+        let mut raw = RawInput {
+            time: Some(1.2),
+            ..Default::default()
+        };
         assert!(!p.feed(&mut raw));
         assert_eq!(raw.events, vec![Event::PointerMoved(Pos2::new(6.0, 6.0))]);
     }

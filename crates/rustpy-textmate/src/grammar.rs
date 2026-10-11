@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::matcher::{self, Groups, Matcher};
-use crate::raw::{GrammarError, RawCaptures, RawGrammar, RawPattern, RawRule, RawRuleId, Repository};
+use crate::raw::{
+    GrammarError, RawCaptures, RawGrammar, RawPattern, RawRule, RawRuleId, Repository,
+};
 use crate::tokenizer::{StackState, Token};
 
 /// Index of a [`Rule`] in [`Grammar::rules`].
@@ -31,14 +33,20 @@ pub(crate) struct Pattern {
 
 impl Pattern {
     fn new(source: String) -> Pattern {
-        Pattern { source, compiled: OnceLock::new() }
+        Pattern {
+            source,
+            compiled: OnceLock::new(),
+        }
     }
 
     fn compiled(&self) -> &Result<Matcher, String> {
         self.compiled.get_or_init(|| {
             let compiled = Matcher::new(&self.source);
             if let Err(e) = &compiled {
-                log::debug!("textmate: skipping unsupported pattern {:?}: {e}", self.source);
+                log::debug!(
+                    "textmate: skipping unsupported pattern {:?}: {e}",
+                    self.source
+                );
             }
             compiled
         })
@@ -61,13 +69,19 @@ pub(crate) struct Name {
 impl Name {
     fn new(raw: Option<&str>) -> Option<Name> {
         let raw = raw?.trim();
-        (!raw.is_empty()).then(|| Name { raw: raw.to_string(), dynamic: raw.contains('$') })
+        (!raw.is_empty()).then(|| Name {
+            raw: raw.to_string(),
+            dynamic: raw.contains('$'),
+        })
     }
 
     /// Appends the (space separated) scopes this name denotes.
     pub(crate) fn push_scopes(&self, text: &str, groups: &Groups, out: &mut Vec<String>) {
-        let resolved =
-            if self.dynamic { Cow::Owned(replace_captures(&self.raw, text, groups)) } else { Cow::Borrowed(&self.raw) };
+        let resolved = if self.dynamic {
+            Cow::Owned(replace_captures(&self.raw, text, groups))
+        } else {
+            Cow::Borrowed(&self.raw)
+        };
         out.extend(resolved.split_whitespace().map(str::to_string));
     }
 }
@@ -98,7 +112,10 @@ fn replace_captures(raw: &str, text: &str, groups: &Groups) -> String {
         };
         match groups.get(n) {
             Some(span) => {
-                let captured = span.and_then(|(s, e)| text.get(s..e)).unwrap_or("").trim_start_matches('.');
+                let captured = span
+                    .and_then(|(s, e)| text.get(s..e))
+                    .unwrap_or("")
+                    .trim_start_matches('.');
                 match command {
                     Some("downcase") => out.push_str(&captured.to_lowercase()),
                     Some(_) => out.push_str(&captured.to_uppercase()),
@@ -176,9 +193,7 @@ pub(crate) enum RuleKind {
         patterns: Vec<RuleId>,
     },
     /// Only `patterns` (or an `include`): flattened into the including list.
-    IncludeOnly {
-        patterns: Vec<RuleId>,
-    },
+    IncludeOnly { patterns: Vec<RuleId> },
 }
 
 #[derive(Debug)]
@@ -193,7 +208,12 @@ pub(crate) struct Rule {
 
 impl Rule {
     fn new(name: Option<Name>, content_name: Option<Name>, kind: RuleKind) -> Rule {
-        Rule { name, content_name, kind, candidates: OnceLock::new() }
+        Rule {
+            name,
+            content_name,
+            kind,
+            candidates: OnceLock::new(),
+        }
     }
 
     fn patterns(&self) -> &[RuleId] {
@@ -299,7 +319,10 @@ impl Grammar {
             .iter()
             .filter_map(|p| match p.compiled() {
                 Ok(_) => None,
-                Err(reason) => Some(UnsupportedPattern { pattern: p.source.clone(), reason: reason.clone() }),
+                Err(reason) => Some(UnsupportedPattern {
+                    pattern: p.source.clone(),
+                    reason: reason.clone(),
+                }),
             })
             .collect()
     }
@@ -315,7 +338,9 @@ impl Grammar {
     /// Match/begin rules tried while `id` is the innermost rule, in priority
     /// order (include-only rules flattened, duplicates dropped).
     pub(crate) fn candidates(&self, id: RuleId) -> &[RuleId] {
-        let Some(rule) = self.rules.get(id) else { return &[] };
+        let Some(rule) = self.rules.get(id) else {
+            return &[];
+        };
         rule.candidates.get_or_init(|| {
             let mut out = Vec::new();
             let mut seen = HashSet::new();
@@ -326,7 +351,9 @@ impl Grammar {
                     stack.pop();
                     continue;
                 };
-                let Some(child_rule) = self.rules.get(child) else { continue };
+                let Some(child_rule) = self.rules.get(child) else {
+                    continue;
+                };
                 match &child_rule.kind {
                     RuleKind::IncludeOnly { patterns } => {
                         if expanded.insert(child) {
@@ -346,7 +373,12 @@ impl Grammar {
 
     /// A back-referencing `end`/`while` pattern after substitution.
     pub(crate) fn dynamic_matcher(&self, source: &str) -> Option<Arc<Matcher>> {
-        if let Some(cached) = self.dynamic.lock().unwrap_or_else(PoisonError::into_inner).get(source) {
+        if let Some(cached) = self
+            .dynamic
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(source)
+        {
             return cached.clone();
         }
         let compiled = match Matcher::new(source) {
@@ -366,7 +398,10 @@ impl Grammar {
 }
 
 /// Links `base` with the grammars `lookup` provides (by scope name).
-pub(crate) fn link<'a>(base: &'a RawGrammar, lookup: &'a dyn Fn(&str) -> Option<&'a RawGrammar>) -> Grammar {
+pub(crate) fn link<'a>(
+    base: &'a RawGrammar,
+    lookup: &'a dyn Fn(&str) -> Option<&'a RawGrammar>,
+) -> Grammar {
     let mut linker = Linker {
         grammars: vec![base],
         lookup,
@@ -428,7 +463,13 @@ struct Linker<'a> {
 
 impl<'a> Linker<'a> {
     fn placeholder(&mut self) -> RuleId {
-        self.rules.push(Rule::new(None, None, RuleKind::IncludeOnly { patterns: Vec::new() }));
+        self.rules.push(Rule::new(
+            None,
+            None,
+            RuleKind::IncludeOnly {
+                patterns: Vec::new(),
+            },
+        ));
         self.rules.len() - 1
     }
 
@@ -438,7 +479,12 @@ impl<'a> Linker<'a> {
         }
         let id = self.placeholder();
         self.raw_ids.insert((grammar, raw), id);
-        self.jobs.push_back(Job { rule: id, grammar, source: JobSource::Raw(raw), repos: repos.to_vec() });
+        self.jobs.push_back(Job {
+            rule: id,
+            grammar,
+            source: JobSource::Raw(raw),
+            repos: repos.to_vec(),
+        });
         id
     }
 
@@ -449,7 +495,12 @@ impl<'a> Linker<'a> {
         let id = self.placeholder();
         self.self_ids.insert(grammar, id);
         let repos = vec![&self.grammars[grammar].repository];
-        self.jobs.push_back(Job { rule: id, grammar, source: JobSource::SelfRule, repos });
+        self.jobs.push_back(Job {
+            rule: id,
+            grammar,
+            source: JobSource::SelfRule,
+            repos,
+        });
         id
     }
 
@@ -474,24 +525,40 @@ impl<'a> Linker<'a> {
 
     fn end_pattern(&mut self, source: Option<&str>) -> EndPattern {
         match source {
-            None => EndPattern { source: String::new(), pattern: None, back_refs: false },
+            None => EndPattern {
+                source: String::new(),
+                pattern: None,
+                back_refs: false,
+            },
             Some(source) => {
                 let back_refs = matcher::has_back_references(source);
                 let pattern = (!back_refs).then(|| self.pattern(source));
-                EndPattern { source: source.to_string(), pattern, back_refs }
+                EndPattern {
+                    source: source.to_string(),
+                    pattern,
+                    back_refs,
+                }
             }
         }
     }
 
     /// Resolves an `include`; `None` when the target does not exist.
-    fn resolve(&mut self, grammar: usize, include: &str, repos: &[&'a Repository]) -> Option<RuleId> {
+    fn resolve(
+        &mut self,
+        grammar: usize,
+        include: &str,
+        repos: &[&'a Repository],
+    ) -> Option<RuleId> {
         match include {
             "$self" => return Some(self.self_rule(grammar)),
             "$base" => return Some(self.self_rule(0)),
             _ => {}
         }
         if let Some(name) = include.strip_prefix('#') {
-            let raw = repos.iter().rev().find_map(|repo| repo.get(name).copied())?;
+            let raw = repos
+                .iter()
+                .rev()
+                .find_map(|repo| repo.get(name).copied())?;
             return Some(self.raw_rule(grammar, raw, repos));
         }
         let (scope, rule) = match include.split_once('#') {
@@ -511,7 +578,12 @@ impl<'a> Linker<'a> {
 
     /// Resolves a `patterns` list; also returns its length before
     /// resolution (disabled rules excluded).
-    fn patterns(&mut self, grammar: usize, list: &[RawPattern], repos: &[&'a Repository]) -> (Vec<RuleId>, usize) {
+    fn patterns(
+        &mut self,
+        grammar: usize,
+        list: &[RawPattern],
+        repos: &[&'a Repository],
+    ) -> (Vec<RuleId>, usize) {
         let mut out = Vec::new();
         let mut count = 0;
         for pattern in list {
@@ -521,7 +593,11 @@ impl<'a> Linker<'a> {
                     out.extend(self.resolve(grammar, include, repos));
                 }
                 RawPattern::Rule(raw) => {
-                    if self.grammars[grammar].rules.get(*raw).is_some_and(|r| r.disabled) {
+                    if self.grammars[grammar]
+                        .rules
+                        .get(*raw)
+                        .is_some_and(|r| r.disabled)
+                    {
                         continue;
                     }
                     count += 1;
@@ -532,13 +608,25 @@ impl<'a> Linker<'a> {
         (out, count)
     }
 
-    fn captures(&mut self, grammar: usize, captures: Option<&RawCaptures>, repos: &[&'a Repository]) -> Captures {
-        let Some(captures) = captures else { return Vec::new() };
+    fn captures(
+        &mut self,
+        grammar: usize,
+        captures: Option<&RawCaptures>,
+        repos: &[&'a Repository],
+    ) -> Captures {
+        let Some(captures) = captures else {
+            return Vec::new();
+        };
         let len = captures.last().map_or(0, |(n, _)| n + 1);
         let mut out: Captures = (0..len).map(|_| None).collect();
         for &(n, raw) in captures {
-            let Some(rule) = self.grammars[grammar].rules.get(raw) else { continue };
-            let retokenize = rule.patterns.is_some().then(|| self.raw_rule(grammar, raw, repos));
+            let Some(rule) = self.grammars[grammar].rules.get(raw) else {
+                continue;
+            };
+            let retokenize = rule
+                .patterns
+                .is_some()
+                .then(|| self.raw_rule(grammar, raw, repos));
             out[n] = Some(CaptureRule {
                 name: Name::new(rule.name.as_deref()),
                 content_name: Name::new(rule.content_name.as_deref()),
@@ -553,7 +641,10 @@ impl<'a> Linker<'a> {
         let (rule, count) = match job.source {
             JobSource::SelfRule => {
                 let (patterns, count) = self.patterns(job.grammar, &grammar.patterns, &job.repos);
-                (Rule::new(None, None, RuleKind::IncludeOnly { patterns }), Some(count))
+                (
+                    Rule::new(None, None, RuleKind::IncludeOnly { patterns }),
+                    Some(count),
+                )
             }
             JobSource::Raw(raw) => match grammar.rules.get(raw) {
                 Some(raw_rule) => self.build_raw(job.grammar, raw_rule, job.repos),
@@ -566,7 +657,12 @@ impl<'a> Linker<'a> {
         self.rules[job.rule] = rule;
     }
 
-    fn build_raw(&mut self, grammar: usize, r: &'a RawRule, mut repos: Vec<&'a Repository>) -> (Rule, Option<usize>) {
+    fn build_raw(
+        &mut self,
+        grammar: usize,
+        r: &'a RawRule,
+        mut repos: Vec<&'a Repository>,
+    ) -> (Rule, Option<usize>) {
         if let Some(repo) = &r.repository {
             repos.push(repo);
         }
@@ -575,7 +671,10 @@ impl<'a> Linker<'a> {
         if let Some(source) = &r.match_ {
             let pattern = self.pattern(source);
             let captures = self.captures(grammar, r.captures.as_ref(), &repos);
-            return (Rule::new(name, content_name, RuleKind::Match { pattern, captures }), None);
+            return (
+                Rule::new(name, content_name, RuleKind::Match { pattern, captures }),
+                None,
+            );
         }
         let Some(begin) = &r.begin else {
             let include;
@@ -588,24 +687,40 @@ impl<'a> Linker<'a> {
                 (None, None) => &[],
             };
             let (patterns, count) = self.patterns(grammar, list, &repos);
-            return (Rule::new(name, content_name, RuleKind::IncludeOnly { patterns }), Some(count));
+            return (
+                Rule::new(name, content_name, RuleKind::IncludeOnly { patterns }),
+                Some(count),
+            );
         };
         let begin = self.pattern(begin);
-        let (patterns, count) = self.patterns(grammar, r.patterns.as_deref().unwrap_or(&[]), &repos);
-        let begin_captures = self.captures(grammar, r.begin_captures.as_ref().or(r.captures.as_ref()), &repos);
+        let (patterns, count) =
+            self.patterns(grammar, r.patterns.as_deref().unwrap_or(&[]), &repos);
+        let begin_captures = self.captures(
+            grammar,
+            r.begin_captures.as_ref().or(r.captures.as_ref()),
+            &repos,
+        );
         let kind = match &r.while_ {
             Some(while_) => RuleKind::BeginWhile {
                 begin,
                 begin_captures,
                 while_: self.end_pattern(Some(while_)),
-                while_captures: self.captures(grammar, r.while_captures.as_ref().or(r.captures.as_ref()), &repos),
+                while_captures: self.captures(
+                    grammar,
+                    r.while_captures.as_ref().or(r.captures.as_ref()),
+                    &repos,
+                ),
                 patterns,
             },
             None => RuleKind::BeginEnd {
                 begin,
                 begin_captures,
                 end: self.end_pattern(r.end.as_deref()),
-                end_captures: self.captures(grammar, r.end_captures.as_ref().or(r.captures.as_ref()), &repos),
+                end_captures: self.captures(
+                    grammar,
+                    r.end_captures.as_ref().or(r.captures.as_ref()),
+                    &repos,
+                ),
                 apply_end_last: r.apply_end_pattern_last,
                 patterns,
             },
@@ -656,7 +771,10 @@ mod tests {
         assert_eq!(replace_captures("entity.$1.x", text, &g), "entity.Foo.x");
         assert_eq!(replace_captures("a.${1:/downcase}", text, &g), "a.foo");
         assert_eq!(replace_captures("a.${1:/upcase}.$2", text, &g), "a.FOO.");
-        assert_eq!(replace_captures("a.$7 $ ${x} ${1:/nope}", text, &g), "a.$7 $ ${x} ${1:/nope}");
+        assert_eq!(
+            replace_captures("a.$7 $ ${x} ${1:/nope}", text, &g),
+            "a.$7 $ ${x} ${1:/nope}"
+        );
         let name = Name::new(Some(" meta.$1   string ")).unwrap();
         let mut out = Vec::new();
         name.push_scopes("Foo", &groups(&[Some((0, 3)), Some((0, 3))]), &mut out);

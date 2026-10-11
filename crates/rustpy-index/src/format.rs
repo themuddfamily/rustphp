@@ -27,7 +27,9 @@ use std::path::PathBuf;
 
 use crate::extract::{SymbolKind, STORED_FLAGS};
 use crate::hash::ContentHash;
-use crate::index::{FileRec, IndexMeta, Root, RootKind, Strings, SymRec, SymbolIndex, FILE_STORED_FLAGS, NONE};
+use crate::index::{
+    FileRec, IndexMeta, Root, RootKind, Strings, SymRec, SymbolIndex, FILE_STORED_FLAGS, NONE,
+};
 
 pub const MAGIC: [u8; 8] = *b"RPYIDX\r\n";
 /// Layout of index files.
@@ -99,10 +101,12 @@ pub fn encode(index: &SymbolIndex) -> Vec<u8> {
 /// Reads only the header of an index file: its metadata.
 pub fn read_meta(mut r: impl Read) -> Result<IndexMeta, FormatError> {
     let mut head = [0u8; 20];
-    r.read_exact(&mut head).map_err(|_| FormatError::NotAnIndex)?;
+    r.read_exact(&mut head)
+        .map_err(|_| FormatError::NotAnIndex)?;
     let meta_len = check_header(&head)?;
     let mut meta = vec![0u8; meta_len as usize];
-    r.read_exact(&mut meta).map_err(|_| damaged("truncated header"))?;
+    r.read_exact(&mut meta)
+        .map_err(|_| damaged("truncated header"))?;
     serde_json::from_slice(&meta).map_err(|e| damaged(format!("header: {e}")))
 }
 
@@ -124,10 +128,16 @@ fn check_header(head: &[u8; 20]) -> Result<u32, FormatError> {
 
 /// Deserializes an index written by [`encode`].
 pub fn decode(bytes: &[u8]) -> Result<SymbolIndex, FormatError> {
-    let head: &[u8; 20] = bytes.get(..20).and_then(|h| h.try_into().ok()).ok_or(FormatError::NotAnIndex)?;
+    let head: &[u8; 20] = bytes
+        .get(..20)
+        .and_then(|h| h.try_into().ok())
+        .ok_or(FormatError::NotAnIndex)?;
     let meta_len = check_header(head)? as usize;
-    let meta_bytes = bytes.get(20..20 + meta_len).ok_or_else(|| damaged("truncated header"))?;
-    let meta: IndexMeta = serde_json::from_slice(meta_bytes).map_err(|e| damaged(format!("header: {e}")))?;
+    let meta_bytes = bytes
+        .get(20..20 + meta_len)
+        .ok_or_else(|| damaged("truncated header"))?;
+    let meta: IndexMeta =
+        serde_json::from_slice(meta_bytes).map_err(|e| damaged(format!("header: {e}")))?;
     let body = inflate(&bytes[20 + meta_len..])?;
     decode_body(meta, &body)
 }
@@ -141,12 +151,18 @@ fn inflate(compressed: &[u8]) -> Result<Vec<u8>, FormatError> {
     let mut body = Vec::new();
     let mut chunk = vec![0u8; 64 << 10];
     loop {
-        let n = z.read(&mut chunk).map_err(|e| damaged(format!("body: {e}")))?;
+        let n = z
+            .read(&mut chunk)
+            .map_err(|e| damaged(format!("body: {e}")))?;
         if n == 0 {
             break;
         }
         body.extend_from_slice(&chunk[..n]);
-        let limit = MAX_BODY.min(z.total_in().saturating_mul(MAX_RATIO).saturating_add(RATIO_SLACK));
+        let limit = MAX_BODY.min(
+            z.total_in()
+                .saturating_mul(MAX_RATIO)
+                .saturating_add(RATIO_SLACK),
+        );
         if body.len() as u64 > limit {
             return Err(damaged("body too large"));
         }
@@ -171,7 +187,9 @@ fn inflate(compressed: &[u8]) -> Result<Vec<u8>, FormatError> {
 // Integers are unsigned LEB128 varints unless noted.
 
 fn encode_body(index: &SymbolIndex) -> Vec<u8> {
-    let mut w = Writer { out: Vec::with_capacity(index.strings.len() * 12 + index.symbols.len() * 8) };
+    let mut w = Writer {
+        out: Vec::with_capacity(index.strings.len() * 12 + index.symbols.len() * 8),
+    };
     w.uint(index.strings.len() as u64);
     for i in 0..index.strings.len() {
         w.string(index.strings.get(i as u32));
@@ -201,7 +219,11 @@ fn encode_body(index: &SymbolIndex) -> Vec<u8> {
             w.byte(s.kind.code());
             w.byte(s.flags & STORED_FLAGS);
             w.uint(s.line as u64);
-            w.uint(if s.parent == NONE { 0 } else { (s.parent - f.sym_start + 1) as u64 });
+            w.uint(if s.parent == NONE {
+                0
+            } else {
+                (s.parent - f.sym_start + 1) as u64
+            });
             w.uint(s.detail as u64);
             w.uint(s.origin as u64);
         }
@@ -224,7 +246,13 @@ fn decode_body(meta: IndexMeta, body: &[u8]) -> Result<SymbolIndex, FormatError>
         }
         strings.push(s);
     }
-    let sid = |v: u64| -> Result<u32, FormatError> { if (v as usize) < string_count { Ok(v as u32) } else { Err(damaged("bad string id")) } };
+    let sid = |v: u64| -> Result<u32, FormatError> {
+        if (v as usize) < string_count {
+            Ok(v as u32)
+        } else {
+            Err(damaged("bad string id"))
+        }
+    };
     let root_count = r.count(2, 0)?;
     let mut roots = Vec::with_capacity(root_count);
     for _ in 0..root_count {
@@ -245,7 +273,9 @@ fn decode_body(meta: IndexMeta, body: &[u8]) -> Result<SymbolIndex, FormatError>
         let module = sid(r.uint()?)?;
         let size = r.uint()?;
         let mtime_ns = unzigzag(r.uint()?);
-        let hash = ContentHash(u128::from_le_bytes(r.bytes(16)?.try_into().map_err(|_| damaged("hash"))?));
+        let hash = ContentHash(u128::from_le_bytes(
+            r.bytes(16)?.try_into().map_err(|_| damaged("hash"))?,
+        ));
         let flags = r.byte()? & FILE_STORED_FLAGS;
         let all_start = all_names.len() as u32;
         let all_len = r.count(1, 0)?;
@@ -256,7 +286,8 @@ fn decode_body(meta: IndexMeta, body: &[u8]) -> Result<SymbolIndex, FormatError>
         let sym_len = r.count(7, 0)?;
         for _ in 0..sym_len {
             let name = sid(r.uint()?)?;
-            let kind = SymbolKind::from_code(r.byte()?).ok_or_else(|| damaged("bad symbol kind"))?;
+            let kind =
+                SymbolKind::from_code(r.byte()?).ok_or_else(|| damaged("bad symbol kind"))?;
             let sflags = r.byte()? & STORED_FLAGS;
             let line = u32::try_from(r.uint()?).map_err(|_| damaged("bad line"))?;
             let parent = match r.uint()? {
@@ -266,14 +297,37 @@ fn decode_body(meta: IndexMeta, body: &[u8]) -> Result<SymbolIndex, FormatError>
             };
             let detail = sid(r.uint()?)?;
             let origin = sid(r.uint()?)?;
-            symbols.push(SymRec { name, detail, origin, file: fi as u32, line, parent, kind, flags: sflags });
+            symbols.push(SymRec {
+                name,
+                detail,
+                origin,
+                file: fi as u32,
+                line,
+                parent,
+                kind,
+                flags: sflags,
+            });
         }
-        files.push(FileRec { root: root as u32, rel, module, size, mtime_ns, hash, flags, all_start, all_len: all_len as u32, sym_start, sym_len: sym_len as u32 });
+        files.push(FileRec {
+            root: root as u32,
+            rel,
+            module,
+            size,
+            mtime_ns,
+            hash,
+            flags,
+            all_start,
+            all_len: all_len as u32,
+            sym_start,
+            sym_len: sym_len as u32,
+        });
     }
     if r.bytes(4)? != END || r.pos != body.len() {
         return Err(damaged("trailing data"));
     }
-    Ok(SymbolIndex::from_parts(meta, strings, roots, files, all_names, symbols))
+    Ok(SymbolIndex::from_parts(
+        meta, strings, roots, files, all_names, symbols,
+    ))
 }
 
 fn zigzag(v: i64) -> u64 {
@@ -318,7 +372,10 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn byte(&mut self) -> Result<u8, FormatError> {
-        let b = *self.data.get(self.pos).ok_or_else(|| damaged("truncated"))?;
+        let b = *self
+            .data
+            .get(self.pos)
+            .ok_or_else(|| damaged("truncated"))?;
         self.pos += 1;
         Ok(b)
     }
@@ -351,7 +408,11 @@ impl<'a> Reader<'a> {
     }
 
     fn bytes(&mut self, n: usize) -> Result<&'a [u8], FormatError> {
-        let end = self.pos.checked_add(n).filter(|e| *e <= self.data.len()).ok_or_else(|| damaged("truncated"))?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|e| *e <= self.data.len())
+            .ok_or_else(|| damaged("truncated"))?;
         let s = &self.data[self.pos..end];
         self.pos = end;
         Ok(s)
@@ -379,7 +440,14 @@ mod tests {
                 (1, "empty.py", ""),
             ],
         );
-        idx.set_meta(IndexMeta { label: "Python 3.12 (venv)".into(), owner: "/usr/bin/python3".into(), python_version: "3.12.3".into(), created: 1, updated: 2, ..Default::default() });
+        idx.set_meta(IndexMeta {
+            label: "Python 3.12 (venv)".into(),
+            owner: "/usr/bin/python3".into(),
+            python_version: "3.12.3".into(),
+            created: 1,
+            updated: 2,
+            ..Default::default()
+        });
         idx
     }
 
@@ -395,10 +463,16 @@ mod tests {
         // Derived tables are rebuilt: queries give the same answers.
         let score = crate::index::tests::score;
         let opts = crate::index::SearchOptions::default();
-        assert_eq!(back.search("dec", &opts, &score), idx.search("dec", &opts, &score));
+        assert_eq!(
+            back.search("dec", &opts, &score),
+            idx.search("dec", &opts, &score)
+        );
         assert_eq!(back.search("größe", &opts, &score).len(), 1);
         let m = |n: &str| n.contains('l');
-        assert_eq!(back.import_candidates("l", &m, 10), idx.import_candidates("l", &m, 10));
+        assert_eq!(
+            back.import_candidates("l", &m, 10),
+            idx.import_candidates("l", &m, 10)
+        );
         // An empty index too.
         let empty = SymbolIndex::empty(IndexMeta::default());
         assert!(decode(&encode(&empty)).unwrap().same_content(&empty));
@@ -408,11 +482,20 @@ mod tests {
     fn rejects_other_versions_and_damage() {
         let bytes = encode(&sample());
         assert_eq!(decode(b"").err(), Some(FormatError::NotAnIndex));
-        assert_eq!(decode(b"PK\x03\x04 a zip file, not an index").err(), Some(FormatError::NotAnIndex));
+        assert_eq!(
+            decode(b"PK\x03\x04 a zip file, not an index").err(),
+            Some(FormatError::NotAnIndex)
+        );
         let mut other = bytes.clone();
         other[12..16].copy_from_slice(&(SCHEMA_VERSION + 1).to_le_bytes());
-        assert_eq!(decode(&other).err(), Some(FormatError::Version(FORMAT_VERSION, SCHEMA_VERSION + 1)));
-        assert!(matches!(read_meta(&other[..]), Err(FormatError::Version(..))));
+        assert_eq!(
+            decode(&other).err(),
+            Some(FormatError::Version(FORMAT_VERSION, SCHEMA_VERSION + 1))
+        );
+        assert!(matches!(
+            read_meta(&other[..]),
+            Err(FormatError::Version(..))
+        ));
         // Truncated anywhere, or any byte of the body flipped: an error, never a panic.
         for cut in [21, bytes.len() / 2, bytes.len() - 1] {
             assert!(decode(&bytes[..cut]).is_err(), "cut at {cut}");
@@ -429,7 +512,10 @@ mod tests {
         z.write_all(&vec![0u8; 8 << 20]).unwrap();
         bomb.extend(z.finish().unwrap());
         assert!(bomb.len() < 64 << 10);
-        assert_eq!(decode(&bomb).err(), Some(FormatError::Damaged("body too large".into())));
+        assert_eq!(
+            decode(&bomb).err(),
+            Some(FormatError::Damaged("body too large".into()))
+        );
     }
 
     #[test]
@@ -437,7 +523,10 @@ mod tests {
         let bytes = encode(&sample());
         let mut padded = bytes.clone();
         padded.extend(std::iter::repeat_n(0u8, 4096));
-        assert_eq!(decode(&padded).err(), Some(FormatError::Damaged("data after the body".into())));
+        assert_eq!(
+            decode(&padded).err(),
+            Some(FormatError::Damaged("data after the body".into()))
+        );
         // The reviewed attack: 64 MB of empty strings compressed to ~64 KB and
         // padded to 1 MB (the limit came from the padded size): refused after
         // a few MB of body, not after allocating gigabytes.
@@ -453,19 +542,50 @@ mod tests {
         assert!(hostile.len() < 1 << 20);
         hostile.resize(1 << 20, 0);
         let started = std::time::Instant::now();
-        assert_eq!(decode(&hostile).err(), Some(FormatError::Damaged("body too large".into())));
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(
+            decode(&hostile).err(),
+            Some(FormatError::Damaged("body too large".into()))
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
     fn overflowing_varints_are_rejected() {
         let mut bytes = vec![0xff; 9];
         bytes.push(1);
-        assert_eq!(Reader { data: &bytes, pos: 0 }.uint().unwrap(), u64::MAX);
+        assert_eq!(
+            Reader {
+                data: &bytes,
+                pos: 0
+            }
+            .uint()
+            .unwrap(),
+            u64::MAX
+        );
         bytes[9] = 2;
-        assert_eq!(Reader { data: &bytes, pos: 0 }.uint().err(), Some(damaged("bad number")));
+        assert_eq!(
+            Reader {
+                data: &bytes,
+                pos: 0
+            }
+            .uint()
+            .err(),
+            Some(damaged("bad number"))
+        );
         bytes[9] = 0x81;
-        assert_eq!(Reader { data: &bytes, pos: 0 }.uint().err(), Some(damaged("bad number")));
+        assert_eq!(
+            Reader {
+                data: &bytes,
+                pos: 0
+            }
+            .uint()
+            .err(),
+            Some(damaged("bad number"))
+        );
     }
 
     #[test]
@@ -483,12 +603,18 @@ mod tests {
             w.out
         };
         assert!(decode_body(meta.clone(), &body(&["", "a", "bc"])).is_ok());
-        assert_eq!(decode_body(meta.clone(), &body(&["", "a", ""])).err(), Some(FormatError::Damaged("empty string".into())));
+        assert_eq!(
+            decode_body(meta.clone(), &body(&["", "a", ""])).err(),
+            Some(FormatError::Damaged("empty string".into()))
+        );
         // A count of strings that cannot take two bytes each is refused before anything is allocated.
         let mut w = Writer { out: Vec::new() };
         w.uint(1000);
         w.out.extend(std::iter::repeat_n(0u8, 1500));
-        assert_eq!(decode_body(meta, &w.out).err(), Some(FormatError::Damaged("count exceeds data".into())));
+        assert_eq!(
+            decode_body(meta, &w.out).err(),
+            Some(FormatError::Damaged("count exceeds data".into()))
+        );
     }
 
     #[test]
@@ -496,9 +622,18 @@ mod tests {
         // Hand-made bodies with bad ids and counts (valid zlib, valid header).
         let meta = IndexMeta::default();
         let check = |body: &[u8]| decode_body(meta.clone(), body).err();
-        assert!(matches!(check(&[0xff, 0xff, 0xff, 0xff, 0x0f]), Some(FormatError::Damaged(_))), "a huge string count");
+        assert!(
+            matches!(
+                check(&[0xff, 0xff, 0xff, 0xff, 0x0f]),
+                Some(FormatError::Damaged(_))
+            ),
+            "a huge string count"
+        );
         // One string, no roots, one file pointing at root 0.
-        assert!(matches!(check(&[1, 0, 0, 1, 0]), Some(FormatError::Damaged(_))));
+        assert!(matches!(
+            check(&[1, 0, 0, 1, 0]),
+            Some(FormatError::Damaged(_))
+        ));
         // One string, one root, one file with a rel id out of range.
         let mut w = Writer { out: Vec::new() };
         w.uint(1);

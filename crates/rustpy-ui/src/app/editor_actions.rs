@@ -10,7 +10,10 @@ use super::*;
 /// Text on the system clipboard (`None` when it is empty or unavailable).
 fn read_system_clipboard() -> Option<String> {
     let mut cb = arboard::Clipboard::new().ok()?;
-    cb.get_text().ok().map(|t| t.replace("\r\n", "\n")).filter(|t| !t.is_empty())
+    cb.get_text()
+        .ok()
+        .map(|t| t.replace("\r\n", "\n"))
+        .filter(|t| !t.is_empty())
 }
 
 impl IdeApp {
@@ -30,10 +33,16 @@ impl IdeApp {
 
     /// Cut / Copy / Paste on the active editor.
     pub(super) fn clipboard_action(&mut self, action: Action, ctx: &egui::Context) {
-        let Some(i) = self.active.filter(|&i| i < self.tabs.len()) else { return };
+        let Some(i) = self.active.filter(|&i| i < self.tabs.len()) else {
+            return;
+        };
         match action {
             Action::Cut | Action::Copy => {
-                let text = if action == Action::Cut { self.tabs[i].state.cut() } else { self.tabs[i].state.copy_text() };
+                let text = if action == Action::Cut {
+                    self.tabs[i].state.cut()
+                } else {
+                    self.tabs[i].state.copy_text()
+                };
                 if text.is_empty() {
                     return;
                 }
@@ -58,7 +67,12 @@ impl IdeApp {
 
     /// A clipboard chord pressed while another widget (a text field) has the
     /// keyboard focus becomes egui's own clipboard event for that widget.
-    pub(super) fn forward_clipboard_chord(ui: &mut egui::Ui, action: Action, key: egui::Key, mods: egui::Modifiers) {
+    pub(super) fn forward_clipboard_chord(
+        ui: &mut egui::Ui,
+        action: Action,
+        key: egui::Key,
+        mods: egui::Modifiers,
+    ) {
         let event = match action {
             Action::Cut => Some(egui::Event::Cut),
             Action::Copy => Some(egui::Event::Copy),
@@ -85,7 +99,14 @@ impl IdeApp {
         if action == Action::Escape && self.find.visible {
             self.close_find_bar();
         }
-        if action == Action::Enter && self.settings.editor.insert_docstring_stub && self.active == Some(i) && self.tabs.get_mut(i).is_some_and(|t| t.state.prepare_docstring_stub()) {
+        if action == Action::Enter
+            && self.settings.editor.insert_docstring_stub
+            && self.active == Some(i)
+            && self
+                .tabs
+                .get_mut(i)
+                .is_some_and(|t| t.state.prepare_docstring_stub())
+        {
             let version = self.tabs[i].state.doc.version();
             self.generate_docstring();
             if self.tabs[i].state.doc.version() != version {

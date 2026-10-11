@@ -29,9 +29,21 @@ mod stubs;
 
 pub use dialect::{default_dialect, dialect, Dialect, DIALECTS};
 pub use highlight::{highlight, COMMENT, KEY, KEYWORD, NUMBER, STRING, TAG, TAG_NAMES, VARIABLE};
-pub use matching::{definitions_for_step, find_step_definitions, match_step, match_step_kind, StepArgument};
-pub use model::{Background, BlockKind, Diagnostic, DocString, Examples, Feature, Rule, Scenario, Step, StepKeyword, StepKind, TableRow};
-pub use outline::{behave_outline_name, outline_steps_expanded, render_placeholders, OutlineExample};
+pub use matching::{
+    definitions_for_step, find_step_definitions, match_step, match_step_kind, StepArgument,
+};
+pub use model::{
+    Background, BlockKind, Diagnostic, DocString, Examples, Feature, Rule, Scenario, Step,
+    StepKeyword, StepKind, TableRow,
+};
+pub use outline::{
+    behave_outline_name, outline_steps_expanded, render_placeholders, OutlineExample,
+};
 pub use parser::parse;
-pub use stepdefs::{default_step_matcher, looks_like_step_module, scan_step_definitions, scan_step_definitions_with, BddFramework, Matcher, StepDef};
-pub use stubs::{pytest_bdd_step_stub, step_definition_stub, step_definition_stub_for, unresolved_steps};
+pub use stepdefs::{
+    default_step_matcher, looks_like_step_module, scan_step_definitions,
+    scan_step_definitions_with, BddFramework, Matcher, StepDef,
+};
+pub use stubs::{
+    pytest_bdd_step_stub, step_definition_stub, step_definition_stub_for, unresolved_steps,
+};

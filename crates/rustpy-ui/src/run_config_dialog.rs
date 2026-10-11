@@ -39,7 +39,13 @@ pub enum NewKind {
 }
 
 impl NewKind {
-    pub const ALL: [NewKind; 5] = [NewKind::Python, NewKind::Pytest, NewKind::Unittest, NewKind::Doctest, NewKind::Shell];
+    pub const ALL: [NewKind; 5] = [
+        NewKind::Python,
+        NewKind::Pytest,
+        NewKind::Unittest,
+        NewKind::Doctest,
+        NewKind::Shell,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -59,13 +65,51 @@ fn names(store: &RunConfigStore) -> Vec<&str> {
 /// A new permanent configuration of `kind` with a unique name.
 pub fn new_config(kind: NewKind, store: &RunConfigStore, root: &Path) -> RunConfig {
     let (base, kind_value, parameters) = match kind {
-        NewKind::Python => ("Unnamed", RunConfigKind::Python { script: PathBuf::new() }, String::new()),
-        NewKind::Pytest => ("pytest", RunConfigKind::Pytest { target: String::new(), keywords: String::new() }, String::new()),
-        NewKind::Unittest => ("Unittests", RunConfigKind::Unittest { target: String::new() }, String::new()),
-        NewKind::Doctest => ("Doctests", RunConfigKind::PythonModule { module: "doctest".into() }, "-v".to_string()),
-        NewKind::Shell => ("Shell Script", RunConfigKind::ShellScript { script: PathBuf::new() }, String::new()),
+        NewKind::Python => (
+            "Unnamed",
+            RunConfigKind::Python {
+                script: PathBuf::new(),
+            },
+            String::new(),
+        ),
+        NewKind::Pytest => (
+            "pytest",
+            RunConfigKind::Pytest {
+                target: String::new(),
+                keywords: String::new(),
+            },
+            String::new(),
+        ),
+        NewKind::Unittest => (
+            "Unittests",
+            RunConfigKind::Unittest {
+                target: String::new(),
+            },
+            String::new(),
+        ),
+        NewKind::Doctest => (
+            "Doctests",
+            RunConfigKind::PythonModule {
+                module: "doctest".into(),
+            },
+            "-v".to_string(),
+        ),
+        NewKind::Shell => (
+            "Shell Script",
+            RunConfigKind::ShellScript {
+                script: PathBuf::new(),
+            },
+            String::new(),
+        ),
     };
-    RunConfig { name: RunConfig::unique_name(base, &names(store)), kind: kind_value, parameters, working_dir: Some(root.to_path_buf()), temporary: false, ..Default::default() }
+    RunConfig {
+        name: RunConfig::unique_name(base, &names(store)),
+        kind: kind_value,
+        parameters,
+        working_dir: Some(root.to_path_buf()),
+        temporary: false,
+        ..Default::default()
+    }
 }
 
 /// Adds a copy of the configuration `name` ("name (1)", permanent) and selects it.
@@ -74,7 +118,12 @@ pub fn copy_config(store: &mut RunConfigStore, name: &str) -> Option<String> {
     copy.name = RunConfig::unique_name(name, &names(store));
     copy.temporary = false;
     let new_name = copy.name.clone();
-    let pos = store.configs.iter().position(|c| c.name == name).map(|i| i + 1).unwrap_or(store.configs.len());
+    let pos = store
+        .configs
+        .iter()
+        .position(|c| c.name == name)
+        .map(|i| i + 1)
+        .unwrap_or(store.configs.len());
     store.configs.insert(pos, copy);
     store.selected = Some(new_name.clone());
     Some(new_name)
@@ -89,13 +138,23 @@ pub fn validate(cfg: &RunConfig, store: &RunConfigStore, root: &Path) -> Option<
         return Some(format!("Another configuration is named '{}'", cfg.name));
     }
     match &cfg.kind {
-        RunConfigKind::Python { script } if script.as_os_str().is_empty() => return Some("Specify the script path".into()),
-        RunConfigKind::PythonModule { module } if module.trim().is_empty() => return Some("Specify the module name".into()),
-        RunConfigKind::ShellScript { script } if script.as_os_str().is_empty() => return Some("Specify the shell script".into()),
+        RunConfigKind::Python { script } if script.as_os_str().is_empty() => {
+            return Some("Specify the script path".into())
+        }
+        RunConfigKind::PythonModule { module } if module.trim().is_empty() => {
+            return Some("Specify the module name".into())
+        }
+        RunConfigKind::ShellScript { script } if script.as_os_str().is_empty() => {
+            return Some("Specify the shell script".into())
+        }
         RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. } => return None,
         _ => {}
     }
-    if cfg.redirect_input.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+    if cfg
+        .redirect_input
+        .as_ref()
+        .is_some_and(|p| p.as_os_str().is_empty())
+    {
         return Some("Specify the file to redirect input from".into());
     }
     cfg.input_problem(root)
@@ -111,119 +170,203 @@ struct EditState {
 }
 
 fn env_rows(cfg: &RunConfig) -> Vec<(String, String)> {
-    cfg.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    cfg.env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 const FIELD_WIDTH: f32 = 420.0;
 
 /// Draws the dialog; `open` becomes false when it is closed.
-pub fn show(ctx: &egui::Context, theme: &UiTheme, store: &mut RunConfigStore, input: &DialogInput, open: &mut bool) -> Vec<RunCfgEvent> {
+pub fn show(
+    ctx: &egui::Context,
+    theme: &UiTheme,
+    store: &mut RunConfigStore,
+    input: &DialogInput,
+    open: &mut bool,
+) -> Vec<RunCfgEvent> {
     let mut events = Vec::new();
     let mut close = false;
     let state_id = egui::Id::new("run_config_dialog_state");
-    egui::Window::new("Run/Debug Configurations").collapsible(false).resizable(true).default_size([820.0, 560.0]).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).open(open).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.menu_button("+ Add", |ui| {
-                for kind in NewKind::ALL {
-                    if ui.button(kind.label()).clicked() {
-                        let cfg = new_config(kind, store, input.root);
-                        store.selected = Some(cfg.name.clone());
-                        store.configs.push(cfg);
-                        events.push(RunCfgEvent::Changed);
-                        ui.close();
-                    }
-                }
-            });
-            let selected = store.selected.clone().filter(|s| store.configs.iter().any(|c| &c.name == s));
-            if ui.add_enabled(selected.is_some(), egui::Button::new("− Remove")).clicked() {
-                if let Some(sel) = &selected {
-                    let idx = store.configs.iter().position(|c| &c.name == sel).unwrap_or(0);
-                    store.configs.retain(|c| &c.name != sel);
-                    store.selected = store.configs.get(idx.min(store.configs.len().saturating_sub(1))).map(|c| c.name.clone());
-                    events.push(RunCfgEvent::Changed);
-                }
-            }
-            if ui.add_enabled(selected.is_some(), egui::Button::new("Copy")).on_hover_text("Copy the configuration").clicked() {
-                if let Some(sel) = &selected {
-                    copy_config(store, sel);
-                    events.push(RunCfgEvent::Changed);
-                }
-            }
-        });
-        ui.separator();
-        ui.horizontal_top(|ui| {
-            // Configuration list.
-            ui.vertical(|ui| {
-                ui.set_width(200.0);
-                egui::ScrollArea::vertical().id_salt("run_cfg_list").max_height(440.0).show(ui, |ui| {
-                    let items: Vec<(String, &'static str, bool)> = store.configs.iter().map(|c| (c.name.clone(), c.kind_label(), c.temporary)).collect();
-                    for (name, kind, temp) in items {
-                        let sel = store.selected.as_deref() == Some(name.as_str());
-                        let text = egui::RichText::new(format!("{name}  ")).color(if temp { theme.text_dim } else { theme.text });
-                        let resp = ui.selectable_label(sel, text).on_hover_text(format!("{kind}{}", if temp { " (temporary)" } else { "" }));
-                        if resp.clicked() {
-                            store.selected = Some(name.clone());
+    egui::Window::new("Run/Debug Configurations")
+        .collapsible(false)
+        .resizable(true)
+        .default_size([820.0, 560.0])
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .open(open)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.menu_button("+ Add", |ui| {
+                    for kind in NewKind::ALL {
+                        if ui.button(kind.label()).clicked() {
+                            let cfg = new_config(kind, store, input.root);
+                            store.selected = Some(cfg.name.clone());
+                            store.configs.push(cfg);
+                            events.push(RunCfgEvent::Changed);
+                            ui.close();
                         }
                     }
-                    if store.configs.is_empty() {
-                        ui.label(egui::RichText::new("No configurations.\nUse + Add.").color(theme.text_dim));
-                    }
                 });
+                let selected = store
+                    .selected
+                    .clone()
+                    .filter(|s| store.configs.iter().any(|c| &c.name == s));
+                if ui
+                    .add_enabled(selected.is_some(), egui::Button::new("− Remove"))
+                    .clicked()
+                {
+                    if let Some(sel) = &selected {
+                        let idx = store
+                            .configs
+                            .iter()
+                            .position(|c| &c.name == sel)
+                            .unwrap_or(0);
+                        store.configs.retain(|c| &c.name != sel);
+                        store.selected = store
+                            .configs
+                            .get(idx.min(store.configs.len().saturating_sub(1)))
+                            .map(|c| c.name.clone());
+                        events.push(RunCfgEvent::Changed);
+                    }
+                }
+                if ui
+                    .add_enabled(selected.is_some(), egui::Button::new("Copy"))
+                    .on_hover_text("Copy the configuration")
+                    .clicked()
+                {
+                    if let Some(sel) = &selected {
+                        copy_config(store, sel);
+                        events.push(RunCfgEvent::Changed);
+                    }
+                }
             });
             ui.separator();
-            ui.vertical(|ui| {
-                let Some(sel) = store.selected.clone() else {
-                    ui.label(egui::RichText::new("Select or add a configuration").color(theme.text_dim));
-                    return;
-                };
-                let Some(idx) = store.configs.iter().position(|c| c.name == sel) else {
-                    ui.label(egui::RichText::new("Select or add a configuration").color(theme.text_dim));
-                    return;
-                };
-                let mut st: EditState = ctx.data_mut(|d| d.get_temp::<EditState>(state_id)).unwrap_or_default();
-                let staged: std::collections::BTreeMap<String, String> = st.env_rows.iter().filter(|(k, _)| !k.trim().is_empty()).map(|(k, v)| (k.trim().to_string(), v.clone())).collect();
-                if st.config != sel || staged != store.configs[idx].env {
-                    // Another configuration, or its variables changed elsewhere.
-                    st = EditState { config: sel.clone(), name: sel.clone(), env_rows: env_rows(&store.configs[idx]) };
-                }
-                let other_names: Vec<String> = store.configs.iter().enumerate().filter(|(i, _)| *i != idx).map(|(_, c)| c.name.clone()).collect();
-                let mut changed = false;
-                egui::ScrollArea::vertical().id_salt("run_cfg_form").max_height(440.0).show(ui, |ui| {
-                    let cfg = &mut store.configs[idx];
-                    changed |= form(ui, theme, cfg, &mut st, &other_names, input);
+            ui.horizontal_top(|ui| {
+                // Configuration list.
+                ui.vertical(|ui| {
+                    ui.set_width(200.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("run_cfg_list")
+                        .max_height(440.0)
+                        .show(ui, |ui| {
+                            let items: Vec<(String, &'static str, bool)> = store
+                                .configs
+                                .iter()
+                                .map(|c| (c.name.clone(), c.kind_label(), c.temporary))
+                                .collect();
+                            for (name, kind, temp) in items {
+                                let sel = store.selected.as_deref() == Some(name.as_str());
+                                let text = egui::RichText::new(format!("{name}  "))
+                                    .color(if temp { theme.text_dim } else { theme.text });
+                                let resp = ui.selectable_label(sel, text).on_hover_text(format!(
+                                    "{kind}{}",
+                                    if temp { " (temporary)" } else { "" }
+                                ));
+                                if resp.clicked() {
+                                    store.selected = Some(name.clone());
+                                }
+                            }
+                            if store.configs.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("No configurations.\nUse + Add.")
+                                        .color(theme.text_dim),
+                                );
+                            }
+                        });
                 });
-                if st.config != store.configs[idx].name {
-                    // Renamed: keep the selection on it.
-                    store.selected = Some(store.configs[idx].name.clone());
-                    st.config = store.configs[idx].name.clone();
-                }
-                if let Some(problem) = validate(&store.configs[idx], store, input.root) {
-                    ui.label(egui::RichText::new(format!("⚠ {problem}")).color(theme.warning));
-                }
-                ctx.data_mut(|d| d.insert_temp(state_id, st));
-                if changed {
-                    events.push(RunCfgEvent::Changed);
-                }
                 ui.separator();
-                ui.horizontal(|ui| {
-                    let cfg = &store.configs[idx];
-                    let runnable = validate(cfg, store, input.root).is_none();
-                    if ui.add_enabled(runnable, egui::Button::new(egui::RichText::new("▶ Run").color(theme.success))).clicked() {
-                        events.push(RunCfgEvent::Run(cfg.clone()));
-                        close = true;
+                ui.vertical(|ui| {
+                    let Some(sel) = store.selected.clone() else {
+                        ui.label(
+                            egui::RichText::new("Select or add a configuration")
+                                .color(theme.text_dim),
+                        );
+                        return;
+                    };
+                    let Some(idx) = store.configs.iter().position(|c| c.name == sel) else {
+                        ui.label(
+                            egui::RichText::new("Select or add a configuration")
+                                .color(theme.text_dim),
+                        );
+                        return;
+                    };
+                    let mut st: EditState = ctx
+                        .data_mut(|d| d.get_temp::<EditState>(state_id))
+                        .unwrap_or_default();
+                    let staged: std::collections::BTreeMap<String, String> = st
+                        .env_rows
+                        .iter()
+                        .filter(|(k, _)| !k.trim().is_empty())
+                        .map(|(k, v)| (k.trim().to_string(), v.clone()))
+                        .collect();
+                    if st.config != sel || staged != store.configs[idx].env {
+                        // Another configuration, or its variables changed elsewhere.
+                        st = EditState {
+                            config: sel.clone(),
+                            name: sel.clone(),
+                            env_rows: env_rows(&store.configs[idx]),
+                        };
                     }
-                    let debuggable = runnable && !matches!(cfg.kind, RunConfigKind::ShellScript { .. });
-                    if ui.add_enabled(debuggable, egui::Button::new("🐞 Debug")).clicked() {
-                        events.push(RunCfgEvent::Debug(cfg.clone()));
-                        close = true;
+                    let other_names: Vec<String> = store
+                        .configs
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != idx)
+                        .map(|(_, c)| c.name.clone())
+                        .collect();
+                    let mut changed = false;
+                    egui::ScrollArea::vertical()
+                        .id_salt("run_cfg_form")
+                        .max_height(440.0)
+                        .show(ui, |ui| {
+                            let cfg = &mut store.configs[idx];
+                            changed |= form(ui, theme, cfg, &mut st, &other_names, input);
+                        });
+                    if st.config != store.configs[idx].name {
+                        // Renamed: keep the selection on it.
+                        store.selected = Some(store.configs[idx].name.clone());
+                        st.config = store.configs[idx].name.clone();
                     }
-                    if ui.button("Close").clicked() {
-                        close = true;
+                    if let Some(problem) = validate(&store.configs[idx], store, input.root) {
+                        ui.label(egui::RichText::new(format!("⚠ {problem}")).color(theme.warning));
                     }
+                    ctx.data_mut(|d| d.insert_temp(state_id, st));
+                    if changed {
+                        events.push(RunCfgEvent::Changed);
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let cfg = &store.configs[idx];
+                        let runnable = validate(cfg, store, input.root).is_none();
+                        if ui
+                            .add_enabled(
+                                runnable,
+                                egui::Button::new(
+                                    egui::RichText::new("▶ Run").color(theme.success),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            events.push(RunCfgEvent::Run(cfg.clone()));
+                            close = true;
+                        }
+                        let debuggable =
+                            runnable && !matches!(cfg.kind, RunConfigKind::ShellScript { .. });
+                        if ui
+                            .add_enabled(debuggable, egui::Button::new("🐞 Debug"))
+                            .clicked()
+                        {
+                            events.push(RunCfgEvent::Debug(cfg.clone()));
+                            close = true;
+                        }
+                        if ui.button("Close").clicked() {
+                            close = true;
+                        }
+                    });
                 });
             });
         });
-    });
     if close {
         *open = false;
     }
@@ -232,7 +375,13 @@ pub fn show(ctx: &egui::Context, theme: &UiTheme, store: &mut RunConfigStore, in
 
 fn path_field(ui: &mut egui::Ui, path: &mut PathBuf, hint: &str) -> bool {
     let mut text = path.to_string_lossy().into_owned();
-    let changed = ui.add(egui::TextEdit::singleline(&mut text).desired_width(FIELD_WIDTH).hint_text(hint)).changed();
+    let changed = ui
+        .add(
+            egui::TextEdit::singleline(&mut text)
+                .desired_width(FIELD_WIDTH)
+                .hint_text(hint),
+        )
+        .changed();
     if changed {
         *path = PathBuf::from(text);
     }
@@ -240,9 +389,19 @@ fn path_field(ui: &mut egui::Ui, path: &mut PathBuf, hint: &str) -> bool {
 }
 
 /// The editable form of one configuration; returns true when it changed.
-fn form(ui: &mut egui::Ui, theme: &UiTheme, cfg: &mut RunConfig, st: &mut EditState, other_names: &[String], input: &DialogInput) -> bool {
+fn form(
+    ui: &mut egui::Ui,
+    theme: &UiTheme,
+    cfg: &mut RunConfig,
+    st: &mut EditState,
+    other_names: &[String],
+    input: &DialogInput,
+) -> bool {
     let mut changed = false;
-    let is_test = matches!(cfg.kind, RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. });
+    let is_test = matches!(
+        cfg.kind,
+        RunConfigKind::Pytest { .. } | RunConfigKind::Unittest { .. }
+    );
     let is_shell = matches!(cfg.kind, RunConfigKind::ShellScript { .. });
     egui::Grid::new("run_cfg_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label("Name:");
@@ -456,9 +615,27 @@ mod tests {
             assert_eq!(cfg.working_dir.as_deref(), Some(root));
             store.configs.push(cfg);
         }
-        let labels: Vec<(&str, &str)> = store.configs.iter().map(|c| (c.name.as_str(), c.kind_label())).collect();
-        assert_eq!(labels, vec![("Unnamed", "Python"), ("pytest", "pytest"), ("Unittests", "unittest"), ("Doctests", "Python"), ("Shell Script", "Shell")]);
-        assert_eq!(store.configs[3].kind, RunConfigKind::PythonModule { module: "doctest".into() });
+        let labels: Vec<(&str, &str)> = store
+            .configs
+            .iter()
+            .map(|c| (c.name.as_str(), c.kind_label()))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("Unnamed", "Python"),
+                ("pytest", "pytest"),
+                ("Unittests", "unittest"),
+                ("Doctests", "Python"),
+                ("Shell Script", "Shell")
+            ]
+        );
+        assert_eq!(
+            store.configs[3].kind,
+            RunConfigKind::PythonModule {
+                module: "doctest".into()
+            }
+        );
         assert_eq!(new_config(NewKind::Pytest, &store, root).name, "pytest (1)");
     }
 
@@ -468,8 +645,14 @@ mod tests {
         let mut cfg = RunConfig::for_pytest("tests", Path::new("/p"));
         cfg.env.insert("A".into(), "1".into());
         store.configs.push(cfg);
-        store.configs.push(RunConfig { name: "other".into(), ..Default::default() });
-        assert_eq!(copy_config(&mut store, "pytest in tests").as_deref(), Some("pytest in tests (1)"));
+        store.configs.push(RunConfig {
+            name: "other".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            copy_config(&mut store, "pytest in tests").as_deref(),
+            Some("pytest in tests (1)")
+        );
         assert_eq!(store.configs[1].name, "pytest in tests (1)");
         assert_eq!(store.configs[1].env.get("A").map(String::as_str), Some("1"));
         assert!(!store.configs[1].temporary, "copies are permanent");
@@ -480,24 +663,52 @@ mod tests {
     #[test]
     fn validation() {
         let mut store = RunConfigStore::default();
-        store.configs.push(RunConfig { name: "a".into(), kind: RunConfigKind::Python { script: PathBuf::new() }, ..Default::default() });
+        store.configs.push(RunConfig {
+            name: "a".into(),
+            kind: RunConfigKind::Python {
+                script: PathBuf::new(),
+            },
+            ..Default::default()
+        });
         let dir = crate::run_context::tests::ScratchDir::new("validate");
         let root = dir.0.as_path();
         std::fs::write(root.join("input.txt"), "1\n").unwrap();
-        assert_eq!(validate(&store.configs[0], &store, root).as_deref(), Some("Specify the script path"));
-        store.configs[0].kind = RunConfigKind::Python { script: "main.py".into() };
+        assert_eq!(
+            validate(&store.configs[0], &store, root).as_deref(),
+            Some("Specify the script path")
+        );
+        store.configs[0].kind = RunConfigKind::Python {
+            script: "main.py".into(),
+        };
         assert_eq!(validate(&store.configs[0], &store, root), None);
         // "Redirect input from" needs an existing file.
         store.configs[0].redirect_input = Some(PathBuf::new());
-        assert_eq!(validate(&store.configs[0], &store, root).as_deref(), Some("Specify the file to redirect input from"));
+        assert_eq!(
+            validate(&store.configs[0], &store, root).as_deref(),
+            Some("Specify the file to redirect input from")
+        );
         store.configs[0].redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(validate(&store.configs[0], &store, root).is_some_and(|p| p.contains("missing.txt")));
+        assert!(
+            validate(&store.configs[0], &store, root).is_some_and(|p| p.contains("missing.txt"))
+        );
         store.configs[0].redirect_input = Some(PathBuf::from("input.txt"));
         assert_eq!(validate(&store.configs[0], &store, root), None);
         store.configs.push(store.configs[0].clone());
-        assert!(validate(&store.configs[0], &store, root).unwrap().contains("Another configuration"));
-        let module = RunConfig { name: "m".into(), kind: RunConfigKind::PythonModule { module: " ".into() }, ..Default::default() };
-        assert_eq!(validate(&module, &store, root).as_deref(), Some("Specify the module name"));
-        assert_eq!(validate(&RunConfig::for_pytest("", Path::new("/p")), &store, root), None);
+        assert!(validate(&store.configs[0], &store, root)
+            .unwrap()
+            .contains("Another configuration"));
+        let module = RunConfig {
+            name: "m".into(),
+            kind: RunConfigKind::PythonModule { module: " ".into() },
+            ..Default::default()
+        };
+        assert_eq!(
+            validate(&module, &store, root).as_deref(),
+            Some("Specify the module name")
+        );
+        assert_eq!(
+            validate(&RunConfig::for_pytest("", Path::new("/p")), &store, root),
+            None
+        );
     }
 }

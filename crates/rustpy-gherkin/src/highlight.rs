@@ -42,7 +42,11 @@ pub fn highlight(src: &str) -> Vec<(Range<usize>, &'static str)> {
                     push(&mut out, c.clone(), COMMENT);
                 }
             }
-            Tok::Block { kind, keyword, name } => {
+            Tok::Block {
+                kind,
+                keyword,
+                name,
+            } => {
                 push(&mut out, keyword.clone(), KEYWORD);
                 if l.outline && matches!(kind, BlockKind::Scenario | BlockKind::ScenarioOutline) {
                     placeholders_only(src, name.clone(), &mut out);
@@ -52,8 +56,14 @@ pub fn highlight(src: &str) -> Vec<(Range<usize>, &'static str)> {
                 push(&mut out, keyword.clone(), KEYWORD);
                 step_text(src, text.clone(), l.outline, &mut out);
             }
-            Tok::DocOpen { delimiter, media, .. } => {
-                let end = if media.is_empty() { delimiter.end } else { media.end };
+            Tok::DocOpen {
+                delimiter, media, ..
+            } => {
+                let end = if media.is_empty() {
+                    delimiter.end
+                } else {
+                    media.end
+                };
                 push(&mut out, delimiter.start..end, STRING);
             }
             Tok::DocClose { delimiter } => push(&mut out, delimiter.clone(), STRING),
@@ -62,7 +72,11 @@ pub fn highlight(src: &str) -> Vec<(Range<usize>, &'static str)> {
                     with_placeholders(src, l.indent..l.trim_end, STRING, l.outline, &mut out);
                 }
             }
-            Tok::Row { cells, header, examples } => {
+            Tok::Row {
+                cells,
+                header,
+                examples,
+            } => {
                 for c in cells {
                     let cell = &src[c.clone()];
                     if *header {
@@ -116,7 +130,13 @@ fn placeholders_only(src: &str, r: Range<usize>, out: &mut Vec<(Range<usize>, &'
 }
 
 /// Spans `r` with `tag`, carving out `<placeholders>` as variables.
-fn with_placeholders(src: &str, r: Range<usize>, tag: &'static str, outline: bool, out: &mut Vec<(Range<usize>, &'static str)>) {
+fn with_placeholders(
+    src: &str,
+    r: Range<usize>,
+    tag: &'static str,
+    outline: bool,
+    out: &mut Vec<(Range<usize>, &'static str)>,
+) {
     if !outline {
         push(out, r, tag);
         return;
@@ -142,7 +162,12 @@ fn is_word_byte(b: u8) -> bool {
 }
 
 /// Step text: `"quoted"` arguments, numbers and (in outlines) placeholders.
-fn step_text(src: &str, r: Range<usize>, outline: bool, out: &mut Vec<(Range<usize>, &'static str)>) {
+fn step_text(
+    src: &str,
+    r: Range<usize>,
+    outline: bool,
+    out: &mut Vec<(Range<usize>, &'static str)>,
+) {
     let bytes = src.as_bytes();
     let mut i = r.start;
     while i < r.end {
@@ -155,13 +180,18 @@ fn step_text(src: &str, r: Range<usize>, outline: bool, out: &mut Vec<(Range<usi
             }
         }
         if b == b'"' {
-            if let Some(close) = bytes[i + 1..r.end].iter().position(|&c| c == b'"').map(|p| i + 1 + p) {
+            if let Some(close) = bytes[i + 1..r.end]
+                .iter()
+                .position(|&c| c == b'"')
+                .map(|p| i + 1 + p)
+            {
                 with_placeholders(src, i..close + 1, STRING, outline, out);
                 i = close + 1;
                 continue;
             }
         }
-        let starts_number = b.is_ascii_digit() || (b == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) && i + 1 < r.end);
+        let starts_number = b.is_ascii_digit()
+            || (b == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) && i + 1 < r.end);
         let boundary_before = i == r.start || !is_word_byte(bytes[i - 1]) && bytes[i - 1] != b'.';
         if starts_number && boundary_before {
             let mut j = i + 1;
@@ -212,8 +242,16 @@ pub(crate) fn is_number(s: &str) -> bool {
     }
 }
 
-fn finish(src: &str, mut spans: Vec<(Range<usize>, &'static str)>) -> Vec<(Range<usize>, &'static str)> {
-    spans.retain(|(r, _)| r.start < r.end && r.end <= src.len() && src.is_char_boundary(r.start) && src.is_char_boundary(r.end));
+fn finish(
+    src: &str,
+    mut spans: Vec<(Range<usize>, &'static str)>,
+) -> Vec<(Range<usize>, &'static str)> {
+    spans.retain(|(r, _)| {
+        r.start < r.end
+            && r.end <= src.len()
+            && src.is_char_boundary(r.start)
+            && src.is_char_boundary(r.end)
+    });
     spans.sort_by_key(|(r, _)| (r.start, r.end));
     let mut out: Vec<(Range<usize>, &'static str)> = Vec::with_capacity(spans.len());
     let mut last_end = 0;
@@ -231,7 +269,10 @@ mod tests {
     use super::*;
 
     fn tagged(src: &str) -> Vec<(&str, &'static str)> {
-        highlight(src).into_iter().map(|(r, t)| (&src[r], t)).collect()
+        highlight(src)
+            .into_iter()
+            .map(|(r, t)| (&src[r], t))
+            .collect()
     }
 
     #[test]
@@ -293,7 +334,11 @@ mod tests {
     fn numbers_need_word_boundaries() {
         let src = "Feature: F\n Scenario: s\n  Given item42 and -3 and 1.5 and v2.0 and 3rd and \"x 1\"\n";
         let spans = tagged(src);
-        let numbers: Vec<&str> = spans.iter().filter(|(_, t)| *t == NUMBER).map(|(s, _)| *s).collect();
+        let numbers: Vec<&str> = spans
+            .iter()
+            .filter(|(_, t)| *t == NUMBER)
+            .map(|(s, _)| *s)
+            .collect();
         assert_eq!(numbers, vec!["-3", "1.5"]);
         assert!(spans.contains(&("\"x 1\"", STRING)));
     }
@@ -315,11 +360,22 @@ mod tests {
 
     #[test]
     fn invariants_on_garbage() {
-        for src in ["", "\n\n", "\"\"\"\nunterminated", "| a | <b", "@\n#\n|", "Feature:\u{fffd}ü\n Scenario Outline: <\n  Given <<x>> \"", "\r\n\tGiven x\r\n"] {
+        for src in [
+            "",
+            "\n\n",
+            "\"\"\"\nunterminated",
+            "| a | <b",
+            "@\n#\n|",
+            "Feature:\u{fffd}ü\n Scenario Outline: <\n  Given <<x>> \"",
+            "\r\n\tGiven x\r\n",
+        ] {
             let spans = highlight(src);
             let mut last = 0;
             for (r, t) in spans {
-                assert!(r.start >= last && r.start < r.end && r.end <= src.len(), "{src:?}");
+                assert!(
+                    r.start >= last && r.start < r.end && r.end <= src.len(),
+                    "{src:?}"
+                );
                 assert!(src.is_char_boundary(r.start) && src.is_char_boundary(r.end));
                 assert!(TAG_NAMES.contains(&t));
                 last = r.end;

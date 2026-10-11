@@ -25,7 +25,12 @@ fn status_widget_parts(room: f32, text_width: f32, spacing: f32) -> (bool, bool)
 /// `Some(true)` also those of the other project modules. A deliberate second
 /// press adds all of them. A first press that found nothing adds library names.
 /// Import searches run in the background, including the project fallback.
-pub(super) fn import_completion_scope(explicit: bool, second_press: bool, found_nothing: bool, prefix: &str) -> Option<bool> {
+pub(super) fn import_completion_scope(
+    explicit: bool,
+    second_press: bool,
+    found_nothing: bool,
+    prefix: &str,
+) -> Option<bool> {
     if !explicit || prefix.is_empty() {
         return None;
     }
@@ -49,14 +54,24 @@ pub(super) struct ImportCompletionJob {
 }
 
 impl ImportCompletionJob {
-    fn matches_editor(&self, path: Option<&Path>, version: u64, caret: TextSize, buffers: &[(PathBuf, u64)]) -> bool {
-        path == Some(self.path.as_path()) && version == self.version && caret == self.caret && buffers == self.buffers
+    fn matches_editor(
+        &self,
+        path: Option<&Path>,
+        version: u64,
+        caret: TextSize,
+        buffers: &[(PathBuf, u64)],
+    ) -> bool {
+        path == Some(self.path.as_path())
+            && version == self.version
+            && caret == self.caret
+            && buffers == self.buffers
     }
 }
 
 impl Drop for ImportCompletionJob {
     fn drop(&mut self) {
-        self.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -66,11 +81,22 @@ static IMPORT_SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Builds the project fallback on a worker. Unsaved text replaces disk text;
 /// excluded folders and attached content roots follow the project scope.
-fn project_import_inputs(analysis: &Analysis, scope: Option<&rustpy_search::ProjectScope>, buffers: Vec<(PathBuf, u64, String)>) -> (Analysis, Vec<PathBuf>) {
-    let resolver = rustpy_semantic::module::ModuleResolver::new(analysis.resolver.roots.clone(), analysis.resolver.search_paths.clone(), analysis.resolver.python_version).with_platform(&analysis.resolver.platform);
+fn project_import_inputs(
+    analysis: &Analysis,
+    scope: Option<&rustpy_search::ProjectScope>,
+    buffers: Vec<(PathBuf, u64, String)>,
+) -> (Analysis, Vec<PathBuf>) {
+    let resolver = rustpy_semantic::module::ModuleResolver::new(
+        analysis.resolver.roots.clone(),
+        analysis.resolver.search_paths.clone(),
+        analysis.resolver.python_version,
+    )
+    .with_platform(&analysis.resolver.platform);
     let snapshot = Analysis::new(resolver);
     snapshot.set_runtime_types((*analysis.runtime_types()).clone());
-    let mut files = scope.map(rustpy_search::project_files_in).unwrap_or_default();
+    let mut files = scope
+        .map(rustpy_search::project_files_in)
+        .unwrap_or_default();
     for (path, _, text) in buffers {
         if scope.is_none_or(|s| !s.contains(&path)) {
             continue;
@@ -96,36 +122,76 @@ enum IndexAction {
 
 impl IdeApp {
     /// Disk walks, parsing, and the lazy stdlib table all run off the UI thread.
-    pub(super) fn start_import_completion(&mut self, analysis: Arc<Analysis>, file: Arc<rustpy_semantic::FileInfo>, caret: TextSize, with_project: bool) {
+    pub(super) fn start_import_completion(
+        &mut self,
+        analysis: Arc<Analysis>,
+        file: Arc<rustpy_semantic::FileInfo>,
+        caret: TextSize,
+        with_project: bool,
+    ) {
         let scope = with_project.then(|| self.project_scope()).flatten();
         let snapshot = self.everywhere.index.clone();
         let start = usize::from(self.completion.prefix_start);
         let prefix = file.text[start..usize::from(caret)].to_string();
-        let buffers: Vec<_> = self.tabs.iter().filter(|t| t.state.doc.is_modified() && t.state.language == Language::Python).filter_map(|t| t.state.path.clone().filter(|p| scope.as_ref().is_some_and(|s| s.contains(p))).map(|p| (p, t.state.doc.version(), t.state.doc.text().to_string()))).collect();
-        let versions = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version()))).collect();
+        let buffers: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| t.state.doc.is_modified() && t.state.language == Language::Python)
+            .filter_map(|t| {
+                t.state
+                    .path
+                    .clone()
+                    .filter(|p| scope.as_ref().is_some_and(|s| s.contains(p)))
+                    .map(|p| (p, t.state.doc.version(), t.state.doc.text().to_string()))
+            })
+            .collect();
+        let versions = self
+            .tabs
+            .iter()
+            .filter(|t| t.state.language == Language::Python)
+            .filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version())))
+            .collect();
         let path = file.path.clone();
         let version = self.completion.doc_version;
         let (tx, rx) = crossbeam_channel::bounded(1);
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancelled = cancelled.clone();
-        let _ = std::thread::Builder::new().name("rustpy-import-completion".into()).stack_size(16 << 20).spawn(move || {
-            let _scan = IMPORT_SCAN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if worker_cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
-            }
-            let names = snapshot.import_names(&prefix, 200);
-            let (analysis, files) = project_import_inputs(&analysis, scope.as_ref(), buffers);
-            let id = analysis.set_file_text(&file.path, &file.text);
-            let Some(file) = analysis.file(id) else { return };
-            let result = rustpy_semantic::completion2::second_press_complete_with(&analysis, &file, caret, &files, &names);
-            let _ = tx.send(result);
+        let _ = std::thread::Builder::new()
+            .name("rustpy-import-completion".into())
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let _scan = IMPORT_SCAN
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if worker_cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let names = snapshot.import_names(&prefix, 200);
+                let (analysis, files) = project_import_inputs(&analysis, scope.as_ref(), buffers);
+                let id = analysis.set_file_text(&file.path, &file.text);
+                let Some(file) = analysis.file(id) else {
+                    return;
+                };
+                let result = rustpy_semantic::completion2::second_press_complete_with(
+                    &analysis, &file, caret, &files, &names,
+                );
+                let _ = tx.send(result);
+            });
+        self.import_completion = Some(ImportCompletionJob {
+            path,
+            version,
+            caret,
+            buffers: versions,
+            rx,
+            cancelled,
         });
-        self.import_completion = Some(ImportCompletionJob { path, version, caret, buffers: versions, rx, cancelled });
         self.set_status("Searching import suggestions…");
     }
 
     fn poll_import_completion(&mut self, ctx: &egui::Context) {
-        let Some(job) = self.import_completion.as_ref() else { return };
+        let Some(job) = self.import_completion.as_ref() else {
+            return;
+        };
         let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(crossbeam_channel::TryRecvError::Empty) => {
@@ -138,9 +204,22 @@ impl IdeApp {
             }
         };
         let job = self.import_completion.take().unwrap();
-        let versions: Vec<_> = self.tabs.iter().filter(|t| t.state.language == Language::Python).filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version()))).collect();
-        let valid = self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| job.matches_editor(t.state.path.as_deref(), t.state.doc.version(), t.state.primary().head(), &versions))
-            && self.completion.explicit && self.completion.doc_version == job.version && self.completion.caret == job.caret;
+        let versions: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| t.state.language == Language::Python)
+            .filter_map(|t| t.state.path.clone().map(|p| (p, t.state.doc.version())))
+            .collect();
+        let valid = self.active.and_then(|i| self.tabs.get(i)).is_some_and(|t| {
+            job.matches_editor(
+                t.state.path.as_deref(),
+                t.state.doc.version(),
+                t.state.primary().head(),
+                &versions,
+            )
+        }) && self.completion.explicit
+            && self.completion.doc_version == job.version
+            && self.completion.caret == job.caret;
         if !valid {
             return;
         }
@@ -150,9 +229,17 @@ impl IdeApp {
         }
         self.completion.visible = !self.completion.items.is_empty();
         if std::env::var("RUSTPY_DEBUG_COMPLETION").is_ok() {
-            log::info!("debug-completion: imports received valid={valid} items={} visible={}", self.completion.items.len(), self.completion.visible);
+            log::info!(
+                "debug-completion: imports received valid={valid} items={} visible={}",
+                self.completion.items.len(),
+                self.completion.visible
+            );
         }
-        self.set_status(if self.completion.visible { "Import suggestions ready" } else { "No suggestions" });
+        self.set_status(if self.completion.visible {
+            "Import suggestions ready"
+        } else {
+            "No suggestions"
+        });
     }
 
     /// Every frame: follows the project and its interpreter, starts due
@@ -160,15 +247,21 @@ impl IdeApp {
     pub(super) fn index_tick(&mut self, ctx: &egui::Context) {
         self.poll_import_completion(ctx);
         if let Some(p) = &self.project {
-            self.symbol_indexes.set_project_excluded(p.tree.excluded.iter());
+            self.symbol_indexes
+                .set_project_excluded(p.tree.excluded.iter());
         }
-        self.symbol_indexes.sync(self.project.as_ref().map(|p| p.root.as_path()), self.project.as_ref().and_then(|p| p.interpreter.as_ref()));
+        self.symbol_indexes.sync(
+            self.project.as_ref().map(|p| p.root.as_path()),
+            self.project.as_ref().and_then(|p| p.interpreter.as_ref()),
+        );
         self.symbol_indexes.maintain();
         self.symbol_indexes.poll();
         // Cheap: the snapshot only shares what the index jobs computed.
         let snapshot = self.symbol_indexes.snapshot();
         let current = &self.everywhere.index;
-        if snapshot.generation != current.generation || snapshot.library_pending != current.library_pending {
+        if snapshot.generation != current.generation
+            || snapshot.library_pending != current.library_pending
+        {
             self.everywhere.index = snapshot;
         }
         for m in std::mem::take(&mut self.symbol_indexes.messages) {
@@ -185,18 +278,45 @@ impl IdeApp {
     /// on the right, dropping its text, then its bar, rather than drawing over
     /// the status text.
     pub(super) fn index_status_widget(&mut self, ui: &mut egui::Ui) {
-        let Some(status) = self.symbol_indexes.status() else { return };
+        let Some(status) = self.symbol_indexes.status() else {
+            return;
+        };
         let room = ui.available_width() - ui.spacing().item_spacing.x;
-        let text_width = ui.painter().layout_no_wrap(status.text.clone(), egui::TextStyle::Body.resolve(ui.style()), Color32::WHITE).size().x;
-        let (show_text, show_bar) = status_widget_parts(room, text_width, ui.spacing().item_spacing.x);
-        let hover = format!("{} — symbol indexes; click for Settings › Tools › Shared Indexes", status.text);
+        let text_width = ui
+            .painter()
+            .layout_no_wrap(
+                status.text.clone(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                Color32::WHITE,
+            )
+            .size()
+            .x;
+        let (show_text, show_bar) =
+            status_widget_parts(room, text_width, ui.spacing().item_spacing.x);
+        let hover = format!(
+            "{} — symbol indexes; click for Settings › Tools › Shared Indexes",
+            status.text
+        );
         let mut clicked = false;
         if show_text {
-            clicked |= ui.add(egui::Label::new(egui::RichText::new(&status.text).color(self.theme.text_dim)).sense(Sense::click())).on_hover_text(&hover).clicked();
+            clicked |= ui
+                .add(
+                    egui::Label::new(egui::RichText::new(&status.text).color(self.theme.text_dim))
+                        .sense(Sense::click()),
+                )
+                .on_hover_text(&hover)
+                .clicked();
         }
         if show_bar {
-            let bar = egui::ProgressBar::new(status.fraction.unwrap_or(0.0)).desired_width(STATUS_BAR_WIDTH).desired_height(6.0).animate(status.fraction.is_none());
-            clicked |= ui.add(bar).interact(Sense::click()).on_hover_text(&hover).clicked();
+            let bar = egui::ProgressBar::new(status.fraction.unwrap_or(0.0))
+                .desired_width(STATUS_BAR_WIDTH)
+                .desired_height(6.0)
+                .animate(status.fraction.is_none());
+            clicked |= ui
+                .add(bar)
+                .interact(Sense::click())
+                .on_hover_text(&hover)
+                .clicked();
         }
         if clicked {
             self.settings_ui.page = settings_ui::SettingsPage::SharedIndexes;
@@ -213,17 +333,46 @@ impl IdeApp {
         ui.add_space(8.0);
         let mut action: Option<IndexAction> = None;
         let library = self.symbol_indexes.library_view();
-        index_section(ui, &theme, "Interpreter libraries", library.as_ref(), "No Python interpreter is selected for this project.", now, (IndexAction::RefreshLibrary, IndexAction::RebuildLibrary), &mut action);
+        index_section(
+            ui,
+            &theme,
+            "Interpreter libraries",
+            library.as_ref(),
+            "No Python interpreter is selected for this project.",
+            now,
+            (IndexAction::RefreshLibrary, IndexAction::RebuildLibrary),
+            &mut action,
+        );
         ui.add_space(6.0);
         let project = self.symbol_indexes.project_view();
-        index_section(ui, &theme, "Project", project.as_ref(), "No project is open.", now, (IndexAction::RefreshProject, IndexAction::RebuildProject), &mut action);
+        index_section(
+            ui,
+            &theme,
+            "Project",
+            project.as_ref(),
+            "No project is open.",
+            now,
+            (IndexAction::RefreshProject, IndexAction::RebuildProject),
+            &mut action,
+        );
         ui.add_space(8.0);
         ui.separator();
         ui.label(egui::RichText::new("Shared index bundles").strong());
         ui.label(dim("A bundle records the symbols of library files by their content. Imported here (or placed in a shared-indexes folder next to the RustPy executable), it lets RustPy skip parsing every file whose content it contains: export the standard library where it is indexed, and a fresh install indexes it without parsing."));
-        let version = library.as_ref().and_then(|v| v.index.as_ref()).map(|i| i.meta().python_version.clone()).or_else(|| self.symbol_indexes.library_target().map(|t| t.version.clone())).unwrap_or_default();
+        let version = library
+            .as_ref()
+            .and_then(|v| v.index.as_ref())
+            .map(|i| i.meta().python_version.clone())
+            .or_else(|| {
+                self.symbol_indexes
+                    .library_target()
+                    .map(|t| t.version.clone())
+            })
+            .unwrap_or_default();
         let page = &mut self.symbol_indexes.page;
-        let suggested = default_bundle_path(&version, page.include_packages).display().to_string();
+        let suggested = default_bundle_path(&version, page.include_packages)
+            .display()
+            .to_string();
         if page.export_path.is_empty() || page.export_path == page.export_default {
             page.export_path = suggested.clone();
         }
@@ -239,8 +388,18 @@ impl IdeApp {
         });
         ui.horizontal(|ui| {
             ui.label("Import:");
-            ui.add(egui::TextEdit::singleline(&mut page.import_path).desired_width(360.0).hint_text("path to a .rpidx bundle"));
-            if ui.add_enabled(!page.import_path.trim().is_empty(), egui::Button::new("Import")).clicked() {
+            ui.add(
+                egui::TextEdit::singleline(&mut page.import_path)
+                    .desired_width(360.0)
+                    .hint_text("path to a .rpidx bundle"),
+            );
+            if ui
+                .add_enabled(
+                    !page.import_path.trim().is_empty(),
+                    egui::Button::new("Import"),
+                )
+                .clicked()
+            {
                 action = Some(IndexAction::Import);
             }
         });
@@ -255,7 +414,14 @@ impl IdeApp {
         }
         let builtin = crate::symbol_index::builtin_bundle_dirs();
         if !builtin.is_empty() {
-            ui.label(dim(&format!("Built-in bundles: {}", builtin.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", "))));
+            ui.label(dim(&format!(
+                "Built-in bundles: {}",
+                builtin
+                    .iter()
+                    .map(|d| d.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
         }
         ui.add_space(8.0);
         ui.separator();
@@ -263,39 +429,75 @@ impl IdeApp {
         let dir = self.symbol_indexes.store().dir().to_path_buf();
         let listing = self.symbol_indexes.listing().to_vec();
         let total: u64 = listing.iter().filter(|s| !s.builtin).map(|s| s.size).sum();
-        ui.label(dim(&format!("{} · {} in {} file(s)", dir.display(), format_size(total), listing.iter().filter(|s| !s.builtin).count())));
+        ui.label(dim(&format!(
+            "{} · {} in {} file(s)",
+            dir.display(),
+            format_size(total),
+            listing.iter().filter(|s| !s.builtin).count()
+        )));
         if listing.is_empty() {
             ui.label(dim("No indexes are stored yet."));
         } else {
-            egui::Grid::new("stored_indexes").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
-                for h in ["Kind", "Name", "Python", "Files", "Symbols", "Size", "Updated", ""] {
-                    ui.label(egui::RichText::new(h).strong());
-                }
-                ui.end_row();
-                for s in &listing {
-                    let kind = if s.builtin { "Built-in bundle" } else { s.meta.kind.label() };
-                    ui.label(kind);
-                    match &s.error {
-                        Some(e) => {
-                            ui.label(egui::RichText::new(s.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).color(theme.warning)).on_hover_text(format!("{e}\n{}", s.path.display()));
-                        }
-                        None => {
-                            ui.label(&s.meta.label).on_hover_text(format!("{}\n{}", s.meta.owner, s.path.display()));
-                        }
-                    }
-                    ui.label(&s.meta.python_version);
-                    ui.label(group_digits(s.meta.files));
-                    ui.label(group_digits(s.meta.symbols));
-                    ui.label(format_size(s.size));
-                    ui.label(if s.error.is_some() { String::new() } else { format_age(s.meta.updated, now) });
-                    if s.builtin {
-                        ui.label(dim("read-only"));
-                    } else if ui.small_button("Delete").on_hover_text("Delete this index file (it is rebuilt when needed)").clicked() {
-                        action = Some(IndexAction::Delete(s.path.clone()));
+            egui::Grid::new("stored_indexes")
+                .striped(true)
+                .num_columns(8)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    for h in [
+                        "Kind", "Name", "Python", "Files", "Symbols", "Size", "Updated", "",
+                    ] {
+                        ui.label(egui::RichText::new(h).strong());
                     }
                     ui.end_row();
-                }
-            });
+                    for s in &listing {
+                        let kind = if s.builtin {
+                            "Built-in bundle"
+                        } else {
+                            s.meta.kind.label()
+                        };
+                        ui.label(kind);
+                        match &s.error {
+                            Some(e) => {
+                                ui.label(
+                                    egui::RichText::new(
+                                        s.path
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_default(),
+                                    )
+                                    .color(theme.warning),
+                                )
+                                .on_hover_text(format!("{e}\n{}", s.path.display()));
+                            }
+                            None => {
+                                ui.label(&s.meta.label).on_hover_text(format!(
+                                    "{}\n{}",
+                                    s.meta.owner,
+                                    s.path.display()
+                                ));
+                            }
+                        }
+                        ui.label(&s.meta.python_version);
+                        ui.label(group_digits(s.meta.files));
+                        ui.label(group_digits(s.meta.symbols));
+                        ui.label(format_size(s.size));
+                        ui.label(if s.error.is_some() {
+                            String::new()
+                        } else {
+                            format_age(s.meta.updated, now)
+                        });
+                        if s.builtin {
+                            ui.label(dim("read-only"));
+                        } else if ui
+                            .small_button("Delete")
+                            .on_hover_text("Delete this index file (it is rebuilt when needed)")
+                            .clicked()
+                        {
+                            action = Some(IndexAction::Delete(s.path.clone()));
+                        }
+                        ui.end_row();
+                    }
+                });
         }
         let Some(action) = action else { return };
         let indexes = &mut self.symbol_indexes;
@@ -306,7 +508,10 @@ impl IdeApp {
             IndexAction::RebuildProject => indexes.rebuild_project(),
             IndexAction::Delete(path) => match indexes.delete(&path) {
                 Ok(()) => self.settings_ui.message = Some(format!("Deleted {}", path.display())),
-                Err(e) => self.settings_ui.message = Some(format!("Cannot delete {}: {e}", path.display())),
+                Err(e) => {
+                    self.settings_ui.message =
+                        Some(format!("Cannot delete {}: {e}", path.display()))
+                }
             },
             IndexAction::Export => {
                 let dest = PathBuf::from(indexes.page.export_path.trim());
@@ -324,7 +529,16 @@ impl IdeApp {
 /// One of the two indexes in use: what it holds, the last refresh, a running
 /// job, and Refresh / Rebuild / Delete.
 #[allow(clippy::too_many_arguments)]
-fn index_section(ui: &mut egui::Ui, theme: &UiTheme, title: &str, view: Option<&IndexView>, missing: &str, now: u64, actions: (IndexAction, IndexAction), action: &mut Option<IndexAction>) {
+fn index_section(
+    ui: &mut egui::Ui,
+    theme: &UiTheme,
+    title: &str,
+    view: Option<&IndexView>,
+    missing: &str,
+    now: u64,
+    actions: (IndexAction, IndexAction),
+    action: &mut Option<IndexAction>,
+) {
     let dim = |t: String| egui::RichText::new(t).color(theme.text_dim);
     let Some(v) = view else {
         ui.label(egui::RichText::new(title).strong());
@@ -397,7 +611,11 @@ fn group_digits(n: u64) -> String {
 /// Adds "Import 'from m import X'" quick fixes from the interpreter's
 /// libraries to unresolved references, after the import fixes the
 /// inspections found (project modules, common stdlib names).
-pub(super) fn add_library_import_fixes(problems: &mut [Problem], file: &rustpy_semantic::db::FileInfo, index: &IndexSnapshot) {
+pub(super) fn add_library_import_fixes(
+    problems: &mut [Problem],
+    file: &rustpy_semantic::db::FileInfo,
+    index: &IndexSnapshot,
+) {
     if index.library.is_none() {
         return;
     }
@@ -405,9 +623,24 @@ pub(super) fn add_library_import_fixes(problems: &mut [Problem], file: &rustpy_s
         if p.diagnostic.code != "PyUnresolvedReferences" {
             continue;
         }
-        let Some(name) = p.diagnostic.message.strip_prefix("Unresolved reference '").and_then(|r| r.strip_suffix('\'')) else { continue };
-        let mut at = p.fixes.iter().rposition(|f| f.title.starts_with("Import ")).map_or(0, |i| i + 1);
-        let mut count = p.fixes.iter().filter(|f| f.title.starts_with("Import ")).count();
+        let Some(name) = p
+            .diagnostic
+            .message
+            .strip_prefix("Unresolved reference '")
+            .and_then(|r| r.strip_suffix('\''))
+        else {
+            continue;
+        };
+        let mut at = p
+            .fixes
+            .iter()
+            .rposition(|f| f.title.starts_with("Import "))
+            .map_or(0, |i| i + 1);
+        let mut count = p
+            .fixes
+            .iter()
+            .filter(|f| f.title.starts_with("Import "))
+            .count();
         for module in index.import_modules(name, MAX_IMPORT_FIXES) {
             if count >= MAX_IMPORT_FIXES {
                 break;
@@ -423,7 +656,13 @@ pub(super) fn add_library_import_fixes(problems: &mut [Problem], file: &rustpy_s
             if text.is_empty() {
                 continue;
             }
-            p.fixes.insert(at, QuickFix { title, edits: vec![(range, text)] });
+            p.fixes.insert(
+                at,
+                QuickFix {
+                    title,
+                    edits: vec![(range, text)],
+                },
+            );
             at += 1;
             count += 1;
         }
@@ -447,10 +686,19 @@ mod tests {
     #[test]
     fn only_a_second_ctrl_space_parses_project_modules() {
         // A first press that found nothing: library and stdlib names at once.
-        assert_eq!(import_completion_scope(true, false, true, "Fanc"), Some(false));
+        assert_eq!(
+            import_completion_scope(true, false, true, "Fanc"),
+            Some(false)
+        );
         // A deliberate second press (the lookup open, or nothing found at the same caret): everything.
-        assert_eq!(import_completion_scope(true, true, false, "Fanc"), Some(true));
-        assert_eq!(import_completion_scope(true, true, true, "Fanc"), Some(true));
+        assert_eq!(
+            import_completion_scope(true, true, false, "Fanc"),
+            Some(true)
+        );
+        assert_eq!(
+            import_completion_scope(true, true, true, "Fanc"),
+            Some(true)
+        );
         // A first press with results, completion while typing, no prefix: nothing to import.
         assert_eq!(import_completion_scope(true, false, false, "Fanc"), None);
         assert_eq!(import_completion_scope(false, false, true, "Fanc"), None);
@@ -461,8 +709,18 @@ mod tests {
     fn import_results_require_the_same_editor_snapshots_and_cancel_on_drop() {
         let (_tx, rx) = crossbeam_channel::bounded(1);
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let buffers = vec![(PathBuf::from("main.py"), 2), (PathBuf::from("models.py"), 4)];
-        let job = ImportCompletionJob { path: PathBuf::from("main.py"), version: 2, caret: TextSize::new(5), buffers: buffers.clone(), rx, cancelled: cancelled.clone() };
+        let buffers = vec![
+            (PathBuf::from("main.py"), 2),
+            (PathBuf::from("models.py"), 4),
+        ];
+        let job = ImportCompletionJob {
+            path: PathBuf::from("main.py"),
+            version: 2,
+            caret: TextSize::new(5),
+            buffers: buffers.clone(),
+            rx,
+            cancelled: cancelled.clone(),
+        };
         assert!(job.matches_editor(Some(Path::new("main.py")), 2, TextSize::new(5), &buffers));
         assert!(!job.matches_editor(Some(Path::new("other.py")), 2, TextSize::new(5), &buffers));
         assert!(!job.matches_editor(Some(Path::new("main.py")), 3, TextSize::new(5), &buffers));
@@ -470,7 +728,12 @@ mod tests {
         let mut changed = buffers.clone();
         changed[1].1 += 1;
         assert!(!job.matches_editor(Some(Path::new("main.py")), 2, TextSize::new(5), &changed));
-        assert!(!job.matches_editor(Some(Path::new("main.py")), 2, TextSize::new(5), &buffers[..1]));
+        assert!(!job.matches_editor(
+            Some(Path::new("main.py")),
+            2,
+            TextSize::new(5),
+            &buffers[..1]
+        ));
         drop(job);
         assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
     }
@@ -486,28 +749,91 @@ mod tests {
         std::fs::write(&exported, "from helpers import FancyHelper\n").unwrap();
         let excluded = root.join("generated");
         std::fs::create_dir(&excluded).unwrap();
-        std::fs::write(excluded.join("model.py"), "class FancyExcluded:\n    pass\n").unwrap();
+        std::fs::write(
+            excluded.join("model.py"),
+            "class FancyExcluded:\n    pass\n",
+        )
+        .unwrap();
         let attached = tempfile::tempdir().unwrap();
-        std::fs::write(attached.path().join("extra.py"), "class FancyAttached:\n    pass\n").unwrap();
-        let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(vec![root.to_path_buf(), attached.path().to_path_buf()], Vec::new(), (3, 12)));
+        std::fs::write(
+            attached.path().join("extra.py"),
+            "class FancyAttached:\n    pass\n",
+        )
+        .unwrap();
+        let db = Analysis::new(rustpy_semantic::module::ModuleResolver::new(
+            vec![root.to_path_buf(), attached.path().to_path_buf()],
+            Vec::new(),
+            (3, 12),
+        ));
         let path = root.join("main.py");
         let id = db.set_file_text(&path, "Fancy");
         let file = db.file(id).unwrap();
-        let scope = rustpy_search::ProjectScope::new(root).with_excluded([excluded.clone()]).with_content_roots([attached.path().to_path_buf()]);
-        let buffers = vec![(exported, 1, "from helpers import FancyHelper\n# unsaved comment\n".into()), (changed.clone(), 1, "class FancyUnsaved:\n    pass\n".into()), (excluded.join("model.py"), 1, "class FancySecret:\n    pass\n".into())];
+        let scope = rustpy_search::ProjectScope::new(root)
+            .with_excluded([excluded.clone()])
+            .with_content_roots([attached.path().to_path_buf()]);
+        let buffers = vec![
+            (
+                exported,
+                1,
+                "from helpers import FancyHelper\n# unsaved comment\n".into(),
+            ),
+            (changed.clone(), 1, "class FancyUnsaved:\n    pass\n".into()),
+            (
+                excluded.join("model.py"),
+                1,
+                "class FancySecret:\n    pass\n".into(),
+            ),
+        ];
         let (snapshot, files) = project_import_inputs(&db, Some(&scope), buffers);
         assert!(files.contains(&changed));
         let id = snapshot.set_file_text(&path, &file.text);
         let file = snapshot.file(id).unwrap();
-        let found = rustpy_semantic::completion2::second_press_complete_with(&snapshot, &file, TextSize::new(5), &files, &[]);
-        let project_names: Vec<_> = found.iter().filter(|c| c.module == "models" || c.module == "helpers" || c.module.starts_with("generated")).map(|c| c.name.as_str()).collect();
+        let found = rustpy_semantic::completion2::second_press_complete_with(
+            &snapshot,
+            &file,
+            TextSize::new(5),
+            &files,
+            &[],
+        );
+        let project_names: Vec<_> = found
+            .iter()
+            .filter(|c| {
+                c.module == "models" || c.module == "helpers" || c.module.starts_with("generated")
+            })
+            .map(|c| c.name.as_str())
+            .collect();
         assert_eq!(project_names, vec!["FancyHelper", "FancyUnsaved"]);
-        assert!(found.iter().any(|c| c.module == "public" && c.name == "FancyHelper"), "unsaved imported classes remain importable");
-        assert!(found.iter().any(|c| c.module == "extra" && c.name == "FancyAttached"), "attached content roots remain searchable");
-        assert_eq!(db.current_text(&changed).as_deref(), Some("class OldModel:\n    pass\n"), "worker snapshots never overwrite the shared analysis");
-        let (snapshot, files) = project_import_inputs(&db, None, vec![(changed.clone(), 1, "class FancyUnsaved:\n    pass\n".into())]);
-        assert!(files.is_empty() && snapshot.cached_disk_files() == (0, 0), "first press searches libraries only");
-        assert_eq!(snapshot.current_text(&changed).as_deref(), Some("class OldModel:\n    pass\n"), "project overlay was not loaded");
+        assert!(
+            found
+                .iter()
+                .any(|c| c.module == "public" && c.name == "FancyHelper"),
+            "unsaved imported classes remain importable"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|c| c.module == "extra" && c.name == "FancyAttached"),
+            "attached content roots remain searchable"
+        );
+        assert_eq!(
+            db.current_text(&changed).as_deref(),
+            Some("class OldModel:\n    pass\n"),
+            "worker snapshots never overwrite the shared analysis"
+        );
+        let (snapshot, files) = project_import_inputs(
+            &db,
+            None,
+            vec![(changed.clone(), 1, "class FancyUnsaved:\n    pass\n".into())],
+        );
+        assert!(
+            files.is_empty() && snapshot.cached_disk_files() == (0, 0),
+            "first press searches libraries only"
+        );
+        assert_eq!(
+            snapshot.current_text(&changed).as_deref(),
+            Some("class OldModel:\n    pass\n"),
+            "project overlay was not loaded"
+        );
     }
 
     #[test]
@@ -523,12 +849,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let site = dir.path().join("site-packages");
         std::fs::create_dir_all(site.join("frames")).unwrap();
-        std::fs::write(site.join("frames/__init__.py"), "from .core import DataFrame\n").unwrap();
+        std::fs::write(
+            site.join("frames/__init__.py"),
+            "from .core import DataFrame\n",
+        )
+        .unwrap();
         std::fs::write(site.join("frames/core.py"), "class DataFrame:\n    pass\n").unwrap();
         std::fs::create_dir_all(site.join("tables")).unwrap();
-        std::fs::write(site.join("tables/__init__.py"), "class DataFrame:\n    pass\n").unwrap();
-        let mut indexes = crate::symbol_index::SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
-        let interpreter = Interpreter { path: PathBuf::from("/fake/python3"), version: "3.12.3".into(), prefix: PathBuf::from("/fake"), sys_path: vec![site], is_venv: false, platform: "linux".into(), kind: "system".into() };
+        std::fs::write(
+            site.join("tables/__init__.py"),
+            "class DataFrame:\n    pass\n",
+        )
+        .unwrap();
+        let mut indexes =
+            crate::symbol_index::SymbolIndexes::new(IndexStore::new(dir.path().join("index")));
+        let interpreter = Interpreter {
+            path: PathBuf::from("/fake/python3"),
+            version: "3.12.3".into(),
+            prefix: PathBuf::from("/fake"),
+            sys_path: vec![site],
+            is_venv: false,
+            platform: "linux".into(),
+            kind: "system".into(),
+        };
         indexes.set_library_interpreter(Some(&interpreter));
         let start = std::time::Instant::now();
         while indexes.busy() && start.elapsed() < std::time::Duration::from_secs(30) {
@@ -543,17 +886,46 @@ mod tests {
         let id = db.set_file_text(&path, src);
         let file = db.file(id).unwrap();
         let mut problems = inspections::inspect(&db, &file, &InspectionOptions::default());
-        let unresolved = problems.iter().position(|p| p.diagnostic.message == "Unresolved reference 'DataFrame'").expect("an unresolved reference");
+        let unresolved = problems
+            .iter()
+            .position(|p| p.diagnostic.message == "Unresolved reference 'DataFrame'")
+            .expect("an unresolved reference");
         add_library_import_fixes(&mut problems, &file, &snapshot);
-        let titles: Vec<&str> = problems[unresolved].fixes.iter().map(|f| f.title.as_str()).collect();
-        let first_import = titles.iter().position(|t| t.starts_with("Import ")).unwrap();
-        assert_eq!(&titles[first_import..first_import + 2], &["Import 'from frames import DataFrame'", "Import 'from tables import DataFrame'"], "{titles:?}");
+        let titles: Vec<&str> = problems[unresolved]
+            .fixes
+            .iter()
+            .map(|f| f.title.as_str())
+            .collect();
+        let first_import = titles
+            .iter()
+            .position(|t| t.starts_with("Import "))
+            .unwrap();
+        assert_eq!(
+            &titles[first_import..first_import + 2],
+            &[
+                "Import 'from frames import DataFrame'",
+                "Import 'from tables import DataFrame'"
+            ],
+            "{titles:?}"
+        );
         // Import fixes stay together before the others (Create class …), and the edit adds the import.
         let imports = titles.iter().filter(|t| t.starts_with("Import ")).count();
-        assert!(titles[..imports].iter().all(|t| t.starts_with("Import ")), "{titles:?}");
-        assert!(imports < titles.len(), "the other fixes are kept: {titles:?}");
+        assert!(
+            titles[..imports].iter().all(|t| t.starts_with("Import ")),
+            "{titles:?}"
+        );
+        assert!(
+            imports < titles.len(),
+            "the other fixes are kept: {titles:?}"
+        );
         let fix = &problems[unresolved].fixes[first_import];
-        assert_eq!(fix.edits, vec![(TextRange::empty(TextSize::new(10)), "from frames import DataFrame\n".to_string())]);
+        assert_eq!(
+            fix.edits,
+            vec![(
+                TextRange::empty(TextSize::new(10)),
+                "from frames import DataFrame\n".to_string()
+            )]
+        );
         // Without a library index nothing is added.
         let mut again = inspections::inspect(&db, &file, &InspectionOptions::default());
         let before = again[unresolved].fixes.len();

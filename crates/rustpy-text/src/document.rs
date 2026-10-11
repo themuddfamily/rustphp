@@ -8,7 +8,10 @@ use ropey::{Rope, RopeSlice};
 use rustpy_core::{Position, TextRange, TextSize};
 
 use crate::encoding::{Encoding, EncodingError, LineEnding, SourcePolicy};
-use crate::marker::{Affinity, DocumentId, JournalCursor, MarkerError, MarkerId, MarkerPosition, MarkerStore, PointDeletion, RangeDeletion};
+use crate::marker::{
+    Affinity, DocumentId, JournalCursor, MarkerError, MarkerId, MarkerPosition, MarkerStore,
+    PointDeletion, RangeDeletion,
+};
 use crate::undo::{HistoryEntry, HistoryError, HistoryId, Step, TransactionToken, UndoHistory};
 
 /// A caret with an anchor; `anchor == head` means no selection.
@@ -20,7 +23,10 @@ pub struct Selection {
 
 impl Selection {
     pub fn caret(at: TextSize) -> Self {
-        Self { anchor: at, head: at }
+        Self {
+            anchor: at,
+            head: at,
+        }
     }
     pub fn new(anchor: TextSize, head: TextSize) -> Self {
         Self { anchor, head }
@@ -48,13 +54,22 @@ pub struct Edit {
 
 impl Edit {
     pub fn replace(range: TextRange, text: impl Into<String>) -> Self {
-        Self { range, text: text.into() }
+        Self {
+            range,
+            text: text.into(),
+        }
     }
     pub fn insert(at: TextSize, text: impl Into<String>) -> Self {
-        Self { range: TextRange::empty(at), text: text.into() }
+        Self {
+            range: TextRange::empty(at),
+            text: text.into(),
+        }
     }
     pub fn delete(range: TextRange) -> Self {
-        Self { range, text: String::new() }
+        Self {
+            range,
+            text: String::new(),
+        }
     }
 }
 
@@ -108,10 +123,18 @@ pub struct EncodingConversionPlan {
 }
 
 impl EncodingConversionPlan {
-    pub fn bytes(&self) -> &[u8] { &self.bytes }
-    pub fn edits(&self) -> &[Edit] { &self.edits }
-    pub fn encoding(&self) -> Encoding { self.encoding }
-    pub fn affects_shebang(&self) -> bool { self.affects_shebang }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn edits(&self) -> &[Edit] {
+        &self.edits
+    }
+    pub fn encoding(&self) -> Encoding {
+        self.encoding
+    }
+    pub fn affects_shebang(&self) -> bool {
+        self.affects_shebang
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -152,11 +175,21 @@ pub struct PreparedSavePlan {
 }
 
 impl PreparedSavePlan {
-    pub fn bytes(&self) -> &[u8] { &self.bytes }
-    pub fn text(&self) -> &str { &self.text }
-    pub fn stages(&self) -> &[Vec<Edit>] { &self.stages }
-    pub fn encoding(&self) -> Encoding { self.format.encoding }
-    pub fn line_ending(&self) -> LineEnding { self.format.line_ending }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn stages(&self) -> &[Vec<Edit>] {
+        &self.stages
+    }
+    pub fn encoding(&self) -> Encoding {
+        self.format.encoding
+    }
+    pub fn line_ending(&self) -> LineEnding {
+        self.format.line_ending
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -242,7 +275,11 @@ impl Document {
 
     /// Load using the explicit source policy and optional selected codec.
     /// Selected encoding metadata is retained rather than autodetected again.
-    pub fn from_bytes_with_policy(bytes: &[u8], policy: SourcePolicy, selected: Option<Encoding>) -> Result<Self, EncodingError> {
+    pub fn from_bytes_with_policy(
+        bytes: &[u8],
+        policy: SourcePolicy,
+        selected: Option<Encoding>,
+    ) -> Result<Self, EncodingError> {
         let (text, encoding) = Encoding::decode_with_policy(bytes, policy, selected)?;
         let mut document = Self::new(&text);
         document.encoding = encoding;
@@ -290,21 +327,32 @@ impl Document {
 
     /// Serialize under the same explicit Python/generic policy used for load.
     pub fn to_bytes_with_policy(&self, policy: SourcePolicy) -> Result<Vec<u8>, EncodingError> {
-        self.encoding.encode_with_policy(&self.line_ending.apply(&self.text()), policy)
+        self.encoding
+            .encode_with_policy(&self.line_ending.apply(&self.text()), policy)
     }
 
     /// Plan a conversion without mutating text, format, markers or history.
-    pub fn prepare_encoding_conversion(&self, destination: Encoding, policy: SourcePolicy) -> Result<EncodingConversionPlan, EncodingConversionError> {
-        if self.read_only { return Err(EncodingConversionError::ReadOnly); }
+    pub fn prepare_encoding_conversion(
+        &self,
+        destination: Encoding,
+        policy: SourcePolicy,
+    ) -> Result<EncodingConversionPlan, EncodingConversionError> {
+        if self.read_only {
+            return Err(EncodingConversionError::ReadOnly);
+        }
         let original = self.text();
         let raw = self.line_ending.apply(&original);
         let conversion = destination.plan_conversion(&raw, policy)?;
         let proposed = LineEnding::normalize_to_lf(&conversion.text);
         let edits = minimal_conversion_edit(&original, &proposed);
         Ok(EncodingConversionPlan {
-            incarnation: Arc::clone(&self.incarnation), version: self.version,
-            format: self.format(), read_only: self.read_only,
-            bytes: conversion.bytes, edits, encoding: conversion.encoding,
+            incarnation: Arc::clone(&self.incarnation),
+            version: self.version,
+            format: self.format(),
+            read_only: self.read_only,
+            bytes: conversion.bytes,
+            edits,
+            encoding: conversion.encoding,
             affects_shebang: conversion.affects_shebang,
         })
     }
@@ -312,12 +360,25 @@ impl Document {
     /// Publish a validated plan after the caller's disk write succeeds. This
     /// records one text-and-encoding undo unit (or joins an active transaction),
     /// but does not mark saved. Failed/stale publication changes nothing.
-    pub fn commit_encoding_conversion(&mut self, plan: EncodingConversionPlan, before: &[Selection], after: &[Selection]) -> Result<(), EncodingConversionError> {
-        if self.read_only { return Err(EncodingConversionError::ReadOnly); }
-        if !Arc::ptr_eq(&self.incarnation, &plan.incarnation) || self.version != plan.version || self.format() != plan.format || self.read_only != plan.read_only {
+    pub fn commit_encoding_conversion(
+        &mut self,
+        plan: EncodingConversionPlan,
+        before: &[Selection],
+        after: &[Selection],
+    ) -> Result<(), EncodingConversionError> {
+        if self.read_only {
+            return Err(EncodingConversionError::ReadOnly);
+        }
+        if !Arc::ptr_eq(&self.incarnation, &plan.incarnation)
+            || self.version != plan.version
+            || self.format() != plan.format
+            || self.read_only != plan.read_only
+        {
             return Err(EncodingConversionError::StalePlan);
         }
-        if plan.edits.is_empty() && self.encoding == plan.encoding { return Ok(()); }
+        if plan.edits.is_empty() && self.encoding == plan.encoding {
+            return Ok(());
+        }
         let encoding_before = self.encoding;
         let mut step = self.apply_step(plan.edits)?;
         let content_before = self.content_id;
@@ -329,45 +390,84 @@ impl Document {
         }
         self.encoding = plan.encoding;
         step.encoding = Some((encoding_before, plan.encoding));
-        self.undo.push(step, before.to_vec(), after.to_vec(), false, false, Some("Convert encoding".into()), content_before, self.content_id);
+        self.undo.push(
+            step,
+            before.to_vec(),
+            after.to_vec(),
+            false,
+            false,
+            Some("Convert encoding".into()),
+            content_before,
+            self.content_id,
+        );
         Ok(())
     }
 
     /// Validate ordered edits and the exact output bytes without changing this
     /// document, its markers, history, selections or saved identity.
-    pub fn prepare_save(&self, stages: Vec<Vec<Edit>>, encoding: Encoding, line_ending: LineEnding, policy: SourcePolicy) -> Result<PreparedSavePlan, PreparedSaveError> {
-        if self.read_only { return Err(PreparedSaveError::ReadOnly); }
+    pub fn prepare_save(
+        &self,
+        stages: Vec<Vec<Edit>>,
+        encoding: Encoding,
+        line_ending: LineEnding,
+        policy: SourcePolicy,
+    ) -> Result<PreparedSavePlan, PreparedSaveError> {
+        if self.read_only {
+            return Err(PreparedSaveError::ReadOnly);
+        }
         let mut scratch = Self::new("");
         scratch.rope = self.rope.clone();
         let mut steps = Vec::new();
         for stage in stages {
             let step = scratch.apply_step(stage)?;
-            if !step.edits.is_empty() { steps.push(step); }
+            if !step.edits.is_empty() {
+                steps.push(step);
+            }
         }
         let text = scratch.text();
         let bytes = encoding.encode_with_policy(&line_ending.apply(&text), policy)?;
         // Temporary edits that restore the original text must not disturb its
         // marker ownership, even when the save also changes the file format.
-        if scratch.rope == self.rope { steps.clear(); }
+        if scratch.rope == self.rope {
+            steps.clear();
+        }
         let stages = steps.iter().map(|step| step.edits.clone()).collect();
         Ok(PreparedSavePlan {
-            incarnation: Arc::clone(&self.incarnation), version: self.version,
-            original_format: self.document_format(), read_only: self.read_only,
+            incarnation: Arc::clone(&self.incarnation),
+            version: self.version,
+            original_format: self.document_format(),
+            read_only: self.read_only,
             history: self.undo.current(),
             scopes: self.marker_frames.iter().map(|(token, _)| *token).collect(),
-            bytes, text, stages, steps,
-            format: DocumentFormat { line_ending, encoding, mixed_line_endings: false },
+            bytes,
+            text,
+            stages,
+            steps,
+            format: DocumentFormat {
+                line_ending,
+                encoding,
+                mixed_line_endings: false,
+            },
         })
     }
 
     /// Check immediately before writing, and again when publishing. Callers
     /// must keep exclusive access between a successful write and publication.
     pub fn check_prepared_save(&self, plan: &PreparedSavePlan) -> Result<(), PreparedSaveError> {
-        if self.read_only { return Err(PreparedSaveError::ReadOnly); }
+        if self.read_only {
+            return Err(PreparedSaveError::ReadOnly);
+        }
         if !Arc::ptr_eq(&self.incarnation, &plan.incarnation)
-            || self.version != plan.version || self.document_format() != plan.original_format
-            || self.read_only != plan.read_only || self.undo.current() != plan.history
-            || !self.marker_frames.iter().map(|(token, _)| *token).eq(plan.scopes.iter().copied()) {
+            || self.version != plan.version
+            || self.document_format() != plan.original_format
+            || self.read_only != plan.read_only
+            || self.undo.current() != plan.history
+            || !self
+                .marker_frames
+                .iter()
+                .map(|(token, _)| *token)
+                .eq(plan.scopes.iter().copied())
+        {
             return Err(PreparedSaveError::StalePlan);
         }
         Ok(())
@@ -375,25 +475,50 @@ impl Document {
 
     /// Publish a successfully written save as one undo unit, or join the active
     /// transaction. This does not mark saved; the writer calls `mark_saved`.
-    pub fn commit_prepared_save(&mut self, mut plan: PreparedSavePlan, before: &[Selection], after: &[Selection]) -> Result<(), PreparedSaveError> {
+    pub fn commit_prepared_save(
+        &mut self,
+        mut plan: PreparedSavePlan,
+        before: &[Selection],
+        after: &[Selection],
+    ) -> Result<(), PreparedSaveError> {
         self.check_prepared_save(&plan)?;
-        if plan.steps.is_empty() && plan.format == plan.original_format { return Ok(()); }
+        if plan.steps.is_empty() && plan.format == plan.original_format {
+            return Ok(());
+        }
         let content_before = self.content_id;
         if plan.steps.is_empty() {
-            plan.steps.push(Step { edits: Vec::new(), inverse: Vec::new(), encoding: None, format: None });
+            plan.steps.push(Step {
+                edits: Vec::new(),
+                inverse: Vec::new(),
+                encoding: None,
+                format: None,
+            });
         } else {
             self.content_id = self.next_content_id;
             self.next_content_id += 1;
         }
-        for step in &plan.steps { self.apply_raw(&step.edits); }
+        for step in &plan.steps {
+            self.apply_raw(&step.edits);
+        }
         self.restore_format(plan.format);
         plan.steps.last_mut().unwrap().format = Some((plan.original_format, plan.format));
-        self.undo.push_batch(plan.steps, before.to_vec(), after.to_vec(), Some("Save Actions".into()), content_before, self.content_id);
+        self.undo.push_batch(
+            plan.steps,
+            before.to_vec(),
+            after.to_vec(),
+            Some("Save Actions".into()),
+            content_before,
+            self.content_id,
+        );
         Ok(())
     }
 
     fn document_format(&self) -> DocumentFormat {
-        DocumentFormat { line_ending: self.line_ending, encoding: self.encoding, mixed_line_endings: self.mixed_line_endings }
+        DocumentFormat {
+            line_ending: self.line_ending,
+            encoding: self.encoding,
+            mixed_line_endings: self.mixed_line_endings,
+        }
     }
 
     fn restore_format(&mut self, format: DocumentFormat) {
@@ -425,23 +550,33 @@ impl Document {
     /// saving it. Unrelated edits prevent restoration; format changes and any
     /// save made during the session retain their existing dirty-state meaning.
     pub fn recognize_restored_content(&mut self, checkpoint: &ContentCheckpoint) -> bool {
-        if !Arc::ptr_eq(&self.incarnation, &checkpoint.incarnation) || self.rope != checkpoint.rope {
+        if !Arc::ptr_eq(&self.incarnation, &checkpoint.incarnation) || self.rope != checkpoint.rope
+        {
             return false;
         }
         // An explicit undo may already have returned to the saved identity.
         // Keep it clean without changing redo of the originally dirty state.
-        if self.save_generation == checkpoint.save_generation && self.content_id == self.saved_content_id {
+        if self.save_generation == checkpoint.save_generation
+            && self.content_id == self.saved_content_id
+        {
             return true;
         }
         // A net-zero edit may already have been dirty when the session began.
         // Only a save during the session may replace that original identity.
-        let restored = if self.save_generation != checkpoint.save_generation && self.rope == self.saved_rope { self.saved_content_id } else { checkpoint.content_id };
+        let restored =
+            if self.save_generation != checkpoint.save_generation && self.rope == self.saved_rope {
+                self.saved_content_id
+            } else {
+                checkpoint.content_id
+            };
         if self.content_id != restored {
-            self.undo.restore_content_identity(self.content_id, restored);
+            self.undo
+                .restore_content_identity(self.content_id, restored);
             self.content_id = restored;
         }
         if checkpoint.content_id != restored {
-            self.undo.restore_content_identity(checkpoint.content_id, restored);
+            self.undo
+                .restore_content_identity(checkpoint.content_id, restored);
         }
         true
     }
@@ -538,7 +673,11 @@ impl Document {
     pub fn line_range_with_newline(&self, line: usize) -> TextRange {
         let line = line.min(self.line_count().saturating_sub(1));
         let start = self.rope.line_to_byte(line);
-        let end = if line + 1 < self.line_count() { self.rope.line_to_byte(line + 1) } else { self.rope.len_bytes() };
+        let end = if line + 1 < self.line_count() {
+            self.rope.line_to_byte(line + 1)
+        } else {
+            self.rope.len_bytes()
+        };
         TextRange::new(TextSize::new(start as u32), TextSize::new(end as u32))
     }
     pub fn line_of(&self, offset: TextSize) -> usize {
@@ -591,7 +730,11 @@ impl Document {
     /// Zero-based encoded position in the normalized document. Unlike the
     /// legacy scalar API, positions stop before line endings. Rope indexes
     /// provide conversions without flattening or scanning the document.
-    pub fn offset_to_encoded_position(&self, offset: TextSize, units: crate::ColumnUnits) -> crate::TextPosition {
+    pub fn offset_to_encoded_position(
+        &self,
+        offset: TextSize,
+        units: crate::ColumnUnits,
+    ) -> crate::TextPosition {
         let off = usize::from(self.clamp(offset));
         let line = self.rope.byte_to_line(off);
         let start = self.rope.line_to_byte(line);
@@ -609,17 +752,27 @@ impl Document {
     /// Convert an encoded position to a byte offset. Lines past EOF map to
     /// EOF, oversized columns stop before the newline, and byte/surrogate
     /// interiors round down. Existing scalar API behavior is unchanged.
-    pub fn encoded_position_to_offset(&self, position: crate::TextPosition, units: crate::ColumnUnits) -> TextSize {
+    pub fn encoded_position_to_offset(
+        &self,
+        position: crate::TextPosition,
+        units: crate::ColumnUnits,
+    ) -> TextSize {
         if position.line >= self.line_count() {
             return self.len();
         }
         let content = self.line_slice(position.line);
         let character = match units {
-            crate::ColumnUnits::Bytes => content.byte_to_char(position.column.min(content.len_bytes())),
+            crate::ColumnUnits::Bytes => {
+                content.byte_to_char(position.column.min(content.len_bytes()))
+            }
             crate::ColumnUnits::Scalars => position.column.min(content.len_chars()),
-            crate::ColumnUnits::Utf16 => content.utf16_cu_to_char(position.column.min(content.len_utf16_cu())),
+            crate::ColumnUnits::Utf16 => {
+                content.utf16_cu_to_char(position.column.min(content.len_utf16_cu()))
+            }
         };
-        TextSize::new((self.rope.line_to_byte(position.line) + content.char_to_byte(character)) as u32)
+        TextSize::new(
+            (self.rope.line_to_byte(position.line) + content.char_to_byte(character)) as u32,
+        )
     }
     /// Byte range of the identifier-like word containing or touching `offset`.
     pub fn word_range_at(&self, offset: TextSize) -> Option<TextRange> {
@@ -654,7 +807,14 @@ impl Document {
 
     /// Applies `edits` (any order, non-overlapping, in current coordinates)
     /// as one step and records it for undo.
-    pub fn edit(&mut self, edits: Vec<Edit>, before: &[Selection], after: &[Selection], group: EditGroup, label: Option<&str>) -> Result<(), EditError> {
+    pub fn edit(
+        &mut self,
+        edits: Vec<Edit>,
+        before: &[Selection],
+        after: &[Selection],
+        group: EditGroup,
+        label: Option<&str>,
+    ) -> Result<(), EditError> {
         if self.read_only {
             return Err(EditError::ReadOnly);
         }
@@ -670,7 +830,16 @@ impl Document {
         let content_before = self.content_id;
         self.content_id = self.next_content_id;
         self.next_content_id += 1;
-        self.undo.push(step, before.to_vec(), after.to_vec(), merge, mergeable, label.map(str::to_owned), content_before, self.content_id);
+        self.undo.push(
+            step,
+            before.to_vec(),
+            after.to_vec(),
+            merge,
+            mergeable,
+            label.map(str::to_owned),
+            content_before,
+            self.content_id,
+        );
         Ok(())
     }
 
@@ -686,10 +855,21 @@ impl Document {
     }
 
     /// Replaces the entire text as a single undoable step.
-    pub fn set_text(&mut self, text: &str, before: &[Selection], after: &[Selection]) -> Result<(), EditError> {
+    pub fn set_text(
+        &mut self,
+        text: &str,
+        before: &[Selection],
+        after: &[Selection],
+    ) -> Result<(), EditError> {
         let normalized = LineEnding::normalize_to_lf(text).into_owned();
         let whole = TextRange::new(TextSize::new(0), self.len());
-        self.edit(vec![Edit::replace(whole, normalized)], before, after, EditGroup::Separate, Some("Replace All"))
+        self.edit(
+            vec![Edit::replace(whole, normalized)],
+            before,
+            after,
+            EditGroup::Separate,
+            Some("Replace All"),
+        )
     }
 
     pub fn can_undo(&self) -> bool {
@@ -732,23 +912,33 @@ impl Document {
     }
 
     /// Retained states for a history picker, including alternate redo branches.
-    pub fn undo_history(&self) -> Vec<HistoryEntry> { self.undo.entries() }
+    pub fn undo_history(&self) -> Vec<HistoryEntry> {
+        self.undo.entries()
+    }
 
     /// The current retained cursor. Edits in active scopes are not represented until commit.
-    pub fn current_history(&self) -> HistoryId { self.undo.current() }
+    pub fn current_history(&self) -> HistoryId {
+        self.undo.current()
+    }
 
     /// Visits a retained state, restoring its text and selections. Versions keep increasing.
     /// History IDs expire when pruned or when the document is reset/reloaded.
     pub fn select_history(&mut self, target: HistoryId) -> Result<Vec<Selection>, HistoryError> {
-        if self.read_only { return Err(HistoryError::ReadOnly); }
+        if self.read_only {
+            return Err(HistoryError::ReadOnly);
+        }
         let (backward, forward) = self.undo.route(target)?;
         for &id in &backward {
             let t = self.undo.transaction(id);
-            for step in t.steps.iter().rev() { self.apply_history_step(step, false); }
+            for step in t.steps.iter().rev() {
+                self.apply_history_step(step, false);
+            }
         }
         for &id in &forward {
             let t = self.undo.transaction(id);
-            for step in &t.steps { self.apply_history_step(step, true); }
+            for step in &t.steps {
+                self.apply_history_step(step, true);
+            }
         }
         let (content, selections) = self.undo.finish_selection(target, &backward, &forward);
         self.content_id = content;
@@ -757,17 +947,35 @@ impl Document {
 
     /// Begins a scope whose edits form one undo unit when the outermost scope commits.
     /// Ordinary undo/redo and history selection are unavailable while scopes are active.
-    pub fn begin_transaction(&mut self, before: &[Selection], label: Option<&str>) -> Result<TransactionToken, HistoryError> {
-        if self.read_only { return Err(HistoryError::ReadOnly); }
-        let token = self.undo.begin(before.to_vec(), label.map(str::to_owned), self.content_id, self.content_checkpoint());
+    pub fn begin_transaction(
+        &mut self,
+        before: &[Selection],
+        label: Option<&str>,
+    ) -> Result<TransactionToken, HistoryError> {
+        if self.read_only {
+            return Err(HistoryError::ReadOnly);
+        }
+        let token = self.undo.begin(
+            before.to_vec(),
+            label.map(str::to_owned),
+            self.content_id,
+            self.content_checkpoint(),
+        );
         self.marker_frames.push((token, self.markers.clone()));
         Ok(token)
     }
 
     /// Commits the innermost scope. Nested commits join their parent; empty scopes add no unit.
-    pub fn commit_transaction(&mut self, token: TransactionToken, after: &[Selection]) -> Result<(), HistoryError> {
+    pub fn commit_transaction(
+        &mut self,
+        token: TransactionToken,
+        after: &[Selection],
+    ) -> Result<(), HistoryError> {
         self.undo.commit(token, after.to_vec())?;
-        let (frame_token, _) = self.marker_frames.pop().expect("marker scope matches undo scope");
+        let (frame_token, _) = self
+            .marker_frames
+            .pop()
+            .expect("marker scope matches undo scope");
         debug_assert_eq!(frame_token, token);
         Ok(())
     }
@@ -775,28 +983,47 @@ impl Document {
     /// Reverts the innermost scope and restores its initial selections. Save state and
     /// legacy format setters remain unchanged; explicit conversion steps restore encoding.
     /// Rollback is available even if read-only was enabled.
-    pub fn rollback_transaction(&mut self, token: TransactionToken) -> Result<Vec<Selection>, HistoryError> {
+    pub fn rollback_transaction(
+        &mut self,
+        token: TransactionToken,
+    ) -> Result<Vec<Selection>, HistoryError> {
         let (t, checkpoint) = self.undo.rollback(token)?;
-        for step in t.steps.iter().rev() { self.apply_history_step(step, false); }
+        for step in t.steps.iter().rev() {
+            self.apply_history_step(step, false);
+        }
         self.content_id = t.content_before;
         self.recognize_restored_content(&checkpoint);
-        let (frame_token, markers) = self.marker_frames.pop().expect("marker scope matches undo scope");
+        let (frame_token, markers) = self
+            .marker_frames
+            .pop()
+            .expect("marker scope matches undo scope");
         debug_assert_eq!(frame_token, token);
         self.markers = markers;
         Ok(t.before)
     }
 
-    pub fn transaction_depth(&self) -> usize { self.undo.depth() }
+    pub fn transaction_depth(&self) -> usize {
+        self.undo.depth()
+    }
 
     /// Bounds retained edit units across all branches. Old alternate leaves are removed
     /// first, then the oldest active ancestors. The current state always remains valid.
-    pub fn set_undo_limit(&mut self, limit: usize) -> Result<(), HistoryError> { self.undo.set_limit(limit) }
+    pub fn set_undo_limit(&mut self, limit: usize) -> Result<(), HistoryError> {
+        self.undo.set_limit(limit)
+    }
 
     /// Identity changes on reset/reload, even when two documents have equal versions/text.
-    pub fn identity(&self) -> DocumentId { self.markers.document() }
+    pub fn identity(&self) -> DocumentId {
+        self.markers.document()
+    }
 
     /// Attaches a point in UTF-8 byte coordinates. Metadata attachment is allowed read-only.
-    pub fn point_marker(&mut self, at: TextSize, affinity: Affinity, deletion: PointDeletion) -> Result<MarkerId, MarkerError> {
+    pub fn point_marker(
+        &mut self,
+        at: TextSize,
+        affinity: Affinity,
+        deletion: PointDeletion,
+    ) -> Result<MarkerId, MarkerError> {
         self.check_marker_offset(at)?;
         Ok(self.markers.point(at, affinity, deletion))
     }
@@ -811,13 +1038,21 @@ impl Document {
     /// The position is the owned content span's start.
     /// Metadata attachment is allowed read-only and does not change undo/version.
     pub fn line_marker(&mut self, line0: usize) -> Result<MarkerId, MarkerError> {
-        if line0 >= self.line_count() { return Err(MarkerError::LineOutOfBounds(line0)); }
+        if line0 >= self.line_count() {
+            return Err(MarkerError::LineOutOfBounds(line0));
+        }
         Ok(self.markers.line(self.line_range(line0)))
     }
 
     /// Attaches a range with independent boundary insertion affinities and deletion policy.
     /// Crossed endpoints collapse at mapped start. No text, version or undo unit changes.
-    pub fn range_marker(&mut self, range: TextRange, start: Affinity, end: Affinity, deletion: RangeDeletion) -> Result<MarkerId, MarkerError> {
+    pub fn range_marker(
+        &mut self,
+        range: TextRange,
+        start: Affinity,
+        end: Affinity,
+        deletion: RangeDeletion,
+    ) -> Result<MarkerId, MarkerError> {
         self.check_marker_offset(range.start())?;
         self.check_marker_offset(range.end())?;
         Ok(self.markers.range(range, start, end, deletion))
@@ -826,23 +1061,39 @@ impl Document {
     /// Current position, or None after deletion invalidates the marker. Ordinary undo does
     /// not revive invalidated markers. Explicit rollback restores exact pre-scope metadata,
     /// including removed/invalidated markers; markers created in that scope expire instead.
-    pub fn marker(&self, id: MarkerId) -> Result<Option<MarkerPosition>, MarkerError> { self.markers.get(id) }
+    pub fn marker(&self, id: MarkerId) -> Result<Option<MarkerPosition>, MarkerError> {
+        self.markers.get(id)
+    }
 
     /// Removes marker metadata. Transaction rollback can restore a pre-scope removed marker.
-    pub fn remove_marker(&mut self, id: MarkerId) -> Result<(), MarkerError> { self.markers.remove(id) }
+    pub fn remove_marker(&mut self, id: MarkerId) -> Result<(), MarkerError> {
+        self.markers.remove(id)
+    }
 
-    pub fn journal_cursor(&self) -> JournalCursor { JournalCursor { document: self.identity(), version: self.version } }
+    pub fn journal_cursor(&self) -> JournalCursor {
+        JournalCursor {
+            document: self.identity(),
+            version: self.version,
+        }
+    }
 
     /// Identity-guarded edit batches after a cursor, oldest first, with original coordinates
     /// per step (including undo/redo/rollback). Eager markers do not depend on log retention.
     pub fn edits_since(&self, cursor: JournalCursor) -> Result<Vec<&[Edit]>, MarkerError> {
-        if cursor.document != self.identity() { return Err(MarkerError::ForeignDocument); }
-        self.changes_since(cursor.version).ok_or(MarkerError::JournalExpired)
+        if cursor.document != self.identity() {
+            return Err(MarkerError::ForeignDocument);
+        }
+        self.changes_since(cursor.version)
+            .ok_or(MarkerError::JournalExpired)
     }
 
     fn check_marker_offset(&self, at: TextSize) -> Result<(), MarkerError> {
-        if at > self.len() { return Err(MarkerError::OutOfBounds(at)); }
-        if self.rope.char_to_byte(self.rope.byte_to_char(at.into())) != usize::from(at) { return Err(MarkerError::NotCharBoundary(at)); }
+        if at > self.len() {
+            return Err(MarkerError::OutOfBounds(at));
+        }
+        if self.rope.char_to_byte(self.rope.byte_to_char(at.into())) != usize::from(at) {
+            return Err(MarkerError::NotCharBoundary(at));
+        }
         Ok(())
     }
 
@@ -856,7 +1107,13 @@ impl Document {
         if oldest > version + 1 {
             return None;
         }
-        Some(self.change_log.iter().filter(|(v, _)| *v > version).map(|(_, e)| e.as_slice()).collect())
+        Some(
+            self.change_log
+                .iter()
+                .filter(|(v, _)| *v > version)
+                .map(|(_, e)| e.as_slice())
+                .collect(),
+        )
     }
 
     fn apply_step(&mut self, mut edits: Vec<Edit>) -> Result<Step, EditError> {
@@ -866,8 +1123,12 @@ impl Document {
                 return Err(EditError::OutOfBounds(e.range, len));
             }
             // Snap to char boundaries.
-            let s = self.rope.char_to_byte(self.rope.byte_to_char(e.range.start().into()));
-            let en = self.rope.char_to_byte(self.rope.byte_to_char(e.range.end().into()));
+            let s = self
+                .rope
+                .char_to_byte(self.rope.byte_to_char(e.range.start().into()));
+            let en = self
+                .rope
+                .char_to_byte(self.rope.byte_to_char(e.range.end().into()));
             e.range = TextRange::new(TextSize::new(s as u32), TextSize::new(en as u32));
             if e.text.contains('\r') {
                 e.text = LineEnding::normalize_to_lf(&e.text).into_owned();
@@ -881,7 +1142,12 @@ impl Document {
             }
         }
         if edits.is_empty() {
-            return Ok(Step { edits, inverse: Vec::new(), encoding: None, format: None });
+            return Ok(Step {
+                edits,
+                inverse: Vec::new(),
+                encoding: None,
+                format: None,
+            });
         }
         // Build inverse edits in post-edit coordinates.
         let mut inverse = Vec::with_capacity(edits.len());
@@ -890,11 +1156,19 @@ impl Document {
             let old_text = self.slice(e.range);
             let new_start = (u32::from(e.range.start()) as i64 + delta) as u32;
             let new_len = e.text.len() as u32;
-            inverse.push(Edit { range: TextRange::at(TextSize::new(new_start), TextSize::new(new_len)), text: old_text });
+            inverse.push(Edit {
+                range: TextRange::at(TextSize::new(new_start), TextSize::new(new_len)),
+                text: old_text,
+            });
             delta += e.text.len() as i64 - u32::from(e.range.len()) as i64;
         }
         self.apply_raw(&edits);
-        Ok(Step { edits, inverse, encoding: None, format: None })
+        Ok(Step {
+            edits,
+            inverse,
+            encoding: None,
+            format: None,
+        })
     }
 
     fn apply_history_step(&mut self, step: &Step, forward: bool) {
@@ -912,11 +1186,14 @@ impl Document {
         if !self.markers.is_empty() {
             // An accepted identical replacement still has history/version semantics,
             // but it must not delete or move metadata attached to unchanged text.
-            let changed: Vec<&Edit> = edits.iter().filter(|edit| {
-                let start = self.rope.byte_to_char(edit.range.start().into());
-                let end = self.rope.byte_to_char(edit.range.end().into());
-                !self.rope.slice(start..end).chars().eq(edit.text.chars())
-            }).collect();
+            let changed: Vec<&Edit> = edits
+                .iter()
+                .filter(|edit| {
+                    let start = self.rope.byte_to_char(edit.range.start().into());
+                    let end = self.rope.byte_to_char(edit.range.end().into());
+                    !self.rope.slice(start..end).chars().eq(edit.text.chars())
+                })
+                .collect();
             self.markers.apply(&changed, &self.rope);
         }
         for e in edits.iter().rev() {
@@ -941,17 +1218,31 @@ impl Document {
 /// Preserve untouched owners around the one contiguous cookie/shebang change.
 /// Prefix and suffix boundaries never split UTF-8 code points.
 fn minimal_conversion_edit(original: &str, proposed: &str) -> Vec<Edit> {
-    if original == proposed { return Vec::new(); }
-    let common = original.bytes().zip(proposed.bytes()).take_while(|(a, b)| a == b).count();
+    if original == proposed {
+        return Vec::new();
+    }
+    let common = original
+        .bytes()
+        .zip(proposed.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
     let start = rustpy_core::floor_char_boundary(original, common);
-    let suffix = original[start..].bytes().rev().zip(proposed[start..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    let suffix = original[start..]
+        .bytes()
+        .rev()
+        .zip(proposed[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
     let mut old_end = original.len() - suffix;
     let mut new_end = proposed.len() - suffix;
     while !original.is_char_boundary(old_end) || !proposed.is_char_boundary(new_end) {
         old_end += 1;
         new_end += 1;
     }
-    vec![Edit::replace(TextRange::new(TextSize::new(start as u32), TextSize::new(old_end as u32)), &proposed[start..new_end])]
+    vec![Edit::replace(
+        TextRange::new(TextSize::new(start as u32), TextSize::new(old_end as u32)),
+        &proposed[start..new_end],
+    )]
 }
 
 #[cfg(test)]
@@ -992,7 +1283,10 @@ mod tests {
         doc.redo();
         doc.redo();
         assert_eq!(doc.text(), "A");
-        assert!(doc.is_modified(), "redo preserves the originally dirty identity");
+        assert!(
+            doc.is_modified(),
+            "redo preserves the originally dirty identity"
+        );
     }
 
     #[test]
@@ -1099,8 +1393,22 @@ mod tests {
     fn edit_undo_redo() {
         let mut d = Document::new("abc");
         let c = [Selection::caret(ts(1))];
-        d.edit(vec![Edit::insert(ts(1), "XY")], &c, &[Selection::caret(ts(3))], EditGroup::Open, None).unwrap();
-        d.edit(vec![Edit::insert(ts(3), "Z")], &c, &[Selection::caret(ts(4))], EditGroup::Merge, None).unwrap();
+        d.edit(
+            vec![Edit::insert(ts(1), "XY")],
+            &c,
+            &[Selection::caret(ts(3))],
+            EditGroup::Open,
+            None,
+        )
+        .unwrap();
+        d.edit(
+            vec![Edit::insert(ts(3), "Z")],
+            &c,
+            &[Selection::caret(ts(4))],
+            EditGroup::Merge,
+            None,
+        )
+        .unwrap();
         assert_eq!(d.text(), "aXYZbc");
         assert!(d.is_modified());
         assert_eq!(d.undo(), Some(vec![Selection::caret(ts(1))]));
@@ -1112,8 +1420,13 @@ mod tests {
     #[test]
     fn multi_edit_inverse() {
         let mut d = Document::new("0123456789");
-        let edits = vec![Edit::replace(TextRange::new(ts(8), ts(9)), "EIGHT"), Edit::delete(TextRange::new(ts(1), ts(3))), Edit::insert(ts(5), "-")];
-        d.edit(edits, &[], &[], EditGroup::Separate, Some("Multi")).unwrap();
+        let edits = vec![
+            Edit::replace(TextRange::new(ts(8), ts(9)), "EIGHT"),
+            Edit::delete(TextRange::new(ts(1), ts(3))),
+            Edit::insert(ts(5), "-"),
+        ];
+        d.edit(edits, &[], &[], EditGroup::Separate, Some("Multi"))
+            .unwrap();
         assert_eq!(d.text(), "034-567EIGHT9");
         assert_eq!(d.undo_label(), Some("Multi"));
         d.undo();
@@ -1124,11 +1437,35 @@ mod tests {
     #[test]
     fn rejects_bad_edits() {
         let mut d = Document::new("abc");
-        assert!(matches!(d.edit(vec![Edit::delete(TextRange::new(ts(2), ts(9)))], &[], &[], EditGroup::Separate, None), Err(EditError::OutOfBounds(..))));
-        let overlapping = vec![Edit::delete(TextRange::new(ts(0), ts(2))), Edit::delete(TextRange::new(ts(1), ts(3)))];
-        assert!(matches!(d.edit(overlapping, &[], &[], EditGroup::Separate, None), Err(EditError::Overlapping(..))));
+        assert!(matches!(
+            d.edit(
+                vec![Edit::delete(TextRange::new(ts(2), ts(9)))],
+                &[],
+                &[],
+                EditGroup::Separate,
+                None
+            ),
+            Err(EditError::OutOfBounds(..))
+        ));
+        let overlapping = vec![
+            Edit::delete(TextRange::new(ts(0), ts(2))),
+            Edit::delete(TextRange::new(ts(1), ts(3))),
+        ];
+        assert!(matches!(
+            d.edit(overlapping, &[], &[], EditGroup::Separate, None),
+            Err(EditError::Overlapping(..))
+        ));
         d.set_read_only(true);
-        assert_eq!(d.edit(vec![Edit::insert(ts(0), "x")], &[], &[], EditGroup::Separate, None), Err(EditError::ReadOnly));
+        assert_eq!(
+            d.edit(
+                vec![Edit::insert(ts(0), "x")],
+                &[],
+                &[],
+                EditGroup::Separate,
+                None
+            ),
+            Err(EditError::ReadOnly)
+        );
     }
 
     #[test]
@@ -1139,7 +1476,14 @@ mod tests {
         assert_eq!(d.line_ending(), LineEnding::CrLf);
         assert!(!d.is_modified());
         let at = d.text().find("ascii").unwrap() as u32;
-        d.edit(vec![Edit::replace(TextRange::new(ts(at), ts(at + 5)), "é")], &[], &[], EditGroup::Separate, None).unwrap();
+        d.edit(
+            vec![Edit::replace(TextRange::new(ts(at), ts(at + 5)), "é")],
+            &[],
+            &[],
+            EditGroup::Separate,
+            None,
+        )
+        .unwrap();
         assert!(d.is_modified());
         let saved = b"#!/usr/bin/python\r\n# coding: latin-1\r\ns = \"\xe9\"\r\n";
         assert_eq!(d.to_bytes().unwrap(), saved);
@@ -1170,17 +1514,43 @@ mod tests {
             for second_end in ["\r", "\r\n", "\n"] {
                 for (lines, encoding, value) in [
                     (vec!["# coding: latin-1", "x = 1"], Encoding::Latin1, "Ã©"),
-                    (vec!["# comment", "# coding: latin-1"], Encoding::Latin1, "Ã©"),
+                    (
+                        vec!["# comment", "# coding: latin-1"],
+                        Encoding::Latin1,
+                        "Ã©",
+                    ),
                     (vec!["", "# coding: latin-1"], Encoding::Latin1, "Ã©"),
-                    (vec!["# comment", "x = 1", "# coding: latin-1"], Encoding::Utf8, "é"),
+                    (
+                        vec!["# comment", "x = 1", "# coding: latin-1"],
+                        Encoding::Utf8,
+                        "é",
+                    ),
                     (vec!["x = 1", "# coding: latin-1"], Encoding::Utf8, "é"),
-                    (vec!["x = '# coding: latin-1'", "# comment"], Encoding::Utf8, "é"),
+                    (
+                        vec!["x = '# coding: latin-1'", "# comment"],
+                        Encoding::Utf8,
+                        "é",
+                    ),
                 ] {
-                    let source = format!("{}{}{}{}{}s = \"é\"\r", lines[0], first_end, lines[1], second_end,
-                        if lines.len() > 2 { format!("{}\r", lines[2]) } else { String::new() });
+                    let source = format!(
+                        "{}{}{}{}{}s = \"é\"\r",
+                        lines[0],
+                        first_end,
+                        lines[1],
+                        second_end,
+                        if lines.len() > 2 {
+                            format!("{}\r", lines[2])
+                        } else {
+                            String::new()
+                        }
+                    );
                     let mut d = Document::from_bytes(source.as_bytes()).unwrap();
                     assert_eq!(d.encoding(), encoding, "{source:?}");
-                    assert!(d.text().contains(&format!("s = \"{value}\"")), "{source:?}: {}", d.text());
+                    assert!(
+                        d.text().contains(&format!("s = \"{value}\"")),
+                        "{source:?}: {}",
+                        d.text()
+                    );
                     assert!(!d.is_modified());
                     d.reload_from_bytes(source.as_bytes()).unwrap();
                     assert_eq!(d.encoding(), encoding);
@@ -1197,7 +1567,14 @@ mod tests {
     #[test]
     fn failed_reload_preserves_document_and_history() {
         let mut d = Document::from_bytes(b"# coding: latin-1\r\nx=1\r\n").unwrap();
-        d.edit(vec![Edit::insert(d.len(), "é")], &[Selection::caret(ts(0))], &[Selection::caret(ts(1))], EditGroup::Separate, Some("Local")).unwrap();
+        d.edit(
+            vec![Edit::insert(d.len(), "é")],
+            &[Selection::caret(ts(0))],
+            &[Selection::caret(ts(1))],
+            EditGroup::Separate,
+            Some("Local"),
+        )
+        .unwrap();
         d.set_read_only(true);
         let (text, version, format) = (d.text(), d.version(), d.format());
         assert!(d.reload_from_bytes(b"\xff\xfea").is_err());
@@ -1211,7 +1588,14 @@ mod tests {
     #[test]
     fn failed_latin1_serialization_preserves_dirty_buffer() {
         let mut d = Document::from_bytes(b"# coding: latin-1\nx=1\n").unwrap();
-        d.edit(vec![Edit::insert(d.len(), "😀")], &[], &[], EditGroup::Separate, None).unwrap();
+        d.edit(
+            vec![Edit::insert(d.len(), "😀")],
+            &[],
+            &[],
+            EditGroup::Separate,
+            None,
+        )
+        .unwrap();
         let (text, version) = (d.text(), d.version());
         assert!(d.to_bytes().is_err());
         assert_eq!((d.text(), d.version()), (text, version));
@@ -1223,7 +1607,14 @@ mod tests {
         let mut d = Document::from_bytes(b"a\r\nb\r\n").unwrap();
         assert_eq!(d.line_ending(), LineEnding::CrLf);
         assert_eq!(d.text(), "a\nb\n");
-        d.edit(vec![Edit::insert(ts(1), "\r\nX")], &[], &[], EditGroup::Separate, None).unwrap();
+        d.edit(
+            vec![Edit::insert(ts(1), "\r\nX")],
+            &[],
+            &[],
+            EditGroup::Separate,
+            None,
+        )
+        .unwrap();
         assert_eq!(d.text(), "a\nX\nb\n");
         assert_eq!(d.to_bytes().unwrap(), b"a\r\nX\r\nb\r\n");
     }
@@ -1241,7 +1632,14 @@ mod tests {
         assert!(!d.can_undo());
         // The change log does not cover the reload: consumers refresh fully.
         assert_eq!(d.changes_since(0), None);
-        d.edit(vec![Edit::insert(ts(0), "x")], &[], &[], EditGroup::Separate, None).unwrap();
+        d.edit(
+            vec![Edit::insert(ts(0), "x")],
+            &[],
+            &[],
+            EditGroup::Separate,
+            None,
+        )
+        .unwrap();
         assert_eq!(d.version(), 2);
         assert_eq!(d.changes_since(1).map(|c| c.len()), Some(1));
     }
@@ -1251,7 +1649,10 @@ mod tests {
         let mut d = Document::from_bytes(b"a\nb\n").unwrap();
         assert!(!d.is_modified());
         d.set_line_ending(LineEnding::CrLf);
-        assert!(d.is_modified(), "Save All and the close prompt must see the conversion");
+        assert!(
+            d.is_modified(),
+            "Save All and the close prompt must see the conversion"
+        );
         d.set_line_ending(LineEnding::Lf);
         assert!(!d.is_modified(), "back to the file's separator");
         d.set_line_ending(LineEnding::CrLf);
@@ -1259,7 +1660,14 @@ mod tests {
         assert!(!d.is_modified());
         // Undoing back to the saved text does not hide a pending conversion.
         d.set_line_ending(LineEnding::Lf);
-        d.edit(vec![Edit::insert(ts(0), "x")], &[], &[], EditGroup::Separate, None).unwrap();
+        d.edit(
+            vec![Edit::insert(ts(0), "x")],
+            &[],
+            &[],
+            EditGroup::Separate,
+            None,
+        )
+        .unwrap();
         d.undo();
         assert_eq!(d.text(), "a\nb\n");
         assert!(d.is_modified());
@@ -1278,7 +1686,10 @@ mod tests {
         saved.mark_saved();
         assert!(!saved.has_mixed_line_endings() && !saved.is_modified());
         saved.set_line_ending(LineEnding::CrLf);
-        assert!(!saved.is_modified(), "converting to the separator already on disk changes nothing");
+        assert!(
+            !saved.is_modified(),
+            "converting to the separator already on disk changes nothing"
+        );
     }
 
     #[test]
@@ -1301,7 +1712,10 @@ mod tests {
         let v = r.version();
         r.reload_from(Document::from_bytes(b"p\r\nq\r\n").unwrap());
         assert!(r.version() > v && r.is_read_only() && !r.is_modified());
-        assert_eq!((r.text().as_str(), r.line_ending()), ("p\nq\n", LineEnding::CrLf));
+        assert_eq!(
+            (r.text().as_str(), r.line_ending()),
+            ("p\nq\n", LineEnding::CrLf)
+        );
     }
 
     #[test]
@@ -1310,6 +1724,9 @@ mod tests {
         assert_eq!(d.word_range_at(ts(2)), Some(TextRange::new(ts(0), ts(7))));
         assert_eq!(d.word_range_at(ts(7)), Some(TextRange::new(ts(0), ts(7))));
         assert_eq!(d.word_range_at(ts(8)), None);
-        assert_eq!(d.word_range_at(ts(14)), Some(TextRange::new(ts(10), ts(14))));
+        assert_eq!(
+            d.word_range_at(ts(14)),
+            Some(TextRange::new(ts(10), ts(14)))
+        );
     }
 }

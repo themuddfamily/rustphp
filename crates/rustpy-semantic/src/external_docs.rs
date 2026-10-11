@@ -20,13 +20,34 @@ use crate::types::{ClassRef, Type};
 /// URL patterns of well-known packages, `(module, pattern)`; see
 /// [`expand_pattern`] for the placeholders.
 pub const DEFAULT_PATTERNS: &[(&str, &str)] = &[
-    ("numpy", "https://numpy.org/doc/stable/reference/generated/{module.name}.{element.qname}.html"),
-    ("scipy", "https://docs.scipy.org/doc/scipy/reference/generated/{module.name}.{element.qname}.html"),
-    ("pandas", "https://pandas.pydata.org/docs/reference/api/{module.name}.{element.qname}.html"),
-    ("matplotlib", "https://matplotlib.org/stable/api/_as_gen/{module.name}.{element.qname}.html"),
-    ("requests", "https://requests.readthedocs.io/en/latest/api/#{module.name}.{element.qname}"),
-    ("flask", "https://flask.palletsprojects.com/en/stable/api/#{module.name}.{element.qname}"),
-    ("django", "https://docs.djangoproject.com/en/stable/search/?q={element.name}"),
+    (
+        "numpy",
+        "https://numpy.org/doc/stable/reference/generated/{module.name}.{element.qname}.html",
+    ),
+    (
+        "scipy",
+        "https://docs.scipy.org/doc/scipy/reference/generated/{module.name}.{element.qname}.html",
+    ),
+    (
+        "pandas",
+        "https://pandas.pydata.org/docs/reference/api/{module.name}.{element.qname}.html",
+    ),
+    (
+        "matplotlib",
+        "https://matplotlib.org/stable/api/_as_gen/{module.name}.{element.qname}.html",
+    ),
+    (
+        "requests",
+        "https://requests.readthedocs.io/en/latest/api/#{module.name}.{element.qname}",
+    ),
+    (
+        "flask",
+        "https://flask.palletsprojects.com/en/stable/api/#{module.name}.{element.qname}",
+    ),
+    (
+        "django",
+        "https://docs.djangoproject.com/en/stable/search/?q={element.name}",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +90,13 @@ pub struct DocTarget {
 /// project code and symbols without a page). `python` is the interpreter's
 /// version; `user_patterns` are `(module, URL pattern)` pairs that take
 /// precedence over [`DEFAULT_PATTERNS`].
-pub fn external_doc_url(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize, python: (u32, u32), user_patterns: &[(String, String)]) -> Option<String> {
+pub fn external_doc_url(
+    db: &Analysis,
+    file: &Arc<FileInfo>,
+    offset: TextSize,
+    python: (u32, u32),
+    user_patterns: &[(String, String)],
+) -> Option<String> {
     url_for(&target_at(db, file, offset)?, python, user_patterns)
 }
 
@@ -86,7 +113,10 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
     // The symbol's type, and the module the code reached it through
     // (`os.getcwd`, `from os import getcwd`): its public name.
     let (ty, via): (Type, Option<String>) = match parent.kind() {
-        SyntaxKind::NAME_EXPR => (inf.type_of_expr(file, &ast::Expr::cast(parent.clone())?), imported_from(file, scope, &name)),
+        SyntaxKind::NAME_EXPR => (
+            inf.type_of_expr(file, &ast::Expr::cast(parent.clone())?),
+            imported_from(file, scope, &name),
+        ),
         SyntaxKind::ATTRIBUTE_EXPR => {
             let attr = ast::AttributeExpr::cast(parent.clone())?;
             if attr.attr().map(|t| t.text_range()) != Some(tok.text_range()) {
@@ -96,11 +126,22 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
                 Some(Type::Module(m)) => db.file(m).and_then(|f| f.module_name.clone()),
                 _ => None,
             };
-            (inf.type_of_expr(file, &ast::Expr::cast(parent.clone())?), via)
+            (
+                inf.type_of_expr(file, &ast::Expr::cast(parent.clone())?),
+                via,
+            )
         }
         SyntaxKind::DOTTED_NAME => {
             // `import os.path` / `from os.path import …`: the module up to the name.
-            let path: Vec<String> = parent.children_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::IDENT && t.text_range().start() <= tok.text_range().start()).map(|t| t.text().to_string()).collect();
+            let path: Vec<String> = parent
+                .children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .filter(|t| {
+                    t.kind() == SyntaxKind::IDENT
+                        && t.text_range().start() <= tok.text_range().start()
+                })
+                .map(|t| t.text().to_string())
+                .collect();
             let stmt = parent.parent()?;
             let level = stmt
                 .children()
@@ -115,25 +156,50 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
                         .sum()
                 })
                 .unwrap_or(0);
-            let module = if stmt.kind() == SyntaxKind::IMPORT_FROM_STMT { db.module_relative(file, level, &path.join("."))? } else { db.module(&path.join("."))? };
+            let module = if stmt.kind() == SyntaxKind::IMPORT_FROM_STMT {
+                db.module_relative(file, level, &path.join("."))?
+            } else {
+                db.module(&path.join("."))?
+            };
             (Type::Module(module.id), None)
         }
         SyntaxKind::IMPORT_ALIAS => {
             let (id, binding) = file.scopes.binding_at(tok.text_range().start())?;
             let via = match &binding.kind {
-                BindingKind::Import(info) if info.level == 0 && info.name.is_some() => Some(info.module.to_string()),
+                BindingKind::Import(info) if info.level == 0 && info.name.is_some() => {
+                    Some(info.module.to_string())
+                }
                 _ => None,
             };
             (inf.type_of_binding(file, id), via)
         }
         SyntaxKind::FUNC_DEF => {
             let f = ast::FuncDef::cast(parent.clone())?;
-            let class = parent.ancestors().skip(1).take_while(|a| a.kind() != SyntaxKind::FUNC_DEF).find_map(ast::ClassDef::cast).map(|c| ClassRef { file: file.id, range: c.syntax().text_range(), name: c.name_text().into() });
+            let class = parent
+                .ancestors()
+                .skip(1)
+                .take_while(|a| a.kind() != SyntaxKind::FUNC_DEF)
+                .find_map(ast::ClassDef::cast)
+                .map(|c| ClassRef {
+                    file: file.id,
+                    range: c.syntax().text_range(),
+                    name: c.name_text().into(),
+                });
             (inf.function_type(file, &f, class.as_ref()), None)
         }
         SyntaxKind::CLASS_DEF => {
             let c = ast::ClassDef::cast(parent.clone())?;
-            (Type::Class(ClassRef { file: file.id, range: c.syntax().text_range(), name: c.name_text().into() }, Vec::new()), None)
+            (
+                Type::Class(
+                    ClassRef {
+                        file: file.id,
+                        range: c.syntax().text_range(),
+                        name: c.name_text().into(),
+                    },
+                    Vec::new(),
+                ),
+                None,
+            )
         }
         _ => return None,
     };
@@ -143,7 +209,15 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
         let via = via?;
         let module_file = db.module(&via)?;
         let origin = origin_of(db, &module_file, &via);
-        return Some(DocTarget { module: via.clone(), defined_in: via, qualname: vec![name], kind: DocKind::Attribute, exception: false, origin, path: module_file.path.clone() });
+        return Some(DocTarget {
+            module: via.clone(),
+            defined_in: via,
+            qualname: vec![name],
+            kind: DocKind::Attribute,
+            exception: false,
+            origin,
+            path: module_file.path.clone(),
+        });
     };
     let def_file = db.file(def_file)?;
     let defined_in = def_file.module_name.clone()?;
@@ -163,16 +237,28 @@ pub fn target_at(db: &Analysis, file: &Arc<FileInfo>, offset: TextSize) -> Optio
     };
     let origin = origin_of(db, &def_file, &defined_in);
     let module = public_module(db, &inf, &def_file, &defined_in, &qualname, via, origin);
-    Some(DocTarget { module, defined_in, qualname, kind, exception, origin, path: def_file.path.clone() })
+    Some(DocTarget {
+        module,
+        defined_in,
+        qualname,
+        kind,
+        exception,
+        origin,
+        path: def_file.path.clone(),
+    })
 }
 
 /// `M` for a name the scope imported with `from M import name`.
 fn imported_from(file: &FileInfo, scope: ScopeId, name: &str) -> Option<String> {
     let ids = file.scopes.resolve(scope, name)?;
-    ids.iter().rev().find_map(|id| match &file.scopes.binding(*id).kind {
-        BindingKind::Import(info) if info.level == 0 && info.name.is_some() => Some(info.module.to_string()),
-        _ => None,
-    })
+    ids.iter()
+        .rev()
+        .find_map(|id| match &file.scopes.binding(*id).kind {
+            BindingKind::Import(info) if info.level == 0 && info.name.is_some() => {
+                Some(info.module.to_string())
+            }
+            _ => None,
+        })
 }
 
 fn top(module: &str) -> &str {
@@ -180,7 +266,9 @@ fn top(module: &str) -> &str {
 }
 
 fn is_private(module: &str) -> bool {
-    module.split('.').any(|p| p.starts_with('_') && !(p.starts_with("__") && p.ends_with("__")))
+    module
+        .split('.')
+        .any(|p| p.starts_with('_') && !(p.starts_with("__") && p.ends_with("__")))
 }
 
 /// Whether the definition comes from the standard library, an installed
@@ -188,20 +276,48 @@ fn is_private(module: &str) -> bool {
 pub fn origin_of(db: &Analysis, file: &FileInfo, module: &str) -> Origin {
     if file.path.starts_with("<typeshed>") {
         // Bundled stdlib stubs; a compiled package's placeholder lives under `@compiled`.
-        return if file.path.starts_with("<typeshed>/@compiled") { Origin::Library } else { Origin::Stdlib };
+        return if file.path.starts_with("<typeshed>/@compiled") {
+            Origin::Library
+        } else {
+            Origin::Stdlib
+        };
     }
     // A root can itself live below a directory named site-packages. Only
     // components below its deepest matching root identify installed packages
     // (notably a project's own .venv), rather than the project's source.
-    let project_root = db.resolver.roots.iter().filter(|r| !r.as_os_str().is_empty() && file.path.starts_with(r)).max_by_key(|r| r.components().count());
-    let relative = project_root.and_then(|r| file.path.strip_prefix(r).ok()).unwrap_or(&file.path);
-    if relative.components().any(|c| matches!(c.as_os_str().to_str(), Some("site-packages" | "dist-packages"))) {
+    let project_root = db
+        .resolver
+        .roots
+        .iter()
+        .filter(|r| !r.as_os_str().is_empty() && file.path.starts_with(r))
+        .max_by_key(|r| r.components().count());
+    let relative = project_root
+        .and_then(|r| file.path.strip_prefix(r).ok())
+        .unwrap_or(&file.path);
+    if relative.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some("site-packages" | "dist-packages")
+        )
+    }) {
         return Origin::Library;
     }
-    if project_root.is_some() { return Origin::Project; }
-    if db.resolver.search_paths.iter().any(|p| file.path.starts_with(p)) && !db.resolver.roots.iter().any(|r| file.path.starts_with(r)) {
+    if project_root.is_some() {
+        return Origin::Project;
+    }
+    if db
+        .resolver
+        .search_paths
+        .iter()
+        .any(|p| file.path.starts_with(p))
+        && !db.resolver.roots.iter().any(|r| file.path.starts_with(r))
+    {
         // The interpreter's own library directory holds the standard library sources.
-        return if crate::typeshed::stub_for_module(top(module)).is_some() { Origin::Stdlib } else { Origin::Library };
+        return if crate::typeshed::stub_for_module(top(module)).is_some() {
+            Origin::Stdlib
+        } else {
+            Origin::Library
+        };
     }
     Origin::Project
 }
@@ -222,7 +338,13 @@ fn stdlib_public_module(module: &str) -> String {
         "_posixsubprocess" => "subprocess",
         "_frozen_importlib" | "_frozen_importlib_external" => "importlib",
         m => match m.strip_prefix('_') {
-            Some(public) if !m.starts_with("__") && !m.contains('.') && crate::typeshed::stub_for_module(public).is_some() => public,
+            Some(public)
+                if !m.starts_with("__")
+                    && !m.contains('.')
+                    && crate::typeshed::stub_for_module(public).is_some() =>
+            {
+                public
+            }
             _ => m,
         },
     };
@@ -232,7 +354,15 @@ fn stdlib_public_module(module: &str) -> String {
 /// The module a symbol is documented under: the public module the code used
 /// to reach it, else the shortest package that re-exports the definition
 /// (`asyncio` for `asyncio.tasks.sleep`, `json` for `json.decoder.JSONDecodeError`).
-fn public_module(db: &Analysis, inf: &Inferer<'_>, def_file: &Arc<FileInfo>, defined_in: &str, qualname: &[String], via: Option<String>, origin: Origin) -> String {
+fn public_module(
+    db: &Analysis,
+    inf: &Inferer<'_>,
+    def_file: &Arc<FileInfo>,
+    defined_in: &str,
+    qualname: &[String],
+    via: Option<String>,
+    origin: Origin,
+) -> String {
     if let Some(v) = via {
         let same_kind = match origin {
             Origin::Stdlib => crate::typeshed::stub_for_module(&v).is_some(),
@@ -242,18 +372,31 @@ fn public_module(db: &Analysis, inf: &Inferer<'_>, def_file: &Arc<FileInfo>, def
             return v;
         }
     }
-    let module = if origin == Origin::Stdlib { stdlib_public_module(defined_in) } else { defined_in.to_string() };
-    let Some(first) = qualname.first() else { return module };
+    let module = if origin == Origin::Stdlib {
+        stdlib_public_module(defined_in)
+    } else {
+        defined_in.to_string()
+    };
+    let Some(first) = qualname.first() else {
+        return module;
+    };
     let parts: Vec<&str> = module.split('.').collect();
     for n in 1..parts.len() {
         let package = parts[..n].join(".");
         if is_private(&package) {
             break;
         }
-        let Some(m) = db.module(&package) else { continue };
-        let Some(def) = inf.resolve_in_module(&m, first, 0) else { continue };
+        let Some(m) = db.module(&package) else {
+            continue;
+        };
+        let Some(def) = inf.resolve_in_module(&m, first, 0) else {
+            continue;
+        };
         let def = inf.follow_imports(def);
-        if crate::stub_docs::definition_of(&inf.type_of_binding(&def.file, def.binding)).map(|(f, _)| f) == Some(def_file.id) {
+        if crate::stub_docs::definition_of(&inf.type_of_binding(&def.file, def.binding))
+            .map(|(f, _)| f)
+            == Some(def_file.id)
+        {
             return package;
         }
     }
@@ -261,7 +404,11 @@ fn public_module(db: &Analysis, inf: &Inferer<'_>, def_file: &Arc<FileInfo>, def
 }
 
 /// The page for `target` (`None` for project code).
-pub fn url_for(target: &DocTarget, python: (u32, u32), user_patterns: &[(String, String)]) -> Option<String> {
+pub fn url_for(
+    target: &DocTarget,
+    python: (u32, u32),
+    user_patterns: &[(String, String)],
+) -> Option<String> {
     match target.origin {
         Origin::Project => None,
         Origin::Stdlib => stdlib_url(target, python),
@@ -287,7 +434,11 @@ fn stdlib_url(t: &DocTarget, (major, minor): (u32, u32)) -> Option<String> {
             DocKind::Attribute => format!("{base}constants.html#{q}"),
         });
     }
-    let page = if t.module == "asyncio" { asyncio_page(&t.defined_in).to_string() } else { t.module.to_lowercase() };
+    let page = if t.module == "asyncio" {
+        asyncio_page(&t.defined_in).to_string()
+    } else {
+        t.module.to_lowercase()
+    };
     Some(match t.kind {
         DocKind::Module => format!("{base}{page}.html#module-{}", t.module),
         _ => format!("{base}{page}.html#{}.{q}", t.module),
@@ -298,7 +449,8 @@ fn stdlib_url(t: &DocTarget, (major, minor): (u32, u32)) -> Option<String> {
 fn asyncio_page(defined_in: &str) -> &'static str {
     match defined_in.strip_prefix("asyncio.").unwrap_or("") {
         "tasks" | "taskgroups" | "timeouts" | "coroutines" => "asyncio-task",
-        "events" | "base_events" | "unix_events" | "windows_events" | "selector_events" | "proactor_events" => "asyncio-eventloop",
+        "events" | "base_events" | "unix_events" | "windows_events" | "selector_events"
+        | "proactor_events" => "asyncio-eventloop",
         "streams" => "asyncio-stream",
         "subprocess" => "asyncio-subprocess",
         "queues" => "asyncio-queue",
@@ -314,11 +466,20 @@ fn asyncio_page(defined_in: &str) -> &'static str {
 /// A matching URL pattern (the user's first), else the PyPI page of the
 /// distribution that installed the package.
 fn library_url(t: &DocTarget, python: (u32, u32), user_patterns: &[(String, String)]) -> String {
-    let matches = |m: &str| !m.is_empty() && (t.module == m || t.module.starts_with(&format!("{m}.")));
-    let pattern = user_patterns.iter().map(|(m, u)| (m.trim(), u.trim())).find(|(m, u)| matches(m) && !u.is_empty()).or_else(|| DEFAULT_PATTERNS.iter().copied().find(|(m, _)| matches(m)));
+    let matches =
+        |m: &str| !m.is_empty() && (t.module == m || t.module.starts_with(&format!("{m}.")));
+    let pattern = user_patterns
+        .iter()
+        .map(|(m, u)| (m.trim(), u.trim()))
+        .find(|(m, u)| matches(m) && !u.is_empty())
+        .or_else(|| DEFAULT_PATTERNS.iter().copied().find(|(m, _)| matches(m)));
     match pattern {
         Some((_, url)) if !t.qualname.is_empty() => expand_pattern(url, t, python),
-        _ => format!("https://pypi.org/project/{}/", distribution_name(&t.path, top(&t.module)).unwrap_or_else(|| top(&t.module).to_string())),
+        _ => format!(
+            "https://pypi.org/project/{}/",
+            distribution_name(&t.path, top(&t.module))
+                .unwrap_or_else(|| top(&t.module).to_string())
+        ),
     }
 }
 
@@ -333,10 +494,17 @@ pub fn expand_pattern(pattern: &str, t: &DocTarget, (major, minor): (u32, u32)) 
         DocKind::Method => t.qualname.first().map(String::as_str).unwrap_or(""),
         _ => "",
     };
-    let function = if matches!(t.kind, DocKind::Function | DocKind::Method) { element } else { "" };
+    let function = if matches!(t.kind, DocKind::Function | DocKind::Method) {
+        element
+    } else {
+        ""
+    };
     pattern
         .replace("{module.name}", &t.module)
-        .replace("{module.basename}", t.module.rsplit('.').next().unwrap_or(&t.module))
+        .replace(
+            "{module.basename}",
+            t.module.rsplit('.').next().unwrap_or(&t.module),
+        )
         .replace("{element.qname}", &t.qualname.join("."))
         .replace("{element.name}", element)
         .replace("{class.name}", class)
@@ -348,11 +516,21 @@ pub fn expand_pattern(pattern: &str, t: &DocTarget, (major, minor): (u32, u32)) 
 /// The PyPI project that installed the top-level module `top` (`PyYAML` for
 /// `yaml`), from the `*.dist-info` / `*.egg-info` metadata beside it.
 fn distribution_name(path: &Path, top: &str) -> Option<String> {
-    let site = path.ancestors().find(|a| matches!(a.file_name().and_then(|n| n.to_str()), Some("site-packages" | "dist-packages")))?;
+    let site = path.ancestors().find(|a| {
+        matches!(
+            a.file_name().and_then(|n| n.to_str()),
+            Some("site-packages" | "dist-packages")
+        )
+    })?;
     let mut by_record = None;
     for e in std::fs::read_dir(site).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(stem) = name.strip_suffix(".dist-info").or_else(|| name.strip_suffix(".egg-info")) else { continue };
+        let Some(stem) = name
+            .strip_suffix(".dist-info")
+            .or_else(|| name.strip_suffix(".egg-info"))
+        else {
+            continue;
+        };
         let project = stem.split('-').next().unwrap_or(stem).to_string();
         let dir = e.path();
         if let Ok(top_level) = std::fs::read_to_string(dir.join("top_level.txt")) {
@@ -364,7 +542,10 @@ fn distribution_name(path: &Path, top: &str) -> Option<String> {
         if by_record.is_none() {
             let record = std::fs::read_to_string(dir.join("RECORD")).unwrap_or_default();
             let (package, module) = (format!("{top}/"), format!("{top}.py,"));
-            if record.lines().any(|l| l.starts_with(&package) || l.starts_with(&module)) {
+            if record
+                .lines()
+                .any(|l| l.starts_with(&package) || l.starts_with(&module))
+            {
                 by_record = Some(project);
             }
         }
@@ -380,7 +561,10 @@ mod tests {
     fn url(db: &Analysis, path: &Path, src: &str, at: &str) -> Option<String> {
         let id = db.set_file_text(path, src);
         let f = db.file(id).unwrap();
-        let offset = TextSize::new(src.find(at).unwrap_or_else(|| panic!("{at:?} not in source")) as u32);
+        let offset = TextSize::new(
+            src.find(at)
+                .unwrap_or_else(|| panic!("{at:?} not in source")) as u32,
+        );
         external_doc_url(db, &f, offset, (3, 12), &[])
     }
 
@@ -390,7 +574,13 @@ mod tests {
         let p = Path::new("/proj/main.py");
         let src = "import os\nimport io\nimport json\nimport math\nimport asyncio\nimport collections\nfrom os import getcwd\nfrom typing import Optional\n\n\ndef mine():\n    pass\n\n\nprint(len('a b'.split()))\nraise ValueError('x')\nmath.sqrt(2)\nos.path.join('a')\ngetcwd()\nio.StringIO().getvalue()\nasyncio.sleep(1)\ncollections.OrderedDict()\njson.JSONDecodeError\nmine()\nmath.pi\nx: Optional[int] = None\nlocal = 1\nlocal\n";
         let docs = "https://docs.python.org/3.12/library/";
-        let expect = |at: &str, page: Option<&str>| assert_eq!(url(&db, p, src, at), page.map(|s| format!("{docs}{s}")), "{at}");
+        let expect = |at: &str, page: Option<&str>| {
+            assert_eq!(
+                url(&db, p, src, at),
+                page.map(|s| format!("{docs}{s}")),
+                "{at}"
+            )
+        };
         expect("print(", Some("functions.html#print"));
         expect("len(", Some("functions.html#len"));
         expect("split()", Some("stdtypes.html#str.split"));
@@ -401,7 +591,10 @@ mod tests {
         expect("StringIO()", Some("io.html#io.StringIO"));
         expect("getvalue", Some("io.html#io.StringIO.getvalue"));
         expect("sleep", Some("asyncio-task.html#asyncio.sleep"));
-        expect("OrderedDict", Some("collections.html#collections.OrderedDict"));
+        expect(
+            "OrderedDict",
+            Some("collections.html#collections.OrderedDict"),
+        );
         expect("JSONDecodeError", Some("json.html#json.JSONDecodeError"));
         expect("json\nimport math", Some("json.html#module-json"));
         // Constants and special forms: under the module they come from.
@@ -412,7 +605,17 @@ mod tests {
         expect("local\n", None);
         // The interpreter's version picks the documentation version.
         let id = db.file_for_path(p).unwrap();
-        assert_eq!(external_doc_url(&db, &id, TextSize::new(src.find("sqrt").unwrap() as u32), (3, 9), &[]).as_deref(), Some("https://docs.python.org/3.9/library/math.html#math.sqrt"));
+        assert_eq!(
+            external_doc_url(
+                &db,
+                &id,
+                TextSize::new(src.find("sqrt").unwrap() as u32),
+                (3, 9),
+                &[]
+            )
+            .as_deref(),
+            Some("https://docs.python.org/3.9/library/math.html#math.sqrt")
+        );
     }
 
     #[test]
@@ -424,32 +627,83 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         };
-        write(&site.join("numpy/__init__.py"), "from numpy.linalg import norm\n\n\ndef zeros(shape):\n    pass\n");
+        write(
+            &site.join("numpy/__init__.py"),
+            "from numpy.linalg import norm\n\n\ndef zeros(shape):\n    pass\n",
+        );
         write(&site.join("numpy/linalg.py"), "def norm(x):\n    pass\n");
-        write(&site.join("yaml/__init__.py"), "def safe_load(stream):\n    pass\n");
-        write(&site.join("PyYAML-6.0.1.dist-info/top_level.txt"), "_yaml\nyaml\n");
-        write(&site.join("ujson_like/__init__.py"), "def dumps(o):\n    pass\n");
-        write(&site.join("ujson_like-5.0.dist-info/RECORD"), "ujson_like/__init__.py,sha256=x,10\n");
-        let db = Analysis::new(ModuleResolver::new(vec![root.clone()], vec![site.clone()], (3, 12)));
+        write(
+            &site.join("yaml/__init__.py"),
+            "def safe_load(stream):\n    pass\n",
+        );
+        write(
+            &site.join("PyYAML-6.0.1.dist-info/top_level.txt"),
+            "_yaml\nyaml\n",
+        );
+        write(
+            &site.join("ujson_like/__init__.py"),
+            "def dumps(o):\n    pass\n",
+        );
+        write(
+            &site.join("ujson_like-5.0.dist-info/RECORD"),
+            "ujson_like/__init__.py,sha256=x,10\n",
+        );
+        let db = Analysis::new(ModuleResolver::new(
+            vec![root.clone()],
+            vec![site.clone()],
+            (3, 12),
+        ));
         let p = root.join("main.py");
         let src = "import numpy as np\nimport yaml\nimport ujson_like\n\nnp.zeros(3)\nnp.linalg.norm(1)\nyaml.safe_load('')\nujson_like.dumps(1)\nnp\n";
-        assert_eq!(url(&db, &p, src, "zeros").as_deref(), Some("https://numpy.org/doc/stable/reference/generated/numpy.zeros.html"));
-        assert_eq!(url(&db, &p, src, "norm").as_deref(), Some("https://numpy.org/doc/stable/reference/generated/numpy.linalg.norm.html"));
-        assert_eq!(url(&db, &p, src, "safe_load").as_deref(), Some("https://pypi.org/project/PyYAML/"));
-        assert_eq!(url(&db, &p, src, "dumps").as_deref(), Some("https://pypi.org/project/ujson_like/"));
+        assert_eq!(
+            url(&db, &p, src, "zeros").as_deref(),
+            Some("https://numpy.org/doc/stable/reference/generated/numpy.zeros.html")
+        );
+        assert_eq!(
+            url(&db, &p, src, "norm").as_deref(),
+            Some("https://numpy.org/doc/stable/reference/generated/numpy.linalg.norm.html")
+        );
+        assert_eq!(
+            url(&db, &p, src, "safe_load").as_deref(),
+            Some("https://pypi.org/project/PyYAML/")
+        );
+        assert_eq!(
+            url(&db, &p, src, "dumps").as_deref(),
+            Some("https://pypi.org/project/ujson_like/")
+        );
         // A module itself: its project page.
-        assert_eq!(url(&db, &p, src, "np\n").as_deref(), Some("https://pypi.org/project/numpy/"));
+        assert_eq!(
+            url(&db, &p, src, "np\n").as_deref(),
+            Some("https://pypi.org/project/numpy/")
+        );
         // The user's patterns come first.
         let id = db.file_for_path(&p).unwrap();
-        let mine = vec![("yaml".to_string(), "https://pyyaml.org/wiki/{element.name}?py={python.version}".to_string())];
-        assert_eq!(external_doc_url(&db, &id, TextSize::new(src.find("safe_load").unwrap() as u32), (3, 12), &mine).as_deref(), Some("https://pyyaml.org/wiki/safe_load?py=3.12"));
+        let mine = vec![(
+            "yaml".to_string(),
+            "https://pyyaml.org/wiki/{element.name}?py={python.version}".to_string(),
+        )];
+        assert_eq!(
+            external_doc_url(
+                &db,
+                &id,
+                TextSize::new(src.find("safe_load").unwrap() as u32),
+                (3, 12),
+                &mine
+            )
+            .as_deref(),
+            Some("https://pyyaml.org/wiki/safe_load?py=3.12")
+        );
     }
 
     #[test]
     fn project_roots_win_over_incidental_library_directory_names() {
         for component in ["site-packages", "dist-packages"] {
             let root = PathBuf::from(format!("/audit/{component}/project"));
-            let db = Analysis::new(ModuleResolver::new(vec![root.clone()], vec![root.clone()], (3, 12)));
+            let db = Analysis::new(ModuleResolver::new(
+                vec![root.clone()],
+                vec![root.clone()],
+                (3, 12),
+            ));
             let path = root.join("main.py");
             let src = "def mine(): pass\nmine()\n";
             assert_eq!(url(&db, &path, src, "mine()"), None);

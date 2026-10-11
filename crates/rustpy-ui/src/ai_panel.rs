@@ -27,7 +27,17 @@ pub struct AiPanel {
 
 impl Default for AiPanel {
     fn default() -> Self {
-        Self { visible: false, turns: Vec::new(), input: String::new(), stream: None, include_context: true, status: None, focus_input: false, redirect: None, redirect_buf: String::new() }
+        Self {
+            visible: false,
+            turns: Vec::new(),
+            input: String::new(),
+            stream: None,
+            include_context: true,
+            status: None,
+            focus_input: false,
+            redirect: None,
+            redirect_buf: String::new(),
+        }
     }
 }
 
@@ -51,19 +61,43 @@ impl AiPanel {
 
     /// Conversation so far (for follow-up questions).
     pub fn history(&self) -> Vec<Message> {
-        self.turns.iter().filter(|t| !t.text.is_empty()).map(|t| if t.role == Role::User { Message::user(t.text.clone()) } else { Message::assistant(t.text.clone()) }).collect()
+        self.turns
+            .iter()
+            .filter(|t| !t.text.is_empty())
+            .map(|t| {
+                if t.role == Role::User {
+                    Message::user(t.text.clone())
+                } else {
+                    Message::assistant(t.text.clone())
+                }
+            })
+            .collect()
     }
 
     /// Starts streaming `req`; `label` names one-shot actions in the transcript.
-    pub fn start(&mut self, cfg: &AiConfig, req: ChatRequest, shown_prompt: String, label: Option<String>) {
+    pub fn start(
+        &mut self,
+        cfg: &AiConfig,
+        req: ChatRequest,
+        shown_prompt: String,
+        label: Option<String>,
+    ) {
         if let Some(s) = self.stream.take() {
             s.cancel();
         }
         self.visible = true;
         self.status = None;
         if self.redirect.is_none() {
-            self.turns.push(ChatTurn { role: Role::User, text: shown_prompt, label });
-            self.turns.push(ChatTurn { role: Role::Assistant, text: String::new(), label: None });
+            self.turns.push(ChatTurn {
+                role: Role::User,
+                text: shown_prompt,
+                label,
+            });
+            self.turns.push(ChatTurn {
+                role: Role::Assistant,
+                text: String::new(),
+                label: None,
+            });
         }
         self.redirect_buf.clear();
         self.stream = Some(rustpy_ai::start_stream(cfg, req));
@@ -89,9 +123,20 @@ impl AiPanel {
                         last.text.push_str(&t);
                     }
                 }
-                AiEvent::Done { output_tokens, input_tokens, stop_reason } => {
-                    let reason = stop_reason.filter(|r| r != "end_turn").map(|r| format!(" · stopped: {r}")).unwrap_or_default();
-                    self.status = Some(format!("{} in / {} out tokens{reason}", input_tokens.unwrap_or(0), output_tokens.unwrap_or(0)));
+                AiEvent::Done {
+                    output_tokens,
+                    input_tokens,
+                    stop_reason,
+                } => {
+                    let reason = stop_reason
+                        .filter(|r| r != "end_turn")
+                        .map(|r| format!(" · stopped: {r}"))
+                        .unwrap_or_default();
+                    self.status = Some(format!(
+                        "{} in / {} out tokens{reason}",
+                        input_tokens.unwrap_or(0),
+                        output_tokens.unwrap_or(0)
+                    ));
                     finished = Some(true);
                 }
                 AiEvent::Error(e) => {
@@ -114,11 +159,21 @@ impl AiPanel {
         None
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, cfg: &AiConfig, has_key: bool) -> Vec<AiPanelEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        cfg: &AiConfig,
+        has_key: bool,
+    ) -> Vec<AiPanelEvent> {
         let mut events = Vec::new();
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("AI Assistant").strong());
-            ui.label(egui::RichText::new(rustpy_ai::model_label(cfg.model.as_str())).color(theme.text_dim).small());
+            ui.label(
+                egui::RichText::new(rustpy_ai::model_label(cfg.model.as_str()))
+                    .color(theme.text_dim)
+                    .small(),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("×").on_hover_text("Hide").clicked() {
                     self.visible = false;
@@ -183,15 +238,25 @@ impl AiPanel {
         });
         if let Some(s) = &self.status {
             let is_err = !s.contains("tokens") && s != "Stopped";
-            ui.label(egui::RichText::new(s).color(if is_err { theme.error } else { theme.text_dim }).small());
+            ui.label(
+                egui::RichText::new(s)
+                    .color(if is_err { theme.error } else { theme.text_dim })
+                    .small(),
+            );
         }
         ui.separator();
-        let resp = ui.add(egui::TextEdit::multiline(&mut self.input).desired_rows(3).desired_width(f32::INFINITY).hint_text("Ask AI Assistant (Enter sends, Shift+Enter adds a line)"));
+        let resp = ui.add(
+            egui::TextEdit::multiline(&mut self.input)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Ask AI Assistant (Enter sends, Shift+Enter adds a line)"),
+        );
         if self.focus_input {
             resp.request_focus();
             self.focus_input = false;
         }
-        let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        let enter =
+            resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.include_context, "Use editor context");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -226,8 +291,16 @@ mod tests {
     #[test]
     fn history_skips_empty_turns() {
         let mut p = AiPanel::default();
-        p.turns.push(ChatTurn { role: Role::User, text: "hi".into(), label: None });
-        p.turns.push(ChatTurn { role: Role::Assistant, text: String::new(), label: None });
+        p.turns.push(ChatTurn {
+            role: Role::User,
+            text: "hi".into(),
+            label: None,
+        });
+        p.turns.push(ChatTurn {
+            role: Role::Assistant,
+            text: String::new(),
+            label: None,
+        });
         let h = p.history();
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].role, Role::User);

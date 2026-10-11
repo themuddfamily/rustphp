@@ -30,19 +30,44 @@ impl RuntimeTypes {
     /// Parses `{"functions": {"<file>::<qualname>": {"params": {...}, "return": [...]}}}`.
     pub fn from_json(text: &str) -> Self {
         let mut out = RuntimeTypes::default();
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return out };
-        let Some(funcs) = v["functions"].as_object() else { return out };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+            return out;
+        };
+        let Some(funcs) = v["functions"].as_object() else {
+            return out;
+        };
         for (key, entry) in funcs {
-            let Some((file, qual)) = key.rsplit_once("::") else { continue };
-            let strings = |v: &serde_json::Value| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
-            let params = entry["params"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), strings(v))).collect()).unwrap_or_default();
-            out.functions.insert((canonical(Path::new(file)), qual.to_string()), FunctionTypes { params, returns: strings(&entry["return"]) });
+            let Some((file, qual)) = key.rsplit_once("::") else {
+                continue;
+            };
+            let strings = |v: &serde_json::Value| -> Vec<String> {
+                v.as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|s| s.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let params = entry["params"]
+                .as_object()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), strings(v))).collect())
+                .unwrap_or_default();
+            out.functions.insert(
+                (canonical(Path::new(file)), qual.to_string()),
+                FunctionTypes {
+                    params,
+                    returns: strings(&entry["return"]),
+                },
+            );
         }
         out
     }
 
     pub fn load(project_root: &Path) -> Self {
-        std::fs::read_to_string(Self::path_for(project_root)).map(|t| Self::from_json(&t)).unwrap_or_default()
+        std::fs::read_to_string(Self::path_for(project_root))
+            .map(|t| Self::from_json(&t))
+            .unwrap_or_default()
     }
 
     pub fn is_empty(&self) -> bool {

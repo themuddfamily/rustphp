@@ -6,7 +6,8 @@ use once_cell::sync::Lazy;
 
 include!(concat!(env!("OUT_DIR"), "/typeshed_data.rs"));
 
-static BY_PATH: Lazy<HashMap<&'static str, &'static str>> = Lazy::new(|| TYPESHED_STDLIB.iter().copied().collect());
+static BY_PATH: Lazy<HashMap<&'static str, &'static str>> =
+    Lazy::new(|| TYPESHED_STDLIB.iter().copied().collect());
 
 /// Python version as `(major, minor)`.
 pub type PyVersion = (u32, u32);
@@ -14,10 +15,14 @@ pub type PyVersion = (u32, u32);
 /// Parsed `VERSIONS` file: module → (min version, max version).
 static VERSIONS: Lazy<HashMap<&'static str, (PyVersion, Option<PyVersion>)>> = Lazy::new(|| {
     let mut map = HashMap::new();
-    let Some(text) = BY_PATH.get("VERSIONS") else { return map };
+    let Some(text) = BY_PATH.get("VERSIONS") else {
+        return map;
+    };
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
-        let Some((module, range)) = line.split_once(':') else { continue };
+        let Some((module, range)) = line.split_once(':') else {
+            continue;
+        };
         let range = range.trim();
         let (lo, hi) = range.split_once('-').unwrap_or((range, ""));
         let parse = |s: &str| -> Option<PyVersion> {
@@ -34,7 +39,10 @@ static VERSIONS: Lazy<HashMap<&'static str, (PyVersion, Option<PyVersion>)>> = L
 /// Returns the stub source for a dotted module name, e.g. `os.path`.
 pub fn stub_for_module(module: &str) -> Option<&'static str> {
     let rel = module.replace('.', "/");
-    BY_PATH.get(format!("{rel}.pyi").as_str()).copied().or_else(|| BY_PATH.get(format!("{rel}/__init__.pyi").as_str()).copied())
+    BY_PATH
+        .get(format!("{rel}.pyi").as_str())
+        .copied()
+        .or_else(|| BY_PATH.get(format!("{rel}/__init__.pyi").as_str()).copied())
 }
 
 /// Whether the stub for `module` is a package (`__init__.pyi`).
@@ -68,7 +76,11 @@ pub fn all_modules() -> Vec<String> {
     let mut v: Vec<String> = TYPESHED_STDLIB
         .iter()
         .filter(|(p, _)| p.ends_with(".pyi"))
-        .map(|(p, _)| p.trim_end_matches(".pyi").trim_end_matches("/__init__").replace('/', "."))
+        .map(|(p, _)| {
+            p.trim_end_matches(".pyi")
+                .trim_end_matches("/__init__")
+                .replace('/', ".")
+        })
         .collect();
     v.sort();
     v.dedup();

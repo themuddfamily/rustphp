@@ -11,7 +11,10 @@ fn is_setext_underline(line: &str) -> bool {
 
 fn is_thematic_break(line: &str) -> bool {
     let t: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-    t.len() >= 3 && (t.chars().all(|c| c == '-') || t.chars().all(|c| c == '*') || t.chars().all(|c| c == '_'))
+    t.len() >= 3
+        && (t.chars().all(|c| c == '-')
+            || t.chars().all(|c| c == '*')
+            || t.chars().all(|c| c == '_'))
 }
 
 /// `(fence char, fence length, info string)` when the line opens a fenced code block.
@@ -75,10 +78,20 @@ fn inline(sink: &mut Sink, src: &str, start: usize, end: usize) {
             b'[' => {
                 i = link(sink, src, i, i, end);
             }
-            b'<' if i + 1 < end && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'/' || bytes[i + 1] == b'!') => {
-                let close = bytes[i..end].iter().position(|c| *c == b'>').map(|p| i + p + 1);
+            b'<' if i + 1 < end
+                && (bytes[i + 1].is_ascii_alphabetic()
+                    || bytes[i + 1] == b'/'
+                    || bytes[i + 1] == b'!') =>
+            {
+                let close = bytes[i..end]
+                    .iter()
+                    .position(|c| *c == b'>')
+                    .map(|p| i + p + 1);
                 match close {
-                    Some(e) if !src[i..e].contains(' ') && (src[i..e].contains("://") || src[i..e].contains('@')) => {
+                    Some(e)
+                        if !src[i..e].contains(' ')
+                            && (src[i..e].contains("://") || src[i..e].contains('@')) =>
+                    {
                         sink.push(i, e, HighlightTag::Link);
                         i = e;
                     }
@@ -106,7 +119,12 @@ fn inline(sink: &mut Sink, src: &str, start: usize, end: usize) {
             }
             b'h' if src[i..end].starts_with("http://") || src[i..end].starts_with("https://") => {
                 let mut j = i;
-                while j < end && !matches!(bytes[j], b' ' | b'\t' | b'\n' | b')' | b'>' | b'"' | b'\'' | b'<') {
+                while j < end
+                    && !matches!(
+                        bytes[j],
+                        b' ' | b'\t' | b'\n' | b')' | b'>' | b'"' | b'\'' | b'<'
+                    )
+                {
                     j += 1;
                 }
                 while j > i && matches!(bytes[j - 1], b'.' | b',' | b';' | b':') {
@@ -124,7 +142,10 @@ fn inline(sink: &mut Sink, src: &str, start: usize, end: usize) {
                     let mut j = search_from;
                     let mut closed = None;
                     while j + n <= end {
-                        if &bytes[j..j + n] == marker && !bytes[j - 1].is_ascii_whitespace() && (j + n >= end || bytes[j + n] != b) {
+                        if &bytes[j..j + n] == marker
+                            && !bytes[j - 1].is_ascii_whitespace()
+                            && (j + n >= end || bytes[j + n] != b)
+                        {
                             closed = Some(j + n);
                             break;
                         }
@@ -134,7 +155,11 @@ fn inline(sink: &mut Sink, src: &str, start: usize, end: usize) {
                         j += 1;
                     }
                     if let Some(e) = closed {
-                        let tag = if b == b'~' || n >= 2 { HighlightTag::Strong } else { HighlightTag::Emphasis };
+                        let tag = if b == b'~' || n >= 2 {
+                            HighlightTag::Strong
+                        } else {
+                            HighlightTag::Emphasis
+                        };
                         sink.push(i, e, tag);
                         // Nested inline code / links inside emphasis are not re-scanned.
                         i = e;
@@ -201,7 +226,10 @@ fn link(sink: &mut Sink, src: &str, start: usize, bracket: usize, end: usize) ->
         }
     }
     if text_end < end && bytes[text_end] == b'[' {
-        if let Some(p) = bytes[text_end..end].iter().position(|c| *c == b']' || *c == b'\n') {
+        if let Some(p) = bytes[text_end..end]
+            .iter()
+            .position(|c| *c == b']' || *c == b'\n')
+        {
             if bytes[text_end + p] == b']' {
                 sink.push(start, text_end + p + 1, HighlightTag::Link);
                 return text_end + p + 1;
@@ -241,10 +269,14 @@ pub fn highlight_markdown(src: &str) -> Vec<Span> {
         idx += 1;
         if let Some((c, n, info, body_start)) = &fence_state {
             let t = line.trim_start();
-            let closes = t.as_bytes().iter().take_while(|x| **x == *c).count() >= *n && t.trim_end().chars().all(|ch| ch as u32 == *c as u32);
+            let closes = t.as_bytes().iter().take_while(|x| **x == *c).count() >= *n
+                && t.trim_end().chars().all(|ch| ch as u32 == *c as u32);
             if closes {
                 let body_end = start.saturating_sub(1).max(*body_start);
-                if info.eq_ignore_ascii_case("python") || info.eq_ignore_ascii_case("py") || info.starts_with("python ") {
+                if info.eq_ignore_ascii_case("python")
+                    || info.eq_ignore_ascii_case("py")
+                    || info.starts_with("python ")
+                {
                     let spans = crate::python::highlight_python(&src[*body_start..body_end]);
                     sink.push_offset(spans, *body_start);
                 } else {
@@ -281,7 +313,11 @@ pub fn highlight_markdown(src: &str) -> Vec<Span> {
         // ATX heading.
         if rest.starts_with('#') {
             let hashes = rest.bytes().take_while(|b| *b == b'#').count();
-            if hashes <= 6 && (rest.len() == hashes || rest.as_bytes()[hashes] == b' ' || rest.as_bytes()[hashes] == b'\t') {
+            if hashes <= 6
+                && (rest.len() == hashes
+                    || rest.as_bytes()[hashes] == b' '
+                    || rest.as_bytes()[hashes] == b'\t')
+            {
                 sink.push(content_start, end, HighlightTag::Heading);
                 prev_blank = false;
                 prev_text_line = None;
@@ -291,7 +327,9 @@ pub fn highlight_markdown(src: &str) -> Vec<Span> {
         // Setext heading underline.
         if is_setext_underline(rest) && !prev_blank {
             if let Some((ts, te)) = prev_text_line {
-                sink.spans.retain(|s| usize::from(s.range.start()) < ts || usize::from(s.range.start()) >= te);
+                sink.spans.retain(|s| {
+                    usize::from(s.range.start()) < ts || usize::from(s.range.start()) >= te
+                });
                 sink.push(ts, te, HighlightTag::Heading);
                 sink.push(content_start, end, HighlightTag::Heading);
                 prev_blank = false;
@@ -317,7 +355,10 @@ pub fn highlight_markdown(src: &str) -> Vec<Span> {
                 }
                 continue;
             }
-            if matches!(b, b'-' | b'*' | b'+') && i + 1 < end && (bytes[i + 1] == b' ' || bytes[i + 1] == b'\t') {
+            if matches!(b, b'-' | b'*' | b'+')
+                && i + 1 < end
+                && (bytes[i + 1] == b' ' || bytes[i + 1] == b'\t')
+            {
                 sink.push(i, i + 1, HighlightTag::Punctuation);
                 i = skip_blank(bytes, i + 1);
                 if i >= end {
@@ -330,7 +371,11 @@ pub fn highlight_markdown(src: &str) -> Vec<Span> {
                 while j < end && bytes[j].is_ascii_digit() && j - i < 9 {
                     j += 1;
                 }
-                if j < end && matches!(bytes[j], b'.' | b')') && j + 1 < end && (bytes[j + 1] == b' ' || bytes[j + 1] == b'\t') {
+                if j < end
+                    && matches!(bytes[j], b'.' | b')')
+                    && j + 1 < end
+                    && (bytes[j + 1] == b' ' || bytes[j + 1] == b'\t')
+                {
                     sink.push(i, j + 1, HighlightTag::Punctuation);
                     i = skip_blank(bytes, j + 1);
                     if i >= end {
@@ -344,7 +389,10 @@ pub fn highlight_markdown(src: &str) -> Vec<Span> {
         // Tables: pipe rows.
         if src[i..end].contains('|') {
             let row = &src[i..end];
-            let sep = row.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t')) && row.contains('-');
+            let sep = row
+                .chars()
+                .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+                && row.contains('-');
             if sep {
                 sink.push(i, end, HighlightTag::Punctuation);
                 prev_blank = false;
@@ -416,6 +464,9 @@ mod tests {
     fn invariants_and_truncation() {
         check_all(highlight_markdown, SAMPLE);
         check_all(highlight_markdown, "```py\nx = (\n\n**open *em [link](x\n");
-        check_all(highlight_markdown, "# Заголовок\n\nТекст *курсив* `код` [ссылка](http://пример.рф)\n");
+        check_all(
+            highlight_markdown,
+            "# Заголовок\n\nТекст *курсив* `код` [ссылка](http://пример.рф)\n",
+        );
     }
 }

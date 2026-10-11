@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use rustpy_core::TextRange;
-use rustpy_syntax::SyntaxKind;
 use rustpy_syntax::ast::{self, AstNode};
+use rustpy_syntax::SyntaxKind;
 
 use crate::db::{Analysis, FileInfo};
 use crate::edit_helpers::{node_with_range, token_at};

@@ -56,7 +56,14 @@ impl RootKind {
     }
 
     pub fn from_code(code: u8) -> Option<RootKind> {
-        [RootKind::Project, RootKind::Stdlib, RootKind::Site, RootKind::Other].get(code as usize).copied()
+        [
+            RootKind::Project,
+            RootKind::Stdlib,
+            RootKind::Site,
+            RootKind::Other,
+        ]
+        .get(code as usize)
+        .copied()
     }
 
     pub fn label(self) -> &'static str {
@@ -76,7 +83,9 @@ impl RootKind {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if name == "site-packages" || name == "dist-packages" {
             RootKind::Site
-        } else if path.join("os.py").is_file() && path.join("encodings").join("__init__.py").is_file() {
+        } else if path.join("os.py").is_file()
+            && path.join("encodings").join("__init__.py").is_file()
+        {
             RootKind::Stdlib
         } else {
             RootKind::Other
@@ -234,19 +243,26 @@ pub(crate) fn is_editable_install_hook(rel: &str) -> bool {
     if rel.starts_with("__editable__") {
         return true;
     }
-    let Some(stem) = rel.strip_suffix(".py").filter(|s| !s.contains('/')) else { return false };
-    stem.starts_with("_editable_impl_") || (stem.starts_with('_') && (stem.ends_with("_editable_loader") || stem.ends_with("_editable")))
+    let Some(stem) = rel.strip_suffix(".py").filter(|s| !s.contains('/')) else {
+        return false;
+    };
+    stem.starts_with("_editable_impl_")
+        || (stem.starts_with('_')
+            && (stem.ends_with("_editable_loader") || stem.ends_with("_editable")))
 }
 
 /// Whether any component of a dotted module name is private (`_core`, `pkg._impl`).
 fn is_private_module(module: &str) -> bool {
-    module.split('.').any(|c| c.starts_with('_') && !is_dunder(c))
+    module
+        .split('.')
+        .any(|c| c.starts_with('_') && !is_dunder(c))
 }
 
 /// Whether `name` starts with `lower_prefix` ignoring case (ASCII without allocating).
 fn starts_with_lower(name: &str, lower_prefix: &str) -> bool {
     if name.is_ascii() && lower_prefix.is_ascii() {
-        name.len() >= lower_prefix.len() && name.as_bytes()[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix.as_bytes())
+        name.len() >= lower_prefix.len()
+            && name.as_bytes()[..lower_prefix.len()].eq_ignore_ascii_case(lower_prefix.as_bytes())
     } else {
         name.to_lowercase().starts_with(lower_prefix)
     }
@@ -269,7 +285,12 @@ pub struct SearchOptions {
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        SearchOptions { classes_only: false, limit: 60, per_name: 8, exclude_files: None }
+        SearchOptions {
+            classes_only: false,
+            limit: 60,
+            per_name: 8,
+            exclude_files: None,
+        }
     }
 }
 
@@ -361,7 +382,10 @@ struct Offers {
 
 impl Offers {
     fn new() -> Offers {
-        Offers { best: FxHashMap::default(), budget: STAR_BUDGET }
+        Offers {
+            best: FxHashMap::default(),
+            budget: STAR_BUDGET,
+        }
     }
 }
 
@@ -380,7 +404,10 @@ impl TopLevel {
     /// The first module-level symbol named `name` in `file`.
     fn get(&self, file: u32, name: u32) -> Option<u32> {
         let i = self.0.partition_point(|&(f, n, _)| (f, n) < (file, name));
-        self.0.get(i).filter(|&&(f, n, _)| (f, n) == (file, name)).map(|&(_, _, id)| id)
+        self.0
+            .get(i)
+            .filter(|&&(f, n, _)| (f, n) == (file, name))
+            .map(|&(_, _, id)| id)
     }
 }
 
@@ -406,7 +433,14 @@ pub(crate) struct FileStamp<'a> {
 
 impl IndexBuilder {
     pub(crate) fn new(roots: Vec<Root>) -> IndexBuilder {
-        let mut b = IndexBuilder { strings: Strings::default(), interned: FxHashMap::default(), roots, files: Vec::new(), all_names: Vec::new(), symbols: Vec::new() };
+        let mut b = IndexBuilder {
+            strings: Strings::default(),
+            interned: FxHashMap::default(),
+            roots,
+            files: Vec::new(),
+            all_names: Vec::new(),
+            symbols: Vec::new(),
+        };
         b.intern("");
         b
     }
@@ -424,12 +458,29 @@ impl IndexBuilder {
         let rel = self.intern(st.rel);
         let module = self.intern(st.module);
         let idx = self.files.len() as u32;
-        self.files.push(FileRec { root: st.root, rel, module, size: st.size, mtime_ns: st.mtime_ns, hash: st.hash, flags, all_start: self.all_names.len() as u32, all_len: 0, sym_start: self.symbols.len() as u32, sym_len: 0 });
+        self.files.push(FileRec {
+            root: st.root,
+            rel,
+            module,
+            size: st.size,
+            mtime_ns: st.mtime_ns,
+            hash: st.hash,
+            flags,
+            all_start: self.all_names.len() as u32,
+            all_len: 0,
+            sym_start: self.symbols.len() as u32,
+            sym_len: 0,
+        });
         idx
     }
 
     /// Adds a file with freshly extracted symbols (`None`: an extension module or a file not read).
-    pub(crate) fn add_file(&mut self, st: &FileStamp<'_>, symbols: Option<&FileSymbols>, extension: bool) {
+    pub(crate) fn add_file(
+        &mut self,
+        st: &FileStamp<'_>,
+        symbols: Option<&FileSymbols>,
+        extension: bool,
+    ) {
         let mut flags = if extension { FILE_EXTENSION } else { 0 };
         if let Some(all) = symbols.and_then(|s| s.dunder_all.as_ref()) {
             flags |= FILE_HAS_ALL | if all.exact { FILE_ALL_EXACT } else { 0 };
@@ -447,8 +498,20 @@ impl IndexBuilder {
             let name = self.intern(&s.name);
             let detail = self.intern(&s.detail);
             let origin = self.intern(&s.origin);
-            let parent = s.parent.filter(|p| (*p as usize) < fs.symbols.len()).map_or(NONE, |p| base + p);
-            self.symbols.push(SymRec { name, detail, origin, file, line: s.line, parent, kind: s.kind, flags: s.flags & STORED_FLAGS });
+            let parent = s
+                .parent
+                .filter(|p| (*p as usize) < fs.symbols.len())
+                .map_or(NONE, |p| base + p);
+            self.symbols.push(SymRec {
+                name,
+                detail,
+                origin,
+                file,
+                line: s.line,
+                parent,
+                kind: s.kind,
+                flags: s.flags & STORED_FLAGS,
+            });
         }
         let f = &mut self.files[file as usize];
         f.all_len = self.all_names.len() as u32 - f.all_start;
@@ -469,8 +532,21 @@ impl IndexBuilder {
             let name = self.intern(from.strings.get(s.name));
             let detail = self.intern(from.strings.get(s.detail));
             let origin = self.intern(from.strings.get(s.origin));
-            let parent = if s.parent == NONE { NONE } else { base + (s.parent - src.sym_start) };
-            self.symbols.push(SymRec { name, detail, origin, file, line: s.line, parent, kind: s.kind, flags: s.flags & STORED_FLAGS });
+            let parent = if s.parent == NONE {
+                NONE
+            } else {
+                base + (s.parent - src.sym_start)
+            };
+            self.symbols.push(SymRec {
+                name,
+                detail,
+                origin,
+                file,
+                line: s.line,
+                parent,
+                kind: s.kind,
+                flags: s.flags & STORED_FLAGS,
+            });
         }
         let f = &mut self.files[file as usize];
         f.all_len = self.all_names.len() as u32 - f.all_start;
@@ -478,7 +554,14 @@ impl IndexBuilder {
     }
 
     pub(crate) fn finish(self, meta: IndexMeta) -> SymbolIndex {
-        SymbolIndex::from_parts(meta, self.strings, self.roots, self.files, self.all_names, self.symbols)
+        SymbolIndex::from_parts(
+            meta,
+            self.strings,
+            self.roots,
+            self.files,
+            self.all_names,
+            self.symbols,
+        )
     }
 }
 
@@ -489,7 +572,14 @@ impl SymbolIndex {
     }
 
     /// Builds the lookup tables over decoded or assembled tables.
-    pub(crate) fn from_parts(mut meta: IndexMeta, strings: Strings, roots: Vec<Root>, files: Vec<FileRec>, all_names: Vec<u32>, symbols: Vec<SymRec>) -> SymbolIndex {
+    pub(crate) fn from_parts(
+        mut meta: IndexMeta,
+        strings: Strings,
+        roots: Vec<Root>,
+        files: Vec<FileRec>,
+        all_names: Vec<u32>,
+        symbols: Vec<SymRec>,
+    ) -> SymbolIndex {
         meta.files = files.len() as u64;
         meta.symbols = symbols.len() as u64;
         let mut index = SymbolIndex {
@@ -519,7 +609,9 @@ impl SymbolIndex {
         for (i, f) in self.files.iter().enumerate() {
             let module = self.strings.get(f.module);
             if !module.is_empty() {
-                if self.strings.get(f.rel).ends_with(".pyi") && !self.stub_by_module.contains_key(module) {
+                if self.strings.get(f.rel).ends_with(".pyi")
+                    && !self.stub_by_module.contains_key(module)
+                {
                     self.stub_by_module.insert(module.into(), i as u32);
                 }
                 if !self.by_module.contains_key(module) {
@@ -536,10 +628,20 @@ impl SymbolIndex {
         // (Sorted rather than counted per string id: tables the size of the
         // string table would let a hostile bundle of tiny strings take far
         // more memory than its body.)
-        let star = self.symbols.iter().find(|s| self.strings.get(s.name) == "*").map(|s| s.name);
-        let mut by_name: Vec<u32> = (0..self.symbols.len() as u32).filter(|&i| Some(self.symbols[i as usize].name) != star).collect();
+        let star = self
+            .symbols
+            .iter()
+            .find(|s| self.strings.get(s.name) == "*")
+            .map(|s| s.name);
+        let mut by_name: Vec<u32> = (0..self.symbols.len() as u32)
+            .filter(|&i| Some(self.symbols[i as usize].name) != star)
+            .collect();
         by_name.sort_unstable_by_key(|&i| (self.symbols[i as usize].name, i));
-        let distinct = by_name.windows(2).filter(|w| self.symbols[w[0] as usize].name != self.symbols[w[1] as usize].name).count() + usize::from(!by_name.is_empty());
+        let distinct = by_name
+            .windows(2)
+            .filter(|w| self.symbols[w[0] as usize].name != self.symbols[w[1] as usize].name)
+            .count()
+            + usize::from(!by_name.is_empty());
         self.names = Vec::with_capacity(distinct);
         let mut start = 0;
         while start < by_name.len() {
@@ -550,7 +652,13 @@ impl SymbolIndex {
                 kinds |= kind_bit(self.symbols[by_name[end] as usize].kind);
                 end += 1;
             }
-            self.names.push(NameRow { name, mask: char_mask(self.strings.get(name)), kinds, start: start as u32, len: (end - start) as u32 });
+            self.names.push(NameRow {
+                name,
+                mask: char_mask(self.strings.get(name)),
+                kinds,
+                start: start as u32,
+                len: (end - start) as u32,
+            });
             start = end;
         }
         self.by_name = by_name;
@@ -575,7 +683,8 @@ impl SymbolIndex {
     fn resolve_import_kinds(&mut self) {
         // Module-level symbols by (file, name), sorted (12 bytes each: less
         // than a hash map, decoding stays within a small multiple of the body).
-        let mut top: Vec<(u32, u32, u32)> = Vec::with_capacity(self.symbols.iter().filter(|s| s.parent == NONE).count());
+        let mut top: Vec<(u32, u32, u32)> =
+            Vec::with_capacity(self.symbols.iter().filter(|s| s.parent == NONE).count());
         for (i, s) in self.symbols.iter().enumerate() {
             if s.parent == NONE {
                 top.push((s.file, s.name, i as u32));
@@ -603,10 +712,15 @@ impl SymbolIndex {
         if origin.is_empty() || origin == "*" {
             return KIND_MODULE;
         }
-        let Some(target) = self.resolve_import_module(s.file, self.strings.get(s.detail)) else { return KIND_UNRESOLVED };
+        let Some(target) = self.resolve_import_module(s.file, self.strings.get(s.detail)) else {
+            return KIND_UNRESOLVED;
+        };
         if depth < 6 {
             for map in [&self.stub_by_module, &self.by_module] {
-                if let Some(t) = map.get(target.as_str()).and_then(|tf| top.get(*tf, s.origin)) {
+                if let Some(t) = map
+                    .get(target.as_str())
+                    .and_then(|tf| top.get(*tf, s.origin))
+                {
                     if t != id {
                         return self.follow_import(t, top, depth + 1);
                     }
@@ -614,7 +728,10 @@ impl SymbolIndex {
             }
         }
         // `from . import submodule` imports a module.
-        if self.by_module.contains_key(format!("{target}.{origin}").as_str()) {
+        if self
+            .by_module
+            .contains_key(format!("{target}.{origin}").as_str())
+        {
             return KIND_MODULE;
         }
         KIND_UNRESOLVED
@@ -636,7 +753,11 @@ impl SymbolIndex {
             let rel = self.strings.get(f.rel);
             let init_py = rel == "__init__.py" || rel.ends_with("/__init__.py");
             let exact = f.flags & FILE_ALL_EXACT != 0;
-            let all: FxHashSet<&str> = self.all_names[f.all_start as usize..(f.all_start + f.all_len) as usize].iter().map(|&n| self.strings.get(n)).collect();
+            let all: FxHashSet<&str> = self.all_names
+                [f.all_start as usize..(f.all_start + f.all_len) as usize]
+                .iter()
+                .map(|&n| self.strings.get(n))
+                .collect();
             let mut exported: Vec<u32> = Vec::new();
             for si in f.sym_start..f.sym_start + f.sym_len {
                 let s = &self.symbols[si as usize];
@@ -649,8 +770,14 @@ impl SymbolIndex {
                 }
                 let yes = if s.kind == SymbolKind::Import {
                     let from = self.strings.get(s.detail);
-                    let in_package = from.starts_with('.') || from.split('.').next() == Some(top.as_str());
-                    all.contains(name) || s.flags & FLAG_EXPLICIT_REEXPORT != 0 || (init_py && !exact && in_package && !self.strings.get(s.origin).is_empty())
+                    let in_package =
+                        from.starts_with('.') || from.split('.').next() == Some(top.as_str());
+                    all.contains(name)
+                        || s.flags & FLAG_EXPLICIT_REEXPORT != 0
+                        || (init_py
+                            && !exact
+                            && in_package
+                            && !self.strings.get(s.origin).is_empty())
                 } else {
                     !exact || all.contains(name)
                 };
@@ -677,7 +804,10 @@ impl SymbolIndex {
             return None;
         }
         let rel = self.strings.get(f.rel);
-        let is_init = rel == "__init__.py" || rel == "__init__.pyi" || rel.ends_with("/__init__.py") || rel.ends_with("/__init__.pyi");
+        let is_init = rel == "__init__.py"
+            || rel == "__init__.pyi"
+            || rel.ends_with("/__init__.py")
+            || rel.ends_with("/__init__.pyi");
         let mut parts: Vec<&str> = module.split('.').collect();
         if !is_init {
             parts.pop();
@@ -699,7 +829,11 @@ impl SymbolIndex {
 
     pub fn set_meta(&mut self, meta: IndexMeta) {
         let (files, symbols) = (self.meta.files, self.meta.symbols);
-        self.meta = IndexMeta { files, symbols, ..meta };
+        self.meta = IndexMeta {
+            files,
+            symbols,
+            ..meta
+        };
     }
 
     pub fn roots(&self) -> &[Root] {
@@ -722,7 +856,11 @@ impl SymbolIndex {
     /// Absolute path of file `i`.
     pub(crate) fn file_path(&self, i: u32) -> PathBuf {
         let f = &self.files[i as usize];
-        let mut p = self.roots.get(f.root as usize).map(|r| r.path.clone()).unwrap_or_default();
+        let mut p = self
+            .roots
+            .get(f.root as usize)
+            .map(|r| r.path.clone())
+            .unwrap_or_default();
         for part in self.strings.get(f.rel).split('/') {
             p.push(part);
         }
@@ -736,12 +874,18 @@ impl SymbolIndex {
 
     /// Absolute paths of all files (see [`SearchOptions::exclude_files`]).
     pub fn file_paths(&self) -> FxHashSet<PathBuf> {
-        (0..self.files.len() as u32).map(|i| self.file_path(i)).collect()
+        (0..self.files.len() as u32)
+            .map(|i| self.file_path(i))
+            .collect()
     }
 
     /// Go to File over the index: source files whose name `score` accepts
     /// (higher is better), best first. Binary extension modules are left out.
-    pub fn search_files(&self, score: &dyn Fn(&str) -> Option<i32>, limit: usize) -> Vec<(PathBuf, i32)> {
+    pub fn search_files(
+        &self,
+        score: &dyn Fn(&str) -> Option<i32>,
+        limit: usize,
+    ) -> Vec<(PathBuf, i32)> {
         let mut scored: Vec<(i32, u32)> = Vec::new();
         for (i, f) in self.files.iter().enumerate() {
             if f.flags & FILE_EXTENSION != 0 {
@@ -755,20 +899,30 @@ impl SymbolIndex {
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         scored.truncate(limit);
-        scored.into_iter().map(|(s, i)| (self.file_path(i), s)).collect()
+        scored
+            .into_iter()
+            .map(|(s, i)| (self.file_path(i), s))
+            .collect()
     }
 
     /// `(path, module, symbol count)` of every file (diagnostics, tests).
     pub fn files(&self) -> impl Iterator<Item = (PathBuf, &str, usize)> + '_ {
         (0..self.files.len() as u32).map(move |i| {
             let f = &self.files[i as usize];
-            (self.file_path(i), self.strings.get(f.module), f.sym_len as usize)
+            (
+                self.file_path(i),
+                self.strings.get(f.module),
+                f.sym_len as usize,
+            )
         })
     }
 
     /// Every declaration (imports excluded), in file order, with score 0.
     pub fn declarations(&self) -> Vec<SymbolHit> {
-        (0..self.symbols.len() as u32).filter(|&i| self.symbols[i as usize].kind.is_definition()).map(|i| self.hit(i, 0)).collect()
+        (0..self.symbols.len() as u32)
+            .filter(|&i| self.symbols[i as usize].kind.is_definition())
+            .map(|i| self.hit(i, 0))
+            .collect()
     }
 
     /// Module-level declarations of the given kinds, in file order, with
@@ -800,7 +954,10 @@ impl SymbolIndex {
                 path: file_path,
                 line: s.line,
                 score: 0,
-                root_kind: self.roots.get(f.root as usize).map_or(RootKind::Other, |r| r.kind),
+                root_kind: self
+                    .roots
+                    .get(f.root as usize)
+                    .map_or(RootKind::Other, |r| r.kind),
             });
         }
         out
@@ -808,9 +965,14 @@ impl SymbolIndex {
 
     /// Symbols declared in the file at `path` (tests, diagnostics).
     pub fn symbols_of(&self, path: &Path) -> Vec<(String, SymbolKind, u32)> {
-        let Some(i) = (0..self.files.len() as u32).find(|&i| self.file_path(i) == path) else { return Vec::new() };
+        let Some(i) = (0..self.files.len() as u32).find(|&i| self.file_path(i) == path) else {
+            return Vec::new();
+        };
         let f = &self.files[i as usize];
-        self.symbols[f.sym_start as usize..(f.sym_start + f.sym_len) as usize].iter().map(|s| (self.strings.get(s.name).to_string(), s.kind, s.line)).collect()
+        self.symbols[f.sym_start as usize..(f.sym_start + f.sym_len) as usize]
+            .iter()
+            .map(|s| (self.strings.get(s.name).to_string(), s.kind, s.line))
+            .collect()
     }
 
     fn container(&self, mut parent: u32) -> String {
@@ -837,7 +999,10 @@ impl SymbolIndex {
             path: self.file_path(s.file),
             line: s.line,
             score,
-            root_kind: self.roots.get(f.root as usize).map_or(RootKind::Other, |r| r.kind),
+            root_kind: self
+                .roots
+                .get(f.root as usize)
+                .map_or(RootKind::Other, |r| r.kind),
         }
     }
 
@@ -848,7 +1013,15 @@ impl SymbolIndex {
         let f = &self.files[s.file as usize];
         let module = self.strings.get(f.module);
         let stub = self.strings.get(f.rel).ends_with(".pyi");
-        (self.roots.get(f.root as usize).map_or(RootKind::Other, |r| r.kind), is_private_module(module), module.matches('.').count(), stub, s.file)
+        (
+            self.roots
+                .get(f.root as usize)
+                .map_or(RootKind::Other, |r| r.kind),
+            is_private_module(module),
+            module.matches('.').count(),
+            stub,
+            s.file,
+        )
     }
 
     /// Go to Symbol / Go to Class: definitions whose name matches `query`
@@ -856,7 +1029,12 @@ impl SymbolIndex {
     /// first. `Class.meth` and `module.name` queries match the part after
     /// the last dot against names and the rest against the container or
     /// module. Dunder methods only match queries starting with `__`.
-    pub fn search(&self, query: &str, opts: &SearchOptions, score: &dyn Fn(&str, &str) -> Option<i32>) -> Vec<SymbolHit> {
+    pub fn search(
+        &self,
+        query: &str,
+        opts: &SearchOptions,
+        score: &dyn Fn(&str, &str) -> Option<i32>,
+    ) -> Vec<SymbolHit> {
         let query = query.trim();
         let (qualifier, q) = match query.rsplit_once('.') {
             Some((a, b)) if !b.is_empty() => (Some(a.trim_matches('.').to_lowercase()), b),
@@ -866,7 +1044,11 @@ impl SymbolIndex {
             return Vec::new();
         }
         let qmask = char_mask(q);
-        let wanted: u8 = if opts.classes_only { kind_bit(SymbolKind::Class) } else { !kind_bit(SymbolKind::Import) };
+        let wanted: u8 = if opts.classes_only {
+            kind_bit(SymbolKind::Class)
+        } else {
+            !kind_bit(SymbolKind::Import)
+        };
         let dunder_query = q.starts_with("__");
         let mut scored: Vec<(i32, u32)> = Vec::new();
         for (i, row) in self.names.iter().enumerate() {
@@ -882,8 +1064,13 @@ impl SymbolIndex {
             }
         }
         let order = |a: &(i32, u32), b: &(i32, u32)| {
-            let (na, nb) = (self.strings.get(self.names[a.1 as usize].name), self.strings.get(self.names[b.1 as usize].name));
-            b.0.cmp(&a.0).then(na.len().cmp(&nb.len())).then_with(|| na.cmp(nb))
+            let (na, nb) = (
+                self.strings.get(self.names[a.1 as usize].name),
+                self.strings.get(self.names[b.1 as usize].name),
+            );
+            b.0.cmp(&a.0)
+                .then(na.len().cmp(&nb.len()))
+                .then_with(|| na.cmp(nb))
         };
         // Only the best names can make it into the result.
         let keep = (opts.limit * 8).max(400);
@@ -896,7 +1083,12 @@ impl SymbolIndex {
         let mut seen: FxHashSet<(String, String, String)> = FxHashSet::default();
         'names: for (s, r) in scored {
             let row = &self.names[r as usize];
-            let mut ids: Vec<u32> = self.by_name[row.start as usize..(row.start + row.len) as usize].iter().copied().filter(|&id| wanted & kind_bit(self.symbols[id as usize].kind) != 0).collect();
+            let mut ids: Vec<u32> = self.by_name
+                [row.start as usize..(row.start + row.len) as usize]
+                .iter()
+                .copied()
+                .filter(|&id| wanted & kind_bit(self.symbols[id as usize].kind) != 0)
+                .collect();
             ids.sort_by_cached_key(|&id| self.rank_key(id));
             let mut taken = 0;
             for id in ids {
@@ -908,12 +1100,16 @@ impl SymbolIndex {
                 }
                 let hit = self.hit(id, s);
                 if let Some(qual) = &qualifier {
-                    if !hit.container.to_lowercase().contains(qual.as_str()) && !hit.module.to_lowercase().contains(qual.as_str()) {
+                    if !hit.container.to_lowercase().contains(qual.as_str())
+                        && !hit.module.to_lowercase().contains(qual.as_str())
+                    {
                         continue;
                     }
                 }
                 // A stub next to its source declares the same thing again.
-                if !hit.module.is_empty() && !seen.insert((hit.module.clone(), hit.container.clone(), hit.name.clone())) {
+                if !hit.module.is_empty()
+                    && !seen.insert((hit.module.clone(), hit.container.clone(), hit.name.clone()))
+                {
                     continue;
                 }
                 hits.push(hit);
@@ -937,7 +1133,12 @@ impl SymbolIndex {
     /// from the best module that exports it ([`Rank`]), once per top-level
     /// package (`pandas.DataFrame`, not also `pandas.core.frame.DataFrame`),
     /// and from private modules only when no public one has it.
-    pub fn import_candidates(&self, lower_prefix: &str, matches: &dyn Fn(&str) -> bool, limit: usize) -> Vec<ImportCandidate> {
+    pub fn import_candidates(
+        &self,
+        lower_prefix: &str,
+        matches: &dyn Fn(&str) -> bool,
+        limit: usize,
+    ) -> Vec<ImportCandidate> {
         if lower_prefix.is_empty() || limit == 0 {
             return Vec::new();
         }
@@ -973,7 +1174,11 @@ impl SymbolIndex {
         }
         let mask = char_mask(name);
         let mut offers = Offers::new();
-        if let Some(r) = self.names.iter().position(|row| row.mask == mask && self.strings.get(row.name) == name) {
+        if let Some(r) = self
+            .names
+            .iter()
+            .position(|row| row.mask == mask && self.strings.get(row.name) == name)
+        {
             self.offer_row(r as u32, true, &mut offers);
         }
         self.finish_offers(offers.best, limit)
@@ -988,13 +1193,15 @@ impl SymbolIndex {
                 continue;
             }
             let (kind, resolved) = match s.kind {
-                SymbolKind::Import => match self.def_kind.get(id as usize).copied().unwrap_or(KIND_NONE) {
-                    KIND_UNRESOLVED => (SymbolKind::Variable, false),
-                    code => match SymbolKind::from_code(code) {
-                        Some(k) => (k, true),
-                        None => continue,
-                    },
-                },
+                SymbolKind::Import => {
+                    match self.def_kind.get(id as usize).copied().unwrap_or(KIND_NONE) {
+                        KIND_UNRESOLVED => (SymbolKind::Variable, false),
+                        code => match SymbolKind::from_code(code) {
+                            Some(k) => (k, true),
+                            None => continue,
+                        },
+                    }
+                }
                 k => (k, true),
             };
             self.offer(s.file, row, kind, resolved, prefix, offers);
@@ -1005,23 +1212,51 @@ impl SymbolIndex {
     /// private modules for names that a public module offers too. Names are
     /// lower-cased once per name rather than per comparison, and only the
     /// best `limit` offers are sorted (a broad query has tens of thousands).
-    fn finish_offers(&self, best: FxHashMap<(u32, u32), Offer>, limit: usize) -> Vec<ImportCandidate> {
-        let public: FxHashSet<u32> = best.iter().filter(|(_, o)| !o.rank.0).map(|((r, _), _)| *r).collect();
-        let mut out: Vec<(Offer, u32)> = best.into_iter().filter(|((r, _), o)| !o.rank.0 || !public.contains(r)).map(|((r, _), o)| (o, r)).collect();
+    fn finish_offers(
+        &self,
+        best: FxHashMap<(u32, u32), Offer>,
+        limit: usize,
+    ) -> Vec<ImportCandidate> {
+        let public: FxHashSet<u32> = best
+            .iter()
+            .filter(|(_, o)| !o.rank.0)
+            .map(|((r, _), _)| *r)
+            .collect();
+        let mut out: Vec<(Offer, u32)> = best
+            .into_iter()
+            .filter(|((r, _), o)| !o.rank.0 || !public.contains(r))
+            .map(|((r, _), o)| (o, r))
+            .collect();
         let name_of = |r: u32| self.strings.get(self.names[r as usize].name);
         let module_of = |o: &Offer| self.strings.get(self.files[o.file as usize].module);
         let mut lower: FxHashMap<u32, String> = FxHashMap::default();
         for (_, r) in &out {
-            lower.entry(*r).or_insert_with(|| name_of(*r).to_lowercase());
+            lower
+                .entry(*r)
+                .or_insert_with(|| name_of(*r).to_lowercase());
         }
         // `Foo` before `foo` in one module, then the row: the order is total.
-        let order = |(a, ra): &(Offer, u32), (b, rb): &(Offer, u32)| b.prefix.cmp(&a.prefix).then(a.rank.cmp(&b.rank)).then_with(|| lower[ra].cmp(&lower[rb])).then_with(|| module_of(a).cmp(module_of(b))).then_with(|| name_of(*ra).cmp(name_of(*rb))).then(ra.cmp(rb));
+        let order = |(a, ra): &(Offer, u32), (b, rb): &(Offer, u32)| {
+            b.prefix
+                .cmp(&a.prefix)
+                .then(a.rank.cmp(&b.rank))
+                .then_with(|| lower[ra].cmp(&lower[rb]))
+                .then_with(|| module_of(a).cmp(module_of(b)))
+                .then_with(|| name_of(*ra).cmp(name_of(*rb)))
+                .then(ra.cmp(rb))
+        };
         if out.len() > limit {
             out.select_nth_unstable_by(limit, order);
             out.truncate(limit);
         }
         out.sort_unstable_by(order);
-        out.into_iter().map(|(o, r)| ImportCandidate { module: module_of(&o).to_string(), name: name_of(r).to_string(), kind: o.kind }).collect()
+        out.into_iter()
+            .map(|(o, r)| ImportCandidate {
+                module: module_of(&o).to_string(),
+                name: name_of(r).to_string(),
+                kind: o.kind,
+            })
+            .collect()
     }
 
     /// Records name row `row` as importable from the module of `file`, and
@@ -1029,7 +1264,15 @@ impl SymbolIndex {
     /// once, at most [`STAR_DEPTH`] imports away, from at most
     /// [`MAX_STAR_OFFERS`] other packages and within the query's budget:
     /// dense star-import graphs cost no more than their size).
-    fn offer(&self, file: u32, row: u32, kind: SymbolKind, resolved: bool, prefix: bool, offers: &mut Offers) {
+    fn offer(
+        &self,
+        file: u32,
+        row: u32,
+        kind: SymbolKind,
+        resolved: bool,
+        prefix: bool,
+        offers: &mut Offers,
+    ) {
         let name = self.names[row as usize].name;
         let mut level = vec![file];
         let mut visited: FxHashSet<u32> = FxHashSet::default();
@@ -1041,10 +1284,17 @@ impl SymbolIndex {
                 let external = self.file_top[f as usize] != self.file_top[file as usize];
                 // The external offer cap must not stop traversal: a better
                 // public re-export in the defining package may still be queued.
-                let added = if external && spread >= MAX_STAR_OFFERS && !offers.best.contains_key(&(row, self.file_top[f as usize])) {
+                let added = if external
+                    && spread >= MAX_STAR_OFFERS
+                    && !offers.best.contains_key(&(row, self.file_top[f as usize]))
+                {
                     false
                 } else {
-                    let Some(added) = self.offer_one(f, row, kind, resolved, prefix, &mut offers.best) else { continue };
+                    let Some(added) =
+                        self.offer_one(f, row, kind, resolved, prefix, &mut offers.best)
+                    else {
+                        continue;
+                    };
                     added
                 };
                 if depth > 0 && external && added {
@@ -1053,7 +1303,9 @@ impl SymbolIndex {
                 if depth == STAR_DEPTH {
                     continue;
                 }
-                let Some(importers) = self.star_importers.get(&f) else { continue };
+                let Some(importers) = self.star_importers.get(&f) else {
+                    continue;
+                };
                 for &p in importers {
                     let pf = &self.files[p as usize];
                     let exact = pf.flags & FILE_ALL_EXACT != 0;
@@ -1063,7 +1315,10 @@ impl SymbolIndex {
                         break;
                     }
                     offers.budget -= cost;
-                    let listed = || self.all_names[pf.all_start as usize..(pf.all_start + pf.all_len) as usize].contains(&name);
+                    let listed = || {
+                        self.all_names[pf.all_start as usize..(pf.all_start + pf.all_len) as usize]
+                            .contains(&name)
+                    };
                     if p != file && (!exact || listed()) && visited.insert(p) {
                         next.push(p);
                     }
@@ -1079,14 +1334,35 @@ impl SymbolIndex {
     /// Records name row `row` as importable from the module of `file`:
     /// `Some(true)` when no module of that top-level package offered it
     /// before, `None` when that module cannot be imported from.
-    fn offer_one(&self, file: u32, row: u32, kind: SymbolKind, resolved: bool, prefix: bool, best: &mut FxHashMap<(u32, u32), Offer>) -> Option<bool> {
+    fn offer_one(
+        &self,
+        file: u32,
+        row: u32,
+        kind: SymbolKind,
+        resolved: bool,
+        prefix: bool,
+        best: &mut FxHashMap<(u32, u32), Offer>,
+    ) -> Option<bool> {
         let f = &self.files[file as usize];
         let module = self.strings.get(f.module);
         if module.is_empty() || module == "__main__" || module.ends_with(".__main__") {
             return None;
         }
-        let rank: Rank = (is_private_module(module), module.matches('.').count(), !resolved, self.roots.get(f.root as usize).map_or(RootKind::Other, |r| r.kind), module.len());
-        let offer = Offer { rank, file, kind, prefix };
+        let rank: Rank = (
+            is_private_module(module),
+            module.matches('.').count(),
+            !resolved,
+            self.roots
+                .get(f.root as usize)
+                .map_or(RootKind::Other, |r| r.kind),
+            module.len(),
+        );
+        let offer = Offer {
+            rank,
+            file,
+            kind,
+            prefix,
+        };
         match best.entry((row, self.file_top[file as usize])) {
             Entry::Occupied(mut e) => {
                 if rank < e.get().rank {
@@ -1123,38 +1399,79 @@ impl SymbolIndex {
         for (i, r) in self.roots.iter().enumerate() {
             if kinds.contains(&r.kind) {
                 map[i] = Some(roots.len() as u32);
-                roots.push(Root { path: PathBuf::from(format!("<{}-{}>", r.kind.label(), roots.len())), kind: r.kind });
+                roots.push(Root {
+                    path: PathBuf::from(format!("<{}-{}>", r.kind.label(), roots.len())),
+                    kind: r.kind,
+                });
             }
         }
         let mut b = IndexBuilder::new(roots);
         for (i, f) in self.files.iter().enumerate() {
-            let Some(root) = map.get(f.root as usize).copied().flatten() else { continue };
-            if f.hash.is_none() || f.flags & FILE_EXTENSION != 0 || is_editable_install_hook(self.strings.get(f.rel)) {
+            let Some(root) = map.get(f.root as usize).copied().flatten() else {
+                continue;
+            };
+            if f.hash.is_none()
+                || f.flags & FILE_EXTENSION != 0
+                || is_editable_install_hook(self.strings.get(f.rel))
+            {
                 continue;
             }
-            let st = FileStamp { root, rel: self.strings.get(f.rel), module: self.strings.get(f.module), size: f.size, mtime_ns: 0, hash: f.hash };
+            let st = FileStamp {
+                root,
+                rel: self.strings.get(f.rel),
+                module: self.strings.get(f.module),
+                size: f.size,
+                mtime_ns: 0,
+                hash: f.hash,
+            };
             b.add_copy(&st, self, i as u32);
         }
-        b.finish(IndexMeta { kind: IndexKind::Bundle, ..meta })
+        b.finish(IndexMeta {
+            kind: IndexKind::Bundle,
+            ..meta
+        })
     }
 
     /// Whether two indexes record the same files and symbols (tests, round trips).
     pub fn same_content(&self, other: &SymbolIndex) -> bool {
-        if self.roots != other.roots || self.files.len() != other.files.len() || self.symbols.len() != other.symbols.len() {
+        if self.roots != other.roots
+            || self.files.len() != other.files.len()
+            || self.symbols.len() != other.symbols.len()
+        {
             return false;
         }
         let file_eq = self.files.iter().zip(&other.files).all(|(a, b)| {
             a.root == b.root
                 && self.strings.get(a.rel) == other.strings.get(b.rel)
                 && self.strings.get(a.module) == other.strings.get(b.module)
-                && (a.size, a.mtime_ns, a.hash, a.flags & FILE_STORED_FLAGS, a.sym_start, a.sym_len, a.all_len) == (b.size, b.mtime_ns, b.hash, b.flags & FILE_STORED_FLAGS, b.sym_start, b.sym_len, b.all_len)
-                && self.all_names[a.all_start as usize..(a.all_start + a.all_len) as usize].iter().zip(&other.all_names[b.all_start as usize..(b.all_start + b.all_len) as usize]).all(|(x, y)| self.strings.get(*x) == other.strings.get(*y))
+                && (
+                    a.size,
+                    a.mtime_ns,
+                    a.hash,
+                    a.flags & FILE_STORED_FLAGS,
+                    a.sym_start,
+                    a.sym_len,
+                    a.all_len,
+                ) == (
+                    b.size,
+                    b.mtime_ns,
+                    b.hash,
+                    b.flags & FILE_STORED_FLAGS,
+                    b.sym_start,
+                    b.sym_len,
+                    b.all_len,
+                )
+                && self.all_names[a.all_start as usize..(a.all_start + a.all_len) as usize]
+                    .iter()
+                    .zip(&other.all_names[b.all_start as usize..(b.all_start + b.all_len) as usize])
+                    .all(|(x, y)| self.strings.get(*x) == other.strings.get(*y))
         });
         let sym_eq = self.symbols.iter().zip(&other.symbols).all(|(a, b)| {
             self.strings.get(a.name) == other.strings.get(b.name)
                 && self.strings.get(a.detail) == other.strings.get(b.detail)
                 && self.strings.get(a.origin) == other.strings.get(b.origin)
-                && (a.file, a.line, a.parent, a.kind, a.flags) == (b.file, b.line, b.parent, b.kind, b.flags)
+                && (a.file, a.line, a.parent, a.kind, a.flags)
+                    == (b.file, b.line, b.parent, b.kind, b.flags)
         });
         file_eq && sym_eq
     }
@@ -1167,11 +1484,25 @@ pub(crate) mod tests {
 
     /// Builds an index from `(root, rel path, source)` files under `/r<root>`.
     pub(crate) fn index_of(roots: &[RootKind], files: &[(u32, &str, &str)]) -> SymbolIndex {
-        let roots: Vec<Root> = roots.iter().enumerate().map(|(i, k)| Root { path: PathBuf::from(format!("/r{i}")), kind: *k }).collect();
+        let roots: Vec<Root> = roots
+            .iter()
+            .enumerate()
+            .map(|(i, k)| Root {
+                path: PathBuf::from(format!("/r{i}")),
+                kind: *k,
+            })
+            .collect();
         let mut b = IndexBuilder::new(roots);
         for (root, rel, src) in files {
             let module = crate::build::module_name(rel);
-            let st = FileStamp { root: *root, rel, module: &module, size: src.len() as u64, mtime_ns: 1, hash: ContentHash::of(src.as_bytes()) };
+            let st = FileStamp {
+                root: *root,
+                rel,
+                module: &module,
+                size: src.len() as u64,
+                mtime_ns: 1,
+                hash: ContentHash::of(src.as_bytes()),
+            };
             b.add_file(&st, Some(&extract(src)), false);
         }
         b.finish(IndexMeta::default())
@@ -1192,7 +1523,15 @@ pub(crate) mod tests {
     }
 
     fn names(hits: &[SymbolHit]) -> Vec<String> {
-        hits.iter().map(|h| if h.container.is_empty() { format!("{}:{}", h.module, h.name) } else { format!("{}:{}.{}", h.module, h.container, h.name) }).collect()
+        hits.iter()
+            .map(|h| {
+                if h.container.is_empty() {
+                    format!("{}:{}", h.module, h.name)
+                } else {
+                    format!("{}:{}.{}", h.module, h.container, h.name)
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -1208,39 +1547,128 @@ pub(crate) mod tests {
         );
         let all = idx.search("decod", &SearchOptions::default(), &score);
         // Better matches first (prefix before substring, shorter first); per name, public modules first.
-        assert_eq!(names(&all), ["json.decoder:JSONDecoder.decode", "pkg.api:Decoder", "pkg._impl:Decoder", "json.decoder:decode_hook", "json.decoder:JSONDecoder"]);
-        assert!(!all.iter().any(|h| h.kind == SymbolKind::Import), "imports are not declarations");
+        assert_eq!(
+            names(&all),
+            [
+                "json.decoder:JSONDecoder.decode",
+                "pkg.api:Decoder",
+                "pkg._impl:Decoder",
+                "json.decoder:decode_hook",
+                "json.decoder:JSONDecoder"
+            ]
+        );
+        assert!(
+            !all.iter().any(|h| h.kind == SymbolKind::Import),
+            "imports are not declarations"
+        );
         // Same name: the public module before the private one.
         let pos = |n: &str| names(&all).iter().position(|x| x == n).unwrap();
         assert!(pos("pkg.api:Decoder") < pos("pkg._impl:Decoder"));
-        let classes = idx.search("decoder", &SearchOptions { classes_only: true, ..Default::default() }, &score);
+        let classes = idx.search(
+            "decoder",
+            &SearchOptions {
+                classes_only: true,
+                ..Default::default()
+            },
+            &score,
+        );
         assert!(classes.iter().all(|h| h.kind == SymbolKind::Class));
         assert_eq!(classes.len(), 3);
         // Dunder methods only for dunder queries.
-        assert!(idx.search("init", &SearchOptions::default(), &score).is_empty());
-        assert_eq!(names(&idx.search("__init__", &SearchOptions::default(), &score)), vec!["json.decoder:JSONDecoder.__init__".to_string()]);
+        assert!(idx
+            .search("init", &SearchOptions::default(), &score)
+            .is_empty());
+        assert_eq!(
+            names(&idx.search("__init__", &SearchOptions::default(), &score)),
+            vec!["json.decoder:JSONDecoder.__init__".to_string()]
+        );
         // Qualified queries.
-        assert_eq!(names(&idx.search("JSONDecoder.dec", &SearchOptions::default(), &score)), vec!["json.decoder:JSONDecoder.decode".to_string()]);
-        assert_eq!(names(&idx.search("api.Decoder", &SearchOptions::default(), &score)), vec!["pkg.api:Decoder".to_string()]);
+        assert_eq!(
+            names(&idx.search("JSONDecoder.dec", &SearchOptions::default(), &score)),
+            vec!["json.decoder:JSONDecoder.decode".to_string()]
+        );
+        assert_eq!(
+            names(&idx.search("api.Decoder", &SearchOptions::default(), &score)),
+            vec!["pkg.api:Decoder".to_string()]
+        );
         // Limits.
-        assert_eq!(idx.search("decod", &SearchOptions { limit: 2, ..Default::default() }, &score).len(), 2);
-        let hit = &idx.search("JSONDecoder", &SearchOptions { classes_only: true, ..Default::default() }, &score)[0];
-        assert_eq!((hit.path.clone(), hit.line, hit.root_kind, hit.detail.as_str()), (PathBuf::from("/r0/json/decoder.py"), 0, RootKind::Stdlib, "(object)"));
+        assert_eq!(
+            idx.search(
+                "decod",
+                &SearchOptions {
+                    limit: 2,
+                    ..Default::default()
+                },
+                &score
+            )
+            .len(),
+            2
+        );
+        let hit = &idx.search(
+            "JSONDecoder",
+            &SearchOptions {
+                classes_only: true,
+                ..Default::default()
+            },
+            &score,
+        )[0];
+        assert_eq!(
+            (
+                hit.path.clone(),
+                hit.line,
+                hit.root_kind,
+                hit.detail.as_str()
+            ),
+            (
+                PathBuf::from("/r0/json/decoder.py"),
+                0,
+                RootKind::Stdlib,
+                "(object)"
+            )
+        );
         // Leaving out files (those of the project index).
-        let excluded: FxHashSet<PathBuf> = [PathBuf::from("/r1/pkg/api.py"), PathBuf::from("/r1/pkg/_impl.py")].into_iter().collect();
-        let skipped = idx.search("Decoder", &SearchOptions { classes_only: true, exclude_files: Some(Arc::new(excluded)), ..Default::default() }, &score);
-        assert_eq!(names(&skipped), vec!["json.decoder:JSONDecoder".to_string()]);
+        let excluded: FxHashSet<PathBuf> = [
+            PathBuf::from("/r1/pkg/api.py"),
+            PathBuf::from("/r1/pkg/_impl.py"),
+        ]
+        .into_iter()
+        .collect();
+        let skipped = idx.search(
+            "Decoder",
+            &SearchOptions {
+                classes_only: true,
+                exclude_files: Some(Arc::new(excluded)),
+                ..Default::default()
+            },
+            &score,
+        );
+        assert_eq!(
+            names(&skipped),
+            vec!["json.decoder:JSONDecoder".to_string()]
+        );
         assert_eq!(idx.file_paths().len(), 4);
         assert!(idx.file_paths().contains(Path::new("/r0/json/decoder.py")));
         // Files by name.
         let files = idx.search_files(&|name: &str| score(name, "dec"), 10);
-        assert_eq!(files.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), vec![PathBuf::from("/r0/json/decoder.py")]);
-        assert_eq!(idx.search_files(&|name: &str| score(name, "py"), 2).len(), 2);
+        assert_eq!(
+            files.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
+            vec![PathBuf::from("/r0/json/decoder.py")]
+        );
+        assert_eq!(
+            idx.search_files(&|name: &str| score(name, "py"), 2).len(),
+            2
+        );
     }
 
     #[test]
     fn stubs_next_to_sources_are_not_listed_twice() {
-        let idx = index_of(&[RootKind::Site], &[(0, "m.py", "def f(x):\n    pass\n"), (0, "m.pyi", "def f(x: int) -> int: ...\n")]);
+        let idx = index_of(
+            &[RootKind::Site],
+            &[
+                (0, "m.py", "def f(x):\n    pass\n"),
+                (0, "m.pyi", "def f(x: int) -> int: ...\n"),
+            ],
+        );
         let hits = idx.search("f", &SearchOptions::default(), &score);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].path.ends_with("m.py"));
@@ -1264,25 +1692,85 @@ pub(crate) mod tests {
         );
         let lower = "data";
         let found = idx.import_candidates(lower, &|n: &str| n.to_lowercase().contains(lower), 50);
-        let pairs: Vec<(String, String, SymbolKind)> = found.iter().map(|c| (c.module.clone(), c.name.clone(), c.kind)).collect();
-        assert!(pairs.contains(&("frames".into(), "DataFrame".into(), SymbolKind::Class)), "{pairs:?}");
-        assert!(!pairs.iter().any(|(m, n, _)| m == "frames.core.frame" && n == "DataFrame"), "the shallowest public module wins: {pairs:?}");
-        assert!(pairs.contains(&("other".into(), "DataFrame".into(), SymbolKind::Class)), "re-exported through a star import: {pairs:?}");
-        assert!(pairs.contains(&("frames.core.helpers".into(), "data_helper".into(), SymbolKind::Function)));
-        assert!(pairs.contains(&("_private_only".into(), "datafy".into(), SymbolKind::Function)), "a private module when nothing public has the name");
-        assert!(!pairs.iter().any(|(m, _, _)| m == "loose"), "plain imports in a module are not re-exports: {pairs:?}");
+        let pairs: Vec<(String, String, SymbolKind)> = found
+            .iter()
+            .map(|c| (c.module.clone(), c.name.clone(), c.kind))
+            .collect();
+        assert!(
+            pairs.contains(&("frames".into(), "DataFrame".into(), SymbolKind::Class)),
+            "{pairs:?}"
+        );
+        assert!(
+            !pairs
+                .iter()
+                .any(|(m, n, _)| m == "frames.core.frame" && n == "DataFrame"),
+            "the shallowest public module wins: {pairs:?}"
+        );
+        assert!(
+            pairs.contains(&("other".into(), "DataFrame".into(), SymbolKind::Class)),
+            "re-exported through a star import: {pairs:?}"
+        );
+        assert!(pairs.contains(&(
+            "frames.core.helpers".into(),
+            "data_helper".into(),
+            SymbolKind::Function
+        )));
+        assert!(
+            pairs.contains(&(
+                "_private_only".into(),
+                "datafy".into(),
+                SymbolKind::Function
+            )),
+            "a private module when nothing public has the name"
+        );
+        assert!(
+            !pairs.iter().any(|(m, _, _)| m == "loose"),
+            "plain imports in a module are not re-exports: {pairs:?}"
+        );
         // Exact prefix matches come first.
-        assert!(found.iter().take_while(|c| c.name.to_lowercase().starts_with(lower)).count() >= 3);
-        let hidden = idx.import_candidates("hidden", &|n: &str| n.to_lowercase().contains("hidden"), 50);
+        assert!(
+            found
+                .iter()
+                .take_while(|c| c.name.to_lowercase().starts_with(lower))
+                .count()
+                >= 3
+        );
+        let hidden =
+            idx.import_candidates("hidden", &|n: &str| n.to_lowercase().contains("hidden"), 50);
         assert!(hidden.is_empty(), "not in its module's exact __all__, so not re-exported by the star import either: {hidden:?}");
         // `from . import helpers` re-exports a module, which is not a name candidate.
-        assert!(idx.import_candidates("helpers", &|n: &str| n == "helpers", 50).is_empty());
-        let series = idx.import_candidates("ser", &|n: &str| n.to_lowercase().starts_with("ser"), 50);
-        assert_eq!(series, vec![ImportCandidate { module: "frames".into(), name: "Series".into(), kind: SymbolKind::Class }]);
+        assert!(idx
+            .import_candidates("helpers", &|n: &str| n == "helpers", 50)
+            .is_empty());
+        let series =
+            idx.import_candidates("ser", &|n: &str| n.to_lowercase().starts_with("ser"), 50);
+        assert_eq!(
+            series,
+            vec![ImportCandidate {
+                module: "frames".into(),
+                name: "Series".into(),
+                kind: SymbolKind::Class
+            }]
+        );
         // Explicit re-exports and `__all__` in plain modules.
-        let idx2 = index_of(&[RootKind::Site], &[(0, "a.py", "from b import Thing as Thing\nfrom c import Other\n"), (0, "b.py", "class Thing: pass\n"), (0, "c.py", "Other = 1\n"), (0, "d.py", "__all__ = ['Other']\nfrom c import Other\n")]);
+        let idx2 = index_of(
+            &[RootKind::Site],
+            &[
+                (
+                    0,
+                    "a.py",
+                    "from b import Thing as Thing\nfrom c import Other\n",
+                ),
+                (0, "b.py", "class Thing: pass\n"),
+                (0, "c.py", "Other = 1\n"),
+                (0, "d.py", "__all__ = ['Other']\nfrom c import Other\n"),
+            ],
+        );
         let got = idx2.import_candidates("t", &|n: &str| n.to_lowercase().contains('t'), 50);
-        let pairs: Vec<(String, String)> = got.iter().map(|c| (c.module.clone(), c.name.clone())).collect();
+        let pairs: Vec<(String, String)> = got
+            .iter()
+            .map(|c| (c.module.clone(), c.name.clone()))
+            .collect();
         assert!(pairs.contains(&("a".into(), "Thing".into())), "{pairs:?}");
         assert!(pairs.contains(&("d".into(), "Other".into())), "{pairs:?}");
         assert!(!pairs.contains(&("a".into(), "Other".into())), "{pairs:?}");
@@ -1300,10 +1788,20 @@ pub(crate) mod tests {
                 (1, "other.py", "def Paths(): pass\nclass Thing:\n    Path = 1\n"),
             ],
         );
-        let got: Vec<(String, SymbolKind)> = idx.exact_import_candidates("Path", 10).into_iter().map(|c| (c.module, c.kind)).collect();
+        let got: Vec<(String, SymbolKind)> = idx
+            .exact_import_candidates("Path", 10)
+            .into_iter()
+            .map(|c| (c.module, c.kind))
+            .collect();
         // Exactly that name (not `PathLike`, `Paths` or the class attribute), the
         // shallowest public module per package, stdlib before site-packages.
-        assert_eq!(got, vec![("pathlib".to_string(), SymbolKind::Class), ("fsx".to_string(), SymbolKind::Class)]);
+        assert_eq!(
+            got,
+            vec![
+                ("pathlib".to_string(), SymbolKind::Class),
+                ("fsx".to_string(), SymbolKind::Class)
+            ]
+        );
         assert!(idx.exact_import_candidates("Missing", 10).is_empty());
         assert!(idx.exact_import_candidates("_local", 10).is_empty());
         assert_eq!(idx.exact_import_candidates("Path", 1).len(), 1);
@@ -1322,7 +1820,11 @@ pub(crate) mod tests {
         );
         for name in ["BaseLoop", "EventPolicy", "DefaultPolicy"] {
             let got = idx.exact_import_candidates(name, 5);
-            assert_eq!(got.iter().map(|c| c.module.as_str()).collect::<Vec<_>>(), vec!["aio"], "{name}");
+            assert_eq!(
+                got.iter().map(|c| c.module.as_str()).collect::<Vec<_>>(),
+                vec!["aio"],
+                "{name}"
+            );
         }
     }
 
@@ -1331,7 +1833,10 @@ pub(crate) mod tests {
     fn star_web(count: usize, defs: usize) -> SymbolIndex {
         let sources: Vec<(String, String)> = (0..count)
             .map(|i| {
-                let mut src: String = (0..count).filter(|k| *k != i).map(|k| format!("from .m{k} import *\n")).collect();
+                let mut src: String = (0..count)
+                    .filter(|k| *k != i)
+                    .map(|k| format!("from .m{k} import *\n"))
+                    .collect();
                 for n in 0..defs {
                     src.push_str(&format!("def alpha_{i}_{n}(): pass\n"));
                 }
@@ -1339,7 +1844,11 @@ pub(crate) mod tests {
             })
             .collect();
         let mut files: Vec<(u32, &str, &str)> = vec![(0, "pkg/__init__.py", "")];
-        files.extend(sources.iter().map(|(rel, src)| (0, rel.as_str(), src.as_str())));
+        files.extend(
+            sources
+                .iter()
+                .map(|(rel, src)| (0, rel.as_str(), src.as_str())),
+        );
         index_of(&[RootKind::Site], &files)
     }
 
@@ -1353,22 +1862,46 @@ pub(crate) mod tests {
         assert_eq!(found.len(), 1000);
         // One offer per name and package: every module re-exports every
         // name, the shortest module name wins (the defining one on ties).
-        let module_of = |name: &str| found.iter().find(|c| c.name == name).map(|c| (c.module.clone(), c.kind));
-        assert_eq!(module_of("alpha_7_3"), Some(("pkg.m7".to_string(), SymbolKind::Function)));
-        assert_eq!(module_of("alpha_17_3"), Some(("pkg.m0".to_string(), SymbolKind::Function)));
+        let module_of = |name: &str| {
+            found
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| (c.module.clone(), c.kind))
+        };
+        assert_eq!(
+            module_of("alpha_7_3"),
+            Some(("pkg.m7".to_string(), SymbolKind::Function))
+        );
+        assert_eq!(
+            module_of("alpha_17_3"),
+            Some(("pkg.m0".to_string(), SymbolKind::Function))
+        );
         assert_eq!(idx.exact_import_candidates("alpha_39_24", 5).len(), 1);
         // A much denser web: the work per query is bounded.
         let dense = star_web(300, 4);
         let found = dense.import_candidates("alpha", &|n: &str| n.starts_with("alpha"), 2000);
-        assert_eq!(found.len(), 1200, "every name is still offered (at least from its own module)");
-        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!(
+            found.len(),
+            1200,
+            "every name is still offered (at least from its own module)"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     /// Module `root` defining `count` functions `alpha_<n>`, star-imported by
     /// a tree of plain modules (each a top-level module of its own), `fan`
     /// importers per module, three levels deep.
     fn star_tree(count: usize, fan: usize) -> SymbolIndex {
-        let mut sources: Vec<(String, String)> = vec![("root.py".to_string(), (0..count).map(|n| format!("def alpha_{n}(): pass\n")).collect())];
+        let mut sources: Vec<(String, String)> = vec![(
+            "root.py".to_string(),
+            (0..count)
+                .map(|n| format!("def alpha_{n}(): pass\n"))
+                .collect(),
+        )];
         let mut level = vec!["root".to_string()];
         for depth in 1..=3 {
             let mut next = Vec::new();
@@ -1381,29 +1914,51 @@ pub(crate) mod tests {
             }
             level = next;
         }
-        let files: Vec<(u32, &str, &str)> = sources.iter().map(|(rel, src)| (0, rel.as_str(), src.as_str())).collect();
+        let files: Vec<(u32, &str, &str)> = sources
+            .iter()
+            .map(|(rel, src)| (0, rel.as_str(), src.as_str()))
+            .collect();
         index_of(&[RootKind::Site], &files)
     }
 
     #[test]
     fn capped_star_fanout_keeps_public_reexport_rank_improvements() {
-        let mut sources = vec![("pkg/_impl.py".to_string(), "class Alpha: pass\n".to_string())];
+        let mut sources = vec![(
+            "pkg/_impl.py".to_string(),
+            "class Alpha: pass\n".to_string(),
+        )];
         for i in 0..8 {
             sources.push((format!("a{i}.py"), "from pkg._impl import *\n".into()));
         }
         // A public defining-package export queued after all external offers.
         sources.push(("pkg/__init__.py".into(), "from ._impl import *\n".into()));
-        let files: Vec<_> = sources.iter().map(|(path, text)| (0, path.as_str(), text.as_str())).collect();
+        let files: Vec<_> = sources
+            .iter()
+            .map(|(path, text)| (0, path.as_str(), text.as_str()))
+            .collect();
         let index = index_of(&[RootKind::Site], &files);
-        assert!(index.exact_import_candidates("Alpha", 100).iter().any(|c| c.module == "pkg"));
+        assert!(index
+            .exact_import_candidates("Alpha", 100)
+            .iter()
+            .any(|c| c.module == "pkg"));
         // Rank improvements in an already offered external package must
         // survive the cap as well (the private bridge itself is filtered).
         sources[1] = ("x/_bridge.py".into(), "from pkg._impl import *\n".into());
         sources.push(("x/__init__.py".into(), "from ._bridge import *\n".into()));
-        let files: Vec<_> = sources.iter().map(|(path, text)| (0, path.as_str(), text.as_str())).collect();
+        let files: Vec<_> = sources
+            .iter()
+            .map(|(path, text)| (0, path.as_str(), text.as_str()))
+            .collect();
         let index = index_of(&[RootKind::Site], &files);
-        let modules: Vec<_> = index.exact_import_candidates("Alpha", 100).into_iter().map(|c| c.module).collect();
-        assert!(modules.contains(&"pkg".to_string()) && modules.contains(&"x".to_string()), "{modules:?}");
+        let modules: Vec<_> = index
+            .exact_import_candidates("Alpha", 100)
+            .into_iter()
+            .map(|c| c.module)
+            .collect();
+        assert!(
+            modules.contains(&"pkg".to_string()) && modules.contains(&"x".to_string()),
+            "{modules:?}"
+        );
         assert!(modules.len() <= 1 + MAX_STAR_OFFERS);
     }
 
@@ -1417,33 +1972,110 @@ pub(crate) mod tests {
         let found = idx.import_candidates("alpha", &|n: &str| n.starts_with("alpha"), 200);
         assert_eq!(found.len(), 200);
         let exact = idx.exact_import_candidates("alpha_7", 5000);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
         // The defining module first, then a few of the modules re-exporting it.
-        assert_eq!(exact.iter().map(|c| c.module.as_str()).collect::<Vec<_>>(), ["root", "t1_0", "t1_1", "t1_2", "t1_3", "t1_4", "t1_5", "t1_6", "t1_7"]);
-        assert!(exact.iter().all(|c| c.name == "alpha_7" && c.kind == SymbolKind::Function));
+        assert_eq!(
+            exact.iter().map(|c| c.module.as_str()).collect::<Vec<_>>(),
+            ["root", "t1_0", "t1_1", "t1_2", "t1_3", "t1_4", "t1_5", "t1_6", "t1_7"]
+        );
+        assert!(exact
+            .iter()
+            .all(|c| c.name == "alpha_7" && c.kind == SymbolKind::Function));
         // Re-exports within one package do not count: a package `__init__`
         // star-importing its modules still offers their names.
-        let idx = index_of(&[RootKind::Site], &[(0, "pkg/__init__.py", "from ._a import *\nfrom ._b import *\n"), (0, "pkg/_a.py", "from ._b import *\ndef alpha_one(): pass\n"), (0, "pkg/_b.py", "def alpha_two(): pass\n")]);
-        let modules = |name: &str| idx.exact_import_candidates(name, 10).into_iter().map(|c| c.module).collect::<Vec<_>>();
-        assert_eq!((modules("alpha_one"), modules("alpha_two")), (vec!["pkg".to_string()], vec!["pkg".to_string()]));
+        let idx = index_of(
+            &[RootKind::Site],
+            &[
+                (
+                    0,
+                    "pkg/__init__.py",
+                    "from ._a import *\nfrom ._b import *\n",
+                ),
+                (0, "pkg/_a.py", "from ._b import *\ndef alpha_one(): pass\n"),
+                (0, "pkg/_b.py", "def alpha_two(): pass\n"),
+            ],
+        );
+        let modules = |name: &str| {
+            idx.exact_import_candidates(name, 10)
+                .into_iter()
+                .map(|c| c.module)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (modules("alpha_one"), modules("alpha_two")),
+            (vec!["pkg".to_string()], vec!["pkg".to_string()])
+        );
     }
 
     #[test]
     fn top_level_declarations_leave_out_members_and_other_kinds() {
         let idx = index_of(&[RootKind::Project], &[(0, "app/models.py", "import os\nLIMIT = 3\nvalue = 1\nclass Order(Base):\n    TOTAL = 1\n    def total(self): pass\ndef helper(): pass\n"), (0, "main.py", "def main(): pass\n")]);
-        let got: Vec<(String, SymbolKind, String, PathBuf, u32)> = idx.top_level_declarations(&[SymbolKind::Class, SymbolKind::Function, SymbolKind::Constant]).into_iter().map(|h| (h.name, h.kind, h.detail, h.path, h.line)).collect();
+        let got: Vec<(String, SymbolKind, String, PathBuf, u32)> = idx
+            .top_level_declarations(&[
+                SymbolKind::Class,
+                SymbolKind::Function,
+                SymbolKind::Constant,
+            ])
+            .into_iter()
+            .map(|h| (h.name, h.kind, h.detail, h.path, h.line))
+            .collect();
         assert_eq!(
             got,
             vec![
-                ("LIMIT".to_string(), SymbolKind::Constant, String::new(), PathBuf::from("/r0/app/models.py"), 1),
-                ("Order".to_string(), SymbolKind::Class, "(Base)".to_string(), PathBuf::from("/r0/app/models.py"), 3),
-                ("helper".to_string(), SymbolKind::Function, "()".to_string(), PathBuf::from("/r0/app/models.py"), 6),
-                ("main".to_string(), SymbolKind::Function, "()".to_string(), PathBuf::from("/r0/main.py"), 0),
+                (
+                    "LIMIT".to_string(),
+                    SymbolKind::Constant,
+                    String::new(),
+                    PathBuf::from("/r0/app/models.py"),
+                    1
+                ),
+                (
+                    "Order".to_string(),
+                    SymbolKind::Class,
+                    "(Base)".to_string(),
+                    PathBuf::from("/r0/app/models.py"),
+                    3
+                ),
+                (
+                    "helper".to_string(),
+                    SymbolKind::Function,
+                    "()".to_string(),
+                    PathBuf::from("/r0/app/models.py"),
+                    6
+                ),
+                (
+                    "main".to_string(),
+                    SymbolKind::Function,
+                    "()".to_string(),
+                    PathBuf::from("/r0/main.py"),
+                    0
+                ),
             ]
         );
         // The same as filtering every declaration.
-        let filtered: Vec<SymbolHit> = idx.declarations().into_iter().filter(|d| d.container.is_empty() && matches!(d.kind, SymbolKind::Class | SymbolKind::Function | SymbolKind::Constant)).collect();
-        assert_eq!(idx.top_level_declarations(&[SymbolKind::Class, SymbolKind::Function, SymbolKind::Constant]), filtered);
+        let filtered: Vec<SymbolHit> = idx
+            .declarations()
+            .into_iter()
+            .filter(|d| {
+                d.container.is_empty()
+                    && matches!(
+                        d.kind,
+                        SymbolKind::Class | SymbolKind::Function | SymbolKind::Constant
+                    )
+            })
+            .collect();
+        assert_eq!(
+            idx.top_level_declarations(&[
+                SymbolKind::Class,
+                SymbolKind::Function,
+                SymbolKind::Constant
+            ]),
+            filtered
+        );
     }
 
     #[test]
@@ -1459,22 +2091,51 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(proj.join("os.py"), "").unwrap();
         assert_eq!(RootKind::classify(&proj), RootKind::Other);
-        assert_eq!(RootKind::classify(&dir.path().join("venv/lib/python3.12/site-packages")), RootKind::Site);
+        assert_eq!(
+            RootKind::classify(&dir.path().join("venv/lib/python3.12/site-packages")),
+            RootKind::Site
+        );
     }
 
     #[test]
     fn exact_dunder_all_limits_exports() {
-        let idx = index_of(&[RootKind::Site], &[(0, "m.py", "__all__ = ['public_one']\ndef public_one(): pass\ndef public_two(): pass\n")]);
+        let idx = index_of(
+            &[RootKind::Site],
+            &[(
+                0,
+                "m.py",
+                "__all__ = ['public_one']\ndef public_one(): pass\ndef public_two(): pass\n",
+            )],
+        );
         let got = idx.import_candidates("public", &|n: &str| n.starts_with("public"), 10);
-        assert_eq!(got.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["public_one"]);
+        assert_eq!(
+            got.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["public_one"]
+        );
         // Go to Symbol still finds both.
-        assert_eq!(idx.search("public", &SearchOptions::default(), &score).len(), 2);
+        assert_eq!(
+            idx.search("public", &SearchOptions::default(), &score)
+                .len(),
+            2
+        );
     }
 
     #[test]
     fn bundles_drop_local_paths_and_other_roots() {
-        let idx = index_of(&[RootKind::Stdlib, RootKind::Site], &[(0, "os.py", "def getcwd(): pass\n"), (1, "pkg.py", "X = 1\n")]);
-        let bundle = idx.to_bundle(&[RootKind::Stdlib], IndexMeta { label: "stdlib".into(), ..Default::default() });
+        let idx = index_of(
+            &[RootKind::Stdlib, RootKind::Site],
+            &[
+                (0, "os.py", "def getcwd(): pass\n"),
+                (1, "pkg.py", "X = 1\n"),
+            ],
+        );
+        let bundle = idx.to_bundle(
+            &[RootKind::Stdlib],
+            IndexMeta {
+                label: "stdlib".into(),
+                ..Default::default()
+            },
+        );
         assert_eq!(bundle.meta().kind, IndexKind::Bundle);
         assert_eq!(bundle.file_count(), 1);
         assert_eq!(bundle.roots()[0].path, PathBuf::from("<stdlib-0>"));
@@ -1500,17 +2161,50 @@ pub(crate) mod tests {
                 (2, "acme_billing/__init__.py", "def connect(host='db.internal.acme.example', password='hunter2'):\n    pass\n"),
             ],
         );
-        assert_eq!(idx.exact_import_candidates("connect", 5).len(), 1, "the library index itself has the project");
-        let bundle = idx.to_bundle(&[RootKind::Stdlib, RootKind::Site], IndexMeta { label: "Python 3.12 libraries".into(), ..Default::default() });
-        assert_eq!(bundle.files().map(|(_, m, _)| m.to_string()).collect::<Vec<_>>(), vec!["os", "pkg"]);
-        for name in ["connect", "install", "MAPPING", "_EditableFinder", "F", "MesonpyMetaFinder", "ScikitBuildRedirectingFinder"] {
-            assert!(bundle.search(name, &SearchOptions::default(), &score).is_empty(), "{name}");
+        assert_eq!(
+            idx.exact_import_candidates("connect", 5).len(),
+            1,
+            "the library index itself has the project"
+        );
+        let bundle = idx.to_bundle(
+            &[RootKind::Stdlib, RootKind::Site],
+            IndexMeta {
+                label: "Python 3.12 libraries".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            bundle
+                .files()
+                .map(|(_, m, _)| m.to_string())
+                .collect::<Vec<_>>(),
+            vec!["os", "pkg"]
+        );
+        for name in [
+            "connect",
+            "install",
+            "MAPPING",
+            "_EditableFinder",
+            "F",
+            "MesonpyMetaFinder",
+            "ScikitBuildRedirectingFinder",
+        ] {
+            assert!(
+                bundle
+                    .search(name, &SearchOptions::default(), &score)
+                    .is_empty(),
+                "{name}"
+            );
         }
         // Not in the bytes written either (header and decompressed body).
         let bytes = crate::format::encode(&bundle);
         let meta_len = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
         let mut raw = bytes[..20 + meta_len].to_vec();
-        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&bytes[20 + meta_len..]), &mut raw).unwrap();
+        std::io::Read::read_to_end(
+            &mut flate2::read::ZlibDecoder::new(&bytes[20 + meta_len..]),
+            &mut raw,
+        )
+        .unwrap();
         let text = String::from_utf8_lossy(&raw);
         for secret in ["acme", "hunter2", "/home/me", "/r0", "/r1", "/r2"] {
             assert!(!text.contains(secret), "{secret:?} in the bundle");
@@ -1520,10 +2214,22 @@ pub(crate) mod tests {
 
     #[test]
     fn editable_install_hooks_are_recognized() {
-        for hook in ["__editable___acme_0_1_finder.py", "_editable_impl_acme.py", "_acme_editable_loader.py", "_acme_editable.py"] {
+        for hook in [
+            "__editable___acme_0_1_finder.py",
+            "_editable_impl_acme.py",
+            "_acme_editable_loader.py",
+            "_acme_editable.py",
+        ] {
             assert!(is_editable_install_hook(hook), "{hook}");
         }
-        for module in ["acme_editable.py", "_acme_editor.py", "pkg/_acme_editable.py", "_editable_impl_acme.pyi", "editables/redirector.py", "_distutils_hack/__init__.py"] {
+        for module in [
+            "acme_editable.py",
+            "_acme_editor.py",
+            "pkg/_acme_editable.py",
+            "_editable_impl_acme.pyi",
+            "editables/redirector.py",
+            "_distutils_hack/__init__.py",
+        ] {
             assert!(!is_editable_install_hook(module), "{module}");
         }
     }
@@ -1534,6 +2240,11 @@ pub(crate) mod tests {
         assert_eq!(char_mask("get_value") & char_mask("gv"), char_mask("gv"));
         assert_ne!(char_mask("abc") & char_mask("x"), char_mask("x"));
         assert_ne!(char_mask("größe") & (1 << 37), 0);
-        assert!(is_private_module("pkg._impl") && is_private_module("_ssl") && !is_private_module("pkg.__main__") && !is_private_module("json.decoder"));
+        assert!(
+            is_private_module("pkg._impl")
+                && is_private_module("_ssl")
+                && !is_private_module("pkg.__main__")
+                && !is_private_module("json.decoder")
+        );
     }
 }

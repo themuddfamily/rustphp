@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Sense, Vec2};
 use rustpy_core::{ProgressReporter, TaskHandle, TaskManager, TextRange, TextSize};
-use rustpy_search::{FileIndex, ProjectScope, SearchControl, SearchMatch, SearchOptions, SearchResults, SearchSources, SearchSummary};
+use rustpy_search::{
+    FileIndex, ProjectScope, SearchControl, SearchMatch, SearchOptions, SearchResults,
+    SearchSources, SearchSummary,
+};
 
 use crate::actions::{Action, Keymap};
 use crate::symbol_index::{FoundSymbol, IndexSnapshot};
@@ -20,16 +23,26 @@ pub type FileEdits = Vec<(PathBuf, Vec<(TextRange, String)>)>;
 
 /// What a popup asks the application to do.
 pub enum NavEvent {
-    OpenFile { path: PathBuf, line: Option<usize>, column: Option<usize> },
+    OpenFile {
+        path: PathBuf,
+        line: Option<usize>,
+        column: Option<usize>,
+    },
     RunAction(Action),
     Status(String),
     /// Files were modified on disk (replace in files).
     FilesChanged,
     /// Replace in Files: apply these edits to open editors (undoable) or to
     /// the files on disk.
-    ApplyEdits { edits: FileEdits, label: String },
+    ApplyEdits {
+        edits: FileEdits,
+        label: String,
+    },
     /// Pin search results in the Find tool window.
-    ShowInFindWindow { title: String, matches: Vec<SearchMatch> },
+    ShowInFindWindow {
+        title: String,
+        matches: Vec<SearchMatch>,
+    },
 }
 
 /// Find in Files / Replace in Files state.
@@ -140,7 +153,10 @@ enum PopupKeyAction {
 /// (egui's single-line default drops the keyboard, so whatever is typed next
 /// would go nowhere).
 fn popup_field<'t>(text: &'t mut String, width: f32, hint: &str) -> egui::TextEdit<'t> {
-    egui::TextEdit::singleline(text).desired_width(width).hint_text(hint).return_key(None)
+    egui::TextEdit::singleline(text)
+        .desired_width(width)
+        .hint_text(hint)
+        .return_key(None)
 }
 
 impl FindInFiles {
@@ -180,9 +196,19 @@ impl FindInFiles {
         let mut content_roots = Vec::new();
         match self.scope {
             SearchScope::Project | SearchScope::Tests => {
-                if let Some(scope) = self.project_scope.as_ref().filter(|s| s.root == search_root) {
+                if let Some(scope) = self
+                    .project_scope
+                    .as_ref()
+                    .filter(|s| s.root == search_root)
+                {
                     content_roots = scope.content_roots.clone();
-                    excluded.extend(scope.excluded.iter().filter(|x| !self.excluded.contains(x)).cloned());
+                    excluded.extend(
+                        scope
+                            .excluded
+                            .iter()
+                            .filter(|x| !self.excluded.contains(x))
+                            .cloned(),
+                    );
                 }
             }
             SearchScope::CurrentDirectory => excluded.retain(|x| !search_root.starts_with(x)),
@@ -218,7 +244,11 @@ impl FindInFiles {
 
     fn search_root(&self, root: &Path) -> PathBuf {
         match self.scope {
-            SearchScope::CurrentDirectory => self.directory.clone().or_else(|| self.current_dir.clone()).unwrap_or_else(|| root.to_path_buf()),
+            SearchScope::CurrentDirectory => self
+                .directory
+                .clone()
+                .or_else(|| self.current_dir.clone())
+                .unwrap_or_else(|| root.to_path_buf()),
             _ => root.to_path_buf(),
         }
     }
@@ -255,16 +285,28 @@ impl FindInFiles {
             self.error = Some(e);
             return;
         }
-        let overrides: HashMap<PathBuf, String> = self.open_files.iter().filter_map(|p| buffer_text(p).map(|t| (p.clone(), t))).collect();
+        let overrides: HashMap<PathBuf, String> = self
+            .open_files
+            .iter()
+            .filter_map(|p| buffer_text(p).map(|t| (p.clone(), t)))
+            .collect();
         let only = (self.scope == SearchScope::OpenFiles).then(|| self.open_files.clone());
         let search_root = self.search_root(root);
         let (content_roots, excluded) = self.walk_extent(&search_root);
-        let sources = SearchSources { overrides, excluded, only, content_roots };
+        let sources = SearchSources {
+            overrides,
+            excluded,
+            only,
+            content_roots,
+        };
         let control = Arc::new(SearchControl::default());
         let (tx, rx) = crossbeam_channel::unbounded();
         let query = self.query.clone();
         let thread_control = control.clone();
-        let title = format!("Find in Files: '{}'", crate::progress_ui::ellipsize(&query, 40));
+        let title = format!(
+            "Find in Files: '{}'",
+            crate::progress_ui::ellipsize(&query, 40)
+        );
         // No exclusive task key: `start` cancels this popup's previous search itself.
         let task = TaskManager::global().task(title).spawn(move |progress| {
             progress.set_text(format!("Searching for '{query}'"));
@@ -275,15 +317,33 @@ impl FindInFiles {
             // The search runs on a scoped thread; this one passes its progress
             // on to the task and a cancel from the status bar on to the search.
             let r = std::thread::scope(|scope| {
-                let search = scope.spawn(|| rustpy_search::find_in_files_with(&search_root, &query, &options, &sources, &thread_control, &sink));
+                let search = scope.spawn(|| {
+                    rustpy_search::find_in_files_with(
+                        &search_root,
+                        &query,
+                        &options,
+                        &sources,
+                        &thread_control,
+                        &sink,
+                    )
+                });
                 while !search.is_finished() {
                     if progress.is_cancelled() {
                         thread_control.cancel();
                     }
-                    progress.set_step(thread_control.files_done.load(std::sync::atomic::Ordering::Relaxed), thread_control.files_total.load(std::sync::atomic::Ordering::Relaxed));
+                    progress.set_step(
+                        thread_control
+                            .files_done
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        thread_control
+                            .files_total
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                    );
                     std::thread::sleep(PROGRESS_POLL);
                 }
-                search.join().unwrap_or_else(|_| Err("the search stopped unexpectedly".into()))
+                search
+                    .join()
+                    .unwrap_or_else(|_| Err("the search stopped unexpectedly".into()))
             });
             let _ = tx.send(JobMsg::Done(r));
             Ok(())
@@ -306,7 +366,10 @@ impl FindInFiles {
         if got {
             rustpy_search::sort_matches(&mut self.results.matches);
         }
-        self.results.files_searched = job.control.files_done.load(std::sync::atomic::Ordering::Relaxed);
+        self.results.files_searched = job
+            .control
+            .files_done
+            .load(std::sync::atomic::Ordering::Relaxed);
         if let Some(r) = done {
             match r {
                 Ok(s) => {
@@ -326,7 +389,9 @@ impl FindInFiles {
         let mut keep: BTreeMap<PathBuf, HashSet<(usize, usize)>> = BTreeMap::new();
         for m in &self.results.matches {
             if !self.skipped.contains(&(m.path.clone(), m.line, m.start)) {
-                keep.entry(m.path.clone()).or_default().insert((m.line, m.start));
+                keep.entry(m.path.clone())
+                    .or_default()
+                    .insert((m.line, m.start));
             }
         }
         let mut options = self.options.clone();
@@ -335,10 +400,35 @@ impl FindInFiles {
         }
         let mut out = Vec::new();
         for (path, wanted) in keep {
-            let Some(text) = buffer_text(&path).or_else(|| std::fs::read_to_string(&path).ok()) else { continue };
-            let Ok(edits) = rustpy_search::replace_edits(&text, &self.query, &self.replacement, &options, &|line, col| wanted.contains(&(line, col))) else { continue };
+            let Some(text) = buffer_text(&path).or_else(|| std::fs::read_to_string(&path).ok())
+            else {
+                continue;
+            };
+            let Ok(edits) = rustpy_search::replace_edits(
+                &text,
+                &self.query,
+                &self.replacement,
+                &options,
+                &|line, col| wanted.contains(&(line, col)),
+            ) else {
+                continue;
+            };
             if !edits.is_empty() {
-                out.push((path, edits.into_iter().map(|(r, s)| (TextRange::new(TextSize::new(r.start as u32), TextSize::new(r.end as u32)), s)).collect()));
+                out.push((
+                    path,
+                    edits
+                        .into_iter()
+                        .map(|(r, s)| {
+                            (
+                                TextRange::new(
+                                    TextSize::new(r.start as u32),
+                                    TextSize::new(r.end as u32),
+                                ),
+                                s,
+                            )
+                        })
+                        .collect(),
+                ));
             }
         }
         out
@@ -355,16 +445,38 @@ impl FindInFiles {
     }
 
     fn included_count(&self) -> usize {
-        self.results.matches.iter().filter(|m| !self.skipped.contains(&(m.path.clone(), m.line, m.start))).count()
+        self.results
+            .matches
+            .iter()
+            .filter(|m| !self.skipped.contains(&(m.path.clone(), m.line, m.start)))
+            .count()
     }
 
     fn refresh_previews(&mut self) {
-        let key = (self.query.clone(), self.replacement.clone(), self.options.clone(), self.results.matches.len());
+        let key = (
+            self.query.clone(),
+            self.replacement.clone(),
+            self.options.clone(),
+            self.results.matches.len(),
+        );
         if self.preview_key.as_ref() == Some(&key) {
             return;
         }
         self.previews = match rustpy_search::build_regex(&self.query, &self.options) {
-            Ok(re) => self.results.matches.iter().map(|m| rustpy_search::replacement_text(&re, &m.line_text, m.start, &self.replacement, self.options.regex)).collect(),
+            Ok(re) => self
+                .results
+                .matches
+                .iter()
+                .map(|m| {
+                    rustpy_search::replacement_text(
+                        &re,
+                        &m.line_text,
+                        m.start,
+                        &self.replacement,
+                        self.options.regex,
+                    )
+                })
+                .collect(),
             Err(_) => Vec::new(),
         };
         self.preview_key = Some(key);
@@ -375,18 +487,36 @@ impl FindInFiles {
             self.context = None;
             return;
         };
-        if self.context.as_ref().is_some_and(|(p, l, _)| *p == m.path && *l == m.line) {
+        if self
+            .context
+            .as_ref()
+            .is_some_and(|(p, l, _)| *p == m.path && *l == m.line)
+        {
             return;
         }
-        let text = buffer_text(&m.path).or_else(|| std::fs::read_to_string(&m.path).ok()).unwrap_or_default();
+        let text = buffer_text(&m.path)
+            .or_else(|| std::fs::read_to_string(&m.path).ok())
+            .unwrap_or_default();
         let first = m.line.saturating_sub(2);
-        let lines: Vec<(usize, String)> = text.lines().enumerate().skip(first).take(5).map(|(i, l)| (i, l.to_string())).collect();
+        let lines: Vec<(usize, String)> = text
+            .lines()
+            .enumerate()
+            .skip(first)
+            .take(5)
+            .map(|(i, l)| (i, l.to_string()))
+            .collect();
         self.context = Some((m.path.clone(), m.line, lines));
     }
 
     /// Draws the popup. `buffer_text` returns an open editor's text (unsaved
     /// changes included) for a path, `None` for files that are not open.
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, root: &Path, buffer_text: &dyn Fn(&Path) -> Option<String>) -> Vec<NavEvent> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        root: &Path,
+        buffer_text: &dyn Fn(&Path) -> Option<String>,
+    ) -> Vec<NavEvent> {
         let mut events = Vec::new();
         if !self.visible {
             self.cancel_job();
@@ -396,7 +526,11 @@ impl FindInFiles {
         let now = ctx.input(|i| i.time);
         self.poll();
         let mut open = true;
-        let title = if self.replace_mode { "Replace in Files" } else { "Find in Files" };
+        let title = if self.replace_mode {
+            "Replace in Files"
+        } else {
+            "Find in Files"
+        };
         let mut close = false;
         let mut pin = false;
         let mut replace_all = false;
@@ -411,229 +545,450 @@ impl FindInFiles {
         // A click on a toggle or a scope gives the keyboard back to the text field.
         let mut refocus = false;
         let mut query_id = None;
-        egui::Window::new(title).collapsible(false).resizable(true).default_size([860.0, 560.0]).anchor(Align2::CENTER_TOP, Vec2::new(0.0, 60.0)).open(&mut open).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let resp = ui.add(popup_field(&mut self.query, 420.0, "Search for…"));
-                query_id = Some(resp.id);
-                if self.focus_query {
-                    resp.request_focus();
-                    crate::theme::select_all_text(ui, &resp, &self.query);
-                    self.focus_query = false;
-                }
-                if resp.has_focus() {
-                    self.keyboard_field = Some(resp.id);
-                }
-                // The result list takes Up/Down/Enter from the query field, and
-                // while nothing has the keyboard after the query or a click on a
-                // result (not after another field or window took it).
-                let focus = ui.memory(|m| m.focused());
-                if let Some(id) = focus {
-                    self.list_keys = id == resp.id;
-                }
-                let list_keys = resp.has_focus() || (focus.is_none() && self.list_keys);
-                let keys = ui.input(|i| PopupKeys { up: i.key_pressed(egui::Key::ArrowUp), down: i.key_pressed(egui::Key::ArrowDown), enter: i.key_pressed(egui::Key::Enter), escape: i.key_pressed(egui::Key::Escape) && !menu_open });
-                match self.on_keys(keys, list_keys) {
-                    Some(PopupKeyAction::Close) => close = true,
-                    Some(PopupKeyAction::Open(i)) => open_match = Some(i),
-                    None => {}
-                }
-                ui.menu_button("Recent", |ui| {
-                    ui.label(egui::RichText::new("Recent searches").color(theme.text_dim).small());
-                    if self.history.is_empty() {
-                        ui.label(egui::RichText::new("(none)").color(theme.text_dim));
-                    }
-                    let hist = self.history.clone();
-                    for h in hist {
-                        if ui.button(&h).clicked() {
-                            self.query = h;
-                            refocus = true;
-                            ui.close();
-                        }
-                    }
-                }).response.on_hover_text("Search history");
-                refocus |= ui.toggle_value(&mut self.options.case_sensitive, "Cc").on_hover_text("Match case").clicked();
-                refocus |= ui.toggle_value(&mut self.options.whole_words, "W").on_hover_text("Words").clicked();
-                refocus |= ui.toggle_value(&mut self.options.regex, ".*").on_hover_text("Regex").clicked();
-                ui.label(egui::RichText::new("File mask:").color(theme.text_dim));
-                let mask = ui.add(popup_field(&mut self.options.file_mask, 120.0, "*.py"));
-                if mask.has_focus() {
-                    self.keyboard_field = Some(mask.id);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Scope:").color(theme.text_dim));
-                for s in [SearchScope::Project, SearchScope::OpenFiles, SearchScope::CurrentDirectory, SearchScope::Tests] {
-                    if ui.selectable_label(self.scope == s, s.label()).clicked() {
-                        self.scope = s;
-                        refocus = true;
-                    }
-                }
-                if self.scope == SearchScope::CurrentDirectory {
-                    let dir = self.search_root(root);
-                    let shown = dir.strip_prefix(root).ok().map(|r| if r.as_os_str().is_empty() { ".".to_string() } else { r.display().to_string() }).unwrap_or_else(|| dir.display().to_string());
-                    ui.label(egui::RichText::new(shown).monospace().color(theme.text));
-                }
-            });
-            if self.replace_mode {
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([860.0, 560.0])
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 60.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let resp = ui.add(popup_field(&mut self.replacement, 420.0, "Replace with…"));
+                    let resp = ui.add(popup_field(&mut self.query, 420.0, "Search for…"));
+                    query_id = Some(resp.id);
+                    if self.focus_query {
+                        resp.request_focus();
+                        crate::theme::select_all_text(ui, &resp, &self.query);
+                        self.focus_query = false;
+                    }
                     if resp.has_focus() {
                         self.keyboard_field = Some(resp.id);
                     }
-                    let n = self.included_count();
-                    let ready = n > 0 && self.job.is_none() && self.pending_since.is_none();
-                    if ui.add_enabled(ready, egui::Button::new(format!("Replace All ({n})"))).on_hover_text("Replaces the ticked occurrences; open editors can undo it").clicked() {
-                        replace_all = true;
-                        refocus = true;
+                    // The result list takes Up/Down/Enter from the query field, and
+                    // while nothing has the keyboard after the query or a click on a
+                    // result (not after another field or window took it).
+                    let focus = ui.memory(|m| m.focused());
+                    if let Some(id) = focus {
+                        self.list_keys = id == resp.id;
+                    }
+                    let list_keys = resp.has_focus() || (focus.is_none() && self.list_keys);
+                    let keys = ui.input(|i| PopupKeys {
+                        up: i.key_pressed(egui::Key::ArrowUp),
+                        down: i.key_pressed(egui::Key::ArrowDown),
+                        enter: i.key_pressed(egui::Key::Enter),
+                        escape: i.key_pressed(egui::Key::Escape) && !menu_open,
+                    });
+                    match self.on_keys(keys, list_keys) {
+                        Some(PopupKeyAction::Close) => close = true,
+                        Some(PopupKeyAction::Open(i)) => open_match = Some(i),
+                        None => {}
+                    }
+                    ui.menu_button("Recent", |ui| {
+                        ui.label(
+                            egui::RichText::new("Recent searches")
+                                .color(theme.text_dim)
+                                .small(),
+                        );
+                        if self.history.is_empty() {
+                            ui.label(egui::RichText::new("(none)").color(theme.text_dim));
+                        }
+                        let hist = self.history.clone();
+                        for h in hist {
+                            if ui.button(&h).clicked() {
+                                self.query = h;
+                                refocus = true;
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Search history");
+                    refocus |= ui
+                        .toggle_value(&mut self.options.case_sensitive, "Cc")
+                        .on_hover_text("Match case")
+                        .clicked();
+                    refocus |= ui
+                        .toggle_value(&mut self.options.whole_words, "W")
+                        .on_hover_text("Words")
+                        .clicked();
+                    refocus |= ui
+                        .toggle_value(&mut self.options.regex, ".*")
+                        .on_hover_text("Regex")
+                        .clicked();
+                    ui.label(egui::RichText::new("File mask:").color(theme.text_dim));
+                    let mask = ui.add(popup_field(&mut self.options.file_mask, 120.0, "*.py"));
+                    if mask.has_focus() {
+                        self.keyboard_field = Some(mask.id);
                     }
                 });
-            }
-            if let Some(e) = &self.error {
-                ui.label(egui::RichText::new(format!("Invalid pattern: {e}")).color(theme.error));
-            }
-            ui.horizontal(|ui| {
-                let n = self.results.matches.len();
-                let summary = match &self.job {
-                    Some(job) => format!("Searching… {}/{} files · {n} matches so far", job.control.files_done.load(std::sync::atomic::Ordering::Relaxed), job.control.files_total.load(std::sync::atomic::Ordering::Relaxed)),
-                    None if self.pending_since.is_some() => "Searching…".to_string(),
-                    None if self.results.truncated => format!("{n}+ matches in {} files (truncated)", self.results.files_searched),
-                    None => format!("{n} matches in {} files", self.results.files_searched),
-                };
-                ui.label(egui::RichText::new(summary).color(theme.text_dim).small());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(n > 0, egui::Button::new("Open in Find Window")).on_hover_text("Keep these results in the Find tool window").clicked() {
-                        pin = true;
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Scope:").color(theme.text_dim));
+                    for s in [
+                        SearchScope::Project,
+                        SearchScope::OpenFiles,
+                        SearchScope::CurrentDirectory,
+                        SearchScope::Tests,
+                    ] {
+                        if ui.selectable_label(self.scope == s, s.label()).clicked() {
+                            self.scope = s;
+                            refocus = true;
+                        }
+                    }
+                    if self.scope == SearchScope::CurrentDirectory {
+                        let dir = self.search_root(root);
+                        let shown = dir
+                            .strip_prefix(root)
+                            .ok()
+                            .map(|r| {
+                                if r.as_os_str().is_empty() {
+                                    ".".to_string()
+                                } else {
+                                    r.display().to_string()
+                                }
+                            })
+                            .unwrap_or_else(|| dir.display().to_string());
+                        ui.label(egui::RichText::new(shown).monospace().color(theme.text));
                     }
                 });
-            });
-            ui.separator();
-            let mono = egui::FontId::monospace(12.5);
-            let context = self.context.clone();
-            // The code preview sits at the bottom and the result list takes the rest
-            // (laid out bottom-up so the window keeps its size).
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                if let Some((path, line, lines)) = &context {
-                    for (i, l) in lines.iter().rev() {
-                        let color = if i == line { theme.text } else { theme.text_dim };
-                        ui.label(egui::RichText::new(format!("{:>5}  {l}", i + 1)).font(mono.clone()).color(color));
-                    }
-                    let rel = path.strip_prefix(root).unwrap_or(path).display().to_string();
-                    ui.label(egui::RichText::new(format!("{rel}:{}  (double-click or Enter to open)", line + 1)).small().color(theme.text_dim));
-                    ui.separator();
+                if self.replace_mode {
+                    ui.horizontal(|ui| {
+                        let resp =
+                            ui.add(popup_field(&mut self.replacement, 420.0, "Replace with…"));
+                        if resp.has_focus() {
+                            self.keyboard_field = Some(resp.id);
+                        }
+                        let n = self.included_count();
+                        let ready = n > 0 && self.job.is_none() && self.pending_since.is_none();
+                        if ui
+                            .add_enabled(ready, egui::Button::new(format!("Replace All ({n})")))
+                            .on_hover_text(
+                                "Replaces the ticked occurrences; open editors can undo it",
+                            )
+                            .clicked()
+                        {
+                            replace_all = true;
+                            refocus = true;
+                        }
+                    });
                 }
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    egui::ScrollArea::vertical().id_salt("find_in_files_rows").auto_shrink([false, false]).show(ui, |ui| {
-                        let mut last_file: Option<&Path> = None;
-                        for (idx, m) in self.results.matches.iter().enumerate() {
-                            if last_file != Some(m.path.as_path()) {
-                                let rel = m.path.strip_prefix(root).unwrap_or(&m.path).display().to_string();
-                                ui.horizontal(|ui| {
-                                    if self.replace_mode {
-                                        let all_on = !self.results.matches.iter().any(|o| o.path == m.path && self.skipped.contains(&(o.path.clone(), o.line, o.start)));
-                                        let mut on = all_on;
-                                        if ui.checkbox(&mut on, "").on_hover_text("Replace in this file").changed() {
-                                            for o in self.results.matches.iter().filter(|o| o.path == m.path) {
-                                                toggles.push((o.path.clone(), o.line, o.start, !on));
-                                            }
-                                        }
-                                    }
-                                    ui.label(egui::RichText::new(rel).strong().color(theme.text));
-                                });
-                                last_file = Some(m.path.as_path());
-                            }
-                            let selected = idx == self.selected;
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::click());
-                            if selected {
-                                ui.painter().rect_filled(rect, 2.0, theme.selection_inactive_bg);
-                                if ui.input(|i| i.key_pressed(egui::Key::ArrowDown) || i.key_pressed(egui::Key::ArrowUp)) {
-                                    resp.scroll_to_me(None);
-                                }
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
-                            }
-                            let mut x = rect.left() + 18.0;
-                            let y = rect.center().y;
-                            let skipped = self.skipped.contains(&(m.path.clone(), m.line, m.start));
-                            if self.replace_mode {
-                                let mut on = !skipped;
-                                let cb = ui.put(egui::Rect::from_center_size(egui::Pos2::new(x + 6.0, y), Vec2::splat(18.0)), egui::Checkbox::without_text(&mut on));
-                                if cb.changed() {
-                                    toggles.push((m.path.clone(), m.line, m.start, !on));
-                                }
-                                x += 20.0;
-                            }
-                            let line_no = format!("{:>5}  ", m.line + 1);
-                            let g = ui.fonts_mut(|f| f.layout_no_wrap(line_no.clone(), mono.clone(), theme.text_dim));
-                            ui.painter().galley(egui::Pos2::new(x, y - g.size().y / 2.0), g.clone(), theme.text_dim);
-                            x += g.size().x;
-                            let text = m.line_text.trim_start();
-                            let trimmed = m.line_text.len() - text.len();
-                            let (s, e) = (m.start.saturating_sub(trimmed).min(text.len()), m.end.saturating_sub(trimmed).min(text.len()));
-                            let (s, e) = if text.is_char_boundary(s) && text.is_char_boundary(e) { (s, e) } else { (0, 0) };
-                            let found = if theme.dark { Color32::from_rgb(0x32, 0x59, 0x3D) } else { Color32::from_rgb(0xE5, 0xF1, 0xE5) };
-                            let removed = if theme.dark { Color32::from_rgb(0x65, 0x3A, 0x3A) } else { Color32::from_rgb(0xF5, 0xD6, 0xD6) };
-                            let replacement = self.previews.get(idx).filter(|_| self.replace_mode && !skipped);
-                            let mut parts: Vec<(String, Option<Color32>, bool)> = vec![(text[..s].to_string(), None, false), (text[s..e].to_string(), Some(if replacement.is_some() { removed } else { found }), replacement.is_some())];
-                            if let Some(r) = replacement {
-                                parts.push((r.clone(), Some(found), false));
-                            }
-                            parts.push((text[e..].to_string(), None, false));
-                            for (piece, bg, strike) in parts {
-                                if piece.is_empty() {
-                                    continue;
-                                }
-                                let g = ui.fonts_mut(|f| f.layout_no_wrap(piece, mono.clone(), theme.text));
-                                let r = egui::Rect::from_min_size(egui::Pos2::new(x, rect.top() + 2.0), Vec2::new(g.size().x, 16.0));
-                                if let Some(bg) = bg {
-                                    ui.painter().rect_filled(r, 2.0, bg);
-                                }
-                                ui.painter().galley(egui::Pos2::new(x, y - g.size().y / 2.0), g.clone(), theme.text);
-                                if strike {
-                                    ui.painter().line_segment([egui::Pos2::new(r.left(), y), egui::Pos2::new(r.right(), y)], egui::Stroke::new(1.0, theme.text));
-                                }
-                                x += g.size().x;
-                            }
-                            if resp.clicked() {
-                                self.selected = idx;
-                                // Up/Down/Enter go on from the clicked result.
-                                self.list_keys = true;
-                            }
-                            if resp.double_clicked() {
-                                open_match = Some(idx);
-                            }
+                if let Some(e) = &self.error {
+                    ui.label(
+                        egui::RichText::new(format!("Invalid pattern: {e}")).color(theme.error),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    let n = self.results.matches.len();
+                    let summary = match &self.job {
+                        Some(job) => format!(
+                            "Searching… {}/{} files · {n} matches so far",
+                            job.control
+                                .files_done
+                                .load(std::sync::atomic::Ordering::Relaxed),
+                            job.control
+                                .files_total
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                        ),
+                        None if self.pending_since.is_some() => "Searching…".to_string(),
+                        None if self.results.truncated => format!(
+                            "{n}+ matches in {} files (truncated)",
+                            self.results.files_searched
+                        ),
+                        None => format!("{n} matches in {} files", self.results.files_searched),
+                    };
+                    ui.label(egui::RichText::new(summary).color(theme.text_dim).small());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(n > 0, egui::Button::new("Open in Find Window"))
+                            .on_hover_text("Keep these results in the Find tool window")
+                            .clicked()
+                        {
+                            pin = true;
                         }
                     });
                 });
+                ui.separator();
+                let mono = egui::FontId::monospace(12.5);
+                let context = self.context.clone();
+                // The code preview sits at the bottom and the result list takes the rest
+                // (laid out bottom-up so the window keeps its size).
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    if let Some((path, line, lines)) = &context {
+                        for (i, l) in lines.iter().rev() {
+                            let color = if i == line {
+                                theme.text
+                            } else {
+                                theme.text_dim
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("{:>5}  {l}", i + 1))
+                                    .font(mono.clone())
+                                    .color(color),
+                            );
+                        }
+                        let rel = path
+                            .strip_prefix(root)
+                            .unwrap_or(path)
+                            .display()
+                            .to_string();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{rel}:{}  (double-click or Enter to open)",
+                                line + 1
+                            ))
+                            .small()
+                            .color(theme.text_dim),
+                        );
+                        ui.separator();
+                    }
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("find_in_files_rows")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let mut last_file: Option<&Path> = None;
+                                for (idx, m) in self.results.matches.iter().enumerate() {
+                                    if last_file != Some(m.path.as_path()) {
+                                        let rel = m
+                                            .path
+                                            .strip_prefix(root)
+                                            .unwrap_or(&m.path)
+                                            .display()
+                                            .to_string();
+                                        ui.horizontal(|ui| {
+                                            if self.replace_mode {
+                                                let all_on =
+                                                    !self.results.matches.iter().any(|o| {
+                                                        o.path == m.path
+                                                            && self.skipped.contains(&(
+                                                                o.path.clone(),
+                                                                o.line,
+                                                                o.start,
+                                                            ))
+                                                    });
+                                                let mut on = all_on;
+                                                if ui
+                                                    .checkbox(&mut on, "")
+                                                    .on_hover_text("Replace in this file")
+                                                    .changed()
+                                                {
+                                                    for o in self
+                                                        .results
+                                                        .matches
+                                                        .iter()
+                                                        .filter(|o| o.path == m.path)
+                                                    {
+                                                        toggles.push((
+                                                            o.path.clone(),
+                                                            o.line,
+                                                            o.start,
+                                                            !on,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            ui.label(
+                                                egui::RichText::new(rel).strong().color(theme.text),
+                                            );
+                                        });
+                                        last_file = Some(m.path.as_path());
+                                    }
+                                    let selected = idx == self.selected;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 20.0),
+                                        Sense::click(),
+                                    );
+                                    if selected {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            2.0,
+                                            theme.selection_inactive_bg,
+                                        );
+                                        if ui.input(|i| {
+                                            i.key_pressed(egui::Key::ArrowDown)
+                                                || i.key_pressed(egui::Key::ArrowUp)
+                                        }) {
+                                            resp.scroll_to_me(None);
+                                        }
+                                    } else if resp.hovered() {
+                                        ui.painter().rect_filled(rect, 2.0, theme.hover_bg);
+                                    }
+                                    let mut x = rect.left() + 18.0;
+                                    let y = rect.center().y;
+                                    let skipped =
+                                        self.skipped.contains(&(m.path.clone(), m.line, m.start));
+                                    if self.replace_mode {
+                                        let mut on = !skipped;
+                                        let cb = ui.put(
+                                            egui::Rect::from_center_size(
+                                                egui::Pos2::new(x + 6.0, y),
+                                                Vec2::splat(18.0),
+                                            ),
+                                            egui::Checkbox::without_text(&mut on),
+                                        );
+                                        if cb.changed() {
+                                            toggles.push((m.path.clone(), m.line, m.start, !on));
+                                        }
+                                        x += 20.0;
+                                    }
+                                    let line_no = format!("{:>5}  ", m.line + 1);
+                                    let g = ui.fonts_mut(|f| {
+                                        f.layout_no_wrap(
+                                            line_no.clone(),
+                                            mono.clone(),
+                                            theme.text_dim,
+                                        )
+                                    });
+                                    ui.painter().galley(
+                                        egui::Pos2::new(x, y - g.size().y / 2.0),
+                                        g.clone(),
+                                        theme.text_dim,
+                                    );
+                                    x += g.size().x;
+                                    let text = m.line_text.trim_start();
+                                    let trimmed = m.line_text.len() - text.len();
+                                    let (s, e) = (
+                                        m.start.saturating_sub(trimmed).min(text.len()),
+                                        m.end.saturating_sub(trimmed).min(text.len()),
+                                    );
+                                    let (s, e) =
+                                        if text.is_char_boundary(s) && text.is_char_boundary(e) {
+                                            (s, e)
+                                        } else {
+                                            (0, 0)
+                                        };
+                                    let found = if theme.dark {
+                                        Color32::from_rgb(0x32, 0x59, 0x3D)
+                                    } else {
+                                        Color32::from_rgb(0xE5, 0xF1, 0xE5)
+                                    };
+                                    let removed = if theme.dark {
+                                        Color32::from_rgb(0x65, 0x3A, 0x3A)
+                                    } else {
+                                        Color32::from_rgb(0xF5, 0xD6, 0xD6)
+                                    };
+                                    let replacement = self
+                                        .previews
+                                        .get(idx)
+                                        .filter(|_| self.replace_mode && !skipped);
+                                    let mut parts: Vec<(String, Option<Color32>, bool)> = vec![
+                                        (text[..s].to_string(), None, false),
+                                        (
+                                            text[s..e].to_string(),
+                                            Some(if replacement.is_some() {
+                                                removed
+                                            } else {
+                                                found
+                                            }),
+                                            replacement.is_some(),
+                                        ),
+                                    ];
+                                    if let Some(r) = replacement {
+                                        parts.push((r.clone(), Some(found), false));
+                                    }
+                                    parts.push((text[e..].to_string(), None, false));
+                                    for (piece, bg, strike) in parts {
+                                        if piece.is_empty() {
+                                            continue;
+                                        }
+                                        let g = ui.fonts_mut(|f| {
+                                            f.layout_no_wrap(piece, mono.clone(), theme.text)
+                                        });
+                                        let r = egui::Rect::from_min_size(
+                                            egui::Pos2::new(x, rect.top() + 2.0),
+                                            Vec2::new(g.size().x, 16.0),
+                                        );
+                                        if let Some(bg) = bg {
+                                            ui.painter().rect_filled(r, 2.0, bg);
+                                        }
+                                        ui.painter().galley(
+                                            egui::Pos2::new(x, y - g.size().y / 2.0),
+                                            g.clone(),
+                                            theme.text,
+                                        );
+                                        if strike {
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::Pos2::new(r.left(), y),
+                                                    egui::Pos2::new(r.right(), y),
+                                                ],
+                                                egui::Stroke::new(1.0, theme.text),
+                                            );
+                                        }
+                                        x += g.size().x;
+                                    }
+                                    if resp.clicked() {
+                                        self.selected = idx;
+                                        // Up/Down/Enter go on from the clicked result.
+                                        self.list_keys = true;
+                                    }
+                                    if resp.double_clicked() {
+                                        open_match = Some(idx);
+                                    }
+                                }
+                            });
+                    });
+                });
             });
-        });
         for (path, line, start, skip) in toggles {
             self.set_skipped(&path, line, start, skip);
         }
-        if let Some(id) = self.keyboard_field.or(query_id).filter(|_| refocus && !close) {
+        if let Some(id) = self
+            .keyboard_field
+            .or(query_id)
+            .filter(|_| refocus && !close)
+        {
             // Like PyCharm's, the popup's toggles do not keep the keyboard.
             ctx.memory_mut(|m| m.request_focus(id));
         }
         if let Some(idx) = open_match {
             if let Some(m) = self.results.matches.get(idx) {
-                events.push(NavEvent::OpenFile { path: m.path.clone(), line: Some(m.line), column: Some(m.start) });
+                events.push(NavEvent::OpenFile {
+                    path: m.path.clone(),
+                    line: Some(m.line),
+                    column: Some(m.start),
+                });
                 close = true;
             }
         }
         if pin {
-            let scope = if self.scope == SearchScope::CurrentDirectory { format!("{} {}", self.scope.label(), self.search_root(root).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) } else { self.scope.label().to_string() };
-            events.push(NavEvent::ShowInFindWindow { title: format!("Occurrences of '{}' in {scope} ({})", self.query, self.results.matches.len()), matches: self.results.matches.clone() });
+            let scope = if self.scope == SearchScope::CurrentDirectory {
+                format!(
+                    "{} {}",
+                    self.scope.label(),
+                    self.search_root(root)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                )
+            } else {
+                self.scope.label().to_string()
+            };
+            events.push(NavEvent::ShowInFindWindow {
+                title: format!(
+                    "Occurrences of '{}' in {scope} ({})",
+                    self.query,
+                    self.results.matches.len()
+                ),
+                matches: self.results.matches.clone(),
+            });
             close = true;
         }
         if replace_all {
             let edits = self.replace_edits(buffer_text);
             if !edits.is_empty() {
-                events.push(NavEvent::ApplyEdits { edits, label: "Replace in Files".into() });
+                events.push(NavEvent::ApplyEdits {
+                    edits,
+                    label: "Replace in Files".into(),
+                });
             }
             // Search again so the list shows what is left.
             self.last_query.clear();
         }
         // Query, options or scope changed: (re)start the search after a short pause.
-        if self.query != self.last_query || self.options != self.last_options || self.scope != self.last_scope || self.directory != self.last_directory {
+        if self.query != self.last_query
+            || self.options != self.last_options
+            || self.scope != self.last_scope
+            || self.directory != self.last_directory
+        {
             self.last_query = self.query.clone();
             self.last_options = self.options.clone();
             self.last_scope = self.scope;
@@ -646,7 +1001,9 @@ impl FindInFiles {
                 self.pending_since = None;
                 self.start(root, buffer_text);
             } else {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(DEBOUNCE - (now - since) + 0.01));
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                    DEBOUNCE - (now - since) + 0.01,
+                ));
             }
         }
         if self.job.is_some() {
@@ -687,7 +1044,10 @@ impl EverywhereTab {
 /// One row in Search Everywhere / Go to File / Recent Files.
 #[derive(Clone, Debug)]
 pub enum NavItem {
-    File { path: PathBuf, score: i32 },
+    File {
+        path: PathBuf,
+        score: i32,
+    },
     Symbol {
         name: String,
         detail: String,
@@ -702,9 +1062,15 @@ pub enum NavItem {
         /// module and library kind).
         location: String,
     },
-    Action { action: Action, score: i32 },
+    Action {
+        action: Action,
+        score: i32,
+    },
     /// An External Tool (Settings › Tools › External Tools).
-    Tool { tool: crate::external_tools::ToolEntry, score: i32 },
+    Tool {
+        tool: crate::external_tools::ToolEntry,
+        score: i32,
+    },
 }
 
 /// Most symbols listed for one query.
@@ -715,8 +1081,21 @@ impl NavItem {
     /// with the same match quality.
     fn from_found(f: FoundSymbol) -> NavItem {
         let h = f.hit;
-        let location = if f.library { format!("{} · {}", h.module, library_label(h.root_kind)) } else { String::new() };
-        NavItem::Symbol { name: h.name, detail: h.detail, path: h.path, line: h.line as usize, score: h.score + if f.library { 10 } else { 20 }, kind: Some(h.kind), container: h.container, location }
+        let location = if f.library {
+            format!("{} · {}", h.module, library_label(h.root_kind))
+        } else {
+            String::new()
+        };
+        NavItem::Symbol {
+            name: h.name,
+            detail: h.detail,
+            path: h.path,
+            line: h.line as usize,
+            score: h.score + if f.library { 10 } else { 20 },
+            kind: Some(h.kind),
+            container: h.container,
+            location,
+        }
     }
 }
 
@@ -734,7 +1113,9 @@ fn symbol_badge(kind: Option<SymbolKind>) -> (&'static str, Color32) {
         Some(SymbolKind::Class) => ("C", Color32::from_rgb(0x59, 0xA8, 0x69)),
         Some(SymbolKind::Function) => ("f", Color32::from_rgb(0xC7, 0x7C, 0x2E)),
         Some(SymbolKind::Method) => ("m", Color32::from_rgb(0xC0, 0x56, 0x56)),
-        Some(SymbolKind::Variable | SymbolKind::Constant | SymbolKind::Import) => ("v", Color32::from_rgb(0x8E, 0x6C, 0xC2)),
+        Some(SymbolKind::Variable | SymbolKind::Constant | SymbolKind::Import) => {
+            ("v", Color32::from_rgb(0x8E, 0x6C, 0xC2))
+        }
         None => ("S", Color32::from_rgb(0x59, 0xA8, 0x69)),
     }
 }
@@ -742,7 +1123,10 @@ fn symbol_badge(kind: Option<SymbolKind>) -> (&'static str, Color32) {
 impl NavItem {
     fn score(&self) -> i32 {
         match self {
-            NavItem::File { score, .. } | NavItem::Symbol { score, .. } | NavItem::Action { score, .. } | NavItem::Tool { score, .. } => *score,
+            NavItem::File { score, .. }
+            | NavItem::Symbol { score, .. }
+            | NavItem::Action { score, .. }
+            | NavItem::Tool { score, .. } => *score,
         }
     }
 }
@@ -785,7 +1169,29 @@ pub struct SearchEverywhere {
 
 impl Default for SearchEverywhere {
     fn default() -> Self {
-        Self { visible: false, tab: EverywhereTab::All, query: String::new(), selected: 0, items: Vec::new(), last_query: "\u{0}".into(), last_tab: EverywhereTab::All, focus: false, recent_files: Vec::new(), symbols: Vec::new(), symbols_scanned_at: -1000.0, unsaved: Vec::new(), unsaved_paths: HashSet::new(), index: IndexSnapshot::default(), include_non_project: false, last_include: false, last_generation: 0, file_index: None, project_scope: None, file_index_generation: 0, file_indexing: false }
+        Self {
+            visible: false,
+            tab: EverywhereTab::All,
+            query: String::new(),
+            selected: 0,
+            items: Vec::new(),
+            last_query: "\u{0}".into(),
+            last_tab: EverywhereTab::All,
+            focus: false,
+            recent_files: Vec::new(),
+            symbols: Vec::new(),
+            symbols_scanned_at: -1000.0,
+            unsaved: Vec::new(),
+            unsaved_paths: HashSet::new(),
+            index: IndexSnapshot::default(),
+            include_non_project: false,
+            last_include: false,
+            last_generation: 0,
+            file_index: None,
+            project_scope: None,
+            file_index_generation: 0,
+            file_indexing: false,
+        }
     }
 }
 
@@ -822,12 +1228,17 @@ impl SearchEverywhere {
     /// Project symbols for the "Import" quick fix of unresolved references:
     /// the project index's module-level declarations (else the line scan),
     /// with unsaved editor text in place of the files on disk.
-    pub fn import_fix_symbols(&self) -> impl Iterator<Item = &(String, String, PathBuf, usize)> + '_ {
+    pub fn import_fix_symbols(
+        &self,
+    ) -> impl Iterator<Item = &(String, String, PathBuf, usize)> + '_ {
         let listed: &[(String, String, PathBuf, usize)] = match &self.index.project_symbols {
             Some(symbols) if self.index.project.is_some() => symbols,
             _ => &self.symbols,
         };
-        listed.iter().filter(|s| !self.unsaved_paths.contains(&s.2)).chain(&self.unsaved)
+        listed
+            .iter()
+            .filter(|s| !self.unsaved_paths.contains(&s.2))
+            .chain(&self.unsaved)
     }
 
     /// The project's file index and scope (set by the application every frame).
@@ -842,23 +1253,38 @@ impl SearchEverywhere {
         self.recent_files.truncate(50);
     }
 
-    fn rebuild(&mut self, root: &Path, keymap: &Keymap, tools: &[crate::external_tools::ToolEntry]) {
+    fn rebuild(
+        &mut self,
+        root: &Path,
+        keymap: &Keymap,
+        tools: &[crate::external_tools::ToolEntry],
+    ) {
         let q = self.query.trim();
         let mut items: Vec<NavItem> = Vec::new();
         let tab = self.tab;
         self.file_indexing = false;
-        self.file_index_generation = self.file_index.as_ref().map(FileIndex::generation).unwrap_or(0);
+        self.file_index_generation = self
+            .file_index
+            .as_ref()
+            .map(FileIndex::generation)
+            .unwrap_or(0);
         if q.is_empty() {
             if matches!(tab, EverywhereTab::All | EverywhereTab::Files) {
                 for p in &self.recent_files {
                     if p.exists() {
-                        items.push(NavItem::File { path: p.clone(), score: 0 });
+                        items.push(NavItem::File {
+                            path: p.clone(),
+                            score: 0,
+                        });
                     }
                 }
             }
             if tab == EverywhereTab::Actions {
                 for a in Action::ALL.iter().take(60) {
-                    items.push(NavItem::Action { action: *a, score: 0 });
+                    items.push(NavItem::Action {
+                        action: *a,
+                        score: 0,
+                    });
                 }
             }
             self.items = items;
@@ -886,33 +1312,77 @@ impl SearchEverywhere {
                     let (name_query, _) = rustpy_search::split_line_suffix(q);
                     let name_query = name_query.trim();
                     if !name_query.is_empty() && !name_query.contains('/') {
-                        for (p, s) in library.search_files(&|name: &str| rustpy_search::fuzzy_score(name, name_query), 40) {
+                        for (p, s) in library.search_files(
+                            &|name: &str| rustpy_search::fuzzy_score(name, name_query),
+                            40,
+                        ) {
                             // Project sources on `sys.path` are found above already.
-                            if !self.index.project_files.as_ref().is_some_and(|f| f.contains(&p)) {
-                                items.push(NavItem::File { path: p, score: s - 10 });
+                            if !self
+                                .index
+                                .project_files
+                                .as_ref()
+                                .is_some_and(|f| f.contains(&p))
+                            {
+                                items.push(NavItem::File {
+                                    path: p,
+                                    score: s - 10,
+                                });
                             }
                         }
                     }
                 }
             }
         }
-        if matches!(tab, EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols) {
+        if matches!(
+            tab,
+            EverywhereTab::All | EverywhereTab::Classes | EverywhereTab::Symbols
+        ) {
             let classes_only = tab == EverywhereTab::Classes;
             let unsaved = &self.unsaved_paths;
-            if self.index.project.is_some() || (self.include_non_project && self.index.library.is_some()) {
-                let found = self.index.search(q, classes_only, self.include_non_project, SYMBOL_LIMIT, &rustpy_search::fuzzy_score);
-                items.extend(found.into_iter().filter(|f| f.library || !unsaved.contains(&f.hit.path)).map(NavItem::from_found));
+            if self.index.project.is_some()
+                || (self.include_non_project && self.index.library.is_some())
+            {
+                let found = self.index.search(
+                    q,
+                    classes_only,
+                    self.include_non_project,
+                    SYMBOL_LIMIT,
+                    &rustpy_search::fuzzy_score,
+                );
+                items.extend(
+                    found
+                        .into_iter()
+                        .filter(|f| f.library || !unsaved.contains(&f.hit.path))
+                        .map(NavItem::from_found),
+                );
             }
             // Until the project is indexed, the symbols found by a line scan;
             // and those of unsaved editors (a line scan too: classes have no
             // detail there).
-            let scanned: &[(String, String, PathBuf, usize)] = if self.index.project.is_none() { &self.symbols } else { &[] };
-            for (name, detail, path, line) in scanned.iter().filter(|s| !unsaved.contains(&s.2)).chain(&self.unsaved) {
+            let scanned: &[(String, String, PathBuf, usize)] = if self.index.project.is_none() {
+                &self.symbols
+            } else {
+                &[]
+            };
+            for (name, detail, path, line) in scanned
+                .iter()
+                .filter(|s| !unsaved.contains(&s.2))
+                .chain(&self.unsaved)
+            {
                 if classes_only && !detail.is_empty() {
                     continue;
                 }
                 if let Some(s) = rustpy_search::fuzzy_score(name, q) {
-                    items.push(NavItem::Symbol { name: name.clone(), detail: detail.clone(), path: path.clone(), line: *line, score: s + 20, kind: None, container: String::new(), location: String::new() });
+                    items.push(NavItem::Symbol {
+                        name: name.clone(),
+                        detail: detail.clone(),
+                        path: path.clone(),
+                        line: *line,
+                        score: s + 20,
+                        kind: None,
+                        container: String::new(),
+                        location: String::new(),
+                    });
                 }
             }
         }
@@ -920,16 +1390,27 @@ impl SearchEverywhere {
             for a in Action::ALL {
                 let text = a.text();
                 // In a translated UI the English name finds the action too.
-                let english = (text != a.english_text()).then(|| rustpy_search::fuzzy_score(a.english_text(), q)).flatten();
+                let english = (text != a.english_text())
+                    .then(|| rustpy_search::fuzzy_score(a.english_text(), q))
+                    .flatten();
                 if let Some(s) = rustpy_search::fuzzy_score(text, q).max(english) {
                     let _ = keymap;
-                    items.push(NavItem::Action { action: *a, score: s - if tab == EverywhereTab::All { 100 } else { 0 } });
+                    items.push(NavItem::Action {
+                        action: *a,
+                        score: s - if tab == EverywhereTab::All { 100 } else { 0 },
+                    });
                 }
             }
             for t in tools {
                 // By name, or by its group ("External Tools", "Formatters").
-                if let Some(s) = rustpy_search::fuzzy_score(&t.name, q).or_else(|| rustpy_search::fuzzy_score(&format!("{} {}", t.group, t.name), q).map(|s| s - 50)) {
-                    items.push(NavItem::Tool { tool: t.clone(), score: s - if tab == EverywhereTab::All { 100 } else { 0 } });
+                if let Some(s) = rustpy_search::fuzzy_score(&t.name, q).or_else(|| {
+                    rustpy_search::fuzzy_score(&format!("{} {}", t.group, t.name), q)
+                        .map(|s| s - 50)
+                }) {
+                    items.push(NavItem::Tool {
+                        tool: t.clone(),
+                        score: s - if tab == EverywhereTab::All { 100 } else { 0 },
+                    });
                 }
             }
         }
@@ -939,13 +1420,27 @@ impl SearchEverywhere {
         self.selected = 0;
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, root: &Path, keymap: &Keymap) -> Vec<NavEvent> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        root: &Path,
+        keymap: &Keymap,
+    ) -> Vec<NavEvent> {
         let mut events = Vec::new();
         if !self.visible {
             return events;
         }
-        let file_index_changed = self.file_index.as_ref().is_some_and(|i| i.generation() != self.file_index_generation);
-        if self.query != self.last_query || self.tab != self.last_tab || self.include_non_project != self.last_include || self.index.generation != self.last_generation || file_index_changed {
+        let file_index_changed = self
+            .file_index
+            .as_ref()
+            .is_some_and(|i| i.generation() != self.file_index_generation);
+        if self.query != self.last_query
+            || self.tab != self.last_tab
+            || self.include_non_project != self.last_include
+            || self.index.generation != self.last_generation
+            || file_index_changed
+        {
             let selected = self.selected;
             let same_query = self.query == self.last_query && self.tab == self.last_tab;
             self.rebuild(root, keymap, &crate::external_tools::published_tools(ctx));
@@ -1135,7 +1630,12 @@ impl SearchEverywhere {
             });
         });
         // A click outside closes the popup, as in PyCharm.
-        if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p))) {
+        if ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p))
+        }) {
             close = true;
         }
         if close {
@@ -1147,12 +1647,19 @@ impl SearchEverywhere {
 
 /// `text` shortened at its start (`…/lib/python3.12`) to fit `max_width`.
 fn elide_start(ui: &egui::Ui, text: &str, font: &egui::FontId, max_width: f32) -> String {
-    let width = ui.painter().layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+        .size()
+        .x;
     if width <= max_width || text.is_empty() {
         return text.to_string();
     }
     let chars: Vec<char> = text.chars().collect();
-    let keep = ((chars.len() as f32 * max_width / width) as usize).saturating_sub(1).max(1).min(chars.len());
+    let keep = ((chars.len() as f32 * max_width / width) as usize)
+        .saturating_sub(1)
+        .max(1)
+        .min(chars.len());
     let tail: String = chars[chars.len() - keep..].iter().collect();
     format!("…{tail}")
 }
@@ -1160,7 +1667,13 @@ fn elide_start(ui: &egui::Ui, text: &str, font: &egui::FontId, max_width: f32) -
 fn badge(ui: &egui::Ui, x: f32, y: f32, text: &str, color: Color32) {
     let r = egui::Rect::from_center_size(egui::Pos2::new(x, y), Vec2::splat(15.0));
     ui.painter().rect_filled(r, 7.5, color);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, egui::FontId::proportional(9.5), Color32::WHITE);
+    ui.painter().text(
+        r.center(),
+        Align2::CENTER_CENTER,
+        text,
+        egui::FontId::proportional(9.5),
+        Color32::WHITE,
+    );
 }
 
 /// A project symbol for Go to Symbol: `(name, signature detail, path, 0-based line)`.
@@ -1176,16 +1689,26 @@ pub fn scan_symbols(root: &Path) -> Vec<Symbol> {
 pub fn scan_symbols_with_progress(root: &Path, progress: &ProgressReporter) -> Vec<Symbol> {
     let mut out = Vec::new();
     progress.set_details("Scanning files…");
-    let files: Vec<PathBuf> = rustpy_search::project_files_with_progress(root, &[], progress).into_iter().filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py")).collect();
+    let files: Vec<PathBuf> = rustpy_search::project_files_with_progress(root, &[], progress)
+        .into_iter()
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("py"))
+        .collect();
     for (done, path) in files.iter().enumerate() {
         if progress.is_cancelled() {
             break;
         }
         if done % 16 == 0 {
             progress.set_step(done, files.len());
-            progress.set_details(path.strip_prefix(root).unwrap_or(path).display().to_string());
+            progress.set_details(
+                path.strip_prefix(root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string(),
+            );
         }
-        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
         if text.len() > 2 * 1024 * 1024 {
             continue;
         }
@@ -1211,11 +1734,23 @@ pub fn symbols_in_text(path: &Path, text: &str) -> Vec<Symbol> {
         } else {
             continue;
         };
-        let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
         if name.is_empty() {
             continue;
         }
-        let detail = if kw == "def" { rest[name.len()..].split(':').next().unwrap_or("").trim().to_string() } else { String::new() };
+        let detail = if kw == "def" {
+            rest[name.len()..]
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        };
         out.push((name, detail, path.to_path_buf(), i));
     }
     out
@@ -1230,7 +1765,10 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str, files: &[(&str, &str)]) -> Self {
-            let dir = std::env::temp_dir().join(format!("rustpy-find-in-files-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!(
+                "rustpy-find-in-files-{name}-{}",
+                std::process::id()
+            ));
             let _ = std::fs::remove_dir_all(&dir);
             for (rel, text) in files {
                 let p = dir.join(rel);
@@ -1249,29 +1787,64 @@ mod tests {
 
     /// The project index of `root`, as the IDE builds it in the background.
     fn project_index(root: &Path) -> Arc<rustpy_index::SymbolIndex> {
-        let roots = vec![rustpy_index::RootSpec { path: root.to_path_buf(), kind: RootKind::Project }];
-        let files: Vec<rustpy_index::SourceFile> = rustpy_search::project_files(root).into_iter().map(|path| rustpy_index::SourceFile { root: 0, path }).collect();
+        let roots = vec![rustpy_index::RootSpec {
+            path: root.to_path_buf(),
+            kind: RootKind::Project,
+        }];
+        let files: Vec<rustpy_index::SourceFile> = rustpy_search::project_files(root)
+            .into_iter()
+            .map(|path| rustpy_index::SourceFile { root: 0, path })
+            .collect();
         let progress = rustpy_index::Progress::default();
-        let (index, _) = rustpy_index::refresh(None, rustpy_index::IndexMeta::default(), &roots, files, &[], &rustpy_index::BuildOptions::default(), &progress).unwrap();
+        let (index, _) = rustpy_index::refresh(
+            None,
+            rustpy_index::IndexMeta::default(),
+            &roots,
+            files,
+            &[],
+            &rustpy_index::BuildOptions::default(),
+            &progress,
+        )
+        .unwrap();
         Arc::new(index.expect("a new index"))
     }
 
     fn symbol_names(se: &SearchEverywhere) -> Vec<String> {
-        se.items.iter().filter_map(|i| if let NavItem::Symbol { name, .. } = i { Some(name.clone()) } else { None }).collect()
+        se.items
+            .iter()
+            .filter_map(|i| {
+                if let NavItem::Symbol { name, .. } = i {
+                    Some(name.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     #[test]
     fn go_to_class_finds_classes_with_bases_with_and_without_the_project_index() {
         let s = Scratch::new("goto-class", &[("models.py", "class Base:\n    pass\n\n\nclass Order(Base):\n    def total(self):\n        pass\n\n\ndef order_total(order):\n    pass\n")]);
         let keymap = Keymap::default_keymap();
-        let mut se = SearchEverywhere { tab: EverywhereTab::Classes, query: "order".into(), ..Default::default() };
+        let mut se = SearchEverywhere {
+            tab: EverywhereTab::Classes,
+            query: "order".into(),
+            ..Default::default()
+        };
         // Indexed: the project index knows `Order` is a class (its detail is `(Base)`).
-        se.index = IndexSnapshot { generation: 1, project: Some(project_index(&s.0)), ..Default::default() };
+        se.index = IndexSnapshot {
+            generation: 1,
+            project: Some(project_index(&s.0)),
+            ..Default::default()
+        };
         se.rebuild(&s.0, &keymap, &[]);
         assert_eq!(symbol_names(&se), vec!["Order"]);
         // The project index deleted in Settings: the line scan stands in and
         // still lists the class with bases (not the function).
-        se.index = IndexSnapshot { generation: 2, ..Default::default() };
+        se.index = IndexSnapshot {
+            generation: 2,
+            ..Default::default()
+        };
         se.rescan_symbols(&s.0, 100.0, 5.0);
         se.rebuild(&s.0, &keymap, &[]);
         assert_eq!(symbol_names(&se), vec!["Order"]);
@@ -1293,22 +1866,47 @@ mod tests {
         f.start(root, buffers);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while f.job.is_some() {
-            assert!(std::time::Instant::now() < deadline, "the search never finished");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the search never finished"
+            );
             f.poll();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
     fn found(f: &FindInFiles, root: &Path) -> Vec<(PathBuf, usize, usize)> {
-        f.results.matches.iter().map(|m| (m.path.strip_prefix(root).unwrap().to_path_buf(), m.line, m.start)).collect()
+        f.results
+            .matches
+            .iter()
+            .map(|m| {
+                (
+                    m.path.strip_prefix(root).unwrap().to_path_buf(),
+                    m.line,
+                    m.start,
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn zero_width_replace_preview_produces_edits_for_open_and_closed_files() {
-        let s = Scratch::new("zero-width-replace", &[("a.py", "disk\n"), ("b.py", "x\ny\n")]);
+        let s = Scratch::new(
+            "zero-width-replace",
+            &[("a.py", "disk\n"), ("b.py", "x\ny\n")],
+        );
         let open = s.0.join("a.py");
         let buffers = |p: &Path| (p == open).then(|| "é\n中\n".to_string());
-        let mut f = FindInFiles { query: "^".into(), replacement: "start_".into(), open_files: vec![open.clone()], options: SearchOptions { regex: true, ..Default::default() }, ..Default::default() };
+        let mut f = FindInFiles {
+            query: "^".into(),
+            replacement: "start_".into(),
+            open_files: vec![open.clone()],
+            options: SearchOptions {
+                regex: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         search(&mut f, &s.0, &buffers);
         assert_eq!(f.results.matches.len(), 4);
         f.skipped.insert((open.clone(), 1, 0));
@@ -1317,7 +1915,8 @@ mod tests {
         for (path, edits) in edits {
             let text = buffers(&path).unwrap_or_else(|| std::fs::read_to_string(&path).unwrap());
             if path == open {
-                let mut editor = crate::editor::EditorState::from_text(&text, crate::editor::Language::Python);
+                let mut editor =
+                    crate::editor::EditorState::from_text(&text, crate::editor::Language::Python);
                 assert!(!editor.doc.is_modified());
                 assert!(editor.apply_text_edits(edits.clone(), "Replace in Files"));
                 assert_eq!(editor.doc.text(), "start_é\n中\n");
@@ -1327,8 +1926,15 @@ mod tests {
                 assert_eq!(editor.doc.text(), text);
                 assert!(!editor.doc.is_modified());
             }
-            let edits: Vec<_> = edits.into_iter().map(|(r, text)| (usize::from(r.start())..usize::from(r.end()), text)).collect();
-            let expected = if path == open { "start_é\n中\n" } else { "start_x\nstart_y\n" };
+            let edits: Vec<_> = edits
+                .into_iter()
+                .map(|(r, text)| (usize::from(r.start())..usize::from(r.end()), text))
+                .collect();
+            let expected = if path == open {
+                "start_é\n中\n"
+            } else {
+                "start_x\nstart_y\n"
+            };
             assert_eq!(rustpy_search::apply_edits(&text, &edits), expected);
         }
         assert_eq!(std::fs::read_to_string(open).unwrap(), "disk\n");
@@ -1336,16 +1942,34 @@ mod tests {
 
     #[test]
     fn background_search_reads_unsaved_buffers_and_skips_excluded_folders() {
-        let s = Scratch::new("buffers", &[("a.py", "needle = 1\n"), ("b.py", "x = 0\n"), ("gen/c.py", "needle()\n")]);
+        let s = Scratch::new(
+            "buffers",
+            &[
+                ("a.py", "needle = 1\n"),
+                ("b.py", "x = 0\n"),
+                ("gen/c.py", "needle()\n"),
+            ],
+        );
         let root = s.0.clone();
         let b = root.join("b.py");
-        let mut f = FindInFiles { query: "needle".into(), open_files: vec![b.clone()], excluded: vec![root.join("gen")], ..Default::default() };
+        let mut f = FindInFiles {
+            query: "needle".into(),
+            open_files: vec![b.clone()],
+            excluded: vec![root.join("gen")],
+            ..Default::default()
+        };
         // b.py has an unsaved needle on a line that is not on disk.
         let buffers = |p: &Path| (p == b).then(|| "x = 0\ny = needle\n".to_string());
         search(&mut f, &root, &buffers);
         assert!(f.error.is_none(), "{:?}", f.error);
-        assert_eq!(found(&f, &root), vec![(PathBuf::from("a.py"), 0, 0), (PathBuf::from("b.py"), 1, 4)]);
-        assert_eq!(f.results.files_searched, 2, "the excluded folder is not walked");
+        assert_eq!(
+            found(&f, &root),
+            vec![(PathBuf::from("a.py"), 0, 0), (PathBuf::from("b.py"), 1, 4)]
+        );
+        assert_eq!(
+            f.results.files_searched, 2,
+            "the excluded folder is not walked"
+        );
         assert!(!f.is_searching());
     }
 
@@ -1354,7 +1978,10 @@ mod tests {
         let s = Scratch::new("cancel", &[("a.py", "needle\n")]);
         let root = s.0.clone();
         let none = |_: &Path| None;
-        let mut f = FindInFiles { query: "needle".into(), ..Default::default() };
+        let mut f = FindInFiles {
+            query: "needle".into(),
+            ..Default::default()
+        };
         f.start(&root, &none);
         let first = f.job.as_ref().unwrap().control.clone();
         f.query = "needl".into();
@@ -1371,79 +1998,183 @@ mod tests {
     #[test]
     fn replace_all_edits_the_editor_text_minus_unticked_occurrences() {
         // open.py is open with unsaved text; its disk copy has other matches.
-        let s = Scratch::new("replace", &[("open.py", "foo foo foo foo\n"), ("closed.py", "foo = foo\n")]);
+        let s = Scratch::new(
+            "replace",
+            &[
+                ("open.py", "foo foo foo foo\n"),
+                ("closed.py", "foo = foo\n"),
+            ],
+        );
         let root = s.0.clone();
         let open = root.join("open.py");
         let buffer = "foo\nbar(foo, foo)\n";
         let buffers = |p: &Path| (p == open).then(|| buffer.to_string());
-        let mut f = FindInFiles { query: "foo".into(), replacement: "baz".into(), replace_mode: true, open_files: vec![open.clone()], ..Default::default() };
+        let mut f = FindInFiles {
+            query: "foo".into(),
+            replacement: "baz".into(),
+            replace_mode: true,
+            open_files: vec![open.clone()],
+            ..Default::default()
+        };
         search(&mut f, &root, &buffers);
-        assert_eq!(f.results.matches.len(), 5, "3 in the buffer (not 4 on disk) + 2 in closed.py");
+        assert_eq!(
+            f.results.matches.len(),
+            5,
+            "3 in the buffer (not 4 on disk) + 2 in closed.py"
+        );
         // Untick the second `foo` of `bar(foo, foo)`.
         f.set_skipped(&open, 1, 9, true);
         assert_eq!(f.included_count(), 4);
-        let edits: HashMap<PathBuf, Vec<(TextRange, String)>> = f.replace_edits(&buffers).into_iter().collect();
-        let ranges = |p: &Path| -> Vec<(std::ops::Range<usize>, String)> { edits[p].iter().map(|(r, t)| (usize::from(r.start())..usize::from(r.end()), t.clone())).collect() };
-        assert_eq!(ranges(&open), vec![(0..3, "baz".to_string()), (8..11, "baz".to_string())], "offsets are in the editor text");
-        assert_eq!(rustpy_search::apply_edits(buffer, &ranges(&open)), "baz\nbar(baz, foo)\n");
+        let edits: HashMap<PathBuf, Vec<(TextRange, String)>> =
+            f.replace_edits(&buffers).into_iter().collect();
+        let ranges = |p: &Path| -> Vec<(std::ops::Range<usize>, String)> {
+            edits[p]
+                .iter()
+                .map(|(r, t)| (usize::from(r.start())..usize::from(r.end()), t.clone()))
+                .collect()
+        };
+        assert_eq!(
+            ranges(&open),
+            vec![(0..3, "baz".to_string()), (8..11, "baz".to_string())],
+            "offsets are in the editor text"
+        );
+        assert_eq!(
+            rustpy_search::apply_edits(buffer, &ranges(&open)),
+            "baz\nbar(baz, foo)\n"
+        );
         let closed = root.join("closed.py");
-        assert_eq!(rustpy_search::apply_edits("foo = foo\n", &ranges(&closed)), "baz = baz\n", "closed files use the disk text");
+        assert_eq!(
+            rustpy_search::apply_edits("foo = foo\n", &ranges(&closed)),
+            "baz = baz\n",
+            "closed files use the disk text"
+        );
         // Ticking it again brings it back.
         f.set_skipped(&open, 1, 9, false);
-        assert_eq!(f.replace_edits(&buffers).iter().map(|(_, e)| e.len()).sum::<usize>(), 5);
+        assert_eq!(
+            f.replace_edits(&buffers)
+                .iter()
+                .map(|(_, e)| e.len())
+                .sum::<usize>(),
+            5
+        );
     }
 
     fn result(path: &str, line: usize) -> SearchMatch {
-        SearchMatch { path: PathBuf::from(path), line, start: 0, end: 6, line_text: "needle".into() }
+        SearchMatch {
+            path: PathBuf::from(path),
+            line,
+            start: 0,
+            end: 6,
+            line_text: "needle".into(),
+        }
     }
 
     #[test]
     fn popup_keys_move_open_and_close() {
-        let mut f = FindInFiles { results: SearchResults { matches: vec![result("a.py", 0), result("b.py", 3)], ..Default::default() }, ..Default::default() };
-        let down = PopupKeys { down: true, ..Default::default() };
+        let mut f = FindInFiles {
+            results: SearchResults {
+                matches: vec![result("a.py", 0), result("b.py", 3)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let down = PopupKeys {
+            down: true,
+            ..Default::default()
+        };
         assert_eq!(f.on_keys(down, true), None);
         assert_eq!(f.on_keys(down, true), None);
         assert_eq!(f.selected, 1, "stops at the last result");
-        assert_eq!(f.on_keys(PopupKeys { up: true, ..Default::default() }, true), None);
+        assert_eq!(
+            f.on_keys(
+                PopupKeys {
+                    up: true,
+                    ..Default::default()
+                },
+                true
+            ),
+            None
+        );
         assert_eq!(f.selected, 0);
-        let enter = PopupKeys { enter: true, ..Default::default() };
+        let enter = PopupKeys {
+            enter: true,
+            ..Default::default()
+        };
         assert_eq!(f.on_keys(enter, true), Some(PopupKeyAction::Open(0)));
         // Typing in the file mask or the replacement: the keys are the field's ...
         assert_eq!(f.on_keys(enter, false), None);
         assert_eq!(f.on_keys(down, false), None);
         assert_eq!(f.selected, 0);
         // ... but Escape closes the popup from anywhere in it.
-        assert_eq!(f.on_keys(PopupKeys { escape: true, ..Default::default() }, false), Some(PopupKeyAction::Close));
+        assert_eq!(
+            f.on_keys(
+                PopupKeys {
+                    escape: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            Some(PopupKeyAction::Close)
+        );
         // Nothing to open yet (still searching).
         f.results.matches.clear();
         assert_eq!(f.on_keys(enter, true), None);
     }
 
     /// One headless frame of the popup with `events`; returns what it asks the app to do.
-    fn popup_frame(ctx: &egui::Context, f: &mut FindInFiles, events: Vec<egui::Event>) -> Vec<NavEvent> {
+    fn popup_frame(
+        ctx: &egui::Context,
+        f: &mut FindInFiles,
+        events: Vec<egui::Event>,
+    ) -> Vec<NavEvent> {
         let theme = UiTheme::for_name("Darcula");
-        let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1400.0, 900.0))), ..Default::default() };
+        let input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
         let mut out = Vec::new();
-        ctx.run_ui(input, |ui| out = f.ui(ui.ctx(), &theme, Path::new("/nonexistent-root"), &|_| None)).drop_without_applying_deltas();
+        ctx.run_ui(input, |ui| {
+            out = f.ui(ui.ctx(), &theme, Path::new("/nonexistent-root"), &|_| None)
+        })
+        .drop_without_applying_deltas();
         out
     }
 
     fn press(key: egui::Key) -> egui::Event {
-        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
     }
 
     #[test]
     fn enter_in_the_query_field_opens_the_selected_result_and_keeps_the_keyboard() {
         let ctx = egui::Context::default();
         // `last_query` = `query`: no search starts, the results below stay.
-        let mut f = FindInFiles { visible: true, focus_query: true, query: "needle".into(), last_query: "needle".into(), ..Default::default() };
+        let mut f = FindInFiles {
+            visible: true,
+            focus_query: true,
+            query: "needle".into(),
+            last_query: "needle".into(),
+            ..Default::default()
+        };
         assert!(popup_frame(&ctx, &mut f, vec![]).is_empty());
         // The pre-filled query is selected (typing replaces it): go to its end.
         popup_frame(&ctx, &mut f, vec![press(egui::Key::End)]);
         // Nothing found yet: Enter must not take the keyboard away from the query.
         assert!(popup_frame(&ctx, &mut f, vec![press(egui::Key::Enter)]).is_empty());
         popup_frame(&ctx, &mut f, vec![egui::Event::Text("s".into())]);
-        assert_eq!(f.query, "needles", "typing after Enter still reaches the field");
+        assert_eq!(
+            f.query, "needles",
+            "typing after Enter still reaches the field"
+        );
         assert!(f.visible);
         f.query = "needle".into();
         f.last_query = "needle".into();
@@ -1451,17 +2182,28 @@ mod tests {
         popup_frame(&ctx, &mut f, vec![press(egui::Key::ArrowDown)]);
         assert_eq!(f.selected, 1);
         let events = popup_frame(&ctx, &mut f, vec![press(egui::Key::Enter)]);
-        assert!(matches!(events.as_slice(), [NavEvent::OpenFile { path, line: Some(3), .. }] if path == Path::new("b.py")), "Enter opens the selected result");
+        assert!(
+            matches!(events.as_slice(), [NavEvent::OpenFile { path, line: Some(3), .. }] if path == Path::new("b.py")),
+            "Enter opens the selected result"
+        );
         assert!(!f.visible, "and closes the popup");
     }
 
     #[test]
     fn result_keys_after_a_click_on_a_result_but_not_after_another_field_took_the_keyboard() {
         let ctx = egui::Context::default();
-        let mut f = FindInFiles { visible: true, focus_query: true, query: "needle".into(), last_query: "needle".into(), ..Default::default() };
+        let mut f = FindInFiles {
+            visible: true,
+            focus_query: true,
+            query: "needle".into(),
+            last_query: "needle".into(),
+            ..Default::default()
+        };
         f.results.matches = vec![result("a.py", 0), result("b.py", 3)];
         popup_frame(&ctx, &mut f, vec![]);
-        let query = ctx.memory(|m| m.focused()).expect("the query field has the keyboard");
+        let query = ctx
+            .memory(|m| m.focused())
+            .expect("the query field has the keyboard");
         // A click on a result row: the query field gives the keyboard up, nothing has it.
         ctx.memory_mut(|m| m.surrender_focus(query));
         popup_frame(&ctx, &mut f, vec![press(egui::Key::ArrowDown)]);
@@ -1478,14 +2220,25 @@ mod tests {
         f.focus_query = true;
         popup_frame(&ctx, &mut f, vec![]);
         let events = popup_frame(&ctx, &mut f, vec![press(egui::Key::Enter)]);
-        assert!(matches!(events.as_slice(), [NavEvent::OpenFile { path, line: Some(3), .. }] if path == Path::new("b.py")));
+        assert!(
+            matches!(events.as_slice(), [NavEvent::OpenFile { path, line: Some(3), .. }] if path == Path::new("b.py"))
+        );
     }
 
     #[test]
     fn escape_closes_the_popup_after_enter_and_without_it() {
         let ctx = egui::Context::default();
-        for keys in [vec![press(egui::Key::Escape)], vec![press(egui::Key::Enter), press(egui::Key::Escape)]] {
-            let mut f = FindInFiles { visible: true, focus_query: true, query: "x".into(), last_query: "x".into(), ..Default::default() };
+        for keys in [
+            vec![press(egui::Key::Escape)],
+            vec![press(egui::Key::Enter), press(egui::Key::Escape)],
+        ] {
+            let mut f = FindInFiles {
+                visible: true,
+                focus_query: true,
+                query: "x".into(),
+                last_query: "x".into(),
+                ..Default::default()
+            };
             popup_frame(&ctx, &mut f, vec![]);
             for key in keys {
                 assert!(f.visible);
@@ -1497,19 +2250,40 @@ mod tests {
 
     #[test]
     fn project_scope_searches_content_roots_and_a_picked_excluded_folder() {
-        let s = Scratch::new("scope", &[("app/src/a.py", "needle\n"), ("app/vendor/v.py", "needle\n"), ("shared/s.py", "needle\n"), ("other/o.py", "needle\n")]);
+        let s = Scratch::new(
+            "scope",
+            &[
+                ("app/src/a.py", "needle\n"),
+                ("app/vendor/v.py", "needle\n"),
+                ("shared/s.py", "needle\n"),
+                ("other/o.py", "needle\n"),
+            ],
+        );
         let root = s.0.join("app");
-        let scope = ProjectScope::new(&root).with_content_roots([s.0.join("shared")]).with_excluded([root.join("vendor")]);
-        let mut f = FindInFiles { query: "needle".into(), excluded: vec![root.join("vendor")], ..Default::default() };
+        let scope = ProjectScope::new(&root)
+            .with_content_roots([s.0.join("shared")])
+            .with_excluded([root.join("vendor")]);
+        let mut f = FindInFiles {
+            query: "needle".into(),
+            excluded: vec![root.join("vendor")],
+            ..Default::default()
+        };
         f.set_project_scope(Some(scope));
         search(&mut f, &root, &|_| None);
         let files: Vec<PathBuf> = f.results.matches.iter().map(|m| m.path.clone()).collect();
-        assert_eq!(files, vec![root.join("src/a.py"), s.0.join("shared/s.py")], "content roots are searched, excluded folders are not");
+        assert_eq!(
+            files,
+            vec![root.join("src/a.py"), s.0.join("shared/s.py")],
+            "content roots are searched, excluded folders are not"
+        );
         // Test files: the content roots too, with the test file mask.
         std::fs::write(s.0.join("shared/test_s.py"), "needle\n").unwrap();
         f.scope = SearchScope::Tests;
         search(&mut f, &root, &|_| None);
-        assert_eq!(found(&f, &s.0), vec![(PathBuf::from("shared/test_s.py"), 0, 0)]);
+        assert_eq!(
+            found(&f, &s.0),
+            vec![(PathBuf::from("shared/test_s.py"), 0, 0)]
+        );
         // An excluded folder picked in the Project view is searched as picked.
         f.open_in_directory(root.join("vendor"), false, None);
         search(&mut f, &root, &|_| None);
@@ -1518,7 +2292,13 @@ mod tests {
 
     #[test]
     fn go_to_file_uses_the_cached_index() {
-        let s = Scratch::new("goto", &[("src/app.py", "def needle():\n    pass\n"), ("vendor/needle_lib.py", "class Needle:\n    needle = 1\n")]);
+        let s = Scratch::new(
+            "goto",
+            &[
+                ("src/app.py", "def needle():\n    pass\n"),
+                ("vendor/needle_lib.py", "class Needle:\n    needle = 1\n"),
+            ],
+        );
         let root = s.0.clone();
         let scope = ProjectScope::new(&root).with_excluded([root.join("vendor")]);
         let index = FileIndex::new();
@@ -1527,30 +2307,58 @@ mod tests {
         se.open(EverywhereTab::Files);
         se.query = "needle".into();
         se.rebuild(&root, &Keymap::default(), &[]);
-        assert!(se.file_indexing && se.items.is_empty(), "no walk on the UI thread before the index exists");
+        assert!(
+            se.file_indexing && se.items.is_empty(),
+            "no walk on the UI thread before the index exists"
+        );
         index.rebuild_now(ProjectScope::new(&root));
-        assert_ne!(index.generation(), se.file_index_generation, "a finished build refreshes the popup");
+        assert_ne!(
+            index.generation(),
+            se.file_index_generation,
+            "a finished build refreshes the popup"
+        );
         se.rebuild(&root, &Keymap::default(), &[]);
         assert!(!se.file_indexing);
         // The index was built before `vendor` was excluded: the popup still leaves it out.
-        let paths: Vec<PathBuf> = se.items.iter().filter_map(|i| if let NavItem::File { path, .. } = i { Some(path.clone()) } else { None }).collect();
+        let paths: Vec<PathBuf> = se
+            .items
+            .iter()
+            .filter_map(|i| {
+                if let NavItem::File { path, .. } = i {
+                    Some(path.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert!(paths.is_empty(), "{paths:?}");
         se.query = "app".into();
         se.rebuild(&root, &Keymap::default(), &[]);
-        assert!(matches!(se.items.first(), Some(NavItem::File { path, .. }) if path.ends_with("src/app.py")));
+        assert!(
+            matches!(se.items.first(), Some(NavItem::File { path, .. }) if path.ends_with("src/app.py"))
+        );
     }
 
     #[test]
     fn directory_scope_follows_the_folder_picked_in_the_project_view() {
-        let s = Scratch::new("dir", &[("src/a.py", "needle\n"), ("tests/test_a.py", "needle\n")]);
+        let s = Scratch::new(
+            "dir",
+            &[("src/a.py", "needle\n"), ("tests/test_a.py", "needle\n")],
+        );
         let root = s.0.clone();
-        let mut f = FindInFiles { current_dir: Some(root.join("src")), ..Default::default() };
+        let mut f = FindInFiles {
+            current_dir: Some(root.join("src")),
+            ..Default::default()
+        };
         f.open_in_directory(root.join("tests"), true, Some("needle".into()));
         assert!(f.visible && f.replace_mode);
         assert_eq!(f.scope, SearchScope::CurrentDirectory);
         assert_eq!(f.search_root(&root), root.join("tests"));
         search(&mut f, &root, &|_| None);
-        assert_eq!(found(&f, &root), vec![(PathBuf::from("tests/test_a.py"), 0, 0)]);
+        assert_eq!(
+            found(&f, &root),
+            vec![(PathBuf::from("tests/test_a.py"), 0, 0)]
+        );
         // A plain Find in Files goes back to the current file's directory.
         f.open(false, None);
         assert_eq!(f.search_root(&root), root.join("src"));

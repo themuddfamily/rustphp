@@ -33,7 +33,12 @@ impl IdeApp {
     }
 
     pub(super) fn poll_diagnostic_export(&mut self) {
-        let Some(result) = self.diagnostic_export.job.as_mut().and_then(TaskHandle::try_result) else {
+        let Some(result) = self
+            .diagnostic_export
+            .job
+            .as_mut()
+            .and_then(TaskHandle::try_result)
+        else {
             return;
         };
         self.diagnostic_export.job = None;
@@ -44,16 +49,28 @@ impl IdeApp {
                 }
                 let summary = format!(
                     "Diagnostic data saved to {} ({} files, {} collection notices)",
-                    report.path.display(), report.collected_files, report.issues.len(),
+                    report.path.display(),
+                    report.collected_files,
+                    report.issues.len(),
                 );
                 self.notify(
-                    if report.issues.is_empty() { NotificationKind::Info } else { NotificationKind::Warning },
-                    "Background Tasks", "Diagnostic data collected", &summary,
-                    vec![("Show Log Folder".into(), NotificationAction::RunAction(Action::ShowLogInFiles))],
+                    if report.issues.is_empty() {
+                        NotificationKind::Info
+                    } else {
+                        NotificationKind::Warning
+                    },
+                    "Background Tasks",
+                    "Diagnostic data collected",
+                    &summary,
+                    vec![(
+                        "Show Log Folder".into(),
+                        NotificationAction::RunAction(Action::ShowLogInFiles),
+                    )],
                 );
                 self.set_status(format!(
                     "Diagnostic data collected ({} files, {} notices)",
-                    report.collected_files, report.issues.len(),
+                    report.collected_files,
+                    report.issues.len(),
                 ));
             }
             Err(error) => {

@@ -4,7 +4,10 @@
 use std::ops::Range;
 
 use crate::lexer::{scan, LineTok, Tok};
-use crate::model::{Background, BlockKind, Diagnostic, DocString, Examples, Feature, Rule, Scenario, Step, StepKeyword, StepKind, TableRow};
+use crate::model::{
+    Background, BlockKind, Diagnostic, DocString, Examples, Feature, Rule, Scenario, Step,
+    StepKeyword, StepKind, TableRow,
+};
 
 /// Where the current block's steps / description go.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -56,11 +59,31 @@ struct P<'a> {
 /// Parses `src` into a feature outline.
 pub fn parse(src: &str) -> Feature {
     let scanned = scan(src);
-    let mut p = P { src, f: Feature::default(), seen_feature: false, pending_tags: Vec::new(), cur: Cur::None, rule: None, desc: Vec::new(), last_kind: None, background_kind: None, arg_step: None, doc: None };
+    let mut p = P {
+        src,
+        f: Feature::default(),
+        seen_feature: false,
+        pending_tags: Vec::new(),
+        cur: Cur::None,
+        rule: None,
+        desc: Vec::new(),
+        last_kind: None,
+        background_kind: None,
+        arg_step: None,
+        doc: None,
+    };
     p.f.language = scanned.dialect.code.to_string();
     if let Some((code, false)) = &scanned.language {
-        if let Some(l) = scanned.lines.iter().find(|l| matches!(l.tok, Tok::Language { .. })) {
-            p.diag(l, l.indent..l.trim_end, format!("Unknown language '{code}'; using English keywords"));
+        if let Some(l) = scanned
+            .lines
+            .iter()
+            .find(|l| matches!(l.tok, Tok::Language { .. }))
+        {
+            p.diag(
+                l,
+                l.indent..l.trim_end,
+                format!("Unknown language '{code}'; using English keywords"),
+            );
         }
     }
     for l in &scanned.lines {
@@ -121,7 +144,11 @@ fn join_description(lines: &mut Vec<String>) -> String {
 
 impl P<'_> {
     fn diag(&mut self, l: &LineTok, range: Range<usize>, message: impl Into<String>) {
-        self.f.diagnostics.push(Diagnostic { line: l.line + 1, range, message: message.into() });
+        self.f.diagnostics.push(Diagnostic {
+            line: l.line + 1,
+            range,
+            message: message.into(),
+        });
     }
 
     fn text(&self, r: &Range<usize>) -> String {
@@ -174,7 +201,14 @@ impl P<'_> {
     fn step_mut(&mut self, r: StepRef) -> Option<&mut Step> {
         match r {
             StepRef::FeatureBackground(i) => self.f.background.as_mut()?.steps.get_mut(i),
-            StepRef::RuleBackground(ru, i) => self.f.rules.get_mut(ru)?.background.as_mut()?.steps.get_mut(i),
+            StepRef::RuleBackground(ru, i) => self
+                .f
+                .rules
+                .get_mut(ru)?
+                .background
+                .as_mut()?
+                .steps
+                .get_mut(i),
             StepRef::Scenario(s, i) => self.f.scenarios.get_mut(s)?.steps.get_mut(i),
         }
     }
@@ -214,19 +248,33 @@ impl P<'_> {
             Tok::Other => {
                 self.flush_description();
                 self.arg_step = None;
-                let msg = if !self.seen_feature { "Expected 'Feature:' before this line" } else { "Unexpected text (expected a step, a table, a doc string or a new section)" };
+                let msg = if !self.seen_feature {
+                    "Expected 'Feature:' before this line"
+                } else {
+                    "Unexpected text (expected a step, a table, a doc string or a new section)"
+                };
                 self.diag(l, l.indent..l.trim_end, msg);
             }
-            Tok::Block { kind, keyword, name } => {
+            Tok::Block {
+                kind,
+                keyword,
+                name,
+            } => {
                 self.flush_description();
                 self.arg_step = None;
                 self.block(l, *kind, keyword.clone(), name.clone());
             }
-            Tok::Step { keyword_type, keyword, text } => {
+            Tok::Step {
+                keyword_type,
+                keyword,
+                text,
+            } => {
                 self.flush_description();
                 self.step(l, *keyword_type, keyword.clone(), text.clone());
             }
-            Tok::Row { cells, examples, .. } => {
+            Tok::Row {
+                cells, examples, ..
+            } => {
                 self.flush_description();
                 self.row(l, cells, *examples);
             }
@@ -237,7 +285,15 @@ impl P<'_> {
                     self.diag(l, l.indent..l.trim_end, "A doc string must follow a step");
                 }
                 let indent = self.src[l.start..l.indent].chars().count();
-                self.doc = Some(OpenDoc { step, fence, media: self.text(media), line: l.line + 1, start: l.indent, indent, lines: Vec::new() });
+                self.doc = Some(OpenDoc {
+                    step,
+                    fence,
+                    media: self.text(media),
+                    line: l.line + 1,
+                    start: l.indent,
+                    indent,
+                    lines: Vec::new(),
+                });
                 self.extend_scenario(l.line + 1);
             }
             Tok::DocLine | Tok::DocClose { .. } => {}
@@ -248,8 +304,18 @@ impl P<'_> {
         let Some(doc) = self.doc.take() else { return };
         let fence = doc.fence;
         let escaped: String = fence.chars().flat_map(|c| ['\\', c]).collect();
-        let content: Vec<String> = doc.lines.iter().map(|line| dedent(line, doc.indent).replace(&escaped, fence)).collect();
-        let ds = DocString { delimiter: fence.to_string(), media_type: doc.media, content: content.join("\n"), line: doc.line, range: doc.start..end };
+        let content: Vec<String> = doc
+            .lines
+            .iter()
+            .map(|line| dedent(line, doc.indent).replace(&escaped, fence))
+            .collect();
+        let ds = DocString {
+            delimiter: fence.to_string(),
+            media_type: doc.media,
+            content: content.join("\n"),
+            line: doc.line,
+            range: doc.start..end,
+        };
         if let Some(r) = doc.step {
             if let Some(step) = self.step_mut(r) {
                 step.doc_string = Some(ds);
@@ -258,7 +324,8 @@ impl P<'_> {
     }
 
     fn block(&mut self, l: &LineTok, kind: BlockKind, keyword: Range<usize>, name: Range<usize>) {
-        let kw = self.src[keyword.start..keyword.end.saturating_sub(1).max(keyword.start)].to_string();
+        let kw =
+            self.src[keyword.start..keyword.end.saturating_sub(1).max(keyword.start)].to_string();
         let name_text = self.text(&name);
         let line = l.line + 1;
         match kind {
@@ -280,7 +347,14 @@ impl P<'_> {
                     self.diag(l, keyword.clone(), "'Rule:' must be inside a 'Feature:'");
                 }
                 let tags = self.take_tags();
-                self.f.rules.push(Rule { keyword: kw, name: name_text, description: String::new(), line, tags, background: None });
+                self.f.rules.push(Rule {
+                    keyword: kw,
+                    name: name_text,
+                    description: String::new(),
+                    line,
+                    tags,
+                    background: None,
+                });
                 let r = self.f.rules.len() - 1;
                 self.rule = Some(r);
                 self.cur = Cur::Rule(r);
@@ -292,25 +366,47 @@ impl P<'_> {
                     self.diag(l, keyword.clone(), "Tags are not allowed on 'Background:'");
                 }
                 if !self.seen_feature {
-                    self.diag(l, keyword.clone(), "'Background:' must be inside a 'Feature:'");
+                    self.diag(
+                        l,
+                        keyword.clone(),
+                        "'Background:' must be inside a 'Feature:'",
+                    );
                 }
-                let bg = Background { keyword: kw, name: name_text, description: String::new(), line, steps: Vec::new() };
+                let bg = Background {
+                    keyword: kw,
+                    name: name_text,
+                    description: String::new(),
+                    line,
+                    steps: Vec::new(),
+                };
                 let in_rule = self.rule;
                 let scenarios_before = self.f.scenarios.iter().any(|s| s.rule == in_rule);
                 if scenarios_before {
-                    self.diag(l, keyword.clone(), "'Background:' must come before the first scenario");
+                    self.diag(
+                        l,
+                        keyword.clone(),
+                        "'Background:' must come before the first scenario",
+                    );
                 }
                 match in_rule {
                     Some(r) => {
                         if self.f.rules[r].background.is_some() {
-                            self.diag(l, keyword.clone(), "Only one 'Background:' is allowed per rule");
+                            self.diag(
+                                l,
+                                keyword.clone(),
+                                "Only one 'Background:' is allowed per rule",
+                            );
                         }
                         self.f.rules[r].background = Some(bg);
                         self.cur = Cur::RuleBackground(r);
                     }
                     None => {
                         if self.f.background.is_some() {
-                            self.diag(l, keyword.clone(), "Only one 'Background:' is allowed per feature");
+                            self.diag(
+                                l,
+                                keyword.clone(),
+                                "Only one 'Background:' is allowed per feature",
+                            );
                         }
                         self.f.background = Some(bg);
                         self.cur = Cur::FeatureBackground;
@@ -325,7 +421,19 @@ impl P<'_> {
                 }
                 let tags = self.take_tags();
                 let range = l.indent..l.trim_end;
-                self.f.scenarios.push(Scenario { keyword: kw, name: name_text, description: String::new(), line, tags, steps: Vec::new(), examples: Vec::new(), outline_keyword: kind == BlockKind::ScenarioOutline, rule: self.rule, range, end_line: line });
+                self.f.scenarios.push(Scenario {
+                    keyword: kw,
+                    name: name_text,
+                    description: String::new(),
+                    line,
+                    tags,
+                    steps: Vec::new(),
+                    examples: Vec::new(),
+                    outline_keyword: kind == BlockKind::ScenarioOutline,
+                    rule: self.rule,
+                    range,
+                    end_line: line,
+                });
                 self.cur = Cur::Scenario(self.f.scenarios.len() - 1);
                 self.last_kind = None;
             }
@@ -333,7 +441,15 @@ impl P<'_> {
                 let tags = self.take_tags();
                 match self.current_scenario() {
                     Some(s) => {
-                        let ex = Examples { keyword: kw, name: name_text, description: String::new(), line, tags, header: None, rows: Vec::new() };
+                        let ex = Examples {
+                            keyword: kw,
+                            name: name_text,
+                            description: String::new(),
+                            line,
+                            tags,
+                            header: None,
+                            rows: Vec::new(),
+                        };
                         self.f.scenarios[s].examples.push(ex);
                         let e = self.f.scenarios[s].examples.len() - 1;
                         self.cur = Cur::Examples(s, e);
@@ -345,7 +461,13 @@ impl P<'_> {
         }
     }
 
-    fn step(&mut self, l: &LineTok, keyword_type: StepKeyword, keyword: Range<usize>, text: Range<usize>) {
+    fn step(
+        &mut self,
+        l: &LineTok,
+        keyword_type: StepKeyword,
+        keyword: Range<usize>,
+        text: Range<usize>,
+    ) {
         let kind = match keyword_type {
             StepKeyword::Given => StepKind::Given,
             StepKeyword::When => StepKind::When,
@@ -359,7 +481,17 @@ impl P<'_> {
             }
         };
         self.last_kind = Some(kind);
-        let step = Step { keyword: self.text(&keyword), keyword_type, kind, text: self.text(&text), line: l.line + 1, range: keyword.start..l.trim_end, text_range: text, doc_string: None, table: Vec::new() };
+        let step = Step {
+            keyword: self.text(&keyword),
+            keyword_type,
+            kind,
+            text: self.text(&text),
+            line: l.line + 1,
+            range: keyword.start..l.trim_end,
+            text_range: text,
+            doc_string: None,
+            table: Vec::new(),
+        };
         let r = match self.cur {
             Cur::FeatureBackground => self.f.background.as_mut().map(|b| {
                 b.steps.push(step);
@@ -384,7 +516,15 @@ impl P<'_> {
     }
 
     fn row(&mut self, l: &LineTok, cells: &[Range<usize>], examples: bool) {
-        let row = TableRow { line: l.line + 1, cells: cells.iter().map(|c| unescape_cell(&self.src[c.clone()])).collect(), range: l.indent..l.trim_end, cell_ranges: cells.to_vec() };
+        let row = TableRow {
+            line: l.line + 1,
+            cells: cells
+                .iter()
+                .map(|c| unescape_cell(&self.src[c.clone()]))
+                .collect(),
+            range: l.indent..l.trim_end,
+            cell_ranges: cells.to_vec(),
+        };
         if examples {
             if let Cur::Examples(s, e) = self.cur {
                 let width = {
@@ -403,7 +543,11 @@ impl P<'_> {
                     }
                 };
                 if let Some((w, n)) = width {
-                    self.diag(l, l.indent..l.trim_end, format!("Inconsistent cell count: expected {w}, found {n}"));
+                    self.diag(
+                        l,
+                        l.indent..l.trim_end,
+                        format!("Inconsistent cell count: expected {w}, found {n}"),
+                    );
                 }
                 self.extend_scenario(l.line + 1);
                 return;
@@ -419,11 +563,19 @@ impl P<'_> {
                     w.filter(|w| *w != n).map(|w| (w, n))
                 };
                 if let Some((w, n)) = mismatch {
-                    self.diag(l, l.indent..l.trim_end, format!("Inconsistent cell count: expected {w}, found {n}"));
+                    self.diag(
+                        l,
+                        l.indent..l.trim_end,
+                        format!("Inconsistent cell count: expected {w}, found {n}"),
+                    );
                 }
                 self.extend_scenario(l.line + 1);
             }
-            None => self.diag(l, l.indent..l.trim_end, "A table must follow a step or an 'Examples:' line"),
+            None => self.diag(
+                l,
+                l.indent..l.trim_end,
+                "A table must follow a step or an 'Examples:' line",
+            ),
         }
     }
 
@@ -431,13 +583,21 @@ impl P<'_> {
         self.flush_description();
         if let Some(doc) = &self.doc {
             let (line, start) = (doc.line, doc.start);
-            self.f.diagnostics.push(Diagnostic { line, range: start..self.src.len(), message: "Unterminated doc string".into() });
+            self.f.diagnostics.push(Diagnostic {
+                line,
+                range: start..self.src.len(),
+                message: "Unterminated doc string".into(),
+            });
             let end = self.src.len();
             self.close_doc(end);
         }
         if !self.pending_tags.is_empty() && self.seen_feature {
             let line = self.src.lines().count().max(1);
-            self.f.diagnostics.push(Diagnostic { line, range: self.src.len()..self.src.len(), message: "Tags must be followed by a section".into() });
+            self.f.diagnostics.push(Diagnostic {
+                line,
+                range: self.src.len()..self.src.len(),
+                message: "Tags must be followed by a section".into(),
+            });
         }
         self.f.diagnostics.sort_by_key(|d| d.line);
         self.f
@@ -505,11 +665,25 @@ Feature: Calculator
         assert_eq!(f.scenarios.len(), 3);
 
         let s = &f.scenarios[0];
-        assert_eq!((s.keyword.as_str(), s.name.as_str(), s.line, s.end_line), ("Scenario", "Add two numbers", 10, 15));
+        assert_eq!(
+            (s.keyword.as_str(), s.name.as_str(), s.line, s.end_line),
+            ("Scenario", "Add two numbers", 10, 15)
+        );
         assert_eq!(s.tags, vec!["@smoke"]);
         assert!(!s.is_outline());
-        let steps: Vec<(&str, StepKind, &str, usize)> = s.steps.iter().map(|st| (st.keyword.as_str(), st.kind, st.text.as_str(), st.line)).collect();
-        assert_eq!(steps, vec![("When", StepKind::When, "I add 2 and 3", 11), ("And", StepKind::When, "I press \"=\" twice", 12), ("Then", StepKind::Then, "the result is 5", 13)]);
+        let steps: Vec<(&str, StepKind, &str, usize)> = s
+            .steps
+            .iter()
+            .map(|st| (st.keyword.as_str(), st.kind, st.text.as_str(), st.line))
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                ("When", StepKind::When, "I add 2 and 3", 11),
+                ("And", StepKind::When, "I press \"=\" twice", 12),
+                ("Then", StepKind::Then, "the result is 5", 13)
+            ]
+        );
         let then = &s.steps[2];
         assert_eq!(&SAMPLE[then.range.clone()], "Then the result is 5");
         assert_eq!(&SAMPLE[then.text_range.clone()], "the result is 5");
@@ -529,19 +703,45 @@ Feature: Calculator
         assert_eq!((ex.name.as_str(), ex.line), ("Small", 28));
         assert_eq!(ex.tags, vec!["@small"]);
         assert_eq!(ex.header.as_ref().unwrap().cells, vec!["a", "b", "sum"]);
-        assert_eq!(ex.rows.iter().map(|r| r.cells.clone()).collect::<Vec<_>>(), vec![vec!["1", "2", "3"], vec!["2", "2", "4"]]);
+        assert_eq!(
+            ex.rows.iter().map(|r| r.cells.clone()).collect::<Vec<_>>(),
+            vec![vec!["1", "2", "3"], vec!["2", "2", "4"]]
+        );
         assert_eq!(ex.rows[0].line, 30);
         assert_eq!(o.end_line, 31);
 
         assert_eq!(f.rules.len(), 1);
         let rule = &f.rules[0];
         assert_eq!((rule.name.as_str(), rule.line), ("Negative numbers", 33));
-        assert_eq!(rule.background.as_ref().unwrap().steps[0].text, "negative mode");
+        assert_eq!(
+            rule.background.as_ref().unwrap().steps[0].text,
+            "negative mode"
+        );
         let sub = &f.scenarios[2];
         assert_eq!((sub.keyword.as_str(), sub.rule), ("Example", Some(0)));
         // A leading `But` inherits the rule background's step type; `*` the previous one.
-        assert_eq!(sub.steps.iter().map(|s| (s.keyword_type, s.kind)).collect::<Vec<_>>(), vec![(StepKeyword::But, StepKind::Given), (StepKeyword::Star, StepKind::Given)]);
-        assert_eq!(f.effective_steps(sub).iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec!["a fresh calculator", "negative mode", "nothing else", "a bullet"]);
+        assert_eq!(
+            sub.steps
+                .iter()
+                .map(|s| (s.keyword_type, s.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                (StepKeyword::But, StepKind::Given),
+                (StepKeyword::Star, StepKind::Given)
+            ]
+        );
+        assert_eq!(
+            f.effective_steps(sub)
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "a fresh calculator",
+                "negative mode",
+                "nothing else",
+                "a bullet"
+            ]
+        );
         assert_eq!(f.all_steps().len(), 10);
         assert!(f.diagnostics.is_empty(), "{:?}", f.diagnostics);
         assert_eq!(f.scenario_at_line(12).map(|s| s.line), Some(10));
@@ -553,7 +753,10 @@ Feature: Calculator
     fn localized_feature() {
         let f = parse("# language: de\n@wip\nFunktionalität: Rechner\n  Szenario: Addieren\n    Angenommen ich habe 5 Äpfel\n    Wenn ich 2 esse\n    Dann habe ich 3\n");
         assert_eq!(f.language, "de");
-        assert_eq!((f.keyword.as_str(), f.name.as_str()), ("Funktionalität", "Rechner"));
+        assert_eq!(
+            (f.keyword.as_str(), f.name.as_str()),
+            ("Funktionalität", "Rechner")
+        );
         let kinds: Vec<StepKind> = f.scenarios[0].steps.iter().map(|s| s.kind).collect();
         assert_eq!(kinds, vec![StepKind::Given, StepKind::When, StepKind::Then]);
         assert_eq!(f.scenarios[0].steps[0].text, "ich habe 5 Äpfel");
@@ -565,12 +768,31 @@ Feature: Calculator
     #[test]
     fn diagnostics_and_recovery() {
         let f = parse("stray\nFeature: F\n  Scenario: s\n    Given x\n    oops\n      | a |\n  Examples:\n  Feature: again\n    Given y\n      \"\"\"\n      open");
-        let msgs: Vec<(usize, &str)> = f.diagnostics.iter().map(|d| (d.line, d.message.as_str())).collect();
+        let msgs: Vec<(usize, &str)> = f
+            .diagnostics
+            .iter()
+            .map(|d| (d.line, d.message.as_str()))
+            .collect();
         assert_eq!(msgs[0], (1, "Expected 'Feature:' before this line"));
-        assert!(msgs.iter().any(|(l, m)| *l == 5 && m.starts_with("Unexpected text")), "{msgs:?}");
-        assert!(msgs.iter().any(|(l, m)| *l == 6 && m.starts_with("A table must follow")), "{msgs:?}");
-        assert!(msgs.iter().any(|(l, m)| *l == 8 && m.starts_with("Only one 'Feature:'")), "{msgs:?}");
-        assert!(msgs.iter().any(|(_, m)| *m == "Unterminated doc string"), "{msgs:?}");
+        assert!(
+            msgs.iter()
+                .any(|(l, m)| *l == 5 && m.starts_with("Unexpected text")),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|(l, m)| *l == 6 && m.starts_with("A table must follow")),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.iter()
+                .any(|(l, m)| *l == 8 && m.starts_with("Only one 'Feature:'")),
+            "{msgs:?}"
+        );
+        assert!(
+            msgs.iter().any(|(_, m)| *m == "Unterminated doc string"),
+            "{msgs:?}"
+        );
         assert_eq!(f.name, "F");
         assert_eq!(f.scenarios.len(), 1);
         assert_eq!(f.scenarios[0].steps.len(), 1);

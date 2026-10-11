@@ -99,7 +99,11 @@ fn analyze(file: &FileInfo, scope: ScopeId) -> FlowInfo {
             }
         }
         ScopeKind::Function => {
-            let Some(f) = node_at(&root, sc.range, SyntaxKind::FUNC_DEF).and_then(ast::FuncDef::cast) else { return w.info };
+            let Some(f) =
+                node_at(&root, sc.range, SyntaxKind::FUNC_DEF).and_then(ast::FuncDef::cast)
+            else {
+                return w.info;
+            };
             let mut st = State::default();
             for p in f.params().into_iter().flat_map(|p| p.params()) {
                 if let Some(n) = p.name() {
@@ -109,7 +113,11 @@ fn analyze(file: &FileInfo, scope: ScopeId) -> FlowInfo {
             w.block(f.body(), Some(st));
         }
         ScopeKind::Class => {
-            let Some(c) = node_at(&root, sc.range, SyntaxKind::CLASS_DEF).and_then(ast::ClassDef::cast) else { return w.info };
+            let Some(c) =
+                node_at(&root, sc.range, SyntaxKind::CLASS_DEF).and_then(ast::ClassDef::cast)
+            else {
+                return w.info;
+            };
             w.block(c.body(), Some(State::default()));
         }
         _ => {}
@@ -122,7 +130,9 @@ fn node_at(root: &SyntaxNode, range: TextRange, kind: SyntaxKind) -> Option<Synt
         rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
         rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
     };
-    start.ancestors().find(|a| a.text_range() == range && a.kind() == kind)
+    start
+        .ancestors()
+        .find(|a| a.text_range() == range && a.kind() == kind)
 }
 
 struct Walker<'a> {
@@ -155,20 +165,36 @@ impl<'a> Walker<'a> {
                 }
             }
         }
-        Self { file, is_class: sc.kind == ScopeKind::Class, tracked, by_pos, loops: Vec::new(), shadowed: Vec::new(), info: FlowInfo::default() }
+        Self {
+            file,
+            is_class: sc.kind == ScopeKind::Class,
+            tracked,
+            by_pos,
+            loops: Vec::new(),
+            shadowed: Vec::new(),
+            info: FlowInfo::default(),
+        }
     }
 
     // ----- state helpers -------------------------------------------------------
 
     /// Binds the binding whose name token starts at `start` (if it belongs to the scope).
     fn bind_at(&mut self, st: &mut State, start: TextSize) {
-        let Some(&id) = self.by_pos.get(&start) else { return };
+        let Some(&id) = self.by_pos.get(&start) else {
+            return;
+        };
         let name = &self.file.scopes.binding(id).name;
         if !self.tracked.contains(name) {
             return;
         }
         self.info.targets.insert(start, id);
-        st.insert(name.clone(), vec![Reach { binding: Some(id), preds: Vec::new() }]);
+        st.insert(
+            name.clone(),
+            vec![Reach {
+                binding: Some(id),
+                preds: Vec::new(),
+            }],
+        );
     }
 
     fn record(&mut self, st: &State, name: &str, start: TextSize) {
@@ -180,7 +206,9 @@ impl<'a> Walker<'a> {
             return;
         }
         if self.tracked.contains(name) {
-            self.info.refs.insert(start, st.get(name).cloned().unwrap_or_default());
+            self.info
+                .refs
+                .insert(start, st.get(name).cloned().unwrap_or_default());
         } else if let Some(r) = st.get(name) {
             self.info.refs.insert(start, r.clone());
         }
@@ -188,7 +216,10 @@ impl<'a> Walker<'a> {
 
     /// Records that `cond` evaluated to `positive` for every name it can narrow.
     fn narrow(&self, st: &mut State, cond: &ast::Expr, positive: bool) {
-        let pred = Pred { cond: cond.text_range(), positive };
+        let pred = Pred {
+            cond: cond.text_range(),
+            positive,
+        };
         let mut names = Vec::new();
         subjects(cond, &mut names, 0);
         names.dedup();
@@ -201,7 +232,12 @@ impl<'a> Walker<'a> {
                     compact(rs);
                 }
             } else {
-                let rs = st.entry(name).or_insert_with(|| vec![Reach { binding: None, preds: Vec::new() }]);
+                let rs = st.entry(name).or_insert_with(|| {
+                    vec![Reach {
+                        binding: None,
+                        preds: Vec::new(),
+                    }]
+                });
                 for r in rs.iter_mut() {
                     push_pred(r, pred);
                 }
@@ -227,7 +263,10 @@ impl<'a> Walker<'a> {
                 }
             }
         }
-        let plain = Reach { binding: None, preds: Vec::new() };
+        let plain = Reach {
+            binding: None,
+            preds: Vec::new(),
+        };
         let mut out = State::default();
         for k in keys {
             let tracked = self.tracked.contains(&k);
@@ -266,7 +305,10 @@ impl<'a> Walker<'a> {
             if !self.tracked.contains(name) {
                 continue;
             }
-            let r = Reach { binding: Some(*id), preds: Vec::new() };
+            let r = Reach {
+                binding: Some(*id),
+                preds: Vec::new(),
+            };
             let rs = st.entry(name.clone()).or_default();
             if !rs.contains(&r) {
                 rs.push(r);
@@ -285,7 +327,11 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn stmts(&mut self, stmts: impl Iterator<Item = ast::Stmt>, st: Option<State>) -> Option<State> {
+    fn stmts(
+        &mut self,
+        stmts: impl Iterator<Item = ast::Stmt>,
+        st: Option<State>,
+    ) -> Option<State> {
         let mut cur = st;
         for s in stmts {
             // Code after `return`/`raise`/… is not analysed.
@@ -546,7 +592,11 @@ impl<'a> Walker<'a> {
         if let Some(c) = &cond {
             self.narrow(&mut rest, c, false);
         }
-        let mut rest = if constant == Some(true) { None } else { Some(rest) };
+        let mut rest = if constant == Some(true) {
+            None
+        } else {
+            Some(rest)
+        };
         for e in i.elif_clauses() {
             let Some(mut r) = rest.take() else {
                 // Unreachable `elif`s are still walked for their references.
@@ -577,7 +627,11 @@ impl<'a> Walker<'a> {
         let infinite = cond.as_ref().and_then(is_constant) == Some(true);
         let precise = self.loops.len() < MAX_PRECISE_LOOP_DEPTH;
         let passes = if precise { 2 } else { 1 };
-        let mut head = if precise { st.clone() } else { self.with_bindings_in(st.clone(), w.syntax().text_range()) };
+        let mut head = if precise {
+            st.clone()
+        } else {
+            self.with_bindings_in(st.clone(), w.syntax().text_range())
+        };
         let mut cond_state = head.clone();
         let mut last = LoopCtx::default();
         for pass in 0..passes {
@@ -626,7 +680,11 @@ impl<'a> Walker<'a> {
         }
         let precise = self.loops.len() < MAX_PRECISE_LOOP_DEPTH;
         let passes = if precise { 2 } else { 1 };
-        let mut head = if precise { st.clone() } else { self.with_bindings_in(st.clone(), f.syntax().text_range()) };
+        let mut head = if precise {
+            st.clone()
+        } else {
+            self.with_bindings_in(st.clone(), f.syntax().text_range())
+        };
         let mut exit = None;
         let mut last = LoopCtx::default();
         for pass in 0..passes {
@@ -637,7 +695,14 @@ impl<'a> Walker<'a> {
             self.loops.push(LoopCtx::default());
             let end = self.block(f.body(), Some(body_in));
             let ctx = self.loops.pop().unwrap_or_default();
-            let mut all = vec![Some(if pass + 1 < passes { st.clone() } else { head.clone() }), end];
+            let mut all = vec![
+                Some(if pass + 1 < passes {
+                    st.clone()
+                } else {
+                    head.clone()
+                }),
+                end,
+            ];
             all.extend(ctx.continues.iter().cloned().map(Some));
             let merged = self.merge(all);
             if pass + 1 < passes {
@@ -701,7 +766,11 @@ impl<'a> Walker<'a> {
             Some(fin) => {
                 // Only the normal path continues after the statement (an
                 // unhandled exception leaves through `finally`) …
-                let cont = if after.is_some() { self.block(fin.body(), after.clone()) } else { None };
+                let cont = if after.is_some() {
+                    self.block(fin.body(), after.clone())
+                } else {
+                    None
+                };
                 // … but `finally` also runs after exceptions and early exits:
                 // walked last, its references see every path.
                 let fin_in = self.merge(vec![after, Some(handler_in)]);
@@ -721,7 +790,11 @@ impl<'a> Walker<'a> {
         for case in m.cases() {
             let mut cs = st.clone();
             if let Some(p) = case.pattern() {
-                for tok in p.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| t.kind() == SyntaxKind::IDENT) {
+                for tok in p
+                    .descendants_with_tokens()
+                    .filter_map(|e| e.into_token())
+                    .filter(|t| t.kind() == SyntaxKind::IDENT)
+                {
                     self.bind_at(&mut cs, tok.text_range().start());
                 }
                 if case.guard().is_none() && is_irrefutable(&p) {
@@ -755,7 +828,9 @@ impl<'a> Walker<'a> {
                 }
             }
             SyntaxKind::NAMED_EXPR => {
-                let Some(n) = ast::NamedExpr::cast(node.clone()) else { return };
+                let Some(n) = ast::NamedExpr::cast(node.clone()) else {
+                    return;
+                };
                 if let Some(v) = n.value() {
                     self.visit(v.syntax(), st);
                 }
@@ -772,10 +847,18 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
-            SyntaxKind::LIST_COMP | SyntaxKind::SET_COMP | SyntaxKind::GENERATOR_EXPR | SyntaxKind::DICT_COMP => self.comprehension(node, st),
+            SyntaxKind::LIST_COMP
+            | SyntaxKind::SET_COMP
+            | SyntaxKind::GENERATOR_EXPR
+            | SyntaxKind::DICT_COMP => self.comprehension(node, st),
             SyntaxKind::CONDITIONAL_EXPR => {
-                let Some(c) = ast::ConditionalExpr::cast(node.clone()) else { return };
-                for e in [c.condition(), c.true_expr(), c.false_expr()].into_iter().flatten() {
+                let Some(c) = ast::ConditionalExpr::cast(node.clone()) else {
+                    return;
+                };
+                for e in [c.condition(), c.true_expr(), c.false_expr()]
+                    .into_iter()
+                    .flatten()
+                {
                     self.visit(e.syntax(), st);
                 }
             }
@@ -788,12 +871,22 @@ impl<'a> Walker<'a> {
     }
 
     fn comprehension(&mut self, node: &SyntaxNode, st: &mut State) {
-        let own: FxHashSet<SmolStr> = self.file.scopes.scope_for_node(node.text_range()).map(|s| self.file.scopes.scope(s).bindings.keys().cloned().collect()).unwrap_or_default();
+        let own: FxHashSet<SmolStr> = self
+            .file
+            .scopes
+            .scope_for_node(node.text_range())
+            .map(|s| self.file.scopes.scope(s).bindings.keys().cloned().collect())
+            .unwrap_or_default();
         let mut first = true;
         // Clauses run before the element.
-        for c in node.children().filter(|c| matches!(c.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF)) {
+        for c in node
+            .children()
+            .filter(|c| matches!(c.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF))
+        {
             if c.kind() == SyntaxKind::COMP_FOR {
-                let Some(f) = ast::CompFor::cast(c.clone()) else { continue };
+                let Some(f) = ast::CompFor::cast(c.clone()) else {
+                    continue;
+                };
                 if let Some(it) = f.iter() {
                     // The first iterable is evaluated in the enclosing scope.
                     if first {
@@ -814,7 +907,10 @@ impl<'a> Walker<'a> {
             }
         }
         self.shadowed.push(own);
-        for e in node.children().filter(|c| !matches!(c.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF)) {
+        for e in node
+            .children()
+            .filter(|c| !matches!(c.kind(), SyntaxKind::COMP_FOR | SyntaxKind::COMP_IF))
+        {
             self.visit(&e, st);
         }
         self.shadowed.pop();
@@ -832,7 +928,12 @@ fn push_pred(r: &mut Reach, p: Pred) {
 fn compact(rs: &mut Vec<Reach>) {
     let mut i = 0;
     while i < rs.len() {
-        let subsumed = rs.iter().enumerate().any(|(j, o)| j != i && o.binding == rs[i].binding && o.preds.len() < rs[i].preds.len() && o.preds.iter().all(|p| rs[i].preds.contains(p)));
+        let subsumed = rs.iter().enumerate().any(|(j, o)| {
+            j != i
+                && o.binding == rs[i].binding
+                && o.preds.len() < rs[i].preds.len()
+                && o.preds.iter().all(|p| rs[i].preds.contains(p))
+        });
         if subsumed {
             rs.remove(i);
         } else {
@@ -880,7 +981,10 @@ fn subjects(cond: &ast::Expr, out: &mut Vec<SmolStr>, depth: usize) {
                 Some(ast::Expr::Name(n)) => n.name_text(),
                 _ => return,
             };
-            if matches!(callee.as_str(), "isinstance" | "issubclass" | "callable" | "type") {
+            if matches!(
+                callee.as_str(),
+                "isinstance" | "issubclass" | "callable" | "type"
+            ) {
                 if let Some(a) = c.arg_list().and_then(|a| a.positional().next()) {
                     subject_name(&a, out);
                 }
@@ -926,16 +1030,31 @@ fn is_constant(e: &ast::Expr) -> Option<bool> {
 /// Calls that never return (`sys.exit()`, `exit()`, `os._exit()`, `assert_never()`).
 fn is_no_return_call(e: &ast::Expr) -> bool {
     let ast::Expr::Call(c) = e else { return false };
-    let Some(callee) = c.callee() else { return false };
+    let Some(callee) = c.callee() else {
+        return false;
+    };
     let text = callee.syntax().text().to_string();
-    matches!(text.as_str(), "sys.exit" | "exit" | "quit" | "os._exit" | "os.abort" | "assert_never" | "typing.assert_never" | "typing_extensions.assert_never")
+    matches!(
+        text.as_str(),
+        "sys.exit"
+            | "exit"
+            | "quit"
+            | "os._exit"
+            | "os.abort"
+            | "assert_never"
+            | "typing.assert_never"
+            | "typing_extensions.assert_never"
+    )
 }
 
 /// Patterns that match every subject (`_`, a capture, `x as y`, alternatives containing one).
 fn is_irrefutable(p: &SyntaxNode) -> bool {
     match p.kind() {
         SyntaxKind::MATCH_WILDCARD_PATTERN | SyntaxKind::MATCH_CAPTURE_PATTERN => true,
-        SyntaxKind::MATCH_AS_PATTERN => p.children().find(|c| c.kind().is_pattern()).is_none_or(|c| is_irrefutable(&c)),
+        SyntaxKind::MATCH_AS_PATTERN => p
+            .children()
+            .find(|c| c.kind().is_pattern())
+            .is_none_or(|c| is_irrefutable(&c)),
         SyntaxKind::MATCH_OR_PATTERN => p.children().any(|c| is_irrefutable(&c)),
         SyntaxKind::MATCH_GROUP_PATTERN => p.children().next().is_some_and(|c| is_irrefutable(&c)),
         _ => false,
@@ -954,15 +1073,33 @@ mod tests {
         let db = Analysis::for_project(Path::new("/proj"));
         let id = db.set_file_text(Path::new("/proj/m.py"), src);
         let file = db.file(id).unwrap();
-        let loads: Vec<&crate::scope::Reference> = file.scopes.references.iter().filter(|r| r.name == name && !r.is_write).collect();
+        let loads: Vec<&crate::scope::Reference> = file
+            .scopes
+            .references
+            .iter()
+            .filter(|r| r.name == name && !r.is_write)
+            .collect();
         let r = loads[nth];
         let scope = flow_scope(&file, r.scope).unwrap();
         let info = flow_of(&file, scope);
         let line = |off: TextSize| src[..usize::from(off)].matches('\n').count() + 1;
-        let mut out: Vec<String> = info.refs.get(&r.range.start()).map(|rs| rs.iter().map(|x| match x.binding {
-            Some(b) => format!("{}@{}{}", name, line(file.scopes.binding(b).range.start()), if x.preds.is_empty() { "" } else { "?" }),
-            None => format!("outer{}", if x.preds.is_empty() { "" } else { "?" }),
-        }).collect()).unwrap_or_default();
+        let mut out: Vec<String> = info
+            .refs
+            .get(&r.range.start())
+            .map(|rs| {
+                rs.iter()
+                    .map(|x| match x.binding {
+                        Some(b) => format!(
+                            "{}@{}{}",
+                            name,
+                            line(file.scopes.binding(b).range.start()),
+                            if x.preds.is_empty() { "" } else { "?" }
+                        ),
+                        None => format!("outer{}", if x.preds.is_empty() { "" } else { "?" }),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         out.sort();
         out
     }

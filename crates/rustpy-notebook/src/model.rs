@@ -76,13 +76,31 @@ pub struct Cell {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     /// Text written to `stdout` or `stderr` (`name`).
-    Stream { name: String, text: String, extra: JsonMap },
+    Stream {
+        name: String,
+        text: String,
+        extra: JsonMap,
+    },
     /// Rich data shown with `display()`.
-    DisplayData { data: MimeBundle, metadata: JsonMap, extra: JsonMap },
+    DisplayData {
+        data: MimeBundle,
+        metadata: JsonMap,
+        extra: JsonMap,
+    },
     /// The value of the cell's trailing expression.
-    ExecuteResult { execution_count: Option<u32>, data: MimeBundle, metadata: JsonMap, extra: JsonMap },
+    ExecuteResult {
+        execution_count: Option<u32>,
+        data: MimeBundle,
+        metadata: JsonMap,
+        extra: JsonMap,
+    },
     /// An exception raised by the cell; `traceback` holds the formatted lines.
-    Error { ename: String, evalue: String, traceback: Vec<String>, extra: JsonMap },
+    Error {
+        ename: String,
+        evalue: String,
+        traceback: Vec<String>,
+        extra: JsonMap,
+    },
     /// An output whose `output_type` nbformat 4 does not define, kept verbatim.
     Unknown(JsonMap),
 }
@@ -101,14 +119,22 @@ impl Notebook {
             "kernelspec": { "display_name": "Python 3 (ipykernel)", "language": "python", "name": "python3" },
             "language_info": { "name": "python" },
         });
-        Notebook { cells: Vec::new(), metadata: metadata.as_object().cloned().unwrap_or_default(), nbformat: NBFORMAT, nbformat_minor: NBFORMAT_MINOR, extra: JsonMap::new() }
+        Notebook {
+            cells: Vec::new(),
+            metadata: metadata.as_object().cloned().unwrap_or_default(),
+            nbformat: NBFORMAT,
+            nbformat_minor: NBFORMAT_MINOR,
+            extra: JsonMap::new(),
+        }
     }
 
     /// Reads an `.ipynb` file.
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Notebook> {
         let path = path.as_ref();
-        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-        text.parse().with_context(|| format!("{} is not a valid notebook", path.display()))
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        text.parse()
+            .with_context(|| format!("{} is not a valid notebook", path.display()))
     }
 
     /// Writes the notebook as Jupyter would (see [`fmt::Display`]). Like Jupyter, the file is
@@ -117,13 +143,17 @@ impl Notebook {
     pub fn save(&self, path: impl AsRef<Path>) -> anyhow::Result<()> {
         let path = path.as_ref();
         let text = self.render().context("cannot serialize the notebook")?;
-        write_file(path, text.as_bytes()).with_context(|| format!("cannot write {}", path.display()))
+        write_file(path, text.as_bytes())
+            .with_context(|| format!("cannot write {}", path.display()))
     }
 
     /// Builds a notebook from parsed JSON (see the module docs for what is preserved).
     pub fn from_json(value: Value) -> anyhow::Result<Notebook> {
-        let Value::Object(mut obj) = value else { bail!("a notebook must be a JSON object") };
-        let nbformat = take_count(&mut obj, "nbformat")?.ok_or_else(|| anyhow!("missing `nbformat` (not a Jupyter notebook?)"))?;
+        let Value::Object(mut obj) = value else {
+            bail!("a notebook must be a JSON object")
+        };
+        let nbformat = take_count(&mut obj, "nbformat")?
+            .ok_or_else(|| anyhow!("missing `nbformat` (not a Jupyter notebook?)"))?;
         if nbformat != NBFORMAT {
             bail!("unsupported notebook format version {nbformat} (only nbformat 4 is supported)");
         }
@@ -131,16 +161,29 @@ impl Notebook {
         let metadata = take_object(&mut obj, "metadata")?.unwrap_or_default();
         let cells = match obj.remove("cells") {
             None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(items)) => items.into_iter().enumerate().map(|(i, cell)| Cell::from_json(cell).with_context(|| format!("cell #{}", i + 1))).collect::<anyhow::Result<_>>()?,
+            Some(Value::Array(items)) => items
+                .into_iter()
+                .enumerate()
+                .map(|(i, cell)| Cell::from_json(cell).with_context(|| format!("cell #{}", i + 1)))
+                .collect::<anyhow::Result<_>>()?,
             Some(other) => bail!("`cells` must be a list, not {}", json_type(&other)),
         };
-        Ok(Notebook { cells, metadata, nbformat, nbformat_minor, extra: obj })
+        Ok(Notebook {
+            cells,
+            metadata,
+            nbformat,
+            nbformat_minor,
+            extra: obj,
+        })
     }
 
     /// The notebook as JSON (keys in no particular order; see [`fmt::Display`] for the file text).
     pub fn to_json(&self) -> Value {
         let mut obj = self.extra.clone();
-        obj.insert("cells".into(), Value::Array(self.cells.iter().map(Cell::to_json).collect()));
+        obj.insert(
+            "cells".into(),
+            Value::Array(self.cells.iter().map(Cell::to_json).collect()),
+        );
         obj.insert("metadata".into(), Value::Object(self.metadata.clone()));
         obj.insert("nbformat".into(), self.nbformat.into());
         obj.insert("nbformat_minor".into(), self.nbformat_minor.into());
@@ -150,7 +193,10 @@ impl Notebook {
     fn render(&self) -> serde_json::Result<String> {
         let value = sort_keys(self.to_json());
         let mut out = Vec::with_capacity(4096);
-        let mut serializer = serde_json::Serializer::with_formatter(&mut out, JupyterFormatter(PrettyFormatter::with_indent(b" ")));
+        let mut serializer = serde_json::Serializer::with_formatter(
+            &mut out,
+            JupyterFormatter(PrettyFormatter::with_indent(b" ")),
+        );
         value.serialize(&mut serializer)?;
         out.push(b'\n');
         // serde_json only writes valid UTF-8.
@@ -172,9 +218,13 @@ impl Notebook {
     pub fn insert_cell(&mut self, index: usize, mut cell: Cell) -> usize {
         let index = index.min(self.cells.len());
         if self.uses_cell_ids() {
-            let usable = cell.id.as_deref().is_some_and(|id| !id.is_empty() && self.cell_index(id).is_none());
+            let usable = cell
+                .id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && self.cell_index(id).is_none());
             if !usable {
-                let taken: HashSet<&str> = self.cells.iter().filter_map(|c| c.id.as_deref()).collect();
+                let taken: HashSet<&str> =
+                    self.cells.iter().filter_map(|c| c.id.as_deref()).collect();
                 cell.id = Some(fresh_cell_id(|id| taken.contains(id)));
             }
         }
@@ -283,7 +333,15 @@ impl CellKind {
 impl Cell {
     /// A cell without id, outputs or metadata (ids are assigned by [`Notebook::insert_cell`]).
     pub fn new(kind: CellKind, source: impl Into<String>) -> Cell {
-        Cell { id: None, kind, source: source.into(), outputs: Vec::new(), execution_count: None, metadata: JsonMap::new(), extra: JsonMap::new() }
+        Cell {
+            id: None,
+            kind,
+            source: source.into(),
+            outputs: Vec::new(),
+            execution_count: None,
+            metadata: JsonMap::new(),
+            extra: JsonMap::new(),
+        }
     }
 
     pub fn code(source: impl Into<String>) -> Cell {
@@ -315,7 +373,12 @@ impl Cell {
         if text.is_empty() {
             return;
         }
-        if let Some(Output::Stream { name: last_name, text: last, .. }) = self.outputs.last_mut() {
+        if let Some(Output::Stream {
+            name: last_name,
+            text: last,
+            ..
+        }) = self.outputs.last_mut()
+        {
             if last_name == name {
                 if text.contains(['\r', '\u{8}']) || last.ends_with('\r') {
                     // Only the last line of the existing text can still be overwritten.
@@ -329,14 +392,19 @@ impl Cell {
                 return;
             }
         }
-        self.outputs.push(Output::stream(name, resolve_overwrites(text)));
+        self.outputs
+            .push(Output::stream(name, resolve_overwrites(text)));
     }
 
     /// Builds a cell from its nbformat JSON (e.g. a cell copied to the clipboard).
     pub fn from_json(value: Value) -> anyhow::Result<Cell> {
-        let Value::Object(mut obj) = value else { bail!("a cell must be a JSON object") };
+        let Value::Object(mut obj) = value else {
+            bail!("a cell must be a JSON object")
+        };
         let kind = match obj.remove("cell_type") {
-            Some(Value::String(name)) => CellKind::from_name(&name).ok_or_else(|| anyhow!("unknown cell_type {name:?}"))?,
+            Some(Value::String(name)) => {
+                CellKind::from_name(&name).ok_or_else(|| anyhow!("unknown cell_type {name:?}"))?
+            }
             Some(other) => bail!("`cell_type` must be a string, not {}", json_type(&other)),
             None => bail!("missing `cell_type`"),
         };
@@ -346,14 +414,28 @@ impl Cell {
         let (outputs, execution_count) = if kind == CellKind::Code {
             let outputs = match obj.remove("outputs") {
                 None | Some(Value::Null) => Vec::new(),
-                Some(Value::Array(items)) => items.into_iter().enumerate().map(|(i, o)| Output::from_json(o).with_context(|| format!("output #{}", i + 1))).collect::<anyhow::Result<_>>()?,
+                Some(Value::Array(items)) => items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, o)| {
+                        Output::from_json(o).with_context(|| format!("output #{}", i + 1))
+                    })
+                    .collect::<anyhow::Result<_>>()?,
                 Some(other) => bail!("`outputs` must be a list, not {}", json_type(&other)),
             };
             (outputs, take_count(&mut obj, "execution_count")?)
         } else {
             (Vec::new(), None)
         };
-        Ok(Cell { id, kind, source, outputs, execution_count, metadata, extra: obj })
+        Ok(Cell {
+            id,
+            kind,
+            source,
+            outputs,
+            execution_count,
+            metadata,
+            extra: obj,
+        })
     }
 
     /// The cell's nbformat JSON (code-cell fields only for code cells).
@@ -366,8 +448,14 @@ impl Cell {
         obj.insert("metadata".into(), Value::Object(self.metadata.clone()));
         obj.insert("source".into(), multiline(&self.source));
         if self.kind == CellKind::Code {
-            obj.insert("execution_count".into(), self.execution_count.map_or(Value::Null, Value::from));
-            obj.insert("outputs".into(), Value::Array(self.outputs.iter().map(Output::to_json).collect()));
+            obj.insert(
+                "execution_count".into(),
+                self.execution_count.map_or(Value::Null, Value::from),
+            );
+            obj.insert(
+                "outputs".into(),
+                Value::Array(self.outputs.iter().map(Output::to_json).collect()),
+            );
         }
         Value::Object(obj)
     }
@@ -375,19 +463,41 @@ impl Cell {
 
 impl Output {
     pub fn stream(name: impl Into<String>, text: impl Into<String>) -> Output {
-        Output::Stream { name: name.into(), text: text.into(), extra: JsonMap::new() }
+        Output::Stream {
+            name: name.into(),
+            text: text.into(),
+            extra: JsonMap::new(),
+        }
     }
 
     pub fn display_data(data: MimeBundle) -> Output {
-        Output::DisplayData { data, metadata: JsonMap::new(), extra: JsonMap::new() }
+        Output::DisplayData {
+            data,
+            metadata: JsonMap::new(),
+            extra: JsonMap::new(),
+        }
     }
 
     pub fn execute_result(execution_count: Option<u32>, data: MimeBundle) -> Output {
-        Output::ExecuteResult { execution_count, data, metadata: JsonMap::new(), extra: JsonMap::new() }
+        Output::ExecuteResult {
+            execution_count,
+            data,
+            metadata: JsonMap::new(),
+            extra: JsonMap::new(),
+        }
     }
 
-    pub fn error(ename: impl Into<String>, evalue: impl Into<String>, traceback: Vec<String>) -> Output {
-        Output::Error { ename: ename.into(), evalue: evalue.into(), traceback, extra: JsonMap::new() }
+    pub fn error(
+        ename: impl Into<String>,
+        evalue: impl Into<String>,
+        traceback: Vec<String>,
+    ) -> Output {
+        Output::Error {
+            ename: ename.into(),
+            evalue: evalue.into(),
+            traceback,
+            extra: JsonMap::new(),
+        }
     }
 
     /// The nbformat `output_type`.
@@ -413,27 +523,51 @@ impl Output {
     pub fn plain_text(&self) -> Option<String> {
         match self {
             Output::Stream { text, .. } => Some(text.clone()),
-            Output::DisplayData { data, .. } | Output::ExecuteResult { data, .. } => data.get("text/plain").cloned(),
-            Output::Error { ename, evalue, traceback, .. } => Some(if traceback.is_empty() { format!("{ename}: {evalue}") } else { traceback.join("\n") }),
+            Output::DisplayData { data, .. } | Output::ExecuteResult { data, .. } => {
+                data.get("text/plain").cloned()
+            }
+            Output::Error {
+                ename,
+                evalue,
+                traceback,
+                ..
+            } => Some(if traceback.is_empty() {
+                format!("{ename}: {evalue}")
+            } else {
+                traceback.join("\n")
+            }),
             Output::Unknown(_) => None,
         }
     }
 
     /// Builds an output from its nbformat JSON.
     pub fn from_json(value: Value) -> anyhow::Result<Output> {
-        let Value::Object(mut obj) = value else { bail!("an output must be a JSON object") };
+        let Value::Object(mut obj) = value else {
+            bail!("an output must be a JSON object")
+        };
         let output_type = match obj.get("output_type") {
             Some(Value::String(t)) => t.clone(),
             Some(other) => bail!("`output_type` must be a string, not {}", json_type(other)),
             None => bail!("missing `output_type`"),
         };
-        if !matches!(output_type.as_str(), "stream" | "display_data" | "execute_result" | "error") {
+        if !matches!(
+            output_type.as_str(),
+            "stream" | "display_data" | "execute_result" | "error"
+        ) {
             return Ok(Output::Unknown(obj));
         }
         obj.remove("output_type");
         Ok(match output_type.as_str() {
-            "stream" => Output::Stream { name: take_str(&mut obj, "name")?.unwrap_or_else(|| "stdout".into()), text: take_multiline(&mut obj, "text")?.unwrap_or_default(), extra: obj },
-            "display_data" => Output::DisplayData { data: take_bundle(&mut obj)?, metadata: take_object(&mut obj, "metadata")?.unwrap_or_default(), extra: obj },
+            "stream" => Output::Stream {
+                name: take_str(&mut obj, "name")?.unwrap_or_else(|| "stdout".into()),
+                text: take_multiline(&mut obj, "text")?.unwrap_or_default(),
+                extra: obj,
+            },
+            "display_data" => Output::DisplayData {
+                data: take_bundle(&mut obj)?,
+                metadata: take_object(&mut obj, "metadata")?.unwrap_or_default(),
+                extra: obj,
+            },
             "execute_result" => Output::ExecuteResult {
                 execution_count: take_count(&mut obj, "execution_count")?,
                 data: take_bundle(&mut obj)?,
@@ -458,24 +592,44 @@ impl Output {
                 obj.insert("text".into(), multiline(text));
                 ("stream", obj)
             }
-            Output::DisplayData { data, metadata, extra } => {
+            Output::DisplayData {
+                data,
+                metadata,
+                extra,
+            } => {
                 let mut obj = extra.clone();
                 obj.insert("data".into(), bundle_to_json(data));
                 obj.insert("metadata".into(), Value::Object(metadata.clone()));
                 ("display_data", obj)
             }
-            Output::ExecuteResult { execution_count, data, metadata, extra } => {
+            Output::ExecuteResult {
+                execution_count,
+                data,
+                metadata,
+                extra,
+            } => {
                 let mut obj = extra.clone();
-                obj.insert("execution_count".into(), execution_count.map_or(Value::Null, Value::from));
+                obj.insert(
+                    "execution_count".into(),
+                    execution_count.map_or(Value::Null, Value::from),
+                );
                 obj.insert("data".into(), bundle_to_json(data));
                 obj.insert("metadata".into(), Value::Object(metadata.clone()));
                 ("execute_result", obj)
             }
-            Output::Error { ename, evalue, traceback, extra } => {
+            Output::Error {
+                ename,
+                evalue,
+                traceback,
+                extra,
+            } => {
                 let mut obj = extra.clone();
                 obj.insert("ename".into(), ename.as_str().into());
                 obj.insert("evalue".into(), evalue.as_str().into());
-                obj.insert("traceback".into(), Value::Array(traceback.iter().map(|l| Value::from(l.as_str())).collect()));
+                obj.insert(
+                    "traceback".into(),
+                    Value::Array(traceback.iter().map(|l| Value::from(l.as_str())).collect()),
+                );
                 ("error", obj)
             }
             Output::Unknown(obj) => return Value::Object(obj.clone()),
@@ -506,7 +660,9 @@ fn take_bundle(obj: &mut JsonMap) -> anyhow::Result<MimeBundle> {
         let text = match value {
             _ if is_json_mime(&mime) => value.to_string(),
             Value::String(text) => text,
-            Value::Array(items) if items.iter().all(Value::is_string) => items.iter().filter_map(Value::as_str).collect(),
+            Value::Array(items) if items.iter().all(Value::is_string) => {
+                items.iter().filter_map(Value::as_str).collect()
+            }
             // Not valid nbformat; keep the JSON text rather than dropping the data.
             other => other.to_string(),
         };
@@ -551,7 +707,8 @@ pub(crate) fn split_lines(text: &str) -> Vec<&str> {
                 }
                 _ => i + 1,
             },
-            '\n' | '\u{b}' | '\u{c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}' => i + c.len_utf8(),
+            '\n' | '\u{b}' | '\u{c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}'
+            | '\u{2029}' => i + c.len_utf8(),
             _ => continue,
         };
         lines.push(&text[start..end]);
@@ -615,7 +772,12 @@ fn sort_keys(value: Value) -> Value {
         Value::Object(obj) => {
             let mut entries: Vec<(String, Value)> = obj.into_iter().collect();
             entries.sort_by(|a, b| a.0.cmp(&b.0));
-            Value::Object(entries.into_iter().map(|(k, v)| (k, sort_keys(v))).collect())
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k, sort_keys(v)))
+                    .collect(),
+            )
         }
         Value::Array(items) => Value::Array(items.into_iter().map(sort_keys).collect()),
         other => other,
@@ -634,8 +796,14 @@ fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    let Some(name) = target.file_name() else { return std::fs::write(&target, bytes) };
-    let tmp = target.with_file_name(format!(".{}.{:08x}.tmp", name.to_string_lossy(), random_u64() & 0xffff_ffff));
+    let Some(name) = target.file_name() else {
+        return std::fs::write(&target, bytes);
+    };
+    let tmp = target.with_file_name(format!(
+        ".{}.{:08x}.tmp",
+        name.to_string_lossy(),
+        random_u64() & 0xffff_ffff
+    ));
     let Ok(mut file) = std::fs::File::create_new(&tmp) else {
         return std::fs::write(&target, bytes);
     };
@@ -647,7 +815,8 @@ fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = file.sync_all(); // best effort: not every file system supports it
     }
     drop(file);
-    let result = written.and_then(|()| std::fs::rename(&tmp, &target).or_else(|_| std::fs::write(&target, bytes)));
+    let result = written
+        .and_then(|()| std::fs::rename(&tmp, &target).or_else(|_| std::fs::write(&target, bytes)));
     let _ = std::fs::remove_file(&tmp); // (already gone after the rename)
     result
 }
@@ -665,7 +834,11 @@ impl Formatter for JupyterFormatter {
         self.0.end_array(writer)
     }
 
-    fn begin_array_value<W: ?Sized + io::Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
+    fn begin_array_value<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
         self.0.begin_array_value(writer, first)
     }
 
@@ -681,7 +854,11 @@ impl Formatter for JupyterFormatter {
         self.0.end_object(writer)
     }
 
-    fn begin_object_key<W: ?Sized + io::Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
+    fn begin_object_key<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
         self.0.begin_object_key(writer, first)
     }
 
@@ -715,12 +892,18 @@ fn python_float_repr(value: f64) -> String {
         let (first, rest) = digits.split_at(1);
         let dot = if rest.is_empty() { "" } else { "." };
         let exponent_sign = if exponent < 0 { '-' } else { '+' };
-        return format!("{sign}{first}{dot}{rest}e{exponent_sign}{:02}", exponent.unsigned_abs());
+        return format!(
+            "{sign}{first}{dot}{rest}e{exponent_sign}{:02}",
+            exponent.unsigned_abs()
+        );
     }
     // The decimal point goes after `point` digits (padding with zeros on either side).
     let point = exponent + 1;
     if point <= 0 {
-        return format!("{sign}0.{}{digits}", "0".repeat(point.unsigned_abs() as usize));
+        return format!(
+            "{sign}0.{}{digits}",
+            "0".repeat(point.unsigned_abs() as usize)
+        );
     }
     let point = point as usize;
     if digits.len() <= point {
@@ -758,23 +941,39 @@ fn take_multiline(obj: &mut JsonMap, key: &str) -> anyhow::Result<Option<String>
             for item in items {
                 match item {
                     Value::String(line) => text.push_str(&line),
-                    other => bail!("`{key}` must be a string or a list of strings, not a list containing {}", json_type(&other)),
+                    other => bail!(
+                        "`{key}` must be a string or a list of strings, not a list containing {}",
+                        json_type(&other)
+                    ),
                 }
             }
             Ok(Some(text))
         }
-        Some(other) => bail!("`{key}` must be a string or a list of strings, not {}", json_type(&other)),
+        Some(other) => bail!(
+            "`{key}` must be a string or a list of strings, not {}",
+            json_type(&other)
+        ),
     }
 }
 
 fn take_string_list(obj: &mut JsonMap, key: &str) -> anyhow::Result<Option<Vec<String>>> {
     match obj.remove(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(items)) => items.into_iter().map(|item| match item {
-            Value::String(s) => Ok(s),
-            other => Err(anyhow!("`{key}` must be a list of strings, not a list containing {}", json_type(&other))),
-        }).collect::<anyhow::Result<_>>().map(Some),
-        Some(other) => bail!("`{key}` must be a list of strings, not {}", json_type(&other)),
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Value::String(s) => Ok(s),
+                other => Err(anyhow!(
+                    "`{key}` must be a list of strings, not a list containing {}",
+                    json_type(&other)
+                )),
+            })
+            .collect::<anyhow::Result<_>>()
+            .map(Some),
+        Some(other) => bail!(
+            "`{key}` must be a list of strings, not {}",
+            json_type(&other)
+        ),
     }
 }
 
@@ -789,7 +988,11 @@ fn take_object(obj: &mut JsonMap, key: &str) -> anyhow::Result<Option<JsonMap>> 
 fn take_count(obj: &mut JsonMap, key: &str) -> anyhow::Result<Option<u32>> {
     match obj.remove(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(n)) => n.as_u64().and_then(|n| u32::try_from(n).ok()).map(Some).ok_or_else(|| anyhow!("`{key}` must be a non-negative integer, not {n}")),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| anyhow!("`{key}` must be a non-negative integer, not {n}")),
         Some(other) => bail!("`{key}` must be an integer, not {}", json_type(&other)),
     }
 }
@@ -826,7 +1029,10 @@ mod tests {
         assert_eq!(split_lines("a\nb"), ["a\n", "b"]);
         assert_eq!(split_lines("a\n"), ["a\n"]);
         assert_eq!(split_lines("a\r\nb\rc\n\n"), ["a\r\n", "b\r", "c\n", "\n"]);
-        assert_eq!(split_lines("x\u{c}y\u{2028}z\u{85}"), ["x\u{c}", "y\u{2028}", "z\u{85}"]);
+        assert_eq!(
+            split_lines("x\u{c}y\u{2028}z\u{85}"),
+            ["x\u{c}", "y\u{2028}", "z\u{85}"]
+        );
         assert_eq!(split_lines("é\nü"), ["é\n", "ü"]);
     }
 
@@ -849,13 +1055,23 @@ mod tests {
         cell.append_stream("stdout", "b\n");
         cell.append_stream("stderr", "warn\n");
         cell.append_stream("stdout", "c\n");
-        assert_eq!(cell.outputs, vec![Output::stream("stdout", "ab\n"), Output::stream("stderr", "warn\n"), Output::stream("stdout", "c\n")]);
+        assert_eq!(
+            cell.outputs,
+            vec![
+                Output::stream("stdout", "ab\n"),
+                Output::stream("stderr", "warn\n"),
+                Output::stream("stdout", "c\n")
+            ]
+        );
 
         let mut cell = Cell::code("");
         cell.append_stream("stderr", "start\n 10%\r");
         cell.append_stream("stderr", " 60%\r");
         cell.append_stream("stderr", "100%\n");
-        assert_eq!(cell.outputs, vec![Output::stream("stderr", "start\n100%\n")]);
+        assert_eq!(
+            cell.outputs,
+            vec![Output::stream("stderr", "start\n100%\n")]
+        );
         cell.append_stream("stderr", "");
         assert_eq!(cell.outputs.len(), 1);
     }
@@ -870,7 +1086,10 @@ mod tests {
         let output = Output::from_json(value.clone()).unwrap();
         let data = output.data().unwrap();
         assert_eq!(data["text/plain"], "x\ny");
-        assert_eq!(serde_json::from_str::<Value>(&data["application/json"]).unwrap(), serde_json::json!({ "a": "x", "b": [1, 2] }));
+        assert_eq!(
+            serde_json::from_str::<Value>(&data["application/json"]).unwrap(),
+            serde_json::json!({ "a": "x", "b": [1, 2] })
+        );
         assert_eq!(output.to_json(), value);
     }
 
@@ -906,8 +1125,15 @@ mod tests {
         }
         // Inside a document, through the formatter.
         let mut nb = Notebook::empty();
-        nb.metadata.insert("floats".into(), serde_json::json!([1e-5, 100.0, 0.5, -3, 1e16]));
-        assert!(nb.to_string().contains("\"floats\": [\n   1e-05,\n   100.0,\n   0.5,\n   -3,\n   1e+16\n  ]"), "{nb}");
+        nb.metadata.insert(
+            "floats".into(),
+            serde_json::json!([1e-5, 100.0, 0.5, -3, 1e16]),
+        );
+        assert!(
+            nb.to_string()
+                .contains("\"floats\": [\n   1e-05,\n   100.0,\n   0.5,\n   -3,\n   1e+16\n  ]"),
+            "{nb}"
+        );
     }
 
     #[test]

@@ -13,10 +13,21 @@ use rustpy_semantic::{features, infer, Analysis};
 fn branchy_loop(k: usize, aug: bool) -> String {
     let mut src = String::from("def f(items, eol):\n    out = ''\n    for line in items:\n");
     for i in 0..k {
-        src.push_str(&format!("        {} line == '{i}':\n", if i == 0 { "if" } else { "elif" }));
-        src.push_str(&if aug { format!("            out += '{i}'\n") } else { format!("            out = out + '{i}'\n") });
+        src.push_str(&format!(
+            "        {} line == '{i}':\n",
+            if i == 0 { "if" } else { "elif" }
+        ));
+        src.push_str(&if aug {
+            format!("            out += '{i}'\n")
+        } else {
+            format!("            out = out + '{i}'\n")
+        });
     }
-    src.push_str(if aug { "        else:\n            out += eol\n" } else { "        else:\n            out = out + eol\n" });
+    src.push_str(if aug {
+        "        else:\n            out += eol\n"
+    } else {
+        "        else:\n            out = out + eol\n"
+    });
     src.push_str("    return out.upper()\n");
     src
 }
@@ -38,8 +49,13 @@ fn loop_carried_inspection_scans_do_not_recompute_every_order() {
         }
         send.send(counts).unwrap();
     });
-    let counts = receive.recv_timeout(Duration::from_secs(30)).expect("inspection scans exceeded their bounded inference cost");
+    let counts = receive
+        .recv_timeout(Duration::from_secs(30))
+        .expect("inspection scans exceeded their bounded inference cost");
     for used in counts {
-        assert!(used < 2_000, "{used} binding types computed by inspections, inlay hints and diagnostics");
+        assert!(
+            used < 2_000,
+            "{used} binding types computed by inspections, inlay hints and diagnostics"
+        );
     }
 }

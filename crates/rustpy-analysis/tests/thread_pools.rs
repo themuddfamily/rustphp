@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use rustpy_core::ProgressReporter;
 use rustpy_analysis::inspections::{self, InspectionOptions};
-use rustpy_semantic::{Analysis, FileInfo, TextSize};
+use rustpy_core::ProgressReporter;
 use rustpy_search::usages;
+use rustpy_semantic::{Analysis, FileInfo, TextSize};
 
 /// The tests block pools the other one needs: one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -48,7 +48,10 @@ impl Saturated {
         }
         let deadline = Instant::now() + PATIENCE;
         while started.load(Ordering::SeqCst) < threads {
-            assert!(Instant::now() < deadline, "the pool's workers never all started");
+            assert!(
+                Instant::now() < deadline,
+                "the pool's workers never all started"
+            );
             std::thread::sleep(Duration::from_millis(2));
         }
         Self { gate }
@@ -79,7 +82,8 @@ fn finishes<R: Send + 'static>(what: &str, op: impl FnOnce() -> R + Send + 'stat
     std::thread::spawn(move || {
         let _ = tx.send(op());
     });
-    rx.recv_timeout(PATIENCE).unwrap_or_else(|_| panic!("{what} waited for the blocked pool"))
+    rx.recv_timeout(PATIENCE)
+        .unwrap_or_else(|_| panic!("{what} waited for the blocked pool"))
 }
 
 /// `helper()` defined in one file and called from 24 others.
@@ -90,7 +94,10 @@ fn project() -> (Arc<Analysis>, Arc<FileInfo>, TextSize, Vec<PathBuf>) {
     let mut paths = vec![def.clone()];
     for i in 0..24 {
         let p = PathBuf::from(format!("/pools/use{i}.py"));
-        db.set_file_text(&p, &format!("from helpers import helper\n\nvalue_{i} = helper()\n"));
+        db.set_file_text(
+            &p,
+            &format!("from helpers import helper\n\nvalue_{i} = helper()\n"),
+        );
         paths.push(p);
     }
     let file = db.file_for_path(&def).unwrap();
@@ -102,16 +109,28 @@ fn ui_searches_do_not_wait_for_background_scans() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (db, file, at, paths) = project();
     let expected = usages::find_usages(&db, &file, at, &paths).len();
-    assert_eq!(expected, 1 + 24 * 2, "the definition, and an import and a call per file");
+    assert_eq!(
+        expected,
+        1 + 24 * 2,
+        "the definition, and an import and a call per file"
+    );
     // A long background scan holds every worker of the background pool.
     let _scan = Saturated::background_pool();
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
-    assert_eq!(finishes("Show Usages", move || usages::find_usages(&d, &f, at, &p).len()), expected);
+    assert_eq!(
+        finishes("Show Usages", move || usages::find_usages(&d, &f, at, &p)
+            .len()),
+        expected
+    );
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
-    let edits = finishes("Rename", move || rustpy_refactor::rename::rename(&d, &f, at, "assist", &p).unwrap());
+    let edits = finishes("Rename", move || {
+        rustpy_refactor::rename::rename(&d, &f, at, "assist", &p).unwrap()
+    });
     assert_eq!(edits.len(), 25);
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
-    let callers = finishes("Call Hierarchy", move || rustpy_search::usages::callers(&d, &f, at, &p).len());
+    let callers = finishes("Call Hierarchy", move || {
+        rustpy_search::usages::callers(&d, &f, at, &p).len()
+    });
     assert_eq!(callers, 24);
 }
 
@@ -122,13 +141,32 @@ fn background_scans_do_not_wait_for_the_global_pool() {
     // The global pool is busy (with the UI's parallel work, say).
     let _ui = Saturated::global_pool();
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
-    let found = finishes("Find Usages in the background", move || usages::find_usages_with_progress(&d, &f, at, &p, &ProgressReporter::new()).unwrap().len());
+    let found = finishes("Find Usages in the background", move || {
+        usages::find_usages_with_progress(&d, &f, at, &p, &ProgressReporter::new())
+            .unwrap()
+            .len()
+    });
     assert_eq!(found, 1 + 24 * 2);
     let (d, f, p) = (db.clone(), file.clone(), paths.clone());
-    let edits = finishes("Rename in the background", move || rustpy_refactor::rename::rename_with_progress(&d, &f, at, "assist", &p, &ProgressReporter::new()).unwrap());
+    let edits = finishes("Rename in the background", move || {
+        rustpy_refactor::rename::rename_with_progress(
+            &d,
+            &f,
+            at,
+            "assist",
+            &p,
+            &ProgressReporter::new(),
+        )
+        .unwrap()
+    });
     assert_eq!(edits.len(), 25);
     let (d, p) = (db.clone(), paths.clone());
-    let opts = InspectionOptions { pep8: false, ..InspectionOptions::default() };
-    let inspected = finishes("Project Errors", move || inspections::inspect_files(&d, &p, &opts, &ProgressReporter::new()).unwrap());
+    let opts = InspectionOptions {
+        pep8: false,
+        ..InspectionOptions::default()
+    };
+    let inspected = finishes("Project Errors", move || {
+        inspections::inspect_files(&d, &p, &opts, &ProgressReporter::new()).unwrap()
+    });
     assert!(inspected.len() <= paths.len());
 }

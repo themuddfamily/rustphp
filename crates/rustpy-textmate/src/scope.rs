@@ -65,7 +65,9 @@ const RULES: &[(&str, &str)] = &[
 
 /// Whether `scope` is `prefix` or a sub-scope of it.
 fn has_prefix(scope: &str, prefix: &str) -> bool {
-    scope.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    scope
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// The rustpy-highlight tag name for a token's scopes (outermost first, as
@@ -83,10 +85,12 @@ fn has_prefix(scope: &str, prefix: &str) -> bool {
 /// decorators, other `entity.name.<kind>` type names as classes, attribute
 /// and object keys as keys, and `entity.name.section` as a heading.
 pub fn scope_to_tag(scopes: &[String]) -> Option<&'static str> {
-    scopes
-        .iter()
-        .rev()
-        .find_map(|scope| RULES.iter().find(|(prefix, _)| has_prefix(scope, prefix)).map(|(_, tag)| *tag))
+    scopes.iter().rev().find_map(|scope| {
+        RULES
+            .iter()
+            .find(|(prefix, _)| has_prefix(scope, prefix))
+            .map(|(_, tag)| *tag)
+    })
 }
 
 #[cfg(test)]
@@ -99,35 +103,103 @@ mod tests {
 
     #[test]
     fn standard_prefixes() {
-        assert_eq!(tag(&["source.rust", "keyword.control.rust"]), Some("Keyword"));
-        assert_eq!(tag(&["source.rust", "keyword.operator.arithmetic.rust"]), Some("Operator"));
-        assert_eq!(tag(&["source.js", "keyword.operator.new.js"]), Some("Keyword"));
-        assert_eq!(tag(&["source.rust", "string.quoted.double.rust"]), Some("String"));
-        assert_eq!(tag(&["source.rust", "comment.line.double-slash.rust"]), Some("Comment"));
-        assert_eq!(tag(&["source.rust", "constant.numeric.decimal.rust"]), Some("Number"));
-        assert_eq!(tag(&["source.rust", "entity.name.function.rust"]), Some("FunctionDefinition"));
-        assert_eq!(tag(&["source.rust", "entity.name.type.struct.rust"]), Some("ClassDefinition"));
-        assert_eq!(tag(&["source.python", "meta.decorator.python"]), Some("Decorator"));
-        assert_eq!(tag(&["source.python", "entity.name.function.decorator.python"]), Some("Decorator"));
-        assert_eq!(tag(&["source.python", "support.function.builtin.python"]), Some("Builtin"));
-        assert_eq!(tag(&["text.html.basic", "entity.name.tag.html"]), Some("Tag"));
-        assert_eq!(tag(&["source.json", "support.type.property-name.json"]), Some("Key"));
-        assert_eq!(tag(&["source.shell", "variable.other.normal.shell"]), Some("Variable"));
-        assert_eq!(tag(&["text.html.markdown", "markup.underline.link.markdown"]), Some("Link"));
-        assert_eq!(tag(&["text.html.markdown", "markup.heading.markdown"]), Some("Heading"));
+        assert_eq!(
+            tag(&["source.rust", "keyword.control.rust"]),
+            Some("Keyword")
+        );
+        assert_eq!(
+            tag(&["source.rust", "keyword.operator.arithmetic.rust"]),
+            Some("Operator")
+        );
+        assert_eq!(
+            tag(&["source.js", "keyword.operator.new.js"]),
+            Some("Keyword")
+        );
+        assert_eq!(
+            tag(&["source.rust", "string.quoted.double.rust"]),
+            Some("String")
+        );
+        assert_eq!(
+            tag(&["source.rust", "comment.line.double-slash.rust"]),
+            Some("Comment")
+        );
+        assert_eq!(
+            tag(&["source.rust", "constant.numeric.decimal.rust"]),
+            Some("Number")
+        );
+        assert_eq!(
+            tag(&["source.rust", "entity.name.function.rust"]),
+            Some("FunctionDefinition")
+        );
+        assert_eq!(
+            tag(&["source.rust", "entity.name.type.struct.rust"]),
+            Some("ClassDefinition")
+        );
+        assert_eq!(
+            tag(&["source.python", "meta.decorator.python"]),
+            Some("Decorator")
+        );
+        assert_eq!(
+            tag(&["source.python", "entity.name.function.decorator.python"]),
+            Some("Decorator")
+        );
+        assert_eq!(
+            tag(&["source.python", "support.function.builtin.python"]),
+            Some("Builtin")
+        );
+        assert_eq!(
+            tag(&["text.html.basic", "entity.name.tag.html"]),
+            Some("Tag")
+        );
+        assert_eq!(
+            tag(&["source.json", "support.type.property-name.json"]),
+            Some("Key")
+        );
+        assert_eq!(
+            tag(&["source.shell", "variable.other.normal.shell"]),
+            Some("Variable")
+        );
+        assert_eq!(
+            tag(&["text.html.markdown", "markup.underline.link.markdown"]),
+            Some("Link")
+        );
+        assert_eq!(
+            tag(&["text.html.markdown", "markup.heading.markdown"]),
+            Some("Heading")
+        );
         assert_eq!(tag(&["source.rust", "storage.type.rust"]), Some("Keyword"));
-        assert_eq!(tag(&["source.python", "constant.language.python"]), Some("Keyword"));
+        assert_eq!(
+            tag(&["source.python", "constant.language.python"]),
+            Some("Keyword")
+        );
     }
 
     #[test]
     fn innermost_meaningful_scope_wins() {
-        let s = ["source.rust", "string.quoted.double.rust", "punctuation.definition.string.begin.rust"];
+        let s = [
+            "source.rust",
+            "string.quoted.double.rust",
+            "punctuation.definition.string.begin.rust",
+        ];
         assert_eq!(tag(&s), Some("String"));
-        let s = ["source.js", "string.template.js", "meta.template.expression.js", "variable.other.readwrite.js"];
+        let s = [
+            "source.js",
+            "string.template.js",
+            "meta.template.expression.js",
+            "variable.other.readwrite.js",
+        ];
         assert_eq!(tag(&s), Some("Variable"));
-        let s = ["text.html.markdown", "markup.heading.markdown", "entity.name.section.markdown"];
+        let s = [
+            "text.html.markdown",
+            "markup.heading.markdown",
+            "entity.name.section.markdown",
+        ];
         assert_eq!(tag(&s), Some("Heading"));
-        let s = ["source.c", "comment.block.c", "punctuation.definition.comment.c"];
+        let s = [
+            "source.c",
+            "comment.block.c",
+            "punctuation.definition.comment.c",
+        ];
         assert_eq!(tag(&s), Some("Comment"));
     }
 
@@ -135,7 +207,14 @@ mod tests {
     fn unknown_and_partial_segments() {
         assert_eq!(tag(&["source.rust"]), None);
         assert_eq!(tag(&[]), None);
-        assert_eq!(tag(&["source.x", "meta.block.x", "punctuation.section.block.begin.x"]), None);
+        assert_eq!(
+            tag(&[
+                "source.x",
+                "meta.block.x",
+                "punctuation.section.block.begin.x"
+            ]),
+            None
+        );
         assert_eq!(tag(&["source.x", "keywords.x"]), None);
         assert_eq!(tag(&["source.x", "strings"]), None);
         assert_eq!(tag(&["source.x", "keyword"]), Some("Keyword"));

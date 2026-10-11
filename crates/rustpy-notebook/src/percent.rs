@@ -74,7 +74,11 @@ pub(crate) fn from_py(script: &str) -> Notebook {
             if let Some(done) = current.take() {
                 push_cell(&mut nb, done.kind, done.title, &done.lines);
             }
-            current = Some(Pending { kind, title, lines: Vec::new() });
+            current = Some(Pending {
+                kind,
+                title,
+                lines: Vec::new(),
+            });
         } else {
             match &mut current {
                 Some(pending) => pending.lines.push(line),
@@ -96,7 +100,11 @@ fn push_cell(nb: &mut Notebook, kind: CellKind, title: Option<String>, lines: &[
     let body = trim_blank_lines(lines);
     let source = match kind {
         CellKind::Code => body.join("\n"),
-        _ => body.iter().map(|l| uncomment(l)).collect::<Vec<_>>().join("\n"),
+        _ => body
+            .iter()
+            .map(|l| uncomment(l))
+            .collect::<Vec<_>>()
+            .join("\n"),
     };
     let mut cell = Cell::new(kind, source);
     if let Some(title) = title {
@@ -107,8 +115,14 @@ fn push_cell(nb: &mut Notebook, kind: CellKind, title: Option<String>, lines: &[
 }
 
 fn trim_blank_lines<'a, 'b>(lines: &'b [&'a str]) -> &'b [&'a str] {
-    let start = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(lines.len());
-    let end = lines.iter().rposition(|l| !l.trim().is_empty()).map_or(start, |i| i + 1);
+    let start = lines
+        .iter()
+        .position(|l| !l.trim().is_empty())
+        .unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map_or(start, |i| i + 1);
     &lines[start..end]
 }
 
@@ -125,13 +139,20 @@ fn uncomment(line: &str) -> &str {
 
 /// For a cell marker line, the cell type and title.
 fn parse_marker(line: &str) -> Option<(CellKind, Option<String>)> {
-    let rest = line.strip_prefix('#')?.trim_start_matches([' ', '\t']).strip_prefix("%%")?;
+    let rest = line
+        .strip_prefix('#')?
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix("%%")?;
     if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
         return None; // `# %%time`: a commented-out cell magic
     }
     let rest = rest.trim();
     let lower = rest.to_ascii_lowercase();
-    for (tag, kind) in [("[markdown]", CellKind::Markdown), ("[md]", CellKind::Markdown), ("[raw]", CellKind::Raw)] {
+    for (tag, kind) in [
+        ("[markdown]", CellKind::Markdown),
+        ("[md]", CellKind::Markdown),
+        ("[raw]", CellKind::Raw),
+    ] {
         if let Some(pos) = lower.find(tag) {
             // ASCII lowercasing keeps byte offsets, so `pos` is valid in `rest` too.
             let title = format!("{} {}", rest[..pos].trim(), rest[pos + tag.len()..].trim());
@@ -153,10 +174,19 @@ mod tests {
     fn markers() {
         assert_eq!(parse_marker("# %%"), Some((CellKind::Code, None)));
         assert_eq!(parse_marker("#%%"), Some((CellKind::Code, None)));
-        assert_eq!(parse_marker("# %% Load data  "), Some((CellKind::Code, Some("Load data".into()))));
-        assert_eq!(parse_marker("# %% [markdown]"), Some((CellKind::Markdown, None)));
+        assert_eq!(
+            parse_marker("# %% Load data  "),
+            Some((CellKind::Code, Some("Load data".into())))
+        );
+        assert_eq!(
+            parse_marker("# %% [markdown]"),
+            Some((CellKind::Markdown, None))
+        );
         assert_eq!(parse_marker("# %% [MD]"), Some((CellKind::Markdown, None)));
-        assert_eq!(parse_marker("# %% Intro [markdown] tags=[\"x\"]"), Some((CellKind::Markdown, Some("Intro tags=[\"x\"]".into()))));
+        assert_eq!(
+            parse_marker("# %% Intro [markdown] tags=[\"x\"]"),
+            Some((CellKind::Markdown, Some("Intro tags=[\"x\"]".into())))
+        );
         assert_eq!(parse_marker("# %% [raw]"), Some((CellKind::Raw, None)));
         assert_eq!(parse_marker("# %%time"), None);
         assert_eq!(parse_marker("    # %%"), None);

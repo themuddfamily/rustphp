@@ -408,7 +408,17 @@ impl fmt::Display for Action {
 /// Whether `key` is a modifier on its own (egui reports Shift, Ctrl, Alt and
 /// Super presses as keys too): a shortcut being recorded waits for the real key.
 pub fn is_modifier_key(key: Key) -> bool {
-    matches!(key, Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight)
+    matches!(
+        key,
+        Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::SuperLeft
+            | Key::SuperRight
+    )
 }
 
 /// A key with modifiers, e.g. `Ctrl+Shift+Z`.
@@ -422,12 +432,22 @@ pub struct KeyChord {
 
 impl KeyChord {
     pub fn new(key: Key, mods: Modifiers) -> Self {
-        Self { key, ctrl: mods.ctrl || mods.mac_cmd || mods.command, alt: mods.alt, shift: mods.shift }
+        Self {
+            key,
+            ctrl: mods.ctrl || mods.mac_cmd || mods.command,
+            alt: mods.alt,
+            shift: mods.shift,
+        }
     }
 
     /// Parses `"Ctrl+Shift+Z"`, `"Alt+Num1"`, `"F3"`, `"Ctrl+Slash"`.
     pub fn parse(s: &str) -> Option<Self> {
-        let mut chord = Self { key: Key::Escape, ctrl: false, alt: false, shift: false };
+        let mut chord = Self {
+            key: Key::Escape,
+            ctrl: false,
+            alt: false,
+            shift: false,
+        };
         let mut key = None;
         for part in s.split('+') {
             match part.to_ascii_lowercase().as_str() {
@@ -435,8 +455,12 @@ impl KeyChord {
                 "alt" | "option" => chord.alt = true,
                 "shift" => chord.shift = true,
                 _ => {
-                    let name = part.strip_prefix("Num").filter(|r| r.len() == 1 && r.chars().all(|c| c.is_ascii_digit())).unwrap_or(part);
-                    key = Key::from_name(name).or_else(|| Key::from_name(&name.to_ascii_uppercase()));
+                    let name = part
+                        .strip_prefix("Num")
+                        .filter(|r| r.len() == 1 && r.chars().all(|c| c.is_ascii_digit()))
+                        .unwrap_or(part);
+                    key =
+                        Key::from_name(name).or_else(|| Key::from_name(&name.to_ascii_uppercase()));
                 }
             }
         }
@@ -494,24 +518,47 @@ const PRESETS: &[(&str, &str)] = &[
     ("macOS", include_str!("../assets/keymaps/macos.json")),
     ("VS Code", include_str!("../assets/keymaps/vscode.json")),
     ("Eclipse", include_str!("../assets/keymaps/eclipse.json")),
-    ("Sublime Text", include_str!("../assets/keymaps/sublime.json")),
+    (
+        "Sublime Text",
+        include_str!("../assets/keymaps/sublime.json"),
+    ),
 ];
 
 impl Keymap {
     /// Names offered in Settings › Keymap.
     pub fn preset_names() -> Vec<&'static str> {
-        std::iter::once("Default").chain(PRESETS.iter().map(|(n, _)| *n)).collect()
+        std::iter::once("Default")
+            .chain(PRESETS.iter().map(|(n, _)| *n))
+            .collect()
     }
 
     /// `name`'s preset (Default when unknown or empty).
     pub fn preset(name: &str) -> Keymap {
-        let Some((pname, json)) = PRESETS.iter().find(|(n, _)| *n == name) else { return Self::default_keymap() };
+        let Some((pname, json)) = PRESETS.iter().find(|(n, _)| *n == name) else {
+            return Self::default_keymap();
+        };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
             log::warn!("keymap preset {pname} is not valid JSON");
             return Self::default_keymap();
         };
-        let bindings: Vec<(&str, Vec<&str>)> = v["bindings"].as_object().into_iter().flatten().map(|(id, shortcuts)| (id.as_str(), shortcuts.as_array().into_iter().flatten().filter_map(|s| s.as_str()).collect())).collect();
-        let (km, problems) = Self::from_bindings(pname, bindings.iter().map(|(id, s)| (*id, s.as_slice())));
+        let bindings: Vec<(&str, Vec<&str>)> = v["bindings"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, shortcuts)| {
+                (
+                    id.as_str(),
+                    shortcuts
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|s| s.as_str())
+                        .collect(),
+                )
+            })
+            .collect();
+        let (km, problems) =
+            Self::from_bindings(pname, bindings.iter().map(|(id, s)| (*id, s.as_slice())));
         for p in problems {
             log::warn!("keymap preset {pname}: {p}");
         }
@@ -522,7 +569,10 @@ impl Keymap {
     /// exactly the given shortcuts (an empty list unbinds it). Returns the
     /// keymap and what could not be applied (unknown action ids, shortcuts
     /// that do not parse). Used for the bundled presets and plugin keymaps.
-    pub fn from_bindings<'a, S: AsRef<str> + 'a>(name: &str, bindings: impl IntoIterator<Item = (&'a str, &'a [S])>) -> (Keymap, Vec<String>) {
+    pub fn from_bindings<'a, S: AsRef<str> + 'a>(
+        name: &str,
+        bindings: impl IntoIterator<Item = (&'a str, &'a [S])>,
+    ) -> (Keymap, Vec<String>) {
         let mut km = Self::default_keymap();
         let mut problems = Vec::new();
         for (id, shortcuts) in bindings {
@@ -534,7 +584,10 @@ impl Keymap {
             for s in shortcuts {
                 match KeyChord::parse(s.as_ref()) {
                     Some(chord) => km.bind(chord, action),
-                    None => problems.push(format!("cannot parse the shortcut {:?} of {id}", s.as_ref())),
+                    None => problems.push(format!(
+                        "cannot parse the shortcut {:?} of {id}",
+                        s.as_ref()
+                    )),
                 }
             }
         }
@@ -546,7 +599,10 @@ impl Keymap {
 
     /// The PyCharm *Default* keymap for Windows/Linux.
     pub fn default_keymap() -> Keymap {
-        let mut km = Keymap { name: "Default".into(), ..Default::default() };
+        let mut km = Keymap {
+            name: "Default".into(),
+            ..Default::default()
+        };
         for &action in Action::ALL {
             for s in action.default_shortcuts() {
                 if let Some(chord) = KeyChord::parse(s) {
@@ -621,7 +677,17 @@ impl Keymap {
     /// `Settings::custom_shortcuts`: `(action id, shortcuts)` for every action
     /// whose shortcuts differ; an empty list unbinds the action.
     pub fn overrides_from(&self, base: &Keymap) -> Vec<(String, Vec<String>)> {
-        Action::ALL.iter().copied().filter(|a| !self.same_shortcuts(base, *a)).map(|a| (a.id().to_string(), self.shortcuts(a).iter().map(|c| c.to_string()).collect())).collect()
+        Action::ALL
+            .iter()
+            .copied()
+            .filter(|a| !self.same_shortcuts(base, *a))
+            .map(|a| {
+                (
+                    a.id().to_string(),
+                    self.shortcuts(a).iter().map(|c| c.to_string()).collect(),
+                )
+            })
+            .collect()
     }
 
     /// Applies stored overrides (see [`Keymap::overrides_from`]) on top of this keymap.
@@ -654,18 +720,30 @@ impl Keymap {
 
     /// Settings › Keymap › Export: the preset and the user's changes on top of it.
     pub fn export_json(preset: &str, overrides: &[(String, Vec<String>)]) -> String {
-        let bindings: serde_json::Map<String, serde_json::Value> = overrides.iter().map(|(id, chords)| (id.clone(), serde_json::json!(chords))).collect();
+        let bindings: serde_json::Map<String, serde_json::Value> = overrides
+            .iter()
+            .map(|(id, chords)| (id.clone(), serde_json::json!(chords)))
+            .collect();
         let doc = serde_json::json!({ "format": KEYMAP_FORMAT, "version": 1, "parent": if preset.is_empty() { "Default" } else { preset }, "bindings": bindings });
         serde_json::to_string_pretty(&doc).unwrap_or_default()
     }
 
     /// Settings › Keymap › Import: `(preset, overrides, skipped entries)` from an
     /// exported keymap (a preset file's `bindings` map is accepted too).
-    pub fn import_json(text: &str) -> Result<(String, rustpy_settings::ShortcutOverrides, Vec<String>), String> {
-        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not a JSON keymap: {e}"))?;
-        let bindings = v["bindings"].as_object().ok_or("the file has no \"bindings\" object")?;
+    pub fn import_json(
+        text: &str,
+    ) -> Result<(String, rustpy_settings::ShortcutOverrides, Vec<String>), String> {
+        let v: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| format!("not a JSON keymap: {e}"))?;
+        let bindings = v["bindings"]
+            .as_object()
+            .ok_or("the file has no \"bindings\" object")?;
         let parent = v["parent"].as_str().unwrap_or("Default");
-        let preset = if Self::preset_names().contains(&parent) { parent.to_string() } else { "Default".to_string() };
+        let preset = if Self::preset_names().contains(&parent) {
+            parent.to_string()
+        } else {
+            "Default".to_string()
+        };
         let mut overrides = Vec::new();
         let mut skipped = Vec::new();
         for (id, chords) in bindings {
@@ -692,17 +770,32 @@ impl Keymap {
     /// Looks up a key event by its logical key, then by its physical key, so
     /// a binding like `Ctrl+Shift+Slash` still matches when the keyboard
     /// layout reports the shifted symbol (`?`).
-    pub fn lookup_key(&self, key: Key, physical_key: Option<Key>, mods: Modifiers) -> Option<Action> {
-        self.lookup(KeyChord::new(key, mods)).or_else(|| physical_key.filter(|p| *p != key).and_then(|p| self.lookup(KeyChord::new(p, mods))))
+    pub fn lookup_key(
+        &self,
+        key: Key,
+        physical_key: Option<Key>,
+        mods: Modifiers,
+    ) -> Option<Action> {
+        self.lookup(KeyChord::new(key, mods)).or_else(|| {
+            physical_key
+                .filter(|p| *p != key)
+                .and_then(|p| self.lookup(KeyChord::new(p, mods)))
+        })
     }
 
     pub fn shortcuts(&self, action: Action) -> &[KeyChord] {
-        self.by_action.get(&action).map(Vec::as_slice).unwrap_or(&[])
+        self.by_action
+            .get(&action)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// First shortcut rendered for menus, e.g. `"Ctrl+S"`.
     pub fn shortcut_text(&self, action: Action) -> String {
-        self.shortcuts(action).first().map(|c| c.to_string()).unwrap_or_default()
+        self.shortcuts(action)
+            .first()
+            .map(|c| c.to_string())
+            .unwrap_or_default()
     }
 }
 
@@ -713,7 +806,15 @@ mod tests {
     #[test]
     fn parses_and_displays_chords() {
         let c = KeyChord::parse("Ctrl+Shift+Z").unwrap();
-        assert_eq!(c, KeyChord { key: Key::Z, ctrl: true, alt: false, shift: true });
+        assert_eq!(
+            c,
+            KeyChord {
+                key: Key::Z,
+                ctrl: true,
+                alt: false,
+                shift: true
+            }
+        );
         assert_eq!(c.to_string(), "Ctrl+Shift+Z");
         assert_eq!(KeyChord::parse("Alt+Num1").unwrap().key, Key::Num1);
         assert_eq!(KeyChord::parse("Ctrl+Slash").unwrap().key, Key::Slash);
@@ -727,9 +828,13 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(json).expect("valid JSON");
             let mut seen = std::collections::HashMap::new();
             for (id, shortcuts) in v["bindings"].as_object().expect("bindings") {
-                assert!(Keymap::action_by_id(id).is_some(), "{name}: unknown action id {id}");
+                assert!(
+                    Keymap::action_by_id(id).is_some(),
+                    "{name}: unknown action id {id}"
+                );
                 for s in shortcuts.as_array().unwrap() {
-                    let chord = KeyChord::parse(s.as_str().unwrap()).unwrap_or_else(|| panic!("{name}: cannot parse {s}"));
+                    let chord = KeyChord::parse(s.as_str().unwrap())
+                        .unwrap_or_else(|| panic!("{name}: cannot parse {s}"));
                     if let Some(other) = seen.insert(chord, id.clone()) {
                         panic!("{name}: {s} is assigned to both {other} and {id}");
                     }
@@ -740,13 +845,23 @@ mod tests {
             for (id, shortcuts) in v["bindings"].as_object().unwrap() {
                 let a = Keymap::action_by_id(id).unwrap();
                 for s in shortcuts.as_array().unwrap() {
-                    assert_eq!(km.lookup(KeyChord::parse(s.as_str().unwrap()).unwrap()), Some(a), "{name}: {s} should run {id}");
+                    assert_eq!(
+                        km.lookup(KeyChord::parse(s.as_str().unwrap()).unwrap()),
+                        Some(a),
+                        "{name}: {s} should run {id}"
+                    );
                 }
             }
         }
         let vs = Keymap::preset("VS Code");
-        assert_eq!(vs.lookup(KeyChord::parse("Ctrl+P").unwrap()), Some(Action::GoToFile));
-        assert_eq!(vs.lookup(KeyChord::parse("F2").unwrap()), Some(Action::Rename));
+        assert_eq!(
+            vs.lookup(KeyChord::parse("Ctrl+P").unwrap()),
+            Some(Action::GoToFile)
+        );
+        assert_eq!(
+            vs.lookup(KeyChord::parse("F2").unwrap()),
+            Some(Action::Rename)
+        );
         assert_eq!(Keymap::preset("").name, "Default");
     }
 
@@ -754,37 +869,82 @@ mod tests {
     fn a_preset_is_its_own_default_and_reset_goes_back_to_it() {
         let mut vs = Keymap::preset("VS Code");
         // Picking a preset is not a user change.
-        let custom: Vec<Action> = Action::ALL.iter().copied().filter(|a| !vs.is_default(*a)).collect();
+        let custom: Vec<Action> = Action::ALL
+            .iter()
+            .copied()
+            .filter(|a| !vs.is_default(*a))
+            .collect();
         assert!(custom.is_empty(), "{custom:?}");
-        assert_eq!(vs.preset_shortcuts(Action::GoToFile), &[KeyChord::parse("Ctrl+P").unwrap()]);
+        assert_eq!(
+            vs.preset_shortcuts(Action::GoToFile),
+            &[KeyChord::parse("Ctrl+P").unwrap()]
+        );
         // A change is measured against the preset ...
         vs.clear_action(Action::CloseProject);
-        vs.bind(KeyChord::parse("Ctrl+Alt+Shift+K").unwrap(), Action::CloseProject);
-        let custom: Vec<Action> = Action::ALL.iter().copied().filter(|a| !vs.is_default(*a)).collect();
+        vs.bind(
+            KeyChord::parse("Ctrl+Alt+Shift+K").unwrap(),
+            Action::CloseProject,
+        );
+        let custom: Vec<Action> = Action::ALL
+            .iter()
+            .copied()
+            .filter(|a| !vs.is_default(*a))
+            .collect();
         assert_eq!(custom, [Action::CloseProject]);
         // ... and Reset restores the preset's binding, not PyCharm's default.
         vs.bind(KeyChord::parse("Ctrl+P").unwrap(), Action::CloseProject);
         assert!(!vs.is_default(Action::GoToFile), "Ctrl+P was moved away");
         vs.reset_action(Action::GoToFile);
-        assert_eq!(vs.lookup(KeyChord::parse("Ctrl+P").unwrap()), Some(Action::GoToFile));
+        assert_eq!(
+            vs.lookup(KeyChord::parse("Ctrl+P").unwrap()),
+            Some(Action::GoToFile)
+        );
         assert!(vs.is_default(Action::GoToFile));
         vs.reset_action(Action::CloseProject);
         assert!(vs.is_default(Action::CloseProject));
         let def = Keymap::default_keymap();
         assert!(Action::ALL.iter().all(|a| def.is_default(*a)));
-        assert_eq!(def.preset_shortcuts(Action::ParameterInfo), &[KeyChord::parse("Ctrl+P").unwrap()]);
+        assert_eq!(
+            def.preset_shortcuts(Action::ParameterInfo),
+            &[KeyChord::parse("Ctrl+P").unwrap()]
+        );
     }
 
     #[test]
     fn keymaps_from_bindings_layer_over_default() {
-        let bindings: Vec<(&str, Vec<String>)> = vec![("$Copy", vec!["Alt+W".into()]), ("GotoLine", Vec::new()), ("Nope", vec!["F1".into()]), ("Run", vec!["Ctrl+Nope".into(), "Ctrl+F5".into()])];
-        let (km, problems) = Keymap::from_bindings("Mine", bindings.iter().map(|(id, s)| (*id, s.as_slice())));
+        let bindings: Vec<(&str, Vec<String>)> = vec![
+            ("$Copy", vec!["Alt+W".into()]),
+            ("GotoLine", Vec::new()),
+            ("Nope", vec!["F1".into()]),
+            ("Run", vec!["Ctrl+Nope".into(), "Ctrl+F5".into()]),
+        ];
+        let (km, problems) =
+            Keymap::from_bindings("Mine", bindings.iter().map(|(id, s)| (*id, s.as_slice())));
         assert_eq!(km.name, "Mine");
-        assert_eq!(km.shortcuts(Action::Copy), [KeyChord::parse("Alt+W").unwrap()]);
-        assert!(km.shortcuts(Action::GoToLine).is_empty(), "an empty list unbinds");
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+F5").unwrap()), Some(Action::Run));
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+S").unwrap()), Some(Action::Save), "unlisted actions keep Default");
-        assert_eq!(problems, ["unknown action id Nope", "cannot parse the shortcut \"Ctrl+Nope\" of Run"]);
+        assert_eq!(
+            km.shortcuts(Action::Copy),
+            [KeyChord::parse("Alt+W").unwrap()]
+        );
+        assert!(
+            km.shortcuts(Action::GoToLine).is_empty(),
+            "an empty list unbinds"
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+F5").unwrap()),
+            Some(Action::Run)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+S").unwrap()),
+            Some(Action::Save),
+            "unlisted actions keep Default"
+        );
+        assert_eq!(
+            problems,
+            [
+                "unknown action id Nope",
+                "cannot parse the shortcut \"Ctrl+Nope\" of Run"
+            ]
+        );
     }
 
     #[test]
@@ -800,7 +960,13 @@ mod tests {
         let overrides = km.overrides_from(&base);
         let mut sorted = overrides.clone();
         sorted.sort();
-        assert_eq!(sorted, vec![("GotoFile".to_string(), vec![]), ("SaveDocument".to_string(), vec!["Ctrl+P".to_string()])]);
+        assert_eq!(
+            sorted,
+            vec![
+                ("GotoFile".to_string(), vec![]),
+                ("SaveDocument".to_string(), vec!["Ctrl+P".to_string()])
+            ]
+        );
         let mut again = Keymap::preset("VS Code");
         again.apply_overrides(&overrides);
         for &a in Action::ALL {
@@ -810,7 +976,12 @@ mod tests {
 
     #[test]
     fn modifier_presses_are_not_shortcuts() {
-        for k in [Key::ControlLeft, Key::ShiftRight, Key::AltLeft, Key::SuperLeft] {
+        for k in [
+            Key::ControlLeft,
+            Key::ShiftRight,
+            Key::AltLeft,
+            Key::SuperLeft,
+        ] {
             assert!(is_modifier_key(k), "{k:?}");
         }
         for k in [Key::F, Key::Escape, Key::F12, Key::Backspace] {
@@ -824,8 +995,18 @@ mod tests {
         let chord = KeyChord::parse("Ctrl+Shift+F").unwrap();
         let owner = km.lookup(chord).expect("Ctrl+Shift+F is bound by default");
         assert_eq!(km.conflict(chord, Action::CloseProject), Some(owner));
-        assert_eq!(km.conflict(chord, owner), None, "re-assigning to the owner is no conflict");
-        assert_eq!(km.conflict(KeyChord::parse("Ctrl+Alt+Shift+F12").unwrap(), Action::CloseProject), None);
+        assert_eq!(
+            km.conflict(chord, owner),
+            None,
+            "re-assigning to the owner is no conflict"
+        );
+        assert_eq!(
+            km.conflict(
+                KeyChord::parse("Ctrl+Alt+Shift+F12").unwrap(),
+                Action::CloseProject
+            ),
+            None
+        );
         assert_eq!(km.set_shortcut(Action::CloseProject, chord), Some(owner));
         assert_eq!(km.lookup(chord), Some(Action::CloseProject));
         assert!(!km.shortcuts(owner).contains(&chord));
@@ -853,9 +1034,15 @@ mod tests {
             assert!(again.same_shortcuts(&km, a), "{a:?}");
         }
         // Unknown actions and shortcuts are reported, a missing parent means Default.
-        let (preset, imported, skipped) = Keymap::import_json(r#"{"bindings": {"Bogus": ["Ctrl+B"], "SaveAll": ["Ctrl+Nope", "Ctrl+Alt+A"]}}"#).unwrap();
+        let (preset, imported, skipped) = Keymap::import_json(
+            r#"{"bindings": {"Bogus": ["Ctrl+B"], "SaveAll": ["Ctrl+Nope", "Ctrl+Alt+A"]}}"#,
+        )
+        .unwrap();
         assert_eq!(preset, "Default");
-        assert_eq!(imported, vec![("SaveAll".to_string(), vec!["Ctrl+Alt+A".to_string()])]);
+        assert_eq!(
+            imported,
+            vec![("SaveAll".to_string(), vec!["Ctrl+Alt+A".to_string()])]
+        );
         assert_eq!(skipped.len(), 2, "{skipped:?}");
         assert!(Keymap::import_json("[1, 2]").is_err());
     }
@@ -863,26 +1050,77 @@ mod tests {
     #[test]
     fn default_keymap_resolves_core_actions() {
         let km = Keymap::default_keymap();
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+S").unwrap()), Some(Action::Save));
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+Z").unwrap()), Some(Action::Redo));
-        assert_eq!(km.lookup(KeyChord::parse("Shift+F10").unwrap()), Some(Action::Run));
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+F5").unwrap()), Some(Action::Rerun));
-        assert_eq!(km.lookup(KeyChord::parse("Alt+Shift+F9").unwrap()), Some(Action::ChooseDebugConfiguration));
-        assert!(km.shortcuts(Action::RunAnything).is_empty(), "double Ctrl is detected by the app, not bound as a chord");
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+S").unwrap()),
+            Some(Action::Save)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+Shift+Z").unwrap()),
+            Some(Action::Redo)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Shift+F10").unwrap()),
+            Some(Action::Run)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+F5").unwrap()),
+            Some(Action::Rerun)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Alt+Shift+F9").unwrap()),
+            Some(Action::ChooseDebugConfiguration)
+        );
+        assert!(
+            km.shortcuts(Action::RunAnything).is_empty(),
+            "double Ctrl is detected by the app, not bound as a chord"
+        );
         // PyCharm's debugger chords.
-        for (chord, action) in [("Shift+F7", Action::SmartStepInto), ("Alt+F10", Action::ShowExecutionPoint), ("Ctrl+Alt+F8", Action::QuickEvaluateExpression), ("Ctrl+Alt+Shift+F8", Action::ToggleTemporaryLineBreakpoint), ("Alt+F9", Action::RunToCursor)] {
-            assert_eq!(km.lookup(KeyChord::parse(chord).unwrap()), Some(action), "{chord}");
+        for (chord, action) in [
+            ("Shift+F7", Action::SmartStepInto),
+            ("Alt+F10", Action::ShowExecutionPoint),
+            ("Ctrl+Alt+F8", Action::QuickEvaluateExpression),
+            ("Ctrl+Alt+Shift+F8", Action::ToggleTemporaryLineBreakpoint),
+            ("Alt+F9", Action::RunToCursor),
+        ] {
+            assert_eq!(
+                km.lookup(KeyChord::parse(chord).unwrap()),
+                Some(action),
+                "{chord}"
+            );
         }
         assert!(km.shortcuts(Action::Copy).len() >= 2);
-        assert_eq!(km.lookup(KeyChord::parse("Alt+Num1").unwrap()), Some(Action::ToggleProjectView));
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Alt+F7").unwrap()), Some(Action::ShowUsages));
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+T").unwrap()), Some(Action::GoToTest));
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Shift+B").unwrap()), Some(Action::GoToTypeDeclaration));
-        assert_eq!(km.lookup(KeyChord::parse("Alt+Shift+E").unwrap()), Some(Action::ExecuteInConsole));
+        assert_eq!(
+            km.lookup(KeyChord::parse("Alt+Num1").unwrap()),
+            Some(Action::ToggleProjectView)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+Alt+F7").unwrap()),
+            Some(Action::ShowUsages)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+Shift+T").unwrap()),
+            Some(Action::GoToTest)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+Shift+B").unwrap()),
+            Some(Action::GoToTypeDeclaration)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Alt+Shift+E").unwrap()),
+            Some(Action::ExecuteInConsole)
+        );
         // Next/Previous Change as in PyCharm (Clone Caret uses the double-Ctrl gesture).
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Alt+Shift+ArrowDown").unwrap()), Some(Action::VcsShowNextChangeMarker));
-        assert_eq!(km.lookup(KeyChord::parse("Ctrl+Alt+Shift+ArrowUp").unwrap()), Some(Action::VcsShowPrevChangeMarker));
-        assert!(km.is_default(Action::AddCaretAbove) && km.is_default(Action::VcsShowPrevChangeMarker));
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+Alt+Shift+ArrowDown").unwrap()),
+            Some(Action::VcsShowNextChangeMarker)
+        );
+        assert_eq!(
+            km.lookup(KeyChord::parse("Ctrl+Alt+Shift+ArrowUp").unwrap()),
+            Some(Action::VcsShowPrevChangeMarker)
+        );
+        assert!(
+            km.is_default(Action::AddCaretAbove) && km.is_default(Action::VcsShowPrevChangeMarker)
+        );
         // Every action id must be unique.
         let mut ids: Vec<_> = Action::ALL.iter().map(|a| a.id()).collect();
         ids.sort();
@@ -893,12 +1131,32 @@ mod tests {
     #[test]
     fn shifted_symbols_fall_back_to_the_physical_key() {
         let km = Keymap::default_keymap();
-        let ctrl_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::NONE };
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
         // US layout: Ctrl+Shift+/ arrives as `?` with the physical key `/`.
-        assert_eq!(km.lookup_key(Key::Questionmark, Some(Key::Slash), ctrl_shift), Some(Action::CommentBlock));
-        assert_eq!(km.lookup_key(Key::Plus, Some(Key::Equals), ctrl_shift), Some(Action::ExpandAll));
+        assert_eq!(
+            km.lookup_key(Key::Questionmark, Some(Key::Slash), ctrl_shift),
+            Some(Action::CommentBlock)
+        );
+        assert_eq!(
+            km.lookup_key(Key::Plus, Some(Key::Equals), ctrl_shift),
+            Some(Action::ExpandAll)
+        );
         // A bound logical chord wins over the physical key.
-        assert_eq!(km.lookup_key(Key::Slash, Some(Key::Num7), Modifiers { ctrl: true, ..Modifiers::NONE }), Some(Action::CommentLine));
+        assert_eq!(
+            km.lookup_key(
+                Key::Slash,
+                Some(Key::Num7),
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::NONE
+                }
+            ),
+            Some(Action::CommentLine)
+        );
         assert_eq!(km.lookup_key(Key::Questionmark, None, ctrl_shift), None);
     }
 }

@@ -15,18 +15,41 @@ pub(crate) enum Tok {
     Empty,
     Comment,
     /// `# language: de` (only before the feature). `code` is the code's range.
-    Language { code: Range<usize> },
-    Tags { tags: Vec<Range<usize>>, comment: Option<Range<usize>> },
+    Language {
+        code: Range<usize>,
+    },
+    Tags {
+        tags: Vec<Range<usize>>,
+        comment: Option<Range<usize>>,
+    },
     /// `Feature: name`. `keyword` covers the keyword and its colon.
-    Block { kind: BlockKind, keyword: Range<usize>, name: Range<usize> },
+    Block {
+        kind: BlockKind,
+        keyword: Range<usize>,
+        name: Range<usize>,
+    },
     /// `Given text`. `keyword` excludes the separating whitespace.
-    Step { keyword_type: StepKeyword, keyword: Range<usize>, text: Range<usize> },
-    DocOpen { fence: &'static str, delimiter: Range<usize>, media: Range<usize> },
+    Step {
+        keyword_type: StepKeyword,
+        keyword: Range<usize>,
+        text: Range<usize>,
+    },
+    DocOpen {
+        fence: &'static str,
+        delimiter: Range<usize>,
+        media: Range<usize>,
+    },
     DocLine,
-    DocClose { delimiter: Range<usize> },
+    DocClose {
+        delimiter: Range<usize>,
+    },
     /// `| a | b |`: trimmed cell contents. `header` marks the first row of a
     /// table; `examples` marks rows of an `Examples:` table.
-    Row { cells: Vec<Range<usize>>, header: bool, examples: bool },
+    Row {
+        cells: Vec<Range<usize>>,
+        header: bool,
+        examples: bool,
+    },
     Description,
     Other,
 }
@@ -72,7 +95,10 @@ pub(crate) fn line_bounds(src: &str) -> Vec<(usize, usize)> {
     let mut start = 0;
     let bytes = src.as_bytes();
     while start <= src.len() {
-        let nl = bytes[start..].iter().position(|&b| b == b'\n').map(|p| start + p);
+        let nl = bytes[start..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|p| start + p);
         let next = nl.map(|p| p + 1);
         let mut end = nl.unwrap_or(src.len());
         if end > start && bytes[end - 1] == b'\r' {
@@ -98,7 +124,11 @@ fn language_header(s: &str) -> Option<Range<usize>> {
     let t3 = t2.trim_start();
     let t4 = t3.strip_prefix(':')?;
     let code = t4.trim();
-    if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if code.is_empty()
+        || !code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return None;
     }
     let code_off = t_off + (t.len() - t4.len()) + (t4.len() - t4.trim_start().len());
@@ -187,7 +217,9 @@ pub(crate) fn scan(src: &str) -> Scan {
         let tok = if let Some(fence) = doc_fence {
             if trimmed == fence {
                 doc_fence = None;
-                Tok::DocClose { delimiter: indent..indent + fence.len() }
+                Tok::DocClose {
+                    delimiter: indent..indent + fence.len(),
+                }
             } else {
                 Tok::DocLine
             }
@@ -200,7 +232,9 @@ pub(crate) fn scan(src: &str) -> Scan {
                     let found = dialect(code);
                     dialect_ref = found.unwrap_or(default_dialect());
                     language = Some((code.to_string(), found.is_some()));
-                    Tok::Language { code: indent + r.start..indent + r.end }
+                    Tok::Language {
+                        code: indent + r.start..indent + r.end,
+                    }
                 }
                 _ => Tok::Comment,
             }
@@ -209,13 +243,21 @@ pub(crate) fn scan(src: &str) -> Scan {
             let (tags, comment) = tag_ranges(trimmed, indent);
             Tok::Tags { tags, comment }
         } else if trimmed.starts_with("\"\"\"") || trimmed.starts_with("```") {
-            let fence: &'static str = if trimmed.starts_with("\"\"\"") { "\"\"\"" } else { "```" };
+            let fence: &'static str = if trimmed.starts_with("\"\"\"") {
+                "\"\"\""
+            } else {
+                "```"
+            };
             doc_fence = Some(fence);
             in_table = false;
             let media = &trimmed[fence.len()..];
             let m_lead = media.len() - media.trim_start().len();
             let m_start = indent + fence.len() + m_lead;
-            Tok::DocOpen { fence, delimiter: indent..indent + fence.len(), media: m_start..m_start + media.trim().len() }
+            Tok::DocOpen {
+                fence,
+                delimiter: indent..indent + fence.len(),
+                media: m_start..m_start + media.trim().len(),
+            }
         } else if trimmed.starts_with('|') {
             let examples = block == Some(BlockKind::Examples);
             let header = !in_table;
@@ -223,7 +265,11 @@ pub(crate) fn scan(src: &str) -> Scan {
             if examples {
                 ctx = Ctx::Table;
             }
-            Tok::Row { cells: row_cells(trimmed, indent), header, examples }
+            Tok::Row {
+                cells: row_cells(trimmed, indent),
+                header,
+                examples,
+            }
         } else if let Some((kind, _kw, kw_len)) = dialect_ref.match_block(trimmed) {
             in_table = false;
             block = Some(kind);
@@ -231,17 +277,28 @@ pub(crate) fn scan(src: &str) -> Scan {
             let name = &trimmed[kw_len..];
             let n_lead = name.len() - name.trim_start().len();
             let n_start = indent + kw_len + n_lead;
-            Tok::Block { kind, keyword: indent..indent + kw_len, name: n_start..n_start + name.trim().len() }
+            Tok::Block {
+                kind,
+                keyword: indent..indent + kw_len,
+                name: n_start..n_start + name.trim().len(),
+            }
         } else {
             in_table = false;
-            let steps_allowed = matches!(block, Some(BlockKind::Background | BlockKind::Scenario | BlockKind::ScenarioOutline)) && matches!(ctx, Ctx::Header | Ctx::Steps);
+            let steps_allowed = matches!(
+                block,
+                Some(BlockKind::Background | BlockKind::Scenario | BlockKind::ScenarioOutline)
+            ) && matches!(ctx, Ctx::Header | Ctx::Steps);
             match dialect_ref.match_step(trimmed).filter(|_| steps_allowed) {
                 Some((keyword_type, kw_len)) => {
                     ctx = Ctx::Steps;
                     let rest = &trimmed[kw_len..];
                     let r_lead = rest.len() - rest.trim_start().len();
                     let t_start = indent + kw_len + r_lead;
-                    Tok::Step { keyword_type, keyword: indent..indent + kw_len, text: t_start..t_start + rest.trim().len() }
+                    Tok::Step {
+                        keyword_type,
+                        keyword: indent..indent + kw_len,
+                        text: t_start..t_start + rest.trim().len(),
+                    }
                 }
                 None if ctx == Ctx::Header => Tok::Description,
                 None => Tok::Other,
@@ -253,10 +310,22 @@ pub(crate) fn scan(src: &str) -> Scan {
         if !matches!(tok, Tok::Comment | Tok::Empty) {
             header_zone = false;
         }
-        lines.push(LineTok { line: idx, start, end, indent, trim_end, tok, outline: false });
+        lines.push(LineTok {
+            line: idx,
+            start,
+            end,
+            indent,
+            trim_end,
+            tok,
+            outline: false,
+        });
     }
     mark_outlines(&mut lines);
-    Scan { lines, dialect: dialect_ref, language }
+    Scan {
+        lines,
+        dialect: dialect_ref,
+        language,
+    }
 }
 
 /// Marks the lines of scenario outlines (outline keyword, or a scenario that
@@ -264,7 +333,13 @@ pub(crate) fn scan(src: &str) -> Scan {
 fn mark_outlines(lines: &mut [LineTok]) {
     let mut i = 0;
     while i < lines.len() {
-        let is_scenario = matches!(lines[i].tok, Tok::Block { kind: BlockKind::Scenario | BlockKind::ScenarioOutline, .. });
+        let is_scenario = matches!(
+            lines[i].tok,
+            Tok::Block {
+                kind: BlockKind::Scenario | BlockKind::ScenarioOutline,
+                ..
+            }
+        );
         if !is_scenario {
             i += 1;
             continue;
@@ -273,13 +348,22 @@ fn mark_outlines(lines: &mut [LineTok]) {
         let mut has_examples = false;
         while j < lines.len() {
             match &lines[j].tok {
-                Tok::Block { kind: BlockKind::Examples, .. } => has_examples = true,
+                Tok::Block {
+                    kind: BlockKind::Examples,
+                    ..
+                } => has_examples = true,
                 Tok::Block { .. } => break,
                 _ => {}
             }
             j += 1;
         }
-        let outline_kw = matches!(lines[i].tok, Tok::Block { kind: BlockKind::ScenarioOutline, .. });
+        let outline_kw = matches!(
+            lines[i].tok,
+            Tok::Block {
+                kind: BlockKind::ScenarioOutline,
+                ..
+            }
+        );
         if outline_kw || has_examples {
             for l in &mut lines[i..j] {
                 l.outline = true;
@@ -307,7 +391,13 @@ mod tests {
                 Tok::DocOpen { .. } => "doc-open".into(),
                 Tok::DocLine => "doc".into(),
                 Tok::DocClose { .. } => "doc-close".into(),
-                Tok::Row { header, examples, .. } => format!("row{}{}", if *header { ":header" } else { "" }, if *examples { ":ex" } else { "" }),
+                Tok::Row {
+                    header, examples, ..
+                } => format!(
+                    "row{}{}",
+                    if *header { ":header" } else { "" },
+                    if *examples { ":ex" } else { "" }
+                ),
                 Tok::Description => "description".into(),
                 Tok::Other => "other".into(),
             })
@@ -319,7 +409,23 @@ mod tests {
         let src = "# language: en\n@tag\nFeature: F\n  And this is description\n\n  Scenario: S\n    a description\n    Given x\n      | h |\n      | 1 |\n    And y\n      \"\"\"\n      Given inside doc\n      \"\"\"\n    stray text\n";
         assert_eq!(
             kinds(src),
-            vec!["language", "tags", "Feature", "description", "empty", "Scenario", "description", "step:Given", "row:header", "row", "step:And", "doc-open", "doc", "doc-close", "other"]
+            vec![
+                "language",
+                "tags",
+                "Feature",
+                "description",
+                "empty",
+                "Scenario",
+                "description",
+                "step:Given",
+                "row:header",
+                "row",
+                "step:And",
+                "doc-open",
+                "doc",
+                "doc-close",
+                "other"
+            ]
         );
     }
 
@@ -327,9 +433,24 @@ mod tests {
     fn examples_rows_and_outline_marking() {
         let src = "Feature: F\nScenario Outline: add <a>\n  When I add <a>\n  Examples:\n    | a |\n    | 1 |\nScenario: plain <x>\n  Given <x>\n";
         let s = scan(src);
-        assert_eq!(kinds(src), vec!["Feature", "ScenarioOutline", "step:When", "Examples", "row:header:ex", "row:ex", "Scenario", "step:Given"]);
+        assert_eq!(
+            kinds(src),
+            vec![
+                "Feature",
+                "ScenarioOutline",
+                "step:When",
+                "Examples",
+                "row:header:ex",
+                "row:ex",
+                "Scenario",
+                "step:Given"
+            ]
+        );
         let outline: Vec<bool> = s.lines.iter().map(|l| l.outline).collect();
-        assert_eq!(outline, vec![false, true, true, true, true, true, false, false]);
+        assert_eq!(
+            outline,
+            vec![false, true, true, true, true, true, false, false]
+        );
     }
 
     #[test]
@@ -343,8 +464,20 @@ mod tests {
         let s = scan("# language: de\nFunktionalität: Rechner\n  Szenario: Addieren\n    Angenommen ich habe 5\n");
         assert_eq!(s.dialect.code, "de");
         assert_eq!(s.language, Some(("de".to_string(), true)));
-        assert!(matches!(s.lines[1].tok, Tok::Block { kind: BlockKind::Feature, .. }));
-        assert!(matches!(s.lines[3].tok, Tok::Step { keyword_type: StepKeyword::Given, .. }));
+        assert!(matches!(
+            s.lines[1].tok,
+            Tok::Block {
+                kind: BlockKind::Feature,
+                ..
+            }
+        ));
+        assert!(matches!(
+            s.lines[3].tok,
+            Tok::Step {
+                keyword_type: StepKeyword::Given,
+                ..
+            }
+        ));
         // The header only counts before anything else.
         let late = scan("Feature: F\n# language: de\n");
         assert_eq!(late.dialect.code, "en");
@@ -358,7 +491,9 @@ mod tests {
     fn language_header_ranges() {
         let src = "  #  language :  fr  \n";
         let s = scan(src);
-        let Tok::Language { code } = &s.lines[0].tok else { panic!("{:?}", s.lines[0].tok) };
+        let Tok::Language { code } = &s.lines[0].tok else {
+            panic!("{:?}", s.lines[0].tok)
+        };
         assert_eq!(&src[code.clone()], "fr");
     }
 

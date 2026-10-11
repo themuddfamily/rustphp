@@ -171,12 +171,24 @@ pub fn buffer_text(screen: &mut vt100::Screen, start: BufferPos, end: BufferPos)
             screen.set_scrollback(offset);
         }
         let row = (line - (hist - offset)) as u16;
-        let c0 = if line == start.line { start.col.min(cols) } else { 0 };
-        let c1 = if line == end.line { end.col.min(cols) } else { cols };
+        let c0 = if line == start.line {
+            start.col.min(cols)
+        } else {
+            0
+        };
+        let c1 = if line == end.line {
+            end.col.min(cols)
+        } else {
+            cols
+        };
         let wrapped = screen.row_wrapped(row);
         let text = screen.contents_between(row, c0, row, c1);
         if line == last {
-            out.push_str(if c1 >= cols && !wrapped { text.trim_end() } else { &text });
+            out.push_str(if c1 >= cols && !wrapped {
+                text.trim_end()
+            } else {
+                &text
+            });
         } else if wrapped {
             out.push_str(&text);
         } else {
@@ -193,7 +205,16 @@ pub fn default_shell() -> String {
     if cfg!(windows) {
         std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())
     } else {
-        std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| if Path::new("/bin/bash").exists() { "/bin/bash".into() } else { "/bin/sh".into() })
+        std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if Path::new("/bin/bash").exists() {
+                    "/bin/bash".into()
+                } else {
+                    "/bin/sh".into()
+                }
+            })
     }
 }
 
@@ -213,16 +234,42 @@ pub struct Terminal {
 
 impl Terminal {
     /// Spawns `shell` (or the default) in a new PTY.
-    pub fn spawn(shell: Option<&str>, cwd: &Path, env: &[(String, String)], cols: u16, rows: u16) -> anyhow::Result<Terminal> {
+    pub fn spawn(
+        shell: Option<&str>,
+        cwd: &Path,
+        env: &[(String, String)],
+        cols: u16,
+        rows: u16,
+    ) -> anyhow::Result<Terminal> {
         let shell = shell.map(str::to_owned).unwrap_or_else(default_shell);
-        let args: Vec<String> = if !cfg!(windows) && (shell.ends_with("bash") || shell.ends_with("zsh") || shell.ends_with("fish")) { vec!["-l".into()] } else { Vec::new() };
+        let args: Vec<String> = if !cfg!(windows)
+            && (shell.ends_with("bash") || shell.ends_with("zsh") || shell.ends_with("fish"))
+        {
+            vec!["-l".into()]
+        } else {
+            Vec::new()
+        };
         Self::spawn_command(&shell, &args, cwd, env, cols, rows)
     }
 
     /// Spawns an arbitrary program (e.g. `python -i`) in a new PTY.
-    pub fn spawn_command(program: &str, args: &[String], cwd: &Path, env: &[(String, String)], cols: u16, rows: u16) -> anyhow::Result<Terminal> {
+    pub fn spawn_command(
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        env: &[(String, String)],
+        cols: u16,
+        rows: u16,
+    ) -> anyhow::Result<Terminal> {
         let pty_system = portable_pty::native_pty_system();
-        let pair = pty_system.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let pair = pty_system
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         let shell = program.to_string();
         let mut cmd = CommandBuilder::new(&shell);
         for a in args {
@@ -237,10 +284,19 @@ impl Terminal {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let child = pair.slave.spawn_command(cmd).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let writer = pair.master.take_writer().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         let parser = Arc::new(Mutex::new(vt100::Parser::new(rows, cols, SCROLLBACK_LINES)));
         let exited = Arc::new(AtomicBool::new(false));
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -263,7 +319,17 @@ impl Terminal {
                 generation.fetch_add(1, Ordering::Relaxed);
             });
         }
-        Ok(Terminal { parser, writer, child, master: pair.master, exited, cols, rows, shell, generation })
+        Ok(Terminal {
+            parser,
+            writer,
+            child,
+            master: pair.master,
+            exited,
+            cols,
+            rows,
+            shell,
+            generation,
+        })
     }
 
     pub fn generation(&self) -> u64 {
@@ -308,7 +374,12 @@ impl Terminal {
         self.cols = cols;
         self.rows = rows;
         self.parser.lock().screen_mut().set_size(rows, cols);
-        let _ = self.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        let _ = self.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
     }
 
     /// Runs `f` with the current screen.
@@ -359,7 +430,10 @@ impl Terminal {
 
     /// Title for the tab: the shell's base name (OSC titles are not tracked by vt100).
     pub fn title(&self) -> String {
-        Path::new(&self.shell).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.shell.clone())
+        Path::new(&self.shell)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.shell.clone())
     }
 
     /// Plain-text contents of the visible screen (for tests / copy).
@@ -374,13 +448,55 @@ mod tests {
 
     #[test]
     fn key_encoding() {
-        assert_eq!(key_to_bytes(Key::Char('a'), Mods::default(), false), Some(b"a".to_vec()));
-        assert_eq!(key_to_bytes(Key::Char('c'), Mods { ctrl: true, ..Default::default() }, false), Some(vec![3]));
-        assert_eq!(key_to_bytes(Key::Up, Mods::default(), false), Some(b"\x1b[A".to_vec()));
-        assert_eq!(key_to_bytes(Key::Up, Mods::default(), true), Some(b"\x1bOA".to_vec()));
-        assert_eq!(key_to_bytes(Key::Left, Mods { ctrl: true, ..Default::default() }, false), Some(b"\x1b[1;5D".to_vec()));
-        assert_eq!(key_to_bytes(Key::Char('x'), Mods { alt: true, ..Default::default() }, false), Some(b"\x1bx".to_vec()));
-        assert_eq!(key_to_bytes(Key::Enter, Mods::default(), false), Some(b"\r".to_vec()));
+        assert_eq!(
+            key_to_bytes(Key::Char('a'), Mods::default(), false),
+            Some(b"a".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(
+                Key::Char('c'),
+                Mods {
+                    ctrl: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            Some(vec![3])
+        );
+        assert_eq!(
+            key_to_bytes(Key::Up, Mods::default(), false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::Up, Mods::default(), true),
+            Some(b"\x1bOA".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(
+                Key::Left,
+                Mods {
+                    ctrl: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(
+                Key::Char('x'),
+                Mods {
+                    alt: true,
+                    ..Default::default()
+                },
+                false
+            ),
+            Some(b"\x1bx".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::Enter, Mods::default(), false),
+            Some(b"\r".to_vec())
+        );
     }
 
     fn parser_with(rows: u16, cols: u16, bytes: &[u8]) -> vt100::Parser {
@@ -396,14 +512,31 @@ mod tests {
         assert_eq!(history_len(s), 2, "`one` and `two` scrolled off");
         let all = buffer_text(s, BufferPos::new(0, 0), BufferPos::new(4, 10));
         assert_eq!(all, "one\ntwo\nthree\nfour\nfive");
-        assert_eq!(buffer_text(s, BufferPos::new(1, 1), BufferPos::new(2, 3)), "wo\nthr");
-        assert_eq!(buffer_text(s, BufferPos::new(3, 1), BufferPos::new(3, 3)), "ou");
-        assert_eq!(buffer_text(s, BufferPos::new(3, 3), BufferPos::new(3, 1)), "", "reversed range");
-        assert_eq!(buffer_text(s, BufferPos::new(4, 0), BufferPos::new(9, 0)), "five", "clamped to the buffer");
+        assert_eq!(
+            buffer_text(s, BufferPos::new(1, 1), BufferPos::new(2, 3)),
+            "wo\nthr"
+        );
+        assert_eq!(
+            buffer_text(s, BufferPos::new(3, 1), BufferPos::new(3, 3)),
+            "ou"
+        );
+        assert_eq!(
+            buffer_text(s, BufferPos::new(3, 3), BufferPos::new(3, 1)),
+            "",
+            "reversed range"
+        );
+        assert_eq!(
+            buffer_text(s, BufferPos::new(4, 0), BufferPos::new(9, 0)),
+            "five",
+            "clamped to the buffer"
+        );
         assert_eq!(s.scrollback(), 0, "view offset restored");
         // The same positions address the same text while the view is scrolled back.
         s.set_scrollback(2);
-        assert_eq!(buffer_text(s, BufferPos::new(1, 0), BufferPos::new(3, 4)), "two\nthree\nfour");
+        assert_eq!(
+            buffer_text(s, BufferPos::new(1, 0), BufferPos::new(3, 4)),
+            "two\nthree\nfour"
+        );
         assert_eq!(s.scrollback(), 2);
         assert_eq!(history_len(s), 2);
         assert_eq!(s.scrollback(), 2);
@@ -414,10 +547,19 @@ mod tests {
         let mut p = parser_with(4, 5, b"abcdefgh\r\nab   \r\ncd");
         let s = p.screen_mut();
         // "abcdefgh" wraps after 5 columns: one logical line over two rows.
-        assert_eq!(buffer_text(s, BufferPos::new(0, 0), BufferPos::new(1, 5)), "abcdefgh");
-        assert_eq!(buffer_text(s, BufferPos::new(0, 2), BufferPos::new(3, 5)), "cdefgh\nab\ncd");
+        assert_eq!(
+            buffer_text(s, BufferPos::new(0, 0), BufferPos::new(1, 5)),
+            "abcdefgh"
+        );
+        assert_eq!(
+            buffer_text(s, BufferPos::new(0, 2), BufferPos::new(3, 5)),
+            "cdefgh\nab\ncd"
+        );
         // A selection that stops inside a row keeps what it covers.
-        assert_eq!(buffer_text(s, BufferPos::new(2, 0), BufferPos::new(2, 3)), "ab ");
+        assert_eq!(
+            buffer_text(s, BufferPos::new(2, 0), BufferPos::new(2, 3)),
+            "ab "
+        );
     }
 
     #[test]
@@ -431,7 +573,11 @@ mod tests {
         while !t.contents().contains("RUSTPY_OK_2") && start.elapsed().as_secs() < 10 {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
-        assert!(t.contents().contains("RUSTPY_OK_2"), "screen: {}", t.contents());
+        assert!(
+            t.contents().contains("RUSTPY_OK_2"),
+            "screen: {}",
+            t.contents()
+        );
         t.resize(100, 30);
         assert_eq!(t.cols, 100);
         t.write(b"exit\n");

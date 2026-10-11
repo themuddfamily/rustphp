@@ -43,7 +43,12 @@ fn method_color(m: &str, theme: &UiTheme) -> Color32 {
 }
 
 impl EndpointsPanel {
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, root: &std::path::Path) -> Vec<EndpointsEvent> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        root: &std::path::Path,
+    ) -> Vec<EndpointsEvent> {
         let mut events = Vec::new();
         if !self.scanned {
             events.push(EndpointsEvent::Refresh);
@@ -52,64 +57,103 @@ impl EndpointsPanel {
             if ui.button("⟳").on_hover_text("Refresh").clicked() {
                 events.push(EndpointsEvent::Refresh);
             }
-            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by path, method or handler").desired_width(260.0));
-            ui.label(egui::RichText::new(format!("{} endpoint(s) in {} file(s)", self.endpoints.len(), self.files_scanned)).color(theme.text_dim));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("Filter by path, method or handler")
+                    .desired_width(260.0),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} endpoint(s) in {} file(s)",
+                    self.endpoints.len(),
+                    self.files_scanned
+                ))
+                .color(theme.text_dim),
+            );
         });
         ui.separator();
         if self.scanned && self.endpoints.is_empty() {
-            ui.label(egui::RichText::new("No Flask, FastAPI or Django routes found in this project.").color(theme.text_dim));
+            ui.label(
+                egui::RichText::new("No Flask, FastAPI or Django routes found in this project.")
+                    .color(theme.text_dim),
+            );
             return events;
         }
         let f = self.filter.trim().to_lowercase();
-        egui::ScrollArea::vertical().id_salt("endpoints_list").auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("endpoints_grid").striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
-                for h in ["Method", "Path", "Handler", "Framework", "Location"] {
-                    ui.label(egui::RichText::new(h).strong());
-                }
-                ui.end_row();
-                for (i, e) in self.endpoints.iter().enumerate() {
-                    let methods = e.methods.join(" ");
-                    if !f.is_empty() && !(e.path.to_lowercase().contains(&f) || methods.to_lowercase().contains(&f) || e.handler.to_lowercase().contains(&f)) {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        for m in &e.methods {
-                            ui.label(egui::RichText::new(m).monospace().color(method_color(m, theme)));
+        egui::ScrollArea::vertical()
+            .id_salt("endpoints_list")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("endpoints_grid")
+                    .striped(true)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        for h in ["Method", "Path", "Handler", "Framework", "Location"] {
+                            ui.label(egui::RichText::new(h).strong());
+                        }
+                        ui.end_row();
+                        for (i, e) in self.endpoints.iter().enumerate() {
+                            let methods = e.methods.join(" ");
+                            if !f.is_empty()
+                                && !(e.path.to_lowercase().contains(&f)
+                                    || methods.to_lowercase().contains(&f)
+                                    || e.handler.to_lowercase().contains(&f))
+                            {
+                                continue;
+                            }
+                            ui.horizontal(|ui| {
+                                for m in &e.methods {
+                                    ui.label(
+                                        egui::RichText::new(m)
+                                            .monospace()
+                                            .color(method_color(m, theme)),
+                                    );
+                                }
+                            });
+                            let resp = ui.selectable_label(
+                                self.selected == Some(i),
+                                egui::RichText::new(&e.path).monospace(),
+                            );
+                            ui.label(&e.handler);
+                            ui.label(egui::RichText::new(e.framework).color(theme.text_dim));
+                            let rel = e
+                                .file
+                                .strip_prefix(root)
+                                .unwrap_or(&e.file)
+                                .display()
+                                .to_string();
+                            ui.label(
+                                egui::RichText::new(format!("{rel}:{}", e.line + 1))
+                                    .color(theme.text_dim),
+                            );
+                            ui.end_row();
+                            if resp.clicked() {
+                                self.selected = Some(i);
+                            }
+                            if resp.double_clicked() {
+                                events.push(EndpointsEvent::Navigate(e.file.clone(), e.line));
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Jump to Source").clicked() {
+                                    events.push(EndpointsEvent::Navigate(e.file.clone(), e.line));
+                                    ui.close();
+                                }
+                                if ui.button("Generate HTTP Request").clicked() {
+                                    events.push(EndpointsEvent::GenerateRequest(e.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Open in Browser").clicked() {
+                                    events.push(EndpointsEvent::OpenInBrowser(e.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Copy URL").clicked() {
+                                    events.push(EndpointsEvent::CopyUrl(e.clone()));
+                                    ui.close();
+                                }
+                            });
                         }
                     });
-                    let resp = ui.selectable_label(self.selected == Some(i), egui::RichText::new(&e.path).monospace());
-                    ui.label(&e.handler);
-                    ui.label(egui::RichText::new(e.framework).color(theme.text_dim));
-                    let rel = e.file.strip_prefix(root).unwrap_or(&e.file).display().to_string();
-                    ui.label(egui::RichText::new(format!("{rel}:{}", e.line + 1)).color(theme.text_dim));
-                    ui.end_row();
-                    if resp.clicked() {
-                        self.selected = Some(i);
-                    }
-                    if resp.double_clicked() {
-                        events.push(EndpointsEvent::Navigate(e.file.clone(), e.line));
-                    }
-                    resp.context_menu(|ui| {
-                        if ui.button("Jump to Source").clicked() {
-                            events.push(EndpointsEvent::Navigate(e.file.clone(), e.line));
-                            ui.close();
-                        }
-                        if ui.button("Generate HTTP Request").clicked() {
-                            events.push(EndpointsEvent::GenerateRequest(e.clone()));
-                            ui.close();
-                        }
-                        if ui.button("Open in Browser").clicked() {
-                            events.push(EndpointsEvent::OpenInBrowser(e.clone()));
-                            ui.close();
-                        }
-                        if ui.button("Copy URL").clicked() {
-                            events.push(EndpointsEvent::CopyUrl(e.clone()));
-                            ui.close();
-                        }
-                    });
-                }
             });
-        });
         events
     }
 }

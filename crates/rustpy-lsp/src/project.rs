@@ -31,7 +31,13 @@ pub struct InterpreterInfo {
 
 impl InterpreterInfo {
     fn from_probe(i: &rustpy_project::Interpreter) -> Self {
-        Self { label: i.label(), path: Some(i.path.clone()), version: i.major_minor(), platform: i.platform.clone(), search_paths: i.search_paths() }
+        Self {
+            label: i.label(),
+            path: Some(i.path.clone()),
+            version: i.major_minor(),
+            platform: i.platform.clone(),
+            search_paths: i.search_paths(),
+        }
     }
 }
 
@@ -39,7 +45,9 @@ impl InterpreterInfo {
 pub fn build_analysis(model: &ProjectModel, interp: Option<&InterpreterInfo>) -> Analysis {
     let roots = model.roots();
     let resolver = match interp {
-        Some(i) => ModuleResolver::new(roots, i.search_paths.clone(), i.version).with_platform(&i.platform),
+        Some(i) => {
+            ModuleResolver::new(roots, i.search_paths.clone(), i.version).with_platform(&i.platform)
+        }
         None => ModuleResolver::new(roots, Vec::new(), (3, 12)),
     };
     Analysis::new(resolver)
@@ -50,7 +58,11 @@ pub fn build_analysis(model: &ProjectModel, interp: Option<&InterpreterInfo>) ->
 /// project (`trusted_projects`, Trusted Locations or `RUSTPY_TRUST_ALL`);
 /// otherwise an in-project virtual environment is still used for its
 /// `site-packages`, read from disk without running anything.
-pub fn discover_interpreter(model: &ProjectModel, choice: &InterpreterChoice, settings: &Settings) -> Option<InterpreterInfo> {
+pub fn discover_interpreter(
+    model: &ProjectModel,
+    choice: &InterpreterChoice,
+    settings: &Settings,
+) -> Option<InterpreterInfo> {
     match choice {
         InterpreterChoice::Disabled => None,
         InterpreterChoice::Path(p) => match rustpy_project::interpreter::probe(p, "configured") {
@@ -65,13 +77,21 @@ pub fn discover_interpreter(model: &ProjectModel, choice: &InterpreterChoice, se
             let trusted = root.is_some_and(|r| is_trusted(settings, r));
             if !trusted {
                 if let Some(venv) = root.and_then(static_venv) {
-                    log::info!("lsp: project not trusted; using {} without running it", venv.label);
+                    log::info!(
+                        "lsp: project not trusted; using {} without running it",
+                        venv.label
+                    );
                     return Some(venv);
                 }
             }
             let found = rustpy_project::discover_interpreters_with(root, trusted);
-            let preferred = model.ide_interpreter.as_ref().and_then(|p| found.iter().find(|i| &i.path == p));
-            let chosen = preferred.or_else(|| found.iter().find(|i| i.kind.contains("venv"))).or_else(|| found.first());
+            let preferred = model
+                .ide_interpreter
+                .as_ref()
+                .and_then(|p| found.iter().find(|i| &i.path == p));
+            let chosen = preferred
+                .or_else(|| found.iter().find(|i| i.kind.contains("venv")))
+                .or_else(|| found.first());
             chosen.map(InterpreterInfo::from_probe)
         }
     }
@@ -80,7 +100,9 @@ pub fn discover_interpreter(model: &ProjectModel, choice: &InterpreterChoice, se
 /// Trust as the IDE decides it (never from anything inside the project).
 pub fn is_trusted(settings: &Settings, root: &Path) -> bool {
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    rustpy_settings::trust_all_from_env() || settings.is_project_trusted(&canonical) || settings.is_project_trusted(root)
+    rustpy_settings::trust_all_from_env()
+        || settings.is_project_trusted(&canonical)
+        || settings.is_project_trusted(root)
 }
 
 /// An in-project virtual environment read from disk: `pyvenv.cfg` for the
@@ -88,7 +110,9 @@ pub fn is_trusted(settings: &Settings, root: &Path) -> bool {
 pub fn static_venv(root: &Path) -> Option<InterpreterInfo> {
     for name in [".venv", "venv", "env", ".env"] {
         let env = root.join(name);
-        let Ok(cfg) = std::fs::read_to_string(env.join("pyvenv.cfg")) else { continue };
+        let Ok(cfg) = std::fs::read_to_string(env.join("pyvenv.cfg")) else {
+            continue;
+        };
         let version = cfg.lines().find_map(|l| {
             let (k, v) = l.split_once('=')?;
             matches!(k.trim(), "version" | "version_info").then(|| {
@@ -98,7 +122,9 @@ pub fn static_venv(root: &Path) -> Option<InterpreterInfo> {
         });
         let mut site = Vec::new();
         for lib in ["lib", "lib64", "Lib"] {
-            let Ok(rd) = std::fs::read_dir(env.join(lib)) else { continue };
+            let Ok(rd) = std::fs::read_dir(env.join(lib)) else {
+                continue;
+            };
             for e in rd.flatten() {
                 let p = e.path();
                 if p.file_name().and_then(|n| n.to_str()) == Some("site-packages") {
@@ -112,10 +138,23 @@ pub fn static_venv(root: &Path) -> Option<InterpreterInfo> {
         site.dedup();
         let version = version.or_else(|| {
             // `lib/python3.12/site-packages`
-            site.iter().find_map(|s| s.parent()?.file_name()?.to_str()?.strip_prefix("python")?.split_once('.').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+            site.iter().find_map(|s| {
+                s.parent()?
+                    .file_name()?
+                    .to_str()?
+                    .strip_prefix("python")?
+                    .split_once('.')
+                    .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            })
         });
         let version = version.unwrap_or((3, 12));
-        return Some(InterpreterInfo { label: format!("Python {}.{} ({name}, not run)", version.0, version.1), path: None, version, platform: String::new(), search_paths: site });
+        return Some(InterpreterInfo {
+            label: format!("Python {}.{} ({name}, not run)", version.0, version.1),
+            path: None,
+            version,
+            platform: String::new(),
+            search_paths: site,
+        });
     }
     None
 }
@@ -136,7 +175,10 @@ impl ProjectFiles {
         self.scope.contains(path)
     }
     pub fn new(model: &ProjectModel) -> Self {
-        Self { scope: model.scope(), cache: Mutex::new(None) }
+        Self {
+            scope: model.scope(),
+            cache: Mutex::new(None),
+        }
     }
 
     pub fn get(&self) -> Arc<Vec<PathBuf>> {
@@ -148,7 +190,9 @@ impl ProjectFiles {
         }
         let mut out: Vec<PathBuf> = Vec::new();
         for p in rustpy_project::files::project_files_in(&self.scope) {
-            if matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")) { out.push(p); }
+            if matches!(p.extension().and_then(|e| e.to_str()), Some("py" | "pyi")) {
+                out.push(p);
+            }
         }
         out.sort();
         out.dedup();
@@ -172,10 +216,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let env = dir.path().join(".venv");
         std::fs::create_dir_all(env.join("lib/python3.11/site-packages")).unwrap();
-        std::fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\nversion = 3.11.4\n").unwrap();
+        std::fs::write(
+            env.join("pyvenv.cfg"),
+            "home = /usr/bin\nversion = 3.11.4\n",
+        )
+        .unwrap();
         let info = static_venv(dir.path()).unwrap();
         assert_eq!(info.version, (3, 11));
-        assert_eq!(info.search_paths, vec![env.join("lib/python3.11/site-packages")]);
+        assert_eq!(
+            info.search_paths,
+            vec![env.join("lib/python3.11/site-packages")]
+        );
         assert!(info.path.is_none());
     }
 
@@ -199,26 +250,57 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("app");
         let shared = dir.path().join("shared");
-        for path in [root.join("src/main.py"), root.join("tests/check.pyi"), root.join("vendor/hidden.py"), root.join("ignored.py"), root.join(".git/config"), shared.join("helper.py")] {
+        for path in [
+            root.join("src/main.py"),
+            root.join("tests/check.pyi"),
+            root.join("vendor/hidden.py"),
+            root.join("ignored.py"),
+            root.join(".git/config"),
+            shared.join("helper.py"),
+        ] {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         }
         std::fs::write(root.join(".gitignore"), "ignored.py\n").unwrap();
-        rustpy_project::ProjectModel { content_roots: vec![shared.clone()], source_roots: vec![root.join("src")], test_roots: vec![root.join("tests")], excluded: vec![root.join("vendor")], ..Default::default() }.save(&root).unwrap();
+        rustpy_project::ProjectModel {
+            content_roots: vec![shared.clone()],
+            source_roots: vec![root.join("src")],
+            test_roots: vec![root.join("tests")],
+            excluded: vec![root.join("vendor")],
+            ..Default::default()
+        }
+        .save(&root)
+        .unwrap();
         let model = ProjectModel::try_load(vec![root.clone()]).unwrap();
         let analysis = build_analysis(&model, None);
-        assert_eq!(analysis.resolver.roots, vec![root.clone(), shared.clone(), root.join("src"), root.join("tests")]);
+        assert_eq!(
+            analysis.resolver.roots,
+            vec![
+                root.clone(),
+                shared.clone(),
+                root.join("src"),
+                root.join("tests")
+            ]
+        );
         let files = ProjectFiles::new(&model);
-        let mut expected = vec![root.join("src/main.py"), root.join("tests/check.pyi"), shared.join("helper.py")]; expected.sort();
+        let mut expected = vec![
+            root.join("src/main.py"),
+            root.join("tests/check.pyi"),
+            shared.join("helper.py"),
+        ];
+        expected.sort();
         assert_eq!(*files.get(), expected);
         assert!(files.contains(&shared.join("helper.py")));
         assert!(!files.contains(&root.join("vendor/hidden.py")));
         let cached = files.get();
         assert!(Arc::ptr_eq(&files.get(), &cached));
         std::fs::write(shared.join("new.py"), "").unwrap();
-        assert_eq!(*files.get(), expected, "the existing ten-second cache is retained");
+        assert_eq!(
+            *files.get(),
+            expected,
+            "the existing ten-second cache is retained"
+        );
         files.invalidate();
         assert!(files.get().contains(&shared.join("new.py")));
     }
-
 }

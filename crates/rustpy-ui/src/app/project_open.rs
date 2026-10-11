@@ -26,7 +26,11 @@ pub(super) enum OpenDecision {
     Ask,
 }
 
-pub(super) fn decide_open(current: Option<&Path>, target: &Path, pref: OpenProjectIn) -> OpenDecision {
+pub(super) fn decide_open(
+    current: Option<&Path>,
+    target: &Path,
+    pref: OpenProjectIn,
+) -> OpenDecision {
     match current {
         None => OpenDecision::OpenHere,
         Some(c) if c == target => OpenDecision::AlreadyOpen,
@@ -43,7 +47,11 @@ pub(super) fn decide_open(current: Option<&Path>, target: &Path, pref: OpenProje
 /// handing the folder back to this IDE (the single-instance launcher).
 pub(super) fn spawn_new_window(root: &Path) -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
-    let mut child = std::process::Command::new(exe).arg("--new-window").arg(root).stdin(std::process::Stdio::null()).spawn()?;
+    let mut child = std::process::Command::new(exe)
+        .arg("--new-window")
+        .arg(root)
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
     // Reap the child when it exits so it does not linger as a zombie.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -59,9 +67,17 @@ impl IdeApp {
         let current = self.project.as_ref().map(|p| p.root.clone());
         match decide_open(current.as_deref(), &root, self.settings.open_project_in()) {
             OpenDecision::OpenHere => self.open_project(&root),
-            OpenDecision::AlreadyOpen => self.set_status(format!("{} is already open", root.display())),
+            OpenDecision::AlreadyOpen => {
+                self.set_status(format!("{} is already open", root.display()))
+            }
             OpenDecision::NewWindow => self.open_in_new_window(&root),
-            OpenDecision::Ask => self.dialog = Dialog::OpenProject(Box::new(OpenProjectState { root, unsaved: Vec::new(), remember: false })),
+            OpenDecision::Ask => {
+                self.dialog = Dialog::OpenProject(Box::new(OpenProjectState {
+                    root,
+                    unsaved: Vec::new(),
+                    remember: false,
+                }))
+            }
         }
     }
 
@@ -83,15 +99,34 @@ impl IdeApp {
             return true;
         }
         self.save_all();
-        let unsaved: Vec<String> = self.tabs.iter().filter(|t| t.has_unsaved_changes()).map(|t| t.state.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| t.state.title())).collect();
+        let unsaved: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.has_unsaved_changes())
+            .map(|t| {
+                t.state
+                    .path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| t.state.title())
+            })
+            .collect();
         if unsaved.is_empty() {
             return true;
         }
-        self.dialog = Dialog::OpenProject(Box::new(OpenProjectState { root: root.to_path_buf(), unsaved, remember: false }));
+        self.dialog = Dialog::OpenProject(Box::new(OpenProjectState {
+            root: root.to_path_buf(),
+            unsaved,
+            remember: false,
+        }));
         false
     }
 
-    pub(super) fn open_project_dialog(&mut self, ctx: &egui::Context, mut st: Box<OpenProjectState>) {
+    pub(super) fn open_project_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        mut st: Box<OpenProjectState>,
+    ) {
         #[derive(PartialEq)]
         enum Choice {
             ThisWindow,
@@ -102,8 +137,16 @@ impl IdeApp {
         let theme = self.theme.clone();
         let mut open = true;
         let mut choice: Option<Choice> = None;
-        let name = st.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| st.root.display().to_string());
-        let title = if st.unsaved.is_empty() { "Open Project" } else { "Unsaved Changes" };
+        let name = st
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| st.root.display().to_string());
+        let title = if st.unsaved.is_empty() {
+            "Open Project"
+        } else {
+            "Unsaved Changes"
+        };
         egui::Window::new(title).collapsible(false).resizable(false).default_width(500.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             if st.unsaved.is_empty() {
                 ui.label(format!("Open '{name}' in this window or in a new window?"));
@@ -140,7 +183,12 @@ impl IdeApp {
             }
         });
         if st.remember && matches!(choice, Some(Choice::ThisWindow | Choice::NewWindow)) {
-            self.settings.set_open_project_in(if choice == Some(Choice::ThisWindow) { OpenProjectIn::CurrentWindow } else { OpenProjectIn::NewWindow });
+            self.settings
+                .set_open_project_in(if choice == Some(Choice::ThisWindow) {
+                    OpenProjectIn::CurrentWindow
+                } else {
+                    OpenProjectIn::NewWindow
+                });
             let _ = self.settings.save();
         }
         match choice {
@@ -188,7 +236,9 @@ impl IdeApp {
     /// Writes an explicitly chosen interpreter to `workspace.json` (`save_workspace`
     /// keeps the recorded one in safe mode and while discovery runs).
     pub(super) fn record_interpreter_choice(&self, path: &Path) {
-        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else {
+            return;
+        };
         let mut ws = Workspace::load(&root);
         if ws.interpreter.as_deref() == Some(path) {
             return;
@@ -230,7 +280,9 @@ mod tests {
         let next = dir.path().join("next");
         std::fs::create_dir_all(&next).unwrap();
         assert!(!app.save_before_switching(&next));
-        let Dialog::OpenProject(st) = &app.dialog else { panic!("unsaved changes must prompt") };
+        let Dialog::OpenProject(st) = &app.dialog else {
+            panic!("unsaved changes must prompt")
+        };
         assert_eq!(st.root, next);
         assert_eq!(st.unsaved, vec![path.display().to_string()]);
         assert_eq!(app.tabs.len(), 1);
@@ -245,16 +297,31 @@ mod tests {
         assert_eq!(app.project.as_ref().unwrap().root, current);
     }
 
-
     #[test]
     fn open_decision_follows_the_setting() {
         let a = Path::new("/p/a");
         let b = Path::new("/p/b");
-        assert_eq!(decide_open(None, a, OpenProjectIn::NewWindow), OpenDecision::OpenHere, "nothing open: open here");
-        assert_eq!(decide_open(Some(a), a, OpenProjectIn::Ask), OpenDecision::AlreadyOpen);
-        assert_eq!(decide_open(Some(a), b, OpenProjectIn::Ask), OpenDecision::Ask);
-        assert_eq!(decide_open(Some(a), b, OpenProjectIn::CurrentWindow), OpenDecision::OpenHere);
-        assert_eq!(decide_open(Some(a), b, OpenProjectIn::NewWindow), OpenDecision::NewWindow);
+        assert_eq!(
+            decide_open(None, a, OpenProjectIn::NewWindow),
+            OpenDecision::OpenHere,
+            "nothing open: open here"
+        );
+        assert_eq!(
+            decide_open(Some(a), a, OpenProjectIn::Ask),
+            OpenDecision::AlreadyOpen
+        );
+        assert_eq!(
+            decide_open(Some(a), b, OpenProjectIn::Ask),
+            OpenDecision::Ask
+        );
+        assert_eq!(
+            decide_open(Some(a), b, OpenProjectIn::CurrentWindow),
+            OpenDecision::OpenHere
+        );
+        assert_eq!(
+            decide_open(Some(a), b, OpenProjectIn::NewWindow),
+            OpenDecision::NewWindow
+        );
     }
     #[test]
     fn startup_terminal_waits_for_selected_interpreter_and_honors_activation() {
@@ -264,11 +331,20 @@ mod tests {
         let mut app = IdeApp::new(settings, Some(dir.path().to_path_buf()));
         let (tx, rx) = crossbeam_channel::unbounded();
         let interpreter = rustpy_project::Interpreter {
-            path: dir.path().join("external/bin/python"), version: "3.12.1".into(),
-            prefix: dir.path().join("external"), sys_path: vec![], is_venv: true,
-            platform: "linux".into(), kind: "workspace".into(),
+            path: dir.path().join("external/bin/python"),
+            version: "3.12.1".into(),
+            prefix: dir.path().join("external"),
+            sys_path: vec![],
+            is_venv: true,
+            platform: "linux".into(),
+            kind: "workspace".into(),
         };
-        Workspace { interpreter: Some(interpreter.path.clone()), ..Default::default() }.save(dir.path()).unwrap();
+        Workspace {
+            interpreter: Some(interpreter.path.clone()),
+            ..Default::default()
+        }
+        .save(dir.path())
+        .unwrap();
         app.project.as_mut().unwrap().interpreter_rx = Some(rx);
         app.terminal_on_start = Some("echo ready".into());
         assert!(app.take_startup_terminal(5.0).is_none());
@@ -278,7 +354,10 @@ mod tests {
         let StartupTerminalDispatch { cwd, env, command } = app.take_startup_terminal(5.0).unwrap();
         assert_eq!(cwd, dir.path());
         assert_eq!(command, "echo ready");
-        assert_eq!(env, crate::terminal_panel::terminal_env(true, Some(&interpreter)));
+        assert_eq!(
+            env,
+            crate::terminal_panel::terminal_env(true, Some(&interpreter))
+        );
         assert!(app.take_startup_terminal(5.0).is_none());
         app.settings.terminal.activate_virtualenv = false;
         app.terminal_on_start = Some("echo no-activation".into());
@@ -321,13 +400,18 @@ mod tests {
         app.terminal_on_start = Some("old command".into());
         assert!(app.take_startup_terminal(5.0).is_none());
         app.open_project(second.path());
-        assert!(old_tx.send(Vec::new()).is_err(), "switch drops old discovery receiver");
+        assert!(
+            old_tx.send(Vec::new()).is_err(),
+            "switch drops old discovery receiver"
+        );
         let (_new_tx, new_rx) = crossbeam_channel::unbounded();
         app.project.as_mut().unwrap().interpreter_rx = Some(new_rx);
         app.poll_interpreters();
-        assert!(app.interpreter_discovery_pending(), "old event cannot finish new discovery");
+        assert!(
+            app.interpreter_discovery_pending(),
+            "old event cannot finish new discovery"
+        );
         assert!(app.take_startup_terminal(5.0).is_none());
         assert_eq!(app.terminal_panel.tab_count(), 0);
     }
-
 }

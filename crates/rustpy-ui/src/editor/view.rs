@@ -10,8 +10,8 @@ use rustpy_highlight::{ColorScheme, HighlightTag};
 use rustpy_settings::EditorSettings;
 use rustpy_text::util::char_width;
 
-use super::state::{Caret, EditOptions, EditorState};
 use super::session::SessionPosition;
+use super::state::{Caret, EditOptions, EditorState};
 use crate::actions::{Action, Keymap};
 use crate::theme::{mono_family, rgb, UiTheme};
 
@@ -82,21 +82,58 @@ struct DocAnchor {
 
 impl EditorView {
     pub fn new(id: egui::Id) -> Self {
-        Self { id, blink_anchor: 0.0, drag_anchor: None, zoom_delta: 0.0, last_click_time: -10.0, last_click_pos: egui::Pos2::ZERO, click_count: 0, caret_screen_rect: None, hovered_offset: None, ctrl_click: None, focused: false, typed: String::new(), sticky_consumed_click: false, wrap_cache: None, dnd: None, dnd_target: None, change_popup: None, last_ctrl_press: -10.0, ctrl_twice: false, visible_lines: None, doc_anchor: None, top_line: 0, pending_scroll_line: None, pending_session_caret: None, session_restore_guard: None }
+        Self {
+            id,
+            blink_anchor: 0.0,
+            drag_anchor: None,
+            zoom_delta: 0.0,
+            last_click_time: -10.0,
+            last_click_pos: egui::Pos2::ZERO,
+            click_count: 0,
+            caret_screen_rect: None,
+            hovered_offset: None,
+            ctrl_click: None,
+            focused: false,
+            typed: String::new(),
+            sticky_consumed_click: false,
+            wrap_cache: None,
+            dnd: None,
+            dnd_target: None,
+            change_popup: None,
+            last_ctrl_press: -10.0,
+            ctrl_twice: false,
+            visible_lines: None,
+            doc_anchor: None,
+            top_line: 0,
+            pending_scroll_line: None,
+            pending_session_caret: None,
+            session_restore_guard: None,
+        }
     }
 
     /// Capture caret and viewport independently, including a not-yet-loaded tab.
     pub fn session_position(&self, state: &EditorState) -> SessionPosition {
         let current = self.session_restore_is_current(state);
         SessionPosition {
-            caret: self.pending_session_caret.filter(|_| current).unwrap_or_else(|| state.primary_position()),
-            scroll_line: self.pending_scroll_line.filter(|_| current).unwrap_or(self.top_line),
+            caret: self
+                .pending_session_caret
+                .filter(|_| current)
+                .unwrap_or_else(|| state.primary_position()),
+            scroll_line: self
+                .pending_scroll_line
+                .filter(|_| current)
+                .unwrap_or(self.top_line),
         }
     }
 
     /// Restore a session without scrolling to its caret. A large-file placeholder
     /// retains both positions until its real document is first rendered.
-    pub fn restore_session_position(&mut self, state: &mut EditorState, position: SessionPosition, document_loaded: bool) {
+    pub fn restore_session_position(
+        &mut self,
+        state: &mut EditorState,
+        position: SessionPosition,
+        document_loaded: bool,
+    ) {
         if document_loaded {
             state.move_primary_to(position.caret);
             self.pending_session_caret = None;
@@ -127,13 +164,19 @@ impl EditorView {
     }
 
     fn session_restore_is_current(&self, state: &EditorState) -> bool {
-        self.session_restore_guard.is_none_or(|(version, caret)| version == state.doc.version() && caret == state.primary_position())
+        self.session_restore_guard.is_none_or(|(version, caret)| {
+            version == state.doc.version() && caret == state.primary_position()
+        })
     }
 
     /// Whether `key` continues the "press Ctrl twice and hold, then Up/Down"
     /// gesture (PyCharm's Clone Caret Above/Below), which the editor handles.
     pub fn clones_caret(&self, key: egui::Key, mods: egui::Modifiers) -> bool {
-        self.ctrl_twice && mods.ctrl && !mods.alt && !mods.shift && matches!(key, egui::Key::ArrowUp | egui::Key::ArrowDown)
+        self.ctrl_twice
+            && mods.ctrl
+            && !mods.alt
+            && !mods.shift
+            && matches!(key, egui::Key::ArrowUp | egui::Key::ArrowDown)
     }
 
     /// Tracks Ctrl presses for [`EditorView::clones_caret`].
@@ -207,7 +250,9 @@ pub enum ViewEvent {
 /// library's docstring must not open `file:` or other schemes).
 pub fn is_openable_doc_link(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
-    ["http://", "https://", "mailto:"].iter().any(|p| lower.starts_with(p))
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|p| lower.starts_with(p))
 }
 
 /// Pastes above this size ask for confirmation first.
@@ -239,13 +284,19 @@ mod change_bar_tests {
         let bar = right - CHANGE_BAR_INSET;
         // The painted bar (bar ± 1.5) opens the popup, with or without a fold marker over it.
         for x in [bar - 1.5, bar, bar + 1.5] {
-            assert!(hits_change_bar(x, right, false) && hits_change_bar(x, right, true), "{x}");
+            assert!(
+                hits_change_bar(x, right, false) && hits_change_bar(x, right, true),
+                "{x}"
+            );
         }
         // The fold box (centred 8 px from the edge, 11 px wide) keeps its sign and left half.
         let fold_centre = right - 8.0;
         assert!(!hits_change_bar(fold_centre, right, true));
         assert!(!hits_change_bar(fold_centre - 5.0, right, true));
-        assert!(hits_change_bar(fold_centre, right, false), "without a fold marker the target is wider");
+        assert!(
+            hits_change_bar(fold_centre, right, false),
+            "without a fold marker the target is wider"
+        );
         // Line numbers (right-aligned 18 px from the edge) still toggle breakpoints.
         assert!(!hits_change_bar(right - 18.0, right, false));
     }
@@ -297,11 +348,23 @@ fn paint_breakpoint(painter: &egui::Painter, c: Pos2, glyph: BpGlyph, gutter_bg:
         }
         BpGlyph::Conditional => {
             painter.circle_filled(c, r, red);
-            painter.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "?", FontId::proportional(9.0), Color32::WHITE);
+            painter.text(
+                c + Vec2::new(0.0, 0.5),
+                Align2::CENTER_CENTER,
+                "?",
+                FontId::proportional(9.0),
+                Color32::WHITE,
+            );
         }
         BpGlyph::Temporary => {
             painter.circle_filled(c, r, red);
-            painter.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "1", FontId::proportional(8.5), Color32::WHITE);
+            painter.text(
+                c + Vec2::new(0.0, 0.5),
+                Align2::CENTER_CENTER,
+                "1",
+                FontId::proportional(8.5),
+                Color32::WHITE,
+            );
         }
         BpGlyph::Unverified => {
             painter.circle_filled(c, r, red.gamma_multiply(0.45));
@@ -324,7 +387,12 @@ struct LineLayout {
 }
 
 /// Lays out and paints the editor; processes input. Returns app-level events.
-pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, cfg: &ViewConfig) -> Vec<ViewEvent> {
+pub fn show(
+    ui: &mut egui::Ui,
+    state: &mut EditorState,
+    view: &mut EditorView,
+    cfg: &ViewConfig,
+) -> Vec<ViewEvent> {
     if !view.session_restore_is_current(state) {
         view.cancel_session_restore();
     }
@@ -339,31 +407,62 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     // Rendered documentation comments and reader mode follow the settings.
     super::doc_render::sync(state, cfg.settings);
     let reader_mode = super::doc_render::reader_mode(state);
-    let line_spacing = cfg.settings.line_spacing * if reader_mode && cfg.settings.reader_mode.increase_line_height { 1.25 } else { 1.0 };
+    let line_spacing = cfg.settings.line_spacing
+        * if reader_mode && cfg.settings.reader_mode.increase_line_height {
+            1.25
+        } else {
+            1.0
+        };
     let line_h = (row_h * line_spacing).max(font_size + 2.0);
     let line_count = state.doc.line_count();
     let digits = line_count.max(1).to_string().len().max(2);
-    let annotation_w = if cfg.annotations.is_some() { 190.0 } else { 0.0 };
-    let gutter_w = (if cfg.settings.show_line_numbers { digits as f32 * char_w + 34.0 } else { 24.0 }) + annotation_w;
+    let annotation_w = if cfg.annotations.is_some() {
+        190.0
+    } else {
+        0.0
+    };
+    let gutter_w = (if cfg.settings.show_line_numbers {
+        digits as f32 * char_w + 34.0
+    } else {
+        24.0
+    }) + annotation_w;
     let tab_size = cfg.opts.tab_size;
     // Folding: "collapse by default" settings once per file; no folds while
     // folding is off; the primary caret is never inside a hidden region.
     if cfg.settings.code_folding {
-        state.apply_default_folds(cfg.settings.fold_imports_by_default, cfg.settings.fold_docstrings_by_default && !super::doc_render::renders_any(state));
+        state.apply_default_folds(
+            cfg.settings.fold_imports_by_default,
+            cfg.settings.fold_docstrings_by_default && !super::doc_render::renders_any(state),
+        );
     } else {
         state.expand_all_folds();
     }
     let caret_head = state.primary().head();
     state.reveal_offset(caret_head);
-    let hidden = if cfg.settings.code_folding { state.hidden_line_ranges() } else { Vec::new() };
+    let hidden = if cfg.settings.code_folding {
+        state.hidden_line_ranges()
+    } else {
+        Vec::new()
+    };
     let avail_pre = ui.available_rect_before_wrap();
     let soft_wrap = cfg.settings.soft_wrap;
-    let wrap_cols = if soft_wrap { (((avail_pre.width() - gutter_w - 12.0) / char_w).floor() as usize).max(20) } else { usize::MAX };
+    let wrap_cols = if soft_wrap {
+        (((avail_pre.width() - gutter_w - 12.0) / char_w).floor() as usize).max(20)
+    } else {
+        usize::MAX
+    };
     // Caret movement (Up/Down by visual rows) follows the same wrapping.
-    state.soft_wrap = soft_wrap.then_some(super::soft_wrap::SoftWrap { cols: wrap_cols, tab_size });
+    state.soft_wrap = soft_wrap.then_some(super::soft_wrap::SoftWrap {
+        cols: wrap_cols,
+        tab_size,
+    });
     let rows_per_line: Option<Vec<u32>> = if soft_wrap {
         let version = state.doc.version();
-        let cached = view.wrap_cache.as_ref().filter(|(v, c, _)| *v == version && *c == wrap_cols).map(|(_, _, r)| r.clone());
+        let cached = view
+            .wrap_cache
+            .as_ref()
+            .filter(|(v, c, _)| *v == version && *c == wrap_cols)
+            .map(|(_, _, r)| r.clone());
         Some(cached.unwrap_or_else(|| {
             let r = compute_rows_per_line(state, tab_size, wrap_cols);
             view.wrap_cache = Some((version, wrap_cols, r.clone()));
@@ -375,11 +474,27 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     // Rendered docstrings: their lines give way to a block of formatted text
     // that takes the rows it needs (all on the docstring's first line).
     let doc_style = super::doc_render::DocStyle::new(cfg.scheme, font_size);
-    let doc_placements = place_docs(ui, state, view, &hidden, &doc_style, (avail_pre.width() - gutter_w - 28.0).max(120.0), cfg, char_w, line_h);
+    let doc_placements = place_docs(
+        ui,
+        state,
+        view,
+        &hidden,
+        &doc_style,
+        (avail_pre.width() - gutter_w - 28.0).max(120.0),
+        cfg,
+        char_w,
+        line_h,
+    );
     let (hidden, rows_per_line) = if doc_placements.is_empty() {
         (hidden, rows_per_line)
     } else {
-        let hidden = super::doc_render::merge_hidden(&hidden, doc_placements.iter().filter(|p| p.region.last_line > p.region.first_line).map(|p| (p.region.first_line + 1, p.region.last_line)));
+        let hidden = super::doc_render::merge_hidden(
+            &hidden,
+            doc_placements
+                .iter()
+                .filter(|p| p.region.last_line > p.region.first_line)
+                .map(|p| (p.region.first_line + 1, p.region.last_line)),
+        );
         let mut per_line = rows_per_line.unwrap_or_else(|| vec![1; line_count]);
         for p in &doc_placements {
             if let Some(n) = per_line.get_mut(p.region.first_line) {
@@ -388,11 +503,26 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         }
         (hidden, Some(per_line))
     };
-    let doc_at_line = |line: usize| doc_placements.binary_search_by_key(&line, |p| p.region.first_line).ok().map(|i| &doc_placements[i]);
+    let doc_at_line = |line: usize| {
+        doc_placements
+            .binary_search_by_key(&line, |p| p.region.first_line)
+            .ok()
+            .map(|i| &doc_placements[i])
+    };
     let (rows, row_sub, line_to_row) = build_rows(line_count, &hidden, rows_per_line.as_deref());
     let row_count = rows.len().max(1);
-    let wrap_px = if soft_wrap { wrap_cols as f32 * char_w + 0.5 } else { f32::INFINITY };
-    let visual_rows_of = |line: usize| -> usize { rows_per_line.as_ref().and_then(|r| r.get(line)).map(|n| (*n).max(1) as usize).unwrap_or(1) };
+    let wrap_px = if soft_wrap {
+        wrap_cols as f32 * char_w + 0.5
+    } else {
+        f32::INFINITY
+    };
+    let visual_rows_of = |line: usize| -> usize {
+        rows_per_line
+            .as_ref()
+            .and_then(|r| r.get(line))
+            .map(|n| (*n).max(1) as usize)
+            .unwrap_or(1)
+    };
     // Gutter fold markers: per header line, whether a region starting there is
     // folded and the placeholder to draw (regions are sorted outermost first).
     let fold_starts: HashMap<usize, (bool, String)> = if cfg.settings.code_folding {
@@ -417,7 +547,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     let mut diagnostics = match state.language {
         super::Language::Python => state.diagnostics(),
         // Prose files only carry grammar findings once analysed.
-        super::Language::Markdown | super::Language::PlainText | super::Language::Gherkin if state.semantic_version == Some(state.doc.version()) => state.extra_diagnostics.clone(),
+        super::Language::Markdown | super::Language::PlainText | super::Language::Gherkin
+            if state.semantic_version == Some(state.doc.version()) =>
+        {
+            state.extra_diagnostics.clone()
+        }
         _ => Vec::new(),
     };
     if reader_mode && !cfg.settings.reader_mode.show_warnings {
@@ -431,9 +565,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
 
     // Approximate content width from the longest *visible-ish* line later; use
     // a generous estimate so horizontal scrolling works.
-    let max_cols = if soft_wrap { 0 } else { estimate_max_columns(state, tab_size) };
-    let content_w = if soft_wrap { (avail.width() - 4.0).max(gutter_w + 100.0) } else { gutter_w + max_cols as f32 * char_w + 200.0 };
-    let extra_bottom = if cfg.settings.scroll_beyond_end { (avail.height() - line_h).max(0.0) } else { 0.0 };
+    let max_cols = if soft_wrap {
+        0
+    } else {
+        estimate_max_columns(state, tab_size)
+    };
+    let content_w = if soft_wrap {
+        (avail.width() - 4.0).max(gutter_w + 100.0)
+    } else {
+        gutter_w + max_cols as f32 * char_w + 200.0
+    };
+    let extra_bottom = if cfg.settings.scroll_beyond_end {
+        (avail.height() - line_h).max(0.0)
+    } else {
+        0.0
+    };
     let content_h = row_count as f32 * line_h + extra_bottom + 4.0;
 
     // Rendered docstrings above the first line shown changed size without an
@@ -447,22 +593,39 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
         h.finish()
     };
     let version_at_start = state.doc.version();
-    let anchored_offset = view.doc_anchor.filter(|a| a.version == version_at_start && a.signature != doc_signature && a.line_h == line_h).and_then(|a| {
-        // A line now inside a rendered docstring: the docstring's first line takes its place.
-        let row = (0..=a.line.min(line_count.saturating_sub(1))).rev().find_map(|l| line_to_row.get(l).copied().flatten())?;
-        (row != a.row).then(|| (a.offset + (row as f32 - a.row as f32) * line_h).max(0.0))
-    });
+    let anchored_offset = view
+        .doc_anchor
+        .filter(|a| {
+            a.version == version_at_start && a.signature != doc_signature && a.line_h == line_h
+        })
+        .and_then(|a| {
+            // A line now inside a rendered docstring: the docstring's first line takes its place.
+            let row = (0..=a.line.min(line_count.saturating_sub(1)))
+                .rev()
+                .find_map(|l| line_to_row.get(l).copied().flatten())?;
+            (row != a.row).then(|| (a.offset + (row as f32 - a.row as f32) * line_h).max(0.0))
+        });
     // With rendered docstrings, scrolling is not animated: an animation heads for
     // a pixel offset, which rows changing above it (docstrings laid out late) would
     // turn into another line.
-    let mut scroll = egui::ScrollArea::both().id_salt(view.id.with("scroll")).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).animated(!super::doc_render::renders_any(state));
-    let restoring = if view.pending_session_caret.is_none() { view.pending_scroll_line } else { None };
-    let restore_offset = restoring.map(|line| session_scroll_row(line, &line_to_row, &rows) as f32 * line_h + 2.0);
+    let mut scroll = egui::ScrollArea::both()
+        .id_salt(view.id.with("scroll"))
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .animated(!super::doc_render::renders_any(state));
+    let restoring = if view.pending_session_caret.is_none() {
+        view.pending_scroll_line
+    } else {
+        None
+    };
+    let restore_offset =
+        restoring.map(|line| session_scroll_row(line, &line_to_row, &rows) as f32 * line_h + 2.0);
     if let Some(offset) = restore_offset {
         // A previous caret-scroll animation otherwise overrides an explicit
         // offset in egui's begin pass (notably after replacing a placeholder).
         let scroll_id = ui.make_persistent_id(egui::IdSalt::new(view.id.with("scroll")));
-        let horizontal = egui::scroll_area::State::load(ui.ctx(), scroll_id).map_or(0.0, |state| state.offset.x);
+        let horizontal =
+            egui::scroll_area::State::load(ui.ctx(), scroll_id).map_or(0.0, |state| state.offset.x);
         let mut fresh = egui::scroll_area::State::default();
         fresh.offset = Vec2::new(horizontal, offset);
         fresh.store(ui.ctx(), scroll_id);
@@ -1651,7 +1814,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
     if let Some(target) = restore_offset {
         // egui may initially clamp against the previous frame's content size
         // (a placeholder, resize, or late doc layout). Retry using current rows.
-        let expected = target.clamp(0.0, (output.content_size.y - output.inner_rect.height()).max(0.0));
+        let expected = target.clamp(
+            0.0,
+            (output.content_size.y - output.inner_rect.height()).max(0.0),
+        );
         if (offset - expected).abs() <= 0.5 {
             view.pending_scroll_line = None;
             view.session_restore_guard = None;
@@ -1659,13 +1825,39 @@ pub fn show(ui: &mut egui::Ui, state: &mut EditorState, view: &mut EditorView, c
             ui.ctx().request_repaint();
         }
     }
-    let top_row = (((offset - 2.0) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
-    view.top_line = rows.get(top_row).copied().unwrap_or(0).min(u32::MAX as usize) as u32;
-    let bottom_row = ((offset + output.inner_rect.height() - 2.0) / line_h).floor().max(0.0) as usize;
+    let top_row =
+        (((offset - 2.0) / line_h).floor().max(0.0) as usize).min(rows.len().saturating_sub(1));
+    view.top_line = rows
+        .get(top_row)
+        .copied()
+        .unwrap_or(0)
+        .min(u32::MAX as usize) as u32;
+    let bottom_row = ((offset + output.inner_rect.height() - 2.0) / line_h)
+        .floor()
+        .max(0.0) as usize;
     let caret_line = state.doc.line_of(state.primary().head());
-    let caret_shown = line_to_row.get(caret_line).copied().flatten().is_some_and(|r| top_row <= r && r < bottom_row);
-    let anchor_line = if caret_shown { Some(caret_line) } else { rows.get(top_row).copied() };
-    view.doc_anchor = anchor_line.filter(|_| state.doc.version() == version_at_start).and_then(|line| Some(DocAnchor { version: version_at_start, signature: doc_signature, line_h, line, row: line_to_row.get(line).copied().flatten()?, offset }));
+    let caret_shown = line_to_row
+        .get(caret_line)
+        .copied()
+        .flatten()
+        .is_some_and(|r| top_row <= r && r < bottom_row);
+    let anchor_line = if caret_shown {
+        Some(caret_line)
+    } else {
+        rows.get(top_row).copied()
+    };
+    view.doc_anchor = anchor_line
+        .filter(|_| state.doc.version() == version_at_start)
+        .and_then(|line| {
+            Some(DocAnchor {
+                version: version_at_start,
+                signature: doc_signature,
+                line_h,
+                line,
+                row: line_to_row.get(line).copied().flatten()?,
+                offset,
+            })
+        });
     events
 }
 
@@ -1676,8 +1868,14 @@ fn session_scroll_row(line: u32, line_to_row: &[Option<usize>], rows: &[usize]) 
     if let Some(row) = line_to_row.get(line).copied().flatten() {
         return row;
     }
-    let preceding = rows.partition_point(|&source_line| source_line <= line).saturating_sub(1);
-    rows.get(preceding).and_then(|&source_line| line_to_row.get(source_line)).copied().flatten().unwrap_or(0)
+    let preceding = rows
+        .partition_point(|&source_line| source_line <= line)
+        .saturating_sub(1);
+    rows.get(preceding)
+        .and_then(|&source_line| line_to_row.get(source_line))
+        .copied()
+        .flatten()
+        .unwrap_or(0)
 }
 
 /// Whether an action is handled inside the editor (as opposed to the app).
@@ -1685,9 +1883,87 @@ pub fn is_editor_action(action: Action) -> bool {
     use Action::*;
     matches!(
         action,
-        ToggleFold | ExpandRegion | CollapseRegion | ExpandAll | CollapseAll | NextMethod | PreviousMethod | MatchingBrace | CaretLeft | CaretRight | CaretUp | CaretDown | SelectLeft | SelectRight | SelectUp | SelectDown | CaretWordLeft | CaretWordRight | SelectWordLeft | SelectWordRight | CaretLineStart | CaretLineEnd | SelectLineStart | SelectLineEnd | CaretPageUp | CaretPageDown | SelectPageUp | SelectPageDown | CaretTextStart | CaretTextEnd | SelectTextStart | SelectTextEnd | Backspace | Delete | Enter | StartNewLine | StartNewLineBefore | IndentSelection | UnindentSelection | Escape | SelectAll | ExtendSelection | ShrinkSelection | AddSelectionForNextOccurrence | UnselectOccurrence | SelectAllOccurrences | AddCaretAbove | AddCaretBelow | DuplicateLine | DeleteLine | JoinLines | MoveLineUp | MoveStatementUp | MoveLineDown | MoveStatementDown | CommentLine | ToggleCase | DeleteToWordStart | DeleteToWordEnd | DeleteToLineStart | DeleteToLineEnd | ToggleInsertState | ToggleColumnSelectionMode | Undo | Redo
-            | ScrollUp | ScrollDown | CodeBlockStart | CodeBlockEnd | CommentBlock | MoveElementLeft | MoveElementRight | SortLines | ReverseLines | RemoveDuplicateLines | TrimTrailingWhitespace | ConvertIndentsToSpaces | ConvertIndentsToTabs
-            | ToggleRenderedDoc | ToggleRenderedDocAll | ToggleReaderMode
+        ToggleFold
+            | ExpandRegion
+            | CollapseRegion
+            | ExpandAll
+            | CollapseAll
+            | NextMethod
+            | PreviousMethod
+            | MatchingBrace
+            | CaretLeft
+            | CaretRight
+            | CaretUp
+            | CaretDown
+            | SelectLeft
+            | SelectRight
+            | SelectUp
+            | SelectDown
+            | CaretWordLeft
+            | CaretWordRight
+            | SelectWordLeft
+            | SelectWordRight
+            | CaretLineStart
+            | CaretLineEnd
+            | SelectLineStart
+            | SelectLineEnd
+            | CaretPageUp
+            | CaretPageDown
+            | SelectPageUp
+            | SelectPageDown
+            | CaretTextStart
+            | CaretTextEnd
+            | SelectTextStart
+            | SelectTextEnd
+            | Backspace
+            | Delete
+            | Enter
+            | StartNewLine
+            | StartNewLineBefore
+            | IndentSelection
+            | UnindentSelection
+            | Escape
+            | SelectAll
+            | ExtendSelection
+            | ShrinkSelection
+            | AddSelectionForNextOccurrence
+            | UnselectOccurrence
+            | SelectAllOccurrences
+            | AddCaretAbove
+            | AddCaretBelow
+            | DuplicateLine
+            | DeleteLine
+            | JoinLines
+            | MoveLineUp
+            | MoveStatementUp
+            | MoveLineDown
+            | MoveStatementDown
+            | CommentLine
+            | ToggleCase
+            | DeleteToWordStart
+            | DeleteToWordEnd
+            | DeleteToLineStart
+            | DeleteToLineEnd
+            | ToggleInsertState
+            | ToggleColumnSelectionMode
+            | Undo
+            | Redo
+            | ScrollUp
+            | ScrollDown
+            | CodeBlockStart
+            | CodeBlockEnd
+            | CommentBlock
+            | MoveElementLeft
+            | MoveElementRight
+            | SortLines
+            | ReverseLines
+            | RemoveDuplicateLines
+            | TrimTrailingWhitespace
+            | ConvertIndentsToSpaces
+            | ConvertIndentsToTabs
+            | ToggleRenderedDoc
+            | ToggleRenderedDocAll
+            | ToggleReaderMode
     )
 }
 
@@ -1811,13 +2087,19 @@ struct DocPlacement {
 impl DocPlacement {
     /// The box of a block whose first row starts at `top`.
     fn rect(&self, text_x: f32, top: f32, line_h: f32) -> Rect {
-        Rect::from_min_size(Pos2::new(text_x + self.left, top + 2.0), Vec2::new(self.width, self.rows as f32 * line_h - 4.0))
+        Rect::from_min_size(
+            Pos2::new(text_x + self.left, top + 2.0),
+            Vec2::new(self.width, self.rows as f32 * line_h - 4.0),
+        )
     }
 
     /// Top-left of the laid-out content.
     fn content_origin(&self, text_x: f32, top: f32, line_h: f32) -> Pos2 {
         let free = self.rows as f32 * line_h - self.doc.height;
-        Pos2::new(text_x + self.left + DOC_PAD_X, top + (free / 2.0).max(DOC_PAD_Y).floor())
+        Pos2::new(
+            text_x + self.left + DOC_PAD_X,
+            top + (free / 2.0).max(DOC_PAD_Y).floor(),
+        )
     }
 }
 
@@ -1836,7 +2118,17 @@ const DOC_WIDTH_STEP: f32 = 24.0;
 /// library file has megabytes of them): until then a docstring keeps a layout
 /// made for another width, or shows its source.
 #[allow(clippy::too_many_arguments)]
-fn place_docs(ui: &egui::Ui, state: &mut EditorState, view: &EditorView, hidden: &[(usize, usize)], style: &super::doc_render::DocStyle, text_w: f32, cfg: &ViewConfig, char_w: f32, line_h: f32) -> Vec<DocPlacement> {
+fn place_docs(
+    ui: &egui::Ui,
+    state: &mut EditorState,
+    view: &EditorView,
+    hidden: &[(usize, usize)],
+    style: &super::doc_render::DocStyle,
+    text_w: f32,
+    cfg: &ViewConfig,
+    char_w: f32,
+    line_h: f32,
+) -> Vec<DocPlacement> {
     let shown = super::doc_render::shown_regions(state, hidden);
     let (near_first, near_last) = match view.visible_lines {
         Some((first, last)) => (first.saturating_sub(DOC_NEAR_LINES), last + DOC_NEAR_LINES),
@@ -1851,18 +2143,41 @@ fn place_docs(ui: &egui::Ui, state: &mut EditorState, view: &EditorView, hidden:
     let mut used = std::collections::HashSet::with_capacity(shown.len());
     let mut out = Vec::with_capacity(shown.len());
     for region in shown {
-        let indent = rustpy_text::util::indent_width(&state.doc.line_text(region.first_line), cfg.opts.tab_size) as f32 * char_w;
+        let indent = rustpy_text::util::indent_width(
+            &state.doc.line_text(region.first_line),
+            cfg.opts.tab_size,
+        ) as f32
+            * char_w;
         let mut width = text_w - indent;
         if cfg.settings.show_right_margin {
             width = width.min(cfg.settings.right_margin as f32 * char_w - indent);
         }
-        let content_w = ((width.max(char_w * 24.0) - 2.0 * DOC_PAD_X) / DOC_WIDTH_STEP).floor().max(1.0) * DOC_WIDTH_STEP;
+        let content_w = ((width.max(char_w * 24.0) - 2.0 * DOC_PAD_X) / DOC_WIDTH_STEP)
+            .floor()
+            .max(1.0)
+            * DOC_WIDTH_STEP;
         let near = region.first_line <= near_last && region.last_line >= near_first;
-        let (doc, fresh) = super::doc_render::layout_region(ui, state, &region, content_w, style, &mut used, near || std::time::Instant::now() < deadline);
+        let (doc, fresh) = super::doc_render::layout_region(
+            ui,
+            state,
+            &region,
+            content_w,
+            style,
+            &mut used,
+            near || std::time::Instant::now() < deadline,
+        );
         pending |= !fresh;
         let Some(doc) = doc else { continue };
-        let rows = ((doc.height + 2.0 * DOC_PAD_Y + 4.0) / line_h).ceil().max(1.0) as usize;
-        out.push(DocPlacement { region, rows, left: indent - 6.0, width: doc.width + 2.0 * DOC_PAD_X, doc });
+        let rows = ((doc.height + 2.0 * DOC_PAD_Y + 4.0) / line_h)
+            .ceil()
+            .max(1.0) as usize;
+        out.push(DocPlacement {
+            region,
+            rows,
+            left: indent - 6.0,
+            width: doc.width + 2.0 * DOC_PAD_X,
+            doc,
+        });
     }
     super::doc_render::retain_layouts(state, &used);
     if pending {
@@ -1873,9 +2188,23 @@ fn place_docs(ui: &egui::Ui, state: &mut EditorState, view: &EditorView, hidden:
 
 /// The gutter icon toggling a docstring's rendered view: a page with lines,
 /// filled while the docstring is rendered.
-fn paint_doc_toggle(painter: &egui::Painter, r: Rect, rendered: bool, hovered: bool, scheme: &ColorScheme) {
-    let c = if hovered || rendered { rgb(scheme.editor.line_number_current) } else { rgb(scheme.editor.line_number) };
-    let lines = if rendered { rgb(scheme.editor.gutter_background) } else { c };
+fn paint_doc_toggle(
+    painter: &egui::Painter,
+    r: Rect,
+    rendered: bool,
+    hovered: bool,
+    scheme: &ColorScheme,
+) {
+    let c = if hovered || rendered {
+        rgb(scheme.editor.line_number_current)
+    } else {
+        rgb(scheme.editor.line_number)
+    };
+    let lines = if rendered {
+        rgb(scheme.editor.gutter_background)
+    } else {
+        c
+    };
     if rendered {
         painter.rect_filled(r, 1.5, c);
     } else {
@@ -1884,13 +2213,20 @@ fn paint_doc_toggle(painter: &egui::Painter, r: Rect, rendered: bool, hovered: b
     for k in 0..3 {
         let y = r.top() + 3.0 + k as f32 * 2.5;
         let right = r.right() - 2.5 - if k == 2 { 2.0 } else { 0.0 };
-        painter.line_segment([Pos2::new(r.left() + 2.5, y), Pos2::new(right, y)], Stroke::new(1.0, lines));
+        painter.line_segment(
+            [Pos2::new(r.left() + 2.5, y), Pos2::new(right, y)],
+            Stroke::new(1.0, lines),
+        );
     }
 }
 
 /// Visible rows (`rows[row] = line`, `row_sub[row]` = wrapped sub-row index) and
 /// the line → first row mapping.
-fn build_rows(line_count: usize, hidden: &[(usize, usize)], rows_per_line: Option<&[u32]>) -> (Vec<usize>, Vec<u32>, Vec<Option<usize>>) {
+fn build_rows(
+    line_count: usize,
+    hidden: &[(usize, usize)],
+    rows_per_line: Option<&[u32]>,
+) -> (Vec<usize>, Vec<u32>, Vec<Option<usize>>) {
     let mut rows = Vec::with_capacity(line_count);
     let mut subs = Vec::with_capacity(line_count);
     let mut line_to_row = vec![None; line_count];
@@ -1903,7 +2239,10 @@ fn build_rows(line_count: usize, hidden: &[(usize, usize)], rows_per_line: Optio
             continue;
         }
         *slot = Some(rows.len());
-        let n = rows_per_line.and_then(|r| r.get(line)).map(|n| (*n).max(1)).unwrap_or(1);
+        let n = rows_per_line
+            .and_then(|r| r.get(line))
+            .map(|n| (*n).max(1))
+            .unwrap_or(1);
         for k in 0..n {
             rows.push(line);
             subs.push(k);
@@ -1940,35 +2279,95 @@ fn compute_rows_per_line(state: &EditorState, tab_size: usize, cols: usize) -> V
 /// row; like a selection (to the row end, full rows, then the start of the last
 /// row) when it spans rows or lines.
 #[allow(clippy::too_many_arguments)]
-fn paint_text_range(painter: &egui::Painter, state: &EditorState, layouts: &[LineLayout], r: TextRange, color: Color32, tab_size: usize, char_w: f32, line_h: f32) {
+fn paint_text_range(
+    painter: &egui::Painter,
+    state: &EditorState,
+    layouts: &[LineLayout],
+    r: TextRange,
+    color: Color32,
+    tab_size: usize,
+    char_w: f32,
+    line_h: f32,
+) {
     let start = state.doc.offset_to_position(r.start());
     let end = state.doc.offset_to_position(r.end());
-    let (Some(first), Some(last)) = (layouts.first().map(|l| l.line), layouts.last().map(|l| l.line)) else { return };
+    let (Some(first), Some(last)) = (
+        layouts.first().map(|l| l.line),
+        layouts.last().map(|l| l.line),
+    ) else {
+        return;
+    };
     for line in (start.line as usize).max(first)..=(end.line as usize).min(last) {
-        let Some(ll) = layouts.iter().find(|l| l.line == line) else { continue };
+        let Some(ll) = layouts.iter().find(|l| l.line == line) else {
+            continue;
+        };
         let text = state.doc.line_text(line);
-        let p0 = if line == start.line as usize { pos_of_col(ll, &text, start.column as usize, tab_size) } else { Pos2::new(0.0, 0.0) };
-        let (p1, tail) = if line == end.line as usize { (pos_of_col(ll, &text, end.column as usize, tab_size), false) } else { (Pos2::new(ll.galley.size().x, ll.galley.size().y - line_h), true) };
+        let p0 = if line == start.line as usize {
+            pos_of_col(ll, &text, start.column as usize, tab_size)
+        } else {
+            Pos2::new(0.0, 0.0)
+        };
+        let (p1, tail) = if line == end.line as usize {
+            (pos_of_col(ll, &text, end.column as usize, tab_size), false)
+        } else {
+            (
+                Pos2::new(ll.galley.size().x, ll.galley.size().y - line_h),
+                true,
+            )
+        };
         let gw = ll.galley.size().x.max(char_w);
         let x1 = if tail { p1.x + char_w * 0.5 } else { p1.x };
         if (p0.y - p1.y).abs() < 0.5 {
             let rounding = if start.line == end.line { 2.0 } else { 0.0 };
-            painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + x1.max(p0.x + 1.0), ll.origin.y + p0.y + line_h)), rounding, color);
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y),
+                    Pos2::new(
+                        ll.origin.x + x1.max(p0.x + 1.0),
+                        ll.origin.y + p0.y + line_h,
+                    ),
+                ),
+                rounding,
+                color,
+            );
             continue;
         }
-        painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y), Pos2::new(ll.origin.x + gw + char_w * 0.5, ll.origin.y + p0.y + line_h)), 0.0, color);
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(ll.origin.x + p0.x, ll.origin.y + p0.y),
+                Pos2::new(ll.origin.x + gw + char_w * 0.5, ll.origin.y + p0.y + line_h),
+            ),
+            0.0,
+            color,
+        );
         let mut y = p0.y + line_h;
         while y < p1.y - 0.5 {
-            painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x, ll.origin.y + y), Pos2::new(ll.origin.x + gw + char_w * 0.5, ll.origin.y + y + line_h)), 0.0, color);
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(ll.origin.x, ll.origin.y + y),
+                    Pos2::new(ll.origin.x + gw + char_w * 0.5, ll.origin.y + y + line_h),
+                ),
+                0.0,
+                color,
+            );
             y += line_h;
         }
-        painter.rect_filled(Rect::from_min_max(Pos2::new(ll.origin.x, ll.origin.y + p1.y), Pos2::new(ll.origin.x + x1.max(1.0), ll.origin.y + p1.y + line_h)), 0.0, color);
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(ll.origin.x, ll.origin.y + p1.y),
+                Pos2::new(ll.origin.x + x1.max(1.0), ll.origin.y + p1.y + line_h),
+            ),
+            0.0,
+            color,
+        );
     }
 }
 
 /// Position (x, y offset) of a source column inside a laid-out (possibly wrapped) line.
 fn pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 {
-    let r = ll.galley.pos_from_cursor(CCursor::new(display_col_of(ll, text, col, tab_size)));
+    let r = ll
+        .galley
+        .pos_from_cursor(CCursor::new(display_col_of(ll, text, col, tab_size)));
     Pos2::new(r.min.x, r.min.y)
 }
 
@@ -1976,7 +2375,10 @@ fn pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 
 /// except that at a soft-wrap boundary the caret starts the next row (where
 /// typed text goes and where Down puts it) instead of ending the previous one.
 fn caret_pos_of_col(ll: &LineLayout, text: &str, col: usize, tab_size: usize) -> Pos2 {
-    let cursor = CCursor { prefer_next_row: true, ..CCursor::new(display_col_of(ll, text, col, tab_size)) };
+    let cursor = CCursor {
+        prefer_next_row: true,
+        ..CCursor::new(display_col_of(ll, text, col, tab_size))
+    };
     let r = ll.galley.pos_from_cursor(cursor);
     Pos2::new(r.min.x, r.min.y)
 }
@@ -2030,13 +2432,16 @@ fn expand_tabs_simple(seg: &str, tab_size: usize) -> String {
     seg.replace('\t', &" ".repeat(tab_size))
 }
 
-
 /// Display → source char map for a line with inlay hints (tabs expanded to
 /// `tab_size` spaces like the layout does). Returns the map and the hints as
 /// `(source char index, display start, label chars)`.
 type HintLayout = Vec<(usize, usize, usize)>;
 
-fn display_map_with_hints(text: &str, tab_size: usize, hints: &[(usize, &str)]) -> (Option<Vec<usize>>, HintLayout) {
+fn display_map_with_hints(
+    text: &str,
+    tab_size: usize,
+    hints: &[(usize, &str)],
+) -> (Option<Vec<usize>>, HintLayout) {
     let mut map = Vec::with_capacity(text.len() + 16);
     let mut out = Vec::new();
     let mut hi = 0usize;
@@ -2160,14 +2565,20 @@ mod clone_caret_gesture_tests {
     fn ctrl_pressed_twice_and_held_turns_arrows_into_clone_caret() {
         let mut v = EditorView::new(egui::Id::new("gesture"));
         let ctrl = Modifiers::CTRL;
-        assert!(!v.clones_caret(Key::ArrowUp, ctrl), "plain Ctrl+Up is Scroll Up");
+        assert!(
+            !v.clones_caret(Key::ArrowUp, ctrl),
+            "plain Ctrl+Up is Scroll Up"
+        );
         v.track_ctrl(true, ctrl, 1.0);
         assert!(!v.clones_caret(Key::ArrowUp, ctrl), "one Ctrl press");
         v.track_ctrl(false, Modifiers::NONE, 1.1);
         v.track_ctrl(true, ctrl, 1.25);
         assert!(v.clones_caret(Key::ArrowUp, ctrl) && v.clones_caret(Key::ArrowDown, ctrl));
         assert!(!v.clones_caret(Key::ArrowLeft, ctrl));
-        assert!(!v.clones_caret(Key::ArrowUp, ctrl | Modifiers::SHIFT | Modifiers::ALT), "Ctrl+Alt+Shift+Up is Previous Change");
+        assert!(
+            !v.clones_caret(Key::ArrowUp, ctrl | Modifiers::SHIFT | Modifiers::ALT),
+            "Ctrl+Alt+Shift+Up is Previous Change"
+        );
         v.track_ctrl(false, Modifiers::NONE, 1.6);
         assert!(!v.clones_caret(Key::ArrowUp, ctrl), "released");
         // Two presses too far apart do not arm it.
@@ -2179,51 +2590,116 @@ mod clone_caret_gesture_tests {
 
     #[test]
     fn reader_documentation_remains_visible_when_default_docstring_folding_is_enabled() {
-        let mut state = EditorState::from_text("def f():\n    \"\"\"First line.\n    More documentation.\n    \"\"\"\n    return 1\n", super::super::Language::Python);
+        let mut state = EditorState::from_text(
+            "def f():\n    \"\"\"First line.\n    More documentation.\n    \"\"\"\n    return 1\n",
+            super::super::Language::Python,
+        );
         state.doc.set_read_only(true);
-        let settings = EditorSettings { fold_docstrings_by_default: true, ..Default::default() };
+        let settings = EditorSettings {
+            fold_docstrings_by_default: true,
+            ..Default::default()
+        };
         let scheme = ColorScheme::darcula();
         let theme = UiTheme::dark();
         let opts = EditOptions::default();
         let keymap = Keymap::default_keymap();
         let mut view = EditorView::new(egui::Id::new("reader-fold-test"));
-        let cfg = ViewConfig { scheme: &scheme, theme: &theme, settings: &settings, opts: &opts, keymap: &keymap, font_size: 14.0, search_highlights: &[], request_focus: false, run_lines: &[], line_changes: &[], breakpoints: &[], exec_line: None, inline_values: &[], bookmarks: &[], annotations: None, coverage: &[], keyboard: false };
+        let cfg = ViewConfig {
+            scheme: &scheme,
+            theme: &theme,
+            settings: &settings,
+            opts: &opts,
+            keymap: &keymap,
+            font_size: 14.0,
+            search_highlights: &[],
+            request_focus: false,
+            run_lines: &[],
+            line_changes: &[],
+            breakpoints: &[],
+            exec_line: None,
+            inline_values: &[],
+            bookmarks: &[],
+            annotations: None,
+            coverage: &[],
+            keyboard: false,
+        };
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         ctx.run_ui(egui::RawInput::default(), |ui| {
             show(ui, &mut state, &mut view, &cfg);
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
         assert!(super::super::doc_render::reader_mode(&state));
         assert!(state.hidden_line_ranges().is_empty());
-        assert_eq!(super::super::doc_render::shown_regions(&mut state, &[]).len(), 1);
+        assert_eq!(
+            super::super::doc_render::shown_regions(&mut state, &[]).len(),
+            1
+        );
     }
 
     #[test]
     fn only_web_and_mail_doc_links_open() {
-        assert!(is_openable_doc_link("https://docs.python.org/3/") && is_openable_doc_link("HTTP://example.org") && is_openable_doc_link("mailto:a@b.c"));
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "ssh://host", "/tmp/x", "relative/page.html"] {
+        assert!(
+            is_openable_doc_link("https://docs.python.org/3/")
+                && is_openable_doc_link("HTTP://example.org")
+                && is_openable_doc_link("mailto:a@b.c")
+        );
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ssh://host",
+            "/tmp/x",
+            "relative/page.html",
+        ] {
             assert!(!is_openable_doc_link(bad), "{bad}");
         }
     }
-
 }
-
-
 
 #[cfg(test)]
 mod session_scroll_tests {
-    use super::*;
     use super::super::Language;
+    use super::*;
 
-    fn frame(ctx: &egui::Context, state: &mut EditorState, view: &mut EditorView, settings: &EditorSettings) {
+    fn frame(
+        ctx: &egui::Context,
+        state: &mut EditorState,
+        view: &mut EditorView,
+        settings: &EditorSettings,
+    ) {
         let scheme = ColorScheme::darcula();
         let theme = UiTheme::dark();
         let opts = EditOptions::default();
         let keymap = Keymap::default_keymap();
-        let cfg = ViewConfig { scheme: &scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size: 14.0, search_highlights: &[], request_focus: false, run_lines: &[], line_changes: &[], breakpoints: &[], exec_line: None, inline_values: &[], bookmarks: &[], annotations: None, coverage: &[], keyboard: false };
-        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 220.0))), ..Default::default() }, |ui| {
-            show(ui, state, view, &cfg);
-        }).drop_without_applying_deltas();
+        let cfg = ViewConfig {
+            scheme: &scheme,
+            theme: &theme,
+            settings,
+            opts: &opts,
+            keymap: &keymap,
+            font_size: 14.0,
+            search_highlights: &[],
+            request_focus: false,
+            run_lines: &[],
+            line_changes: &[],
+            breakpoints: &[],
+            exec_line: None,
+            inline_values: &[],
+            bookmarks: &[],
+            annotations: None,
+            coverage: &[],
+            keyboard: false,
+        };
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 220.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show(ui, state, view, &cfg);
+            },
+        )
+        .drop_without_applying_deltas();
     }
 
     fn context() -> egui::Context {
@@ -2234,12 +2710,17 @@ mod session_scroll_tests {
 
     #[test]
     fn actual_viewport_roundtrips_workspace_without_moving_caret_to_top_line() {
-        let source = (0..120).map(|i| format!("value_{i} = {i}\n")).collect::<String>();
+        let source = (0..120)
+            .map(|i| format!("value_{i} = {i}\n"))
+            .collect::<String>();
         let mut state = EditorState::from_text(&source, Language::Python);
         let mut view = EditorView::new(egui::Id::new("session-source"));
         let settings = EditorSettings::default();
         let ctx = context();
-        let position = SessionPosition { caret: Position::new(3, 2), scroll_line: 45 };
+        let position = SessionPosition {
+            caret: Position::new(3, 2),
+            scroll_line: 45,
+        };
         view.restore_session_position(&mut state, position, true);
         frame(&ctx, &mut state, &mut view, &settings);
         frame(&ctx, &mut state, &mut view, &settings);
@@ -2250,9 +2731,14 @@ mod session_scroll_tests {
         let path = fixture.path().join("m.py");
         std::fs::write(&path, &source).unwrap();
         let mut workspace = rustpy_settings::Workspace::default();
-        workspace.open_files.push(view.session_position(&state).into_open_file_state(path, true));
+        workspace.open_files.push(
+            view.session_position(&state)
+                .into_open_file_state(path, true),
+        );
         workspace.save(fixture.path()).unwrap();
-        let saved = rustpy_settings::Workspace::load(fixture.path()).open_files.remove(0);
+        let saved = rustpy_settings::Workspace::load(fixture.path())
+            .open_files
+            .remove(0);
         assert!(saved.pinned);
         let mut reopened = EditorState::from_text(&source, Language::Python);
         let mut new_view = EditorView::new(egui::Id::new("session-reopened"));
@@ -2269,17 +2755,34 @@ mod session_scroll_tests {
         for wrapped in [false, true] {
             let source = format!("def documented():\n    \"\"\"Heading.\n\n    Detailed documentation with enough text to wrap and change visual height.\n    \"\"\"\n    pass\n{}", (0..100).map(|i| format!("# line {i} {}\n", "long comment ".repeat(15))).collect::<String>());
             let mut state = EditorState::from_text(&source, Language::Python);
-            let settings = EditorSettings { soft_wrap: wrapped, render_doc_comments: true, ..Default::default() };
+            let settings = EditorSettings {
+                soft_wrap: wrapped,
+                render_doc_comments: true,
+                ..Default::default()
+            };
             let mut view = EditorView::new(egui::Id::new(("session-docs", wrapped)));
             let ctx = context();
-            let position = SessionPosition { caret: Position::new(0, 0), scroll_line: 30 };
+            let position = SessionPosition {
+                caret: Position::new(0, 0),
+                scroll_line: 30,
+            };
             view.restore_session_position(&mut state, position, true);
-            for _ in 0..4 { frame(&ctx, &mut state, &mut view, &settings); }
+            for _ in 0..4 {
+                frame(&ctx, &mut state, &mut view, &settings);
+            }
             assert!(view.pending_scroll_line.is_none(), "wrapped={wrapped}");
             assert_eq!(view.top_line, 30);
             assert_eq!(view.session_position(&state), position, "wrapped={wrapped}");
             assert!(!super::super::doc_render::shown_regions(&mut state, &[]).is_empty());
-            if wrapped { assert!(view.wrap_cache.as_ref().unwrap().2.iter().any(|&rows| rows > 1)); }
+            if wrapped {
+                assert!(view
+                    .wrap_cache
+                    .as_ref()
+                    .unwrap()
+                    .2
+                    .iter()
+                    .any(|&rows| rows > 1));
+            }
         }
     }
 
@@ -2287,17 +2790,37 @@ mod session_scroll_tests {
     fn deferred_large_document_positions_survive_placeholder_and_state_replacement() {
         let mut placeholder = EditorState::from_text("", Language::Python);
         let mut view = EditorView::new(egui::Id::new("session-deferred"));
-        let position = SessionPosition { caret: Position::new(60, 3), scroll_line: 40 };
+        let position = SessionPosition {
+            caret: Position::new(60, 3),
+            scroll_line: 40,
+        };
         view.restore_session_position(&mut placeholder, position, false);
-        assert_eq!(view.session_position(&placeholder), position, "saving before load must retain both positions");
+        assert_eq!(
+            view.session_position(&placeholder),
+            position,
+            "saving before load must retain both positions"
+        );
         let ctx = context();
-        frame(&ctx, &mut placeholder, &mut view, &EditorSettings::default());
+        frame(
+            &ctx,
+            &mut placeholder,
+            &mut view,
+            &EditorSettings::default(),
+        );
         assert_eq!(view.session_position(&placeholder), position);
-        let source = (0..120).map(|i| format!("value_{i} = {i}\n")).collect::<String>();
+        let source = (0..120)
+            .map(|i| format!("value_{i} = {i}\n"))
+            .collect::<String>();
         let mut loaded = EditorState::from_text(&source, Language::Python);
-        assert_eq!(view.session_position(&loaded), position, "background replacement must not lose the pending caret");
+        assert_eq!(
+            view.session_position(&loaded),
+            position,
+            "background replacement must not lose the pending caret"
+        );
         view.complete_session_load(&mut loaded);
-        for _ in 0..4 { frame(&ctx, &mut loaded, &mut view, &EditorSettings::default()); }
+        for _ in 0..4 {
+            frame(&ctx, &mut loaded, &mut view, &EditorSettings::default());
+        }
         assert!(view.pending_scroll_line.is_none());
         assert_eq!(view.top_line, 40);
         assert_eq!(view.session_position(&loaded), position);
@@ -2306,14 +2829,19 @@ mod session_scroll_tests {
 
     #[test]
     fn explicit_load_completion_restores_empty_document_and_cancellation_wins() {
-        let position = SessionPosition { caret: Position::new(60, 3), scroll_line: 40 };
+        let position = SessionPosition {
+            caret: Position::new(60, 3),
+            scroll_line: 40,
+        };
         let mut state = EditorState::from_text("", Language::Python);
         let mut view = EditorView::new(egui::Id::new("session-empty-loaded"));
         view.restore_session_position(&mut state, position, false);
         let mut loaded = EditorState::from_text("", Language::Python);
         view.complete_session_load(&mut loaded);
         let ctx = context();
-        for _ in 0..3 { frame(&ctx, &mut loaded, &mut view, &EditorSettings::default()); }
+        for _ in 0..3 {
+            frame(&ctx, &mut loaded, &mut view, &EditorSettings::default());
+        }
         assert!(view.pending_scroll_line.is_none() && view.pending_session_caret.is_none());
         assert_eq!(view.session_position(&loaded), SessionPosition::default());
 
@@ -2332,16 +2860,31 @@ mod session_scroll_tests {
         for edit in [false, true] {
             let mut state = EditorState::from_text(&source, Language::Python);
             let mut view = EditorView::new(egui::Id::new(("session-superseded", edit)));
-            view.restore_session_position(&mut state, SessionPosition { caret: Position::new(3, 2), scroll_line: 45 }, true);
+            view.restore_session_position(
+                &mut state,
+                SessionPosition {
+                    caret: Position::new(3, 2),
+                    scroll_line: 45,
+                },
+                true,
+            );
             if edit {
-                state.apply_text_edits(vec![(TextRange::empty(TextSize::new(0)), "# change\n".into())], "User edit");
+                state.apply_text_edits(
+                    vec![(TextRange::empty(TextSize::new(0)), "# change\n".into())],
+                    "User edit",
+                );
             } else {
                 state.move_primary_to(Position::new(12, 1));
             }
             let caret = state.primary_position();
             assert_eq!(view.session_position(&state).caret, caret);
             assert_eq!(view.session_position(&state).scroll_line, 0);
-            frame(&context(), &mut state, &mut view, &EditorSettings::default());
+            frame(
+                &context(),
+                &mut state,
+                &mut view,
+                &EditorSettings::default(),
+            );
             assert!(view.pending_scroll_line.is_none() && view.pending_session_caret.is_none());
             assert_eq!(state.primary_position(), caret);
         }
@@ -2351,10 +2894,25 @@ mod session_scroll_tests {
     fn editing_placeholder_cancels_deferred_session_before_completion() {
         let mut state = EditorState::from_text("", Language::Python);
         let mut view = EditorView::new(egui::Id::new("session-placeholder-edited"));
-        view.restore_session_position(&mut state, SessionPosition { caret: Position::new(60, 3), scroll_line: 40 }, false);
-        state.apply_text_edits(vec![(TextRange::empty(TextSize::new(0)), "x = 1\n".into())], "User edit");
+        view.restore_session_position(
+            &mut state,
+            SessionPosition {
+                caret: Position::new(60, 3),
+                scroll_line: 40,
+            },
+            false,
+        );
+        state.apply_text_edits(
+            vec![(TextRange::empty(TextSize::new(0)), "x = 1\n".into())],
+            "User edit",
+        );
         let caret = state.primary_position();
-        frame(&context(), &mut state, &mut view, &EditorSettings::default());
+        frame(
+            &context(),
+            &mut state,
+            &mut view,
+            &EditorSettings::default(),
+        );
         assert!(view.pending_session_caret.is_none() && view.pending_scroll_line.is_none());
         view.complete_session_load(&mut state);
         assert_eq!(state.primary_position(), caret);

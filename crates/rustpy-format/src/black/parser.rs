@@ -196,7 +196,10 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
     let mut indent_cols: Vec<usize> = Vec::new();
     let next_sig = |mut j: usize| -> usize {
         while j < toks.len() {
-            if !matches!(toks[j].kind, K::WHITESPACE | K::COMMENT | K::NL | K::DEDENT | K::INDENT) {
+            if !matches!(
+                toks[j].kind,
+                K::WHITESPACE | K::COMMENT | K::NL | K::DEDENT | K::INDENT
+            ) {
                 return usize::from(toks[j].range.start());
             }
             j += 1;
@@ -232,7 +235,8 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
                     i += 1;
                 }
                 let next_start = next_sig(i);
-                let mut gap = std::mem::take(&mut carried) + &driver_prefix(&src[prev_end..next_start], after_newline);
+                let mut gap = std::mem::take(&mut carried)
+                    + &driver_prefix(&src[prev_end..next_start], after_newline);
                 for _ in 0..n {
                     let col = indent_cols.pop().unwrap_or(0);
                     let (consumed, rest) = partially_consume_prefix(&gap, col);
@@ -257,7 +261,8 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
             }
             _ => {}
         }
-        let prefix = std::mem::take(&mut carried) + &driver_prefix(&src[prev_end..start], after_newline);
+        let prefix =
+            std::mem::take(&mut carried) + &driver_prefix(&src[prev_end..start], after_newline);
         let lineno = line_of(start);
         if matches!(t.kind, K::FSTRING_START | K::TSTRING_START) {
             let (start_kind, end_kind) = if t.kind == K::FSTRING_START {
@@ -299,7 +304,10 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
                         keep = true;
                     }
                 } else if k == K::EQ && brace == 1 {
-                    if let Some(nk) = toks[j + 1..].iter().find(|x| !matches!(x.kind, K::WHITESPACE | K::NL | K::COMMENT)) {
+                    if let Some(nk) = toks[j + 1..]
+                        .iter()
+                        .find(|x| !matches!(x.kind, K::WHITESPACE | K::NL | K::COMMENT))
+                    {
                         if matches!(nk.kind, K::R_BRACE | K::BANG | K::COLON) {
                             feats.debug_f_strings = true;
                         }
@@ -333,7 +341,11 @@ fn tokenize(src: &str) -> Result<(Vec<BTok>, TokFeatures), ParseError> {
                     out.push(BTok {
                         ty: DOT,
                         value: ".".into(),
-                        prefix: if k == 0 { prefix.clone() } else { String::new() },
+                        prefix: if k == 0 {
+                            prefix.clone()
+                        } else {
+                            String::new()
+                        },
                         lineno,
                         keep_string: false,
                     });
@@ -422,7 +434,9 @@ impl Parser {
 
     fn bump(&mut self) -> Id {
         let t = &self.toks[self.pos];
-        let id = self.tree.leaf_with_prefix(t.ty, t.value.clone(), t.prefix.clone());
+        let id = self
+            .tree
+            .leaf_with_prefix(t.ty, t.value.clone(), t.prefix.clone());
         let n = self.tree.nm(id);
         n.lineno = t.lineno;
         n.keep_string = t.keep_string;
@@ -484,10 +498,11 @@ impl Parser {
     }
 
     fn at_comp_for(&self) -> bool {
-        self.is_kw("for") || (self.ty() == ASYNC && {
-            let t = self.tok_at(1);
-            t.ty == NAME && t.value == "for"
-        })
+        self.is_kw("for")
+            || (self.ty() == ASYNC && {
+                let t = self.tok_at(1);
+                t.ty == NAME && t.value == "for"
+            })
     }
 
     // ---- statements
@@ -601,7 +616,8 @@ impl Parser {
                 "type" => {
                     let n1 = self.tok_at(1);
                     let n2 = self.tok_at(2);
-                    if n1.ty == NAME && !is_hard_keyword(&n1.value) && matches!(n2.ty, EQUAL | LSQB) {
+                    if n1.ty == NAME && !is_hard_keyword(&n1.value) && matches!(n2.ty, EQUAL | LSQB)
+                    {
                         let mut ch = vec![self.bump(), self.bump()];
                         if self.ty() == LSQB {
                             ch.push(self.typeparams()?);
@@ -1591,7 +1607,9 @@ impl Parser {
         } else if self.is_kw("if") {
             ch.push(self.comp_if(old)?);
         }
-        Ok(self.tree.node(if old { OLD_COMP_FOR } else { COMP_FOR }, ch))
+        Ok(self
+            .tree
+            .node(if old { OLD_COMP_FOR } else { COMP_FOR }, ch))
     }
 
     fn comp_for(&mut self) -> PResult {

@@ -5,15 +5,24 @@
 /// A start tag (`<a x="1">` or `<a x="1"/>`) or an end tag (`</a>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Tag {
-    Start { name: String, attrs: Vec<(String, String)>, empty: bool },
-    End { name: String },
+    Start {
+        name: String,
+        attrs: Vec<(String, String)>,
+        empty: bool,
+    },
+    End {
+        name: String,
+    },
 }
 
 impl Tag {
     /// The value of attribute `key` of a start tag.
     pub fn attr(&self, key: &str) -> Option<&str> {
         match self {
-            Tag::Start { attrs, .. } => attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()),
+            Tag::Start { attrs, .. } => attrs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str()),
             Tag::End { .. } => None,
         }
     }
@@ -41,7 +50,11 @@ fn unescape(s: &str) -> String {
             "amp" => Some('&'),
             "quot" => Some('"'),
             "apos" => Some('\''),
-            _ if entity.starts_with("#x") || entity.starts_with("#X") => u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
             _ if entity.starts_with('#') => entity[1..].parse().ok().and_then(char::from_u32),
             _ => None,
         };
@@ -117,7 +130,9 @@ pub fn tags(xml: &str) -> Result<Vec<Tag>, String> {
             Some(i) => (i, true),
             None => (inner, false),
         };
-        let name_end = inner.find(|c: char| c.is_whitespace()).unwrap_or(inner.len());
+        let name_end = inner
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(inner.len());
         let name = inner[..name_end].to_string();
         if name.is_empty() {
             return Err("a tag without a name".into());
@@ -125,11 +140,19 @@ pub fn tags(xml: &str) -> Result<Vec<Tag>, String> {
         let mut attrs = Vec::new();
         let mut a = inner[name_end..].trim_start();
         while !a.is_empty() {
-            let eq = a.find('=').ok_or_else(|| format!("attribute without a value in <{name}>"))?;
+            let eq = a
+                .find('=')
+                .ok_or_else(|| format!("attribute without a value in <{name}>"))?;
             let key = a[..eq].trim().to_string();
             let v = a[eq + 1..].trim_start();
-            let q = v.chars().next().filter(|c| *c == '"' || *c == '\'').ok_or_else(|| format!("unquoted attribute value in <{name}>"))?;
-            let close = v[1..].find(q).ok_or_else(|| format!("unterminated attribute value in <{name}>"))?;
+            let q = v
+                .chars()
+                .next()
+                .filter(|c| *c == '"' || *c == '\'')
+                .ok_or_else(|| format!("unquoted attribute value in <{name}>"))?;
+            let close = v[1..]
+                .find(q)
+                .ok_or_else(|| format!("unterminated attribute value in <{name}>"))?;
             attrs.push((key, unescape(&v[1..1 + close])));
             a = v[close + 2..].trim_start();
         }
@@ -158,8 +181,20 @@ mod tests {
         assert_eq!(t.len(), 4);
         assert_eq!(t[0].attr("name"), Some("X"));
         assert_eq!(t[1].attr("value"), Some("a & \"b\" AB"));
-        assert_eq!(t[2], Tag::Start { name: "option".into(), attrs: vec![("name".into(), "B".into()), ("value".into(), "1>0".into())], empty: true });
-        assert_eq!(t[3], Tag::End { name: "component".into() });
+        assert_eq!(
+            t[2],
+            Tag::Start {
+                name: "option".into(),
+                attrs: vec![("name".into(), "B".into()), ("value".into(), "1>0".into())],
+                empty: true
+            }
+        );
+        assert_eq!(
+            t[3],
+            Tag::End {
+                name: "component".into()
+            }
+        );
     }
 
     #[test]

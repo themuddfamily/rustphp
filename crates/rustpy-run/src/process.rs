@@ -11,8 +11,8 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use rustpy_project::config::{RunConfig, RunConfigKind};
 use crate::console_buffer::ConsoleBuffer;
+use rustpy_project::config::{RunConfig, RunConfigKind};
 use rustpy_project::interpreter::Interpreter;
 
 /// Bytes of raw output a session keeps; older chunks are dropped. The console
@@ -67,8 +67,16 @@ pub struct RunSession {
 
 impl RunSession {
     /// Builds the command for a configuration.
-    pub fn command_for(cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> (PathBuf, Vec<String>, PathBuf, BTreeMap<String, String>) {
-        let python = cfg.interpreter.clone().or_else(|| interpreter.map(|i| i.path.clone())).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
+    pub fn command_for(
+        cfg: &RunConfig,
+        interpreter: Option<&Interpreter>,
+        project_root: &Path,
+    ) -> (PathBuf, Vec<String>, PathBuf, BTreeMap<String, String>) {
+        let python = cfg
+            .interpreter
+            .clone()
+            .or_else(|| interpreter.map(|i| i.path.clone()))
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
         let mut args: Vec<String> = Vec::new();
         let mut program = python.clone();
         let interp_opts = RunConfig::split_args(&cfg.interpreter_options);
@@ -91,7 +99,8 @@ impl RunSession {
                     // valid when the process runs in another directory.
                     let file_part = target.split("::").next().unwrap_or(target);
                     let rel = Path::new(file_part);
-                    if cwd != project_root && !rel.is_absolute() && project_root.join(rel).exists() {
+                    if cwd != project_root && !rel.is_absolute() && project_root.join(rel).exists()
+                    {
                         args.push(project_root.join(target).to_string_lossy().into_owned());
                     } else {
                         args.push(target.clone());
@@ -105,13 +114,19 @@ impl RunSession {
             RunConfigKind::Unittest { target } => {
                 args.extend(interp_opts);
                 args.extend(["-m".to_string(), "unittest".to_string()]);
-                args.extend(rustpy_project::config::unittest_cli_args(target, project_root));
+                args.extend(rustpy_project::config::unittest_cli_args(
+                    target,
+                    project_root,
+                ));
             }
             RunConfigKind::ShellScript { script } => {
                 program = PathBuf::from(if cfg!(windows) { "cmd" } else { "sh" });
                 args.push(script.to_string_lossy().into_owned());
             }
-            RunConfigKind::Program { program: p, args: a } => {
+            RunConfigKind::Program {
+                program: p,
+                args: a,
+            } => {
                 program = resolve_program(p);
                 args.extend(a.iter().cloned());
             }
@@ -122,7 +137,8 @@ impl RunSession {
             log::warn!("{}: {e}", cfg.name);
         }
         env.entry("PYTHONUNBUFFERED".into()).or_insert("1".into());
-        env.entry("PYTHONIOENCODING".into()).or_insert("utf-8".into());
+        env.entry("PYTHONIOENCODING".into())
+            .or_insert("utf-8".into());
         if cfg.add_content_roots {
             let mut pp = project_root.to_string_lossy().into_owned();
             if let Ok(existing) = std::env::var("PYTHONPATH") {
@@ -143,28 +159,86 @@ impl RunSession {
 
     /// Spawns the configuration's process; its "Redirect input from" file
     /// becomes the standard input (see [`config_stdin`]).
-    pub fn spawn(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> RunSession {
+    pub fn spawn(
+        id: u64,
+        cfg: &RunConfig,
+        interpreter: Option<&Interpreter>,
+        project_root: &Path,
+    ) -> RunSession {
         let (program, args, cwd, env) = Self::command_for(cfg, interpreter, project_root);
-        let mut session = Self::spawn_command_with_stdin(id, &cfg.name, &program, &args, &cwd, &env, config_stdin(cfg, project_root));
+        let mut session = Self::spawn_command_with_stdin(
+            id,
+            &cfg.name,
+            &program,
+            &args,
+            &cwd,
+            &env,
+            config_stdin(cfg, project_root),
+        );
         session.close_redirected_stdin(cfg, project_root);
         session.config = Some(cfg.clone());
         session
     }
 
     /// Spawns an explicit command line as a run session.
-    pub fn spawn_command(id: u64, name: &str, program: &Path, args: &[String], cwd: &Path, env: &BTreeMap<String, String>) -> RunSession {
+    pub fn spawn_command(
+        id: u64,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+    ) -> RunSession {
         Self::spawn_command_with_stdin(id, name, program, args, cwd, env, None)
     }
 
     /// [`RunSession::spawn_command`] with the given standard input; `None`
     /// is a pipe that [`RunSession::write_stdin`] writes to.
-    pub fn spawn_command_with_stdin(id: u64, name: &str, program: &Path, args: &[String], cwd: &Path, env: &BTreeMap<String, String>, stdin: Option<Stdio>) -> RunSession {
-        let command_line = std::iter::once(program.to_string_lossy().into_owned()).chain(args.iter().cloned()).map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a }).collect::<Vec<_>>().join(" ");
+    pub fn spawn_command_with_stdin(
+        id: u64,
+        name: &str,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        stdin: Option<Stdio>,
+    ) -> RunSession {
+        let command_line = std::iter::once(program.to_string_lossy().into_owned())
+            .chain(args.iter().cloned())
+            .map(|a| {
+                if a.contains(' ') {
+                    format!("\"{a}\"")
+                } else {
+                    a
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         let (tx, rx) = unbounded();
         let (status_tx, status_rx) = unbounded();
-        let mut session = RunSession { id, name: name.to_string(), command_line: command_line.clone(), started: Instant::now(), status: SessionStatus::Running, output: Vec::new(), console: ConsoleBuffer::default(), output_bytes: 0, finished_at: None, config: None, child: None, rx, status_rx, stdin: None };
+        let mut session = RunSession {
+            id,
+            name: name.to_string(),
+            command_line: command_line.clone(),
+            started: Instant::now(),
+            status: SessionStatus::Running,
+            output: Vec::new(),
+            console: ConsoleBuffer::default(),
+            output_bytes: 0,
+            finished_at: None,
+            config: None,
+            child: None,
+            rx,
+            status_rx,
+            stdin: None,
+        };
         let mut cmd = Command::new(program);
-        cmd.args(args).current_dir(cwd).envs(env).stdin(stdin.unwrap_or_else(Stdio::piped)).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args)
+            .current_dir(cwd)
+            .envs(env)
+            .stdin(stdin.unwrap_or_else(Stdio::piped))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -178,7 +252,10 @@ impl RunSession {
                 let child = Arc::new(Mutex::new(child));
                 session.child = Some(child.clone());
                 session.stdin = stdin;
-                let _ = tx.send(OutputChunk { kind: OutputKind::System, text: format!("{command_line}\n") });
+                let _ = tx.send(OutputChunk {
+                    kind: OutputKind::System,
+                    text: format!("{command_line}\n"),
+                });
                 if let Some(out) = stdout {
                     spawn_reader(out, OutputKind::Stdout, tx.clone());
                 }
@@ -204,14 +281,27 @@ impl RunSession {
                     let killed = false;
                     // Give readers a moment to flush.
                     std::thread::sleep(std::time::Duration::from_millis(50));
-                    let _ = status_tx.send(if killed { SessionStatus::Killed } else { SessionStatus::Exited(code) });
+                    let _ = status_tx.send(if killed {
+                        SessionStatus::Killed
+                    } else {
+                        SessionStatus::Exited(code)
+                    });
                 });
             }
             Err(e) => {
-                session.status = SessionStatus::Failed(format!("Cannot run program \"{}\": {e}", program.display()));
+                session.status = SessionStatus::Failed(format!(
+                    "Cannot run program \"{}\": {e}",
+                    program.display()
+                ));
                 session.finished_at = Some(Instant::now());
-                session.push_output(OutputChunk { kind: OutputKind::System, text: format!("{command_line}\n") });
-                session.push_output(OutputChunk { kind: OutputKind::Stderr, text: format!("Cannot run program \"{}\": {e}\n", program.display()) });
+                session.push_output(OutputChunk {
+                    kind: OutputKind::System,
+                    text: format!("{command_line}\n"),
+                });
+                session.push_output(OutputChunk {
+                    kind: OutputKind::Stderr,
+                    text: format!("Cannot run program \"{}\": {e}\n", program.display()),
+                });
             }
         }
         session
@@ -254,12 +344,20 @@ impl RunSession {
                     self.push_output(chunk);
                 }
                 let msg = match &status {
-                    SessionStatus::Exited(code) => format!("\nProcess finished with exit code {code}\n"),
-                    SessionStatus::Killed => "\nProcess finished with exit code 137 (interrupted by signal 9:SIGKILL)\n".to_string(),
+                    SessionStatus::Exited(code) => {
+                        format!("\nProcess finished with exit code {code}\n")
+                    }
+                    SessionStatus::Killed => {
+                        "\nProcess finished with exit code 137 (interrupted by signal 9:SIGKILL)\n"
+                            .to_string()
+                    }
                     SessionStatus::Failed(e) => format!("\n{e}\n"),
                     SessionStatus::Running => String::new(),
                 };
-                self.push_output(OutputChunk { kind: OutputKind::System, text: msg });
+                self.push_output(OutputChunk {
+                    kind: OutputKind::System,
+                    text: msg,
+                });
                 self.status = status;
                 self.finished_at = Some(Instant::now());
                 changed = true;
@@ -312,11 +410,16 @@ impl RunSession {
                 let _ = s.flush();
             }
         }
-        self.push_output(OutputChunk { kind: OutputKind::System, text: text.to_string() });
+        self.push_output(OutputChunk {
+            kind: OutputKind::System,
+            text: text.to_string(),
+        });
     }
 
     pub fn elapsed(&self) -> std::time::Duration {
-        self.finished_at.unwrap_or_else(Instant::now).duration_since(self.started)
+        self.finished_at
+            .unwrap_or_else(Instant::now)
+            .duration_since(self.started)
     }
 
     /// Whole output as plain text.
@@ -335,7 +438,11 @@ pub fn config_stdin(cfg: &RunConfig, project_root: &Path) -> Option<Stdio> {
     Some(match std::fs::File::open(&path) {
         Ok(f) => Stdio::from(f),
         Err(e) => {
-            log::warn!("{}: cannot redirect input from {}: {e}", cfg.name, path.display());
+            log::warn!(
+                "{}: cannot redirect input from {}: {e}",
+                cfg.name,
+                path.display()
+            );
             Stdio::piped()
         }
     })
@@ -363,7 +470,11 @@ pub fn resolve_program(program: &Path) -> PathBuf {
 
 /// Forwards a pipe's output as soon as it arrives, not only at line ends, so
 /// prompts and `\r` progress bars show while they are written.
-fn spawn_reader<R: Read + Send + 'static>(mut reader: R, kind: OutputKind, tx: Sender<OutputChunk>) {
+fn spawn_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    kind: OutputKind,
+    tx: Sender<OutputChunk>,
+) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         let mut pending: Vec<u8> = Vec::new();
@@ -382,7 +493,10 @@ fn spawn_reader<R: Read + Send + 'static>(mut reader: R, kind: OutputKind, tx: S
             }
         }
         if !pending.is_empty() {
-            let _ = tx.send(OutputChunk { kind, text: String::from_utf8_lossy(&pending).into_owned() });
+            let _ = tx.send(OutputChunk {
+                kind,
+                text: String::from_utf8_lossy(&pending).into_owned(),
+            });
         }
     });
 }
@@ -416,8 +530,10 @@ fn incomplete_utf8_tail(b: &[u8]) -> usize {
     0
 }
 
-static TRACEBACK_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"File "([^"]+)", line (\d+)"#).unwrap());
-static PATH_LINE_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?:^|[\s(])((?:[A-Za-z]:)?[^\s:"()]+\.py):(\d+)"#).unwrap());
+static TRACEBACK_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"File "([^"]+)", line (\d+)"#).unwrap());
+static PATH_LINE_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?:^|[\s(])((?:[A-Za-z]:)?[^\s:"()]+\.py):(\d+)"#).unwrap());
 
 /// A clickable file link inside an output line: `(byte range, path, line)`.
 pub fn file_links(line: &str) -> Vec<(std::ops::Range<usize>, PathBuf, usize)> {
@@ -432,7 +548,11 @@ pub fn file_links(line: &str) -> Vec<(std::ops::Range<usize>, PathBuf, usize)> {
         for cap in PATH_LINE_RE.captures_iter(line) {
             let m = cap.get(1).unwrap();
             let end = cap.get(2).unwrap().end();
-            out.push((m.start()..end, PathBuf::from(&cap[1]), cap[2].parse().unwrap_or(1)));
+            out.push((
+                m.start()..end,
+                PathBuf::from(&cap[1]),
+                cap[2].parse().unwrap_or(1),
+            ));
         }
     }
     out
@@ -444,11 +564,30 @@ mod tests {
 
     #[test]
     fn program_runs_without_a_shell() {
-        let Ok(py) = which::which("python3") else { return };
+        let Ok(py) = which::which("python3") else {
+            return;
+        };
         let dir = tempfile::tempdir().unwrap();
         // Spaces, quotes and shell metacharacters reach the program unchanged.
-        let args: Vec<String> = ["-c", "import sys; print(sys.argv[1:])", "/My Projects/a b.py", "$HOME;echo x|y", "it's"].iter().map(|s| s.to_string()).collect();
-        let cfg = RunConfig { name: "tool".into(), kind: RunConfigKind::Program { program: py, args: args.clone() }, working_dir: Some(dir.path().to_path_buf()), ..Default::default() };
+        let args: Vec<String> = [
+            "-c",
+            "import sys; print(sys.argv[1:])",
+            "/My Projects/a b.py",
+            "$HOME;echo x|y",
+            "it's",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let cfg = RunConfig {
+            name: "tool".into(),
+            kind: RunConfigKind::Program {
+                program: py,
+                args: args.clone(),
+            },
+            working_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
         let (_, built, cwd, _) = RunSession::command_for(&cfg, None, dir.path());
         assert_eq!(built, args);
         assert_eq!(cwd, dir.path());
@@ -460,7 +599,10 @@ mod tests {
         }
         s.poll();
         let text = s.text();
-        assert!(text.contains(r#"['/My Projects/a b.py', '$HOME;echo x|y', "it's"]"#), "{text}");
+        assert!(
+            text.contains(r#"['/My Projects/a b.py', '$HOME;echo x|y', "it's"]"#),
+            "{text}"
+        );
     }
 
     #[test]
@@ -471,16 +613,28 @@ mod tests {
         let p = resolve_program(Path::new("python3"));
         assert!(p.is_absolute(), "{p:?}");
         // Paths and names that are not found stay as written.
-        assert_eq!(resolve_program(Path::new("./tool.sh")), PathBuf::from("./tool.sh"));
-        assert_eq!(resolve_program(Path::new("no-such-program-xyz")), PathBuf::from("no-such-program-xyz"));
+        assert_eq!(
+            resolve_program(Path::new("./tool.sh")),
+            PathBuf::from("./tool.sh")
+        );
+        assert_eq!(
+            resolve_program(Path::new("no-such-program-xyz")),
+            PathBuf::from("no-such-program-xyz")
+        );
     }
 
     #[test]
     fn runs_python_and_captures_output() {
-        let Ok(py) = which::which("python3") else { return };
+        let Ok(py) = which::which("python3") else {
+            return;
+        };
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("s.py");
-        std::fs::write(&script, "import sys\nprint('hello')\nprint('err', file=sys.stderr)\nsys.exit(3)\n").unwrap();
+        std::fs::write(
+            &script,
+            "import sys\nprint('hello')\nprint('err', file=sys.stderr)\nsys.exit(3)\n",
+        )
+        .unwrap();
         let mut cfg = RunConfig::for_script(&script);
         cfg.interpreter = Some(py);
         let mut s = RunSession::spawn(1, &cfg, None, dir.path());
@@ -493,31 +647,57 @@ mod tests {
         assert_eq!(s.status, SessionStatus::Exited(3));
         let text = s.text();
         assert!(text.contains("hello\n"), "{text}");
-        assert!(s.output.iter().any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
+        assert!(s
+            .output
+            .iter()
+            .any(|c| c.kind == OutputKind::Stderr && c.text.contains("err")));
         assert!(text.contains("exit code 3"));
     }
 
     #[cfg(unix)]
     #[test]
     fn stop_does_not_signal_the_group_of_a_finished_process() {
-        let mut session = RunSession::spawn_command(91, "finished parent", Path::new("sh"), &["-c".into(), "sleep 30 & echo $!; exit 23".into()], Path::new("/"), &Default::default());
+        let mut session = RunSession::spawn_command(
+            91,
+            "finished parent",
+            Path::new("sh"),
+            &["-c".into(), "sleep 30 & echo $!; exit 23".into()],
+            Path::new("/"),
+            &Default::default(),
+        );
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         while session.is_running() && Instant::now() < deadline {
             session.poll();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         session.poll();
-        let pid = session.output.iter().filter(|chunk| chunk.kind == OutputKind::Stdout).find_map(|chunk| chunk.text.trim().parse::<u32>().ok()).expect("child PID");
+        let pid = session
+            .output
+            .iter()
+            .filter(|chunk| chunk.kind == OutputKind::Stdout)
+            .find_map(|chunk| chunk.text.trim().parse::<u32>().ok())
+            .expect("child PID");
         session.stop();
-        let alive = Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success();
-        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        let alive = Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success();
+        let _ = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
         assert_eq!(session.status, SessionStatus::Exited(23));
-        assert!(alive, "stopping a reaped parent must not signal its old process group");
+        assert!(
+            alive,
+            "stopping a reaped parent must not signal its old process group"
+        );
     }
 
     #[test]
     fn stops_running_process() {
-        let Ok(py) = which::which("python3") else { return };
+        let Ok(py) = which::which("python3") else {
+            return;
+        };
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("loop.py");
         std::fs::write(&script, "import time\nwhile True:\n    time.sleep(0.1)\n").unwrap();
@@ -545,9 +725,15 @@ mod tests {
 
     #[test]
     fn redirects_input_from_a_file() {
-        let Ok(py) = which::which("python3") else { return };
+        let Ok(py) = which::which("python3") else {
+            return;
+        };
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("s.py"), "import sys\nprint('got:' + sys.stdin.read().strip())\n").unwrap();
+        std::fs::write(
+            dir.path().join("s.py"),
+            "import sys\nprint('got:' + sys.stdin.read().strip())\n",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("input.txt"), "from the file\n").unwrap();
         let mut cfg = RunConfig::for_script(&dir.path().join("s.py"));
         cfg.interpreter = Some(py);
@@ -559,11 +745,16 @@ mod tests {
         // A missing file is reported before launching; if it disappears in
         // between, the process reads an empty input instead of waiting forever.
         cfg.redirect_input = Some(PathBuf::from("missing.txt"));
-        assert!(cfg.input_problem(dir.path()).is_some_and(|p| p.contains("missing.txt")));
+        assert!(cfg
+            .input_problem(dir.path())
+            .is_some_and(|p| p.contains("missing.txt")));
         let mut s = RunSession::spawn(4, &cfg, None, dir.path());
         wait_for_exit(&mut s);
         assert_eq!(s.status, SessionStatus::Exited(0), "{}", s.text());
-        assert!(s.stdin.is_none(), "missing redirected input must close its writer");
+        assert!(
+            s.stdin.is_none(),
+            "missing redirected input must close its writer"
+        );
         assert!(s.text().contains("got:\n"), "{}", s.text());
     }
 
@@ -572,7 +763,11 @@ mod tests {
         let py = which::which("python3").expect("Python fixture interpreter");
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("input.py");
-        std::fs::write(&script, "import sys\nprint('got:' + sys.stdin.readline().strip())\n").unwrap();
+        std::fs::write(
+            &script,
+            "import sys\nprint('got:' + sys.stdin.readline().strip())\n",
+        )
+        .unwrap();
         // An owned regular 'null' file is deliberately nonempty. A redirect
         // reads these exact bytes; its disappearance must instead deliver EOF.
         let input = dir.path().join("null");
@@ -580,7 +775,14 @@ mod tests {
         let mut cfg = RunConfig::for_script(&script);
         cfg.interpreter = Some(py);
         cfg.redirect_input = Some(input.clone());
-        let stdout = |session: &RunSession| session.output.iter().filter(|chunk| chunk.kind == OutputKind::Stdout).map(|chunk| chunk.text.as_str()).collect::<String>();
+        let stdout = |session: &RunSession| {
+            session
+                .output
+                .iter()
+                .filter(|chunk| chunk.kind == OutputKind::Stdout)
+                .map(|chunk| chunk.text.as_str())
+                .collect::<String>()
+        };
         let mut session = RunSession::spawn(5, &cfg, None, dir.path());
         wait_for_exit(&mut session);
         assert_eq!(session.status, SessionStatus::Exited(0));
@@ -594,7 +796,10 @@ mod tests {
         for redirect in [None, Some(PathBuf::new())] {
             cfg.redirect_input = redirect;
             let mut session = RunSession::spawn(7, &cfg, None, dir.path());
-            assert!(session.stdin.is_some(), "default input must stay interactive");
+            assert!(
+                session.stdin.is_some(),
+                "default input must stay interactive"
+            );
             session.write_stdin("interactive answer\n");
             wait_for_exit(&mut session);
             assert_eq!(session.status, SessionStatus::Exited(0));
@@ -607,7 +812,9 @@ mod tests {
     /// (`python -m unittest tests` used to report "Ran 0 tests").
     #[test]
     fn unittest_directory_target_runs_its_tests() {
-        let Ok(py) = which::which("python3") else { return };
+        let Ok(py) = which::which("python3") else {
+            return;
+        };
         for package in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().canonicalize().unwrap();
@@ -616,13 +823,33 @@ mod tests {
                 std::fs::write(root.join("tests/__init__.py"), "").unwrap();
                 std::fs::write(root.join("tests/helpers.py"), "VALUE = 1\n").unwrap();
             }
-            let import = if package { "from tests.helpers import VALUE" } else { "VALUE = 1" };
+            let import = if package {
+                "from tests.helpers import VALUE"
+            } else {
+                "VALUE = 1"
+            };
             std::fs::write(root.join("tests/test_a.py"), format!("import unittest\n{import}\n\n\nclass A(unittest.TestCase):\n    def test_one(self):\n        self.assertEqual(VALUE, 1)\n\n    def test_two(self):\n        pass\n")).unwrap();
-            let cfg = RunConfig { name: "u".into(), kind: RunConfigKind::Unittest { target: "tests".into() }, interpreter: Some(py.clone()), ..Default::default() };
+            let cfg = RunConfig {
+                name: "u".into(),
+                kind: RunConfigKind::Unittest {
+                    target: "tests".into(),
+                },
+                interpreter: Some(py.clone()),
+                ..Default::default()
+            };
             let mut s = RunSession::spawn(10, &cfg, None, &root);
             wait_for_exit(&mut s);
-            assert_eq!(s.status, SessionStatus::Exited(0), "package={package}: {}", s.text());
-            assert!(s.text().contains("Ran 2 tests"), "package={package}: {}", s.text());
+            assert_eq!(
+                s.status,
+                SessionStatus::Exited(0),
+                "package={package}: {}",
+                s.text()
+            );
+            assert!(
+                s.text().contains("Ran 2 tests"),
+                "package={package}: {}",
+                s.text()
+            );
         }
     }
 
@@ -632,23 +859,44 @@ mod tests {
         let root = dir.path();
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join(".env"), "TOKEN=secret\nPYTHONUNBUFFERED=0\n").unwrap();
-        let mut cfg = RunConfig { name: "t".into(), kind: RunConfigKind::Unittest { target: "tests/test_x.py::Case::test_a".into() }, working_dir: Some(PathBuf::from("sub")), env_files: vec![PathBuf::from(".env")], ..Default::default() };
+        let mut cfg = RunConfig {
+            name: "t".into(),
+            kind: RunConfigKind::Unittest {
+                target: "tests/test_x.py::Case::test_a".into(),
+            },
+            working_dir: Some(PathBuf::from("sub")),
+            env_files: vec![PathBuf::from(".env")],
+            ..Default::default()
+        };
         cfg.env.insert("EXTRA".into(), "1".into());
         let (_, args, cwd, env) = RunSession::command_for(&cfg, None, root);
         assert_eq!(cwd, root.join("sub"));
         assert_eq!(args, vec!["-m", "unittest", "tests.test_x.Case.test_a"]);
         assert_eq!(env.get("TOKEN").map(String::as_str), Some("secret"));
         assert_eq!(env.get("EXTRA").map(String::as_str), Some("1"));
-        assert_eq!(env.get("PYTHONUNBUFFERED").map(String::as_str), Some("0"), "the configuration's environment wins over defaults");
+        assert_eq!(
+            env.get("PYTHONUNBUFFERED").map(String::as_str),
+            Some("0"),
+            "the configuration's environment wins over defaults"
+        );
         // pytest node ids stay valid from another working directory.
         std::fs::create_dir_all(root.join("tests")).unwrap();
         std::fs::write(root.join("tests/test_x.py"), "").unwrap();
-        cfg.kind = RunConfigKind::Pytest { target: "tests/test_x.py::test_a".into(), keywords: String::new() };
+        cfg.kind = RunConfigKind::Pytest {
+            target: "tests/test_x.py::test_a".into(),
+            keywords: String::new(),
+        };
         let (_, args, _, _) = RunSession::command_for(&cfg, None, root);
-        assert_eq!(args[2], root.join("tests/test_x.py::test_a").to_string_lossy());
+        assert_eq!(
+            args[2],
+            root.join("tests/test_x.py::test_a").to_string_lossy()
+        );
         cfg.working_dir = None;
         let (_, args, cwd, _) = RunSession::command_for(&cfg, None, root);
-        assert_eq!((args[2].as_str(), cwd.as_path()), ("tests/test_x.py::test_a", root));
+        assert_eq!(
+            (args[2].as_str(), cwd.as_path()),
+            ("tests/test_x.py::test_a", root)
+        );
     }
 
     #[test]
@@ -670,7 +918,9 @@ mod tests {
 
     #[test]
     fn streams_output_before_the_line_ends() {
-        let Ok(py) = which::which("python3") else { return };
+        let Ok(py) = which::which("python3") else {
+            return;
+        };
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("progress.py");
         std::fs::write(&script, "import sys, time\nsys.stdout.write('step 1/2')\nsys.stdout.flush()\ntime.sleep(2)\nsys.stdout.write('\\rstep 2/2 done\\n')\n").unwrap();
@@ -682,28 +932,58 @@ mod tests {
             s.poll();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(s.is_running(), "the partial line arrived while the process still ran");
-        assert!(s.console.text().contains("step 1/2"), "{}", s.console.text());
+        assert!(
+            s.is_running(),
+            "the partial line arrived while the process still ran"
+        );
+        assert!(
+            s.console.text().contains("step 1/2"),
+            "{}",
+            s.console.text()
+        );
         while s.is_running() && start.elapsed().as_secs() < 20 {
             s.poll();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let lines: Vec<String> = s.console.lines_from(0).map(|(_, l)| l.text.clone()).collect();
-        assert!(lines.contains(&"step 2/2 done".to_string()), "carriage return replaced the line: {lines:?}");
+        let lines: Vec<String> = s
+            .console
+            .lines_from(0)
+            .map(|(_, l)| l.text.clone())
+            .collect();
+        assert!(
+            lines.contains(&"step 2/2 done".to_string()),
+            "carriage return replaced the line: {lines:?}"
+        );
         assert!(!lines.iter().any(|l| l.contains("step 1/2")), "{lines:?}");
     }
 
     #[test]
     fn raw_output_is_bounded_and_clear_resets_the_console() {
-        let mut s = RunSession::spawn_command(4, "missing", Path::new("/nonexistent/rustpy-test-program"), &[], Path::new("."), &BTreeMap::new());
+        let mut s = RunSession::spawn_command(
+            4,
+            "missing",
+            Path::new("/nonexistent/rustpy-test-program"),
+            &[],
+            Path::new("."),
+            &BTreeMap::new(),
+        );
         assert!(matches!(s.status, SessionStatus::Failed(_)));
         let line = "x".repeat(1023) + "\n";
         for _ in 0..(RAW_OUTPUT_LIMIT / 1024 + 100) {
-            s.push_output(OutputChunk { kind: OutputKind::Stdout, text: line.clone() });
+            s.push_output(OutputChunk {
+                kind: OutputKind::Stdout,
+                text: line.clone(),
+            });
         }
         let raw: usize = s.output.iter().map(|c| c.text.len()).sum();
-        assert!(raw <= RAW_OUTPUT_LIMIT && raw == s.output_bytes, "raw output kept: {raw}");
-        assert!(s.console.len() > raw / 1024, "the console has its own (line) limit");
+        assert!(
+            raw <= RAW_OUTPUT_LIMIT && raw == s.output_bytes,
+            "raw output kept: {raw}"
+        );
+        assert!(
+            s.console.len() > raw / 1024,
+            "the console has its own (line) limit"
+        );
         s.clear_output();
         assert!(s.output.is_empty() && s.console.is_empty() && s.output_bytes == 0);
     }

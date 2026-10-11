@@ -117,7 +117,8 @@ fn or_pattern(p: &mut Parser<'_>) -> bool {
 
 fn closed_pattern(p: &mut Parser<'_>) -> bool {
     match p.current() {
-        INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | FSTRING_START | TSTRING_START | MINUS => {
+        INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | FSTRING_START | TSTRING_START
+        | MINUS => {
             let m = p.start();
             literal_number_or_string(p);
             m.complete(p, MATCH_VALUE_PATTERN);
@@ -178,7 +179,10 @@ fn closed_pattern(p: &mut Parser<'_>) -> bool {
             while !p.at(R_BRACK) && !p.at(EOF) && !p.at(NEWLINE) {
                 p.step();
                 if !pattern(p) {
-                    p.error_recover("expected pattern", TokenSet::new(&[COMMA, R_BRACK, NEWLINE]));
+                    p.error_recover(
+                        "expected pattern",
+                        TokenSet::new(&[COMMA, R_BRACK, NEWLINE]),
+                    );
                 }
                 if !p.eat(COMMA) {
                     break;
@@ -236,7 +240,10 @@ fn class_pattern_args(p: &mut Parser<'_>) {
             m.complete(p, MATCH_CLASS_ARG);
         } else {
             m.abandon(p);
-            p.error_recover("expected pattern", TokenSet::new(&[COMMA, R_PAREN, NEWLINE]));
+            p.error_recover(
+                "expected pattern",
+                TokenSet::new(&[COMMA, R_PAREN, NEWLINE]),
+            );
         }
         if !p.eat(COMMA) {
             break;
@@ -259,7 +266,8 @@ fn mapping_pattern(p: &mut Parser<'_>) {
             let item = p.start();
             // key: literal or value pattern
             match p.current() {
-                INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | FSTRING_START | TSTRING_START | MINUS => literal_number_or_string(p),
+                INT_NUMBER | FLOAT_NUMBER | COMPLEX_NUMBER | STRING | FSTRING_START
+                | TSTRING_START | MINUS => literal_number_or_string(p),
                 NONE_KW | TRUE_KW | FALSE_KW => p.bump_any(),
                 IDENT => {
                     p.bump_any();
@@ -269,7 +277,10 @@ fn mapping_pattern(p: &mut Parser<'_>) {
                 }
                 _ => {
                     item.abandon(p);
-                    p.error_recover("expected mapping key", TokenSet::new(&[COMMA, R_BRACE, NEWLINE]));
+                    p.error_recover(
+                        "expected mapping key",
+                        TokenSet::new(&[COMMA, R_BRACE, NEWLINE]),
+                    );
                     if !p.eat(COMMA) {
                         break;
                     }

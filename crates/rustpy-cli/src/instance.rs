@@ -60,17 +60,22 @@ pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Lau
     let targets = ipc::absolute_targets(&args.targets, &cwd);
     match ipc::probe(config_dir) {
         Err(e) => {
-            log::warn!("single instance: cannot lock {}: {e}; starting a separate window", config_dir.display());
+            log::warn!(
+                "single instance: cannot lock {}: {e}; starting a separate window",
+                config_dir.display()
+            );
             Launch::Start(None)
         }
-        Ok(Probe::Running) => match ipc::forward(config_dir, &targets, args.wait, Some(&cwd), FORWARD_TIMEOUT) {
-            Ok(fw) => Launch::Done(finish(fw, args.wait)),
-            Err(e) => {
-                eprintln!("rustpy: {e}; opening a separate window");
-                log::warn!("single instance: {e}");
-                Launch::Start(None)
+        Ok(Probe::Running) => {
+            match ipc::forward(config_dir, &targets, args.wait, Some(&cwd), FORWARD_TIMEOUT) {
+                Ok(fw) => Launch::Done(finish(fw, args.wait)),
+                Err(e) => {
+                    eprintln!("rustpy: {e}; opening a separate window");
+                    log::warn!("single instance: {e}");
+                    Launch::Start(None)
+                }
             }
-        },
+        }
         Ok(Probe::Free(lock)) if args.wait => {
             // The IDE must outlive this command: start it on its own, then wait
             // for the files like any other launcher.
@@ -88,7 +93,11 @@ pub fn launch(args: &OpenArgs, global: &GlobalOptions, config_dir: &Path) -> Lau
 }
 
 /// The arguments that open `targets` in a new IDE process.
-pub fn ide_arguments(global: &GlobalOptions, args: &OpenArgs, targets: &[OpenTarget]) -> Vec<String> {
+pub fn ide_arguments(
+    global: &GlobalOptions,
+    args: &OpenArgs,
+    targets: &[OpenTarget],
+) -> Vec<String> {
     let mut out = Vec::new();
     if global.verbose {
         out.push("--verbose".to_string());
@@ -107,16 +116,28 @@ pub fn ide_arguments(global: &GlobalOptions, args: &OpenArgs, targets: &[OpenTar
         }
         let path = t.path.to_string_lossy().into_owned();
         // A relative path must not look like an option.
-        out.push(if path.starts_with('-') { format!(".{}{path}", std::path::MAIN_SEPARATOR) } else { path });
+        out.push(if path.starts_with('-') {
+            format!(".{}{path}", std::path::MAIN_SEPARATOR)
+        } else {
+            path
+        });
     }
     out
 }
 
 /// Starts the IDE detached from this terminal (its own process group, no
 /// standard streams), so it keeps running after the launcher exits.
-pub fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> std::io::Result<std::process::Child> {
+pub fn spawn_detached(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+) -> std::io::Result<std::process::Child> {
     let mut cmd = Command::new(program);
-    cmd.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -132,7 +153,13 @@ pub fn spawn_detached(program: &Path, args: &[String], cwd: &Path) -> std::io::R
     cmd.spawn()
 }
 
-fn spawn_and_wait(global: &GlobalOptions, args: &OpenArgs, targets: &[OpenTarget], cwd: &Path, config_dir: &Path) -> i32 {
+fn spawn_and_wait(
+    global: &GlobalOptions,
+    args: &OpenArgs,
+    targets: &[OpenTarget],
+    cwd: &Path,
+    config_dir: &Path,
+) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
@@ -150,7 +177,13 @@ fn spawn_and_wait(global: &GlobalOptions, args: &OpenArgs, targets: &[OpenTarget
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     let mut exited_ok = false;
     loop {
-        match ipc::forward(config_dir, targets, true, Some(cwd), Duration::from_millis(500)) {
+        match ipc::forward(
+            config_dir,
+            targets,
+            true,
+            Some(cwd),
+            Duration::from_millis(500),
+        ) {
             Ok(fw) => return finish(fw, true),
             Err(ForwardError::Rejected(m)) => {
                 eprintln!("rustpy: the IDE refused the request: {m}");
@@ -163,14 +196,22 @@ fn spawn_and_wait(global: &GlobalOptions, args: &OpenArgs, targets: &[OpenTarget
                 // It handed the files to another IDE that started meanwhile: wait for that one.
                 Ok(Some(status)) if status.success() => exited_ok = true,
                 Ok(Some(status)) => {
-                    eprintln!("rustpy: RustPy exited before opening the files ({status}); see {}", rustpy_settings::Settings::log_dir().join("rustpy.log").display());
+                    eprintln!(
+                        "rustpy: RustPy exited before opening the files ({status}); see {}",
+                        rustpy_settings::Settings::log_dir()
+                            .join("rustpy.log")
+                            .display()
+                    );
                     return 1;
                 }
                 _ => {}
             }
         }
         if Instant::now() >= deadline {
-            eprintln!("rustpy: RustPy did not start within {} seconds", STARTUP_TIMEOUT.as_secs());
+            eprintln!(
+                "rustpy: RustPy did not start within {} seconds",
+                STARTUP_TIMEOUT.as_secs()
+            );
             return 1;
         }
     }
@@ -183,8 +224,14 @@ mod tests {
     #[test]
     fn smoke_tests_and_new_windows_skip_single_instance() {
         let plain = OpenArgs::default();
-        let smoke = OpenArgs { screenshot: Some("/tmp/s.png".into()), ..Default::default() };
-        let new_window = OpenArgs { new_window: true, ..Default::default() };
+        let smoke = OpenArgs {
+            screenshot: Some("/tmp/s.png".into()),
+            ..Default::default()
+        };
+        let new_window = OpenArgs {
+            new_window: true,
+            ..Default::default()
+        };
         if std::env::var_os("RUSTPY_NO_SINGLE_INSTANCE").is_none() {
             assert!(single_instance_enabled(&plain));
         }
@@ -196,16 +243,55 @@ mod tests {
 
     #[test]
     fn arguments_for_a_new_ide() {
-        let targets = vec![OpenTarget { path: "/p/a.py".into(), line: Some(3), column: Some(4) }, OpenTarget::new("/p/-odd"), OpenTarget { path: "/p/b.py".into(), line: Some(9), column: None }];
-        let global = GlobalOptions { verbose: true, ..Default::default() };
-        let args = OpenArgs { dont_reopen_projects: true, ..Default::default() };
+        let targets = vec![
+            OpenTarget {
+                path: "/p/a.py".into(),
+                line: Some(3),
+                column: Some(4),
+            },
+            OpenTarget::new("/p/-odd"),
+            OpenTarget {
+                path: "/p/b.py".into(),
+                line: Some(9),
+                column: None,
+            },
+        ];
+        let global = GlobalOptions {
+            verbose: true,
+            ..Default::default()
+        };
+        let args = OpenArgs {
+            dont_reopen_projects: true,
+            ..Default::default()
+        };
         let a = ide_arguments(&global, &args, &targets);
-        assert_eq!(a, ["--verbose", "dontReopenProjects", "--line", "3", "--column", "4", "/p/a.py", "/p/-odd", "--line", "9", "/p/b.py"]);
-        let relative = ide_arguments(&GlobalOptions::default(), &OpenArgs::default(), &[OpenTarget::new("-x.py")]);
+        assert_eq!(
+            a,
+            [
+                "--verbose",
+                "dontReopenProjects",
+                "--line",
+                "3",
+                "--column",
+                "4",
+                "/p/a.py",
+                "/p/-odd",
+                "--line",
+                "9",
+                "/p/b.py"
+            ]
+        );
+        let relative = ide_arguments(
+            &GlobalOptions::default(),
+            &OpenArgs::default(),
+            &[OpenTarget::new("-x.py")],
+        );
         assert_eq!(relative, [format!(".{}-x.py", std::path::MAIN_SEPARATOR)]);
         // Parsing them back gives the same targets.
         let cli = crate::args::parse(a).unwrap();
-        let crate::args::Command::Open(o) = cli.command else { panic!() };
+        let crate::args::Command::Open(o) = cli.command else {
+            panic!()
+        };
         assert_eq!(o.targets, targets);
         assert!(o.dont_reopen_projects && cli.global.verbose);
     }
@@ -213,7 +299,9 @@ mod tests {
     #[test]
     fn forwards_to_a_running_ide() {
         let dir = tempfile::tempdir().unwrap();
-        let Probe::Free(lock) = ipc::probe(dir.path()).unwrap() else { panic!() };
+        let Probe::Free(lock) = ipc::probe(dir.path()).unwrap() else {
+            panic!()
+        };
         let server = Server::start(lock).unwrap();
         let ide = std::thread::spawn(move || {
             let incoming = server.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -221,12 +309,25 @@ mod tests {
             incoming.accept(opened);
             server
         });
-        let args = OpenArgs { targets: vec![OpenTarget::new(dir.path().join("x.py"))], ..Default::default() };
+        let args = OpenArgs {
+            targets: vec![OpenTarget::new(dir.path().join("x.py"))],
+            ..Default::default()
+        };
         if single_instance_enabled(&args) {
-            assert!(matches!(launch(&args, &GlobalOptions::default(), dir.path()), Launch::Done(0)));
+            assert!(matches!(
+                launch(&args, &GlobalOptions::default(), dir.path()),
+                Launch::Done(0)
+            ));
         } else {
             // RUSTPY_NO_SINGLE_INSTANCE is set: answer the IDE thread ourselves.
-            ipc::forward(dir.path(), &args.targets, false, None, Duration::from_secs(5)).unwrap();
+            ipc::forward(
+                dir.path(),
+                &args.targets,
+                false,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
         }
         drop(ide.join().unwrap());
         // With the IDE gone, the next launch becomes the IDE.

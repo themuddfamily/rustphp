@@ -27,7 +27,11 @@ pub struct Freeze {
 /// The notice shown for `f`.
 pub fn notice_text(f: &Freeze) -> String {
     let secs = f.duration.as_secs_f64();
-    let action = if f.action == "none" { String::new() } else { format!(" (last action: {})", f.action) };
+    let action = if f.action == "none" {
+        String::new()
+    } else {
+        format!(" (last action: {})", f.action)
+    };
     format!("The IDE was unresponsive for {secs:.1} s{action}.")
 }
 
@@ -68,7 +72,13 @@ impl FrameStats {
         self.since = Some(now);
         s.sort_unstable();
         let pct = |p: usize| s[(s.len() - 1) * p / 100];
-        Some(format!("frames with input: n={} p50={} ms p95={} ms max={} ms", s.len(), pct(50), pct(95), s[s.len() - 1]))
+        Some(format!(
+            "frames with input: n={} p50={} ms p95={} ms max={} ms",
+            s.len(),
+            pct(50),
+            pct(95),
+            s[s.len() - 1]
+        ))
     }
 }
 
@@ -113,7 +123,8 @@ impl FreezeDetector {
             return;
         }
         let weak = Arc::downgrade(&self.shared);
-        let poll = (self.shared.threshold / 4).clamp(Duration::from_millis(20), Duration::from_millis(250));
+        let poll = (self.shared.threshold / 4)
+            .clamp(Duration::from_millis(20), Duration::from_millis(250));
         let spawned = std::thread::Builder::new().name("freeze-watchdog".into()).spawn(move || loop {
             std::thread::sleep(poll);
             let Some(shared) = weak.upgrade() else { return };
@@ -134,8 +145,13 @@ impl FreezeDetector {
     pub fn frame(&self) -> FrameGuard {
         let s = &self.shared;
         s.frame_seq.fetch_add(1, Ordering::AcqRel);
-        s.frame_start.store(s.epoch.elapsed().as_millis() as u64 + 1, Ordering::Release);
-        FrameGuard { detector: self.clone(), started: Instant::now(), had_input: false }
+        s.frame_start
+            .store(s.epoch.elapsed().as_millis() as u64 + 1, Ordering::Release);
+        FrameGuard {
+            detector: self.clone(),
+            started: Instant::now(),
+            had_input: false,
+        }
     }
 
     /// Records what the user did last ("Find Usages", "typing", …).
@@ -157,15 +173,25 @@ impl FreezeDetector {
         s.frame_start.store(0, Ordering::Release);
         let duration = started.elapsed();
         if had_input {
-            if let Some(summary) = s.stats.lock().record(duration.as_millis().min(u32::MAX as u128) as u32, Instant::now()) {
+            if let Some(summary) = s.stats.lock().record(
+                duration.as_millis().min(u32::MAX as u128) as u32,
+                Instant::now(),
+            ) {
                 log::debug!("{summary}");
             }
         }
         if duration < s.threshold || started.duration_since(s.epoch) < s.grace {
             return None;
         }
-        let freeze = Freeze { duration, action: s.action() };
-        log::warn!("UI freeze: a frame took {} ms (last action: {})", duration.as_millis(), freeze.action);
+        let freeze = Freeze {
+            duration,
+            action: s.action(),
+        };
+        log::warn!(
+            "UI freeze: a frame took {} ms (last action: {})",
+            duration.as_millis(),
+            freeze.action
+        );
         *s.finished.lock() = Some(freeze.clone());
         Some(freeze)
     }
@@ -179,7 +205,11 @@ impl Shared {
 
     fn frame_running_for(&self) -> Option<Duration> {
         let start = self.frame_start.load(Ordering::Acquire);
-        (start != 0).then(|| Duration::from_millis((self.epoch.elapsed().as_millis() as u64 + 1).saturating_sub(start)))
+        (start != 0).then(|| {
+            Duration::from_millis(
+                (self.epoch.elapsed().as_millis() as u64 + 1).saturating_sub(start),
+            )
+        })
     }
 
     fn action(&self) -> String {
@@ -215,7 +245,11 @@ impl Drop for FrameGuard {
 /// Running background tasks and, on Linux, the process's threads with their
 /// scheduler state (`R` running, `S` sleeping, `D` waiting on I/O, …).
 fn process_dump() -> String {
-    let tasks: Vec<String> = rustpy_core::TaskManager::global().running_all().iter().map(|t| format!("{} ({} ms)", t.title, t.elapsed.as_millis())).collect();
+    let tasks: Vec<String> = rustpy_core::TaskManager::global()
+        .running_all()
+        .iter()
+        .map(|t| format!("{} ({} ms)", t.title, t.elapsed.as_millis()))
+        .collect();
     let mut out = format!("Background tasks: [{}].", tasks.join(", "));
     if let Some(threads) = linux_threads() {
         out.push_str(&format!(" Threads: {threads}."));
@@ -229,9 +263,15 @@ fn linux_threads() -> Option<String> {
     for entry in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
         let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
         // `pid (comm) state ...`: the name may contain spaces or parentheses.
-        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else { continue };
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
         let name = stat[open + 1..close].to_string();
-        let state = stat[close + 1..].split_whitespace().next().unwrap_or("?").to_string();
+        let state = stat[close + 1..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("?")
+            .to_string();
         threads.push((name, state));
     }
     Some(summarize_threads(threads))
@@ -240,9 +280,12 @@ fn linux_threads() -> Option<String> {
 /// `name[state]` per thread; threads of a pool (same name up to a numeric
 /// suffix, same state) are counted: `llvmpipe-*[S]×32 rustpy[R] task-7[D]`.
 fn summarize_threads(threads: Vec<(String, String)>) -> String {
-    let mut groups: std::collections::BTreeMap<(String, String), Vec<String>> = std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<(String, String), Vec<String>> =
+        std::collections::BTreeMap::new();
     for (name, state) in threads {
-        let stem = name.trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+        let stem = name
+            .trim_end_matches(|c: char| c.is_ascii_digit())
+            .to_string();
         groups.entry((stem, state)).or_default().push(name);
     }
     let parts: Vec<String> = groups
@@ -293,7 +336,9 @@ mod tests {
         d.start_watchdog();
         let frame = d.frame();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while d.shared.reported_seq.load(Ordering::Acquire) != d.shared.frame_seq.load(Ordering::Acquire) {
+        while d.shared.reported_seq.load(Ordering::Acquire)
+            != d.shared.frame_seq.load(Ordering::Acquire)
+        {
             assert!(Instant::now() < deadline, "watchdog did not report");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -317,9 +362,21 @@ mod tests {
 
     #[test]
     fn notices_read_naturally() {
-        let f = Freeze { duration: Duration::from_millis(2340), action: "Find Usages".into() };
-        assert_eq!(notice_text(&f), "The IDE was unresponsive for 2.3 s (last action: Find Usages).");
-        assert_eq!(notice_text(&Freeze { duration: Duration::from_secs(3), action: "none".into() }), "The IDE was unresponsive for 3.0 s.");
+        let f = Freeze {
+            duration: Duration::from_millis(2340),
+            action: "Find Usages".into(),
+        };
+        assert_eq!(
+            notice_text(&f),
+            "The IDE was unresponsive for 2.3 s (last action: Find Usages)."
+        );
+        assert_eq!(
+            notice_text(&Freeze {
+                duration: Duration::from_secs(3),
+                action: "none".into()
+            }),
+            "The IDE was unresponsive for 3.0 s."
+        );
     }
 
     #[test]
@@ -337,8 +394,20 @@ mod tests {
     #[test]
     fn thread_summaries_count_pools() {
         let t = |n: &str, s: &str| (n.to_string(), s.to_string());
-        let threads = vec![t("rustpy", "R"), t("llvmpipe-0", "S"), t("llvmpipe-1", "S"), t("llvmpipe-12", "S"), t("rustpy", "S"), t("rustpy", "S"), t("task-7", "D"), t("task-8", "S")];
-        assert_eq!(summarize_threads(threads), "llvmpipe-*[S]×3 rustpy[R] rustpy[S]×2 task-7[D] task-8[S]");
+        let threads = vec![
+            t("rustpy", "R"),
+            t("llvmpipe-0", "S"),
+            t("llvmpipe-1", "S"),
+            t("llvmpipe-12", "S"),
+            t("rustpy", "S"),
+            t("rustpy", "S"),
+            t("task-7", "D"),
+            t("task-8", "S"),
+        ];
+        assert_eq!(
+            summarize_threads(threads),
+            "llvmpipe-*[S]×3 rustpy[R] rustpy[S]×2 task-7[D] task-8[S]"
+        );
     }
 
     #[cfg(target_os = "linux")]

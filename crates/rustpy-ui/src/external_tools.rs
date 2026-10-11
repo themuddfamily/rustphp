@@ -60,14 +60,29 @@ pub const MACROS: &[(&str, &str)] = &[
     ("FilePath", "Absolute path of the file"),
     ("FileDir", "Directory of the file"),
     ("FileName", "File name"),
-    ("FileNameWithoutExtension", "File name without its last extension"),
-    ("FileNameWithoutAllExtensions", "File name up to the first dot"),
+    (
+        "FileNameWithoutExtension",
+        "File name without its last extension",
+    ),
+    (
+        "FileNameWithoutAllExtensions",
+        "File name up to the first dot",
+    ),
     ("FileExt", "Extension of the file"),
     ("FileDirName", "Name of the file's directory"),
     ("FileRelativePath", "File path relative to the project root"),
-    ("FileRelativeDir", "File directory relative to the project root"),
-    ("FilePathRelativeToProjectRoot", "File path relative to the project root"),
-    ("FileDirRelativeToProjectRoot", "File directory relative to the project root"),
+    (
+        "FileRelativeDir",
+        "File directory relative to the project root",
+    ),
+    (
+        "FilePathRelativeToProjectRoot",
+        "File path relative to the project root",
+    ),
+    (
+        "FileDirRelativeToProjectRoot",
+        "File directory relative to the project root",
+    ),
     ("ProjectFileDir", "Project root directory"),
     ("ContentRoot", "Project root directory"),
     ("ProjectName", "Name of the project"),
@@ -78,7 +93,10 @@ pub const MACROS: &[(&str, &str)] = &[
     ("SelectionEndLine", "Last line of the selection"),
     ("ClipboardContent", "Text on the clipboard"),
     ("Prompt", "Asks for a value when the tool runs"),
-    ("PyInterpreterDirectory", "Directory of the project interpreter"),
+    (
+        "PyInterpreterDirectory",
+        "Directory of the project interpreter",
+    ),
     ("OSName", "Operating system: windows, linux or macos"),
     ("TempDir", "Temporary directory"),
 ];
@@ -97,13 +115,20 @@ fn relative(path: &Path, root: Option<&Path>) -> Option<String> {
 fn macro_value(name: &str, ctx: &MacroContext) -> Option<String> {
     let file = ctx.file.as_deref();
     let root = ctx.project_root.as_deref();
-    let file_name = || file.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let file_name = || {
+        file.and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     let dir = || file.and_then(Path::parent);
     Some(match name {
         "FilePath" => file.map(path_text).unwrap_or_default(),
         "FileDir" => dir().map(path_text).unwrap_or_default(),
         "FileName" => file_name(),
-        "FileNameWithoutExtension" => file.and_then(Path::file_stem).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "FileNameWithoutExtension" => file
+            .and_then(Path::file_stem)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         "FileNameWithoutAllExtensions" => {
             let n = file_name();
             // A leading dot (".gitignore") is part of the name, not an extension.
@@ -112,21 +137,52 @@ fn macro_value(name: &str, ctx: &MacroContext) -> Option<String> {
                 None => n,
             }
         }
-        "FileExt" => file.and_then(Path::extension).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        "FileDirName" => dir().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        "FileRelativePath" | "FilePathRelativeToProjectRoot" => file.and_then(|f| relative(f, root)).unwrap_or_default(),
-        "FileRelativeDir" | "FileDirRelativeToProjectRoot" => dir().and_then(|d| relative(d, root)).unwrap_or_default(),
+        "FileExt" => file
+            .and_then(Path::extension)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        "FileDirName" => dir()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        "FileRelativePath" | "FilePathRelativeToProjectRoot" => {
+            file.and_then(|f| relative(f, root)).unwrap_or_default()
+        }
+        "FileRelativeDir" | "FileDirRelativeToProjectRoot" => {
+            dir().and_then(|d| relative(d, root)).unwrap_or_default()
+        }
         "ProjectFileDir" | "ContentRoot" => root.map(path_text).unwrap_or_default(),
-        "ProjectName" => root.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "ProjectName" => root
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         "LineNumber" => ctx.line.map(|l| l.to_string()).unwrap_or_default(),
         "ColumnNumber" => ctx.column.map(|c| c.to_string()).unwrap_or_default(),
         "SelectedText" => ctx.selected_text.clone().unwrap_or_default(),
-        "SelectionStartLine" => ctx.selection_lines.map(|(s, _)| s.to_string()).unwrap_or_default(),
-        "SelectionEndLine" => ctx.selection_lines.map(|(_, e)| e.to_string()).unwrap_or_default(),
+        "SelectionStartLine" => ctx
+            .selection_lines
+            .map(|(s, _)| s.to_string())
+            .unwrap_or_default(),
+        "SelectionEndLine" => ctx
+            .selection_lines
+            .map(|(_, e)| e.to_string())
+            .unwrap_or_default(),
         "ClipboardContent" => ctx.clipboard.clone().unwrap_or_default(),
         "Prompt" => ctx.prompt.clone().unwrap_or_default(),
-        "PyInterpreterDirectory" => ctx.interpreter.as_deref().and_then(Path::parent).map(path_text).unwrap_or_default(),
-        "OSName" => if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" }.to_string(),
+        "PyInterpreterDirectory" => ctx
+            .interpreter
+            .as_deref()
+            .and_then(Path::parent)
+            .map(path_text)
+            .unwrap_or_default(),
+        "OSName" => if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        }
+        .to_string(),
         "TempDir" => path_text(&std::env::temp_dir()),
         _ => return None,
     })
@@ -145,7 +201,9 @@ pub fn expand_macros(text: &str, ctx: &MacroContext) -> String {
             rest = literal;
             continue;
         }
-        let name_len = after.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(after.len());
+        let name_len = after
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(after.len());
         if name_len > 0 && after[name_len..].starts_with('$') {
             if let Some(v) = macro_value(&after[..name_len], ctx) {
                 out.push_str(&v);
@@ -216,7 +274,13 @@ pub fn uses_prompt(program: &str, arguments: &str, working_dir: &str) -> bool {
 
 /// Builds the command line of a tool. `exists` tells whether a path is an
 /// existing file (it decides how an unquoted program with spaces is read).
-pub fn build_invocation(program: &str, arguments: &str, working_dir: &str, ctx: &MacroContext, exists: impl Fn(&Path) -> bool) -> Result<Invocation, InvocationError> {
+pub fn build_invocation(
+    program: &str,
+    arguments: &str,
+    working_dir: &str,
+    ctx: &MacroContext,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<Invocation, InvocationError> {
     if ctx.prompt.is_none() && uses_prompt(program, arguments, working_dir) {
         return Err(InvocationError::NeedsPrompt);
     }
@@ -228,14 +292,17 @@ pub fn build_invocation(program: &str, arguments: &str, working_dir: &str, ctx: 
     // first word is the program and the rest are leading arguments.
     let whole = expand_macros(template, ctx);
     let quoted = template.starts_with('"') || template.starts_with('\'');
-    let program_path = if quoted || (!exists(Path::new(&whole)) && whole.split_whitespace().nth(1).is_some()) {
-        let mut words = split_template(template).into_iter().map(|(w, q)| (expand_macros(&w, ctx), q));
-        let first = words.next().map(|(w, _)| w).unwrap_or_default();
-        args.extend(words.filter(|(w, q)| *q || !w.is_empty()).map(|(w, _)| w));
-        first
-    } else {
-        whole
-    };
+    let program_path =
+        if quoted || (!exists(Path::new(&whole)) && whole.split_whitespace().nth(1).is_some()) {
+            let mut words = split_template(template)
+                .into_iter()
+                .map(|(w, q)| (expand_macros(&w, ctx), q));
+            let first = words.next().map(|(w, _)| w).unwrap_or_default();
+            args.extend(words.filter(|(w, q)| *q || !w.is_empty()).map(|(w, _)| w));
+            first
+        } else {
+            whole
+        };
     if program_path.trim().is_empty() {
         return Err(InvocationError::NoProgram);
     }
@@ -249,12 +316,25 @@ pub fn build_invocation(program: &str, arguments: &str, working_dir: &str, ctx: 
     }
     let dir = expand_macros(working_dir.trim(), ctx);
     let dir = dir.trim().trim_matches(|c| c == '"' || c == '\'');
-    Ok(Invocation { program: PathBuf::from(program_path), args, working_dir: (!dir.is_empty()).then(|| PathBuf::from(dir)) })
+    Ok(Invocation {
+        program: PathBuf::from(program_path),
+        args,
+        working_dir: (!dir.is_empty()).then(|| PathBuf::from(dir)),
+    })
 }
 
 /// [`build_invocation`] for a configured tool.
-pub fn tool_invocation(tool: &ExternalTool, ctx: &MacroContext) -> Result<Invocation, InvocationError> {
-    build_invocation(&tool.program, &tool.arguments, &tool.working_dir, ctx, |p| p.is_file())
+pub fn tool_invocation(
+    tool: &ExternalTool,
+    ctx: &MacroContext,
+) -> Result<Invocation, InvocationError> {
+    build_invocation(
+        &tool.program,
+        &tool.arguments,
+        &tool.working_dir,
+        ctx,
+        |p| p.is_file(),
+    )
 }
 
 /// Tools grouped for menus: `(group, tool names)` in the order the groups
@@ -327,13 +407,33 @@ pub struct ToolEntry {
 /// (cheap when unchanged).
 pub fn publish(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keymap) {
     let groups = grouped(tools);
-    let same = ctx.data(|d| d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id()).is_some_and(|g| *g == groups));
+    let same = ctx.data(|d| {
+        d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id())
+            .is_some_and(|g| *g == groups)
+    });
     if !same {
         ctx.data_mut(|d| d.insert_temp(menu_id(), Arc::new(groups)));
     }
-    let shortcut = |t: &ExternalTool| tool_chord(&t.shortcut, keymap).ok().flatten().map(|c| c.to_string()).unwrap_or_default();
-    let entries: Vec<ToolEntry> = tools.iter().filter(|t| !t.name.trim().is_empty()).map(|t| ToolEntry { name: t.name.clone(), group: t.group.trim().to_string(), shortcut: shortcut(t) }).collect();
-    let same = ctx.data(|d| d.get_temp::<Arc<Vec<ToolEntry>>>(entries_id()).is_some_and(|e| *e == entries));
+    let shortcut = |t: &ExternalTool| {
+        tool_chord(&t.shortcut, keymap)
+            .ok()
+            .flatten()
+            .map(|c| c.to_string())
+            .unwrap_or_default()
+    };
+    let entries: Vec<ToolEntry> = tools
+        .iter()
+        .filter(|t| !t.name.trim().is_empty())
+        .map(|t| ToolEntry {
+            name: t.name.clone(),
+            group: t.group.trim().to_string(),
+            shortcut: shortcut(t),
+        })
+        .collect();
+    let same = ctx.data(|d| {
+        d.get_temp::<Arc<Vec<ToolEntry>>>(entries_id())
+            .is_some_and(|e| *e == entries)
+    });
     if !same {
         ctx.data_mut(|d| d.insert_temp(entries_id(), Arc::new(entries)));
     }
@@ -341,14 +441,16 @@ pub fn publish(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keymap) {
 
 /// The tools for Find Action (see [`publish`]).
 pub fn published_tools(ctx: &egui::Context) -> Arc<Vec<ToolEntry>> {
-    ctx.data(|d| d.get_temp::<Arc<Vec<ToolEntry>>>(entries_id())).unwrap_or_default()
+    ctx.data(|d| d.get_temp::<Arc<Vec<ToolEntry>>>(entries_id()))
+        .unwrap_or_default()
 }
 
 /// A key that types or edits text when pressed without Ctrl or Alt: only the
 /// function keys are left for tools.
 fn types_text(chord: KeyChord) -> bool {
     let name = chord.key.name();
-    let function_key = name.len() > 1 && name.starts_with('F') && name[1..].chars().all(|c| c.is_ascii_digit());
+    let function_key =
+        name.len() > 1 && name.starts_with('F') && name[1..].chars().all(|c| c.is_ascii_digit());
     !chord.ctrl && !chord.alt && !function_key
 }
 
@@ -361,9 +463,14 @@ pub fn tool_chord(shortcut: &str, keymap: &Keymap) -> Result<Option<KeyChord>, S
     if s.is_empty() {
         return Ok(None);
     }
-    let Some(chord) = KeyChord::parse(s) else { return Err("not a shortcut (e.g. Ctrl+Alt+Shift+B)".into()) };
+    let Some(chord) = KeyChord::parse(s) else {
+        return Err("not a shortcut (e.g. Ctrl+Alt+Shift+B)".into());
+    };
     if let Some(a) = keymap.lookup(chord) {
-        return Err(format!("{chord} is {} in the keymap, which wins", a.text().trim_end_matches('…')));
+        return Err(format!(
+            "{chord} is {} in the keymap, which wins",
+            a.text().trim_end_matches('…')
+        ));
     }
     if types_text(chord) {
         return Err(format!("{chord} types or edits text: add Ctrl or Alt"));
@@ -373,7 +480,11 @@ pub fn tool_chord(shortcut: &str, keymap: &Keymap) -> Result<Option<KeyChord>, S
 
 /// The tools' working shortcuts: `(shortcut, tool name)` (see [`tool_chord`]).
 pub fn tool_shortcuts(tools: &[ExternalTool], keymap: &Keymap) -> Vec<(KeyChord, String)> {
-    tools.iter().filter(|t| !t.name.trim().is_empty()).filter_map(|t| Some((tool_chord(&t.shortcut, keymap).ok()??, t.name.clone()))).collect()
+    tools
+        .iter()
+        .filter(|t| !t.name.trim().is_empty())
+        .filter_map(|t| Some((tool_chord(&t.shortcut, keymap).ok()??, t.name.clone())))
+        .collect()
 }
 
 /// What is wrong with a tool's `shortcut`, for the settings page (see [`tool_chord`]).
@@ -384,7 +495,11 @@ pub fn shortcut_problem(shortcut: &str, keymap: &Keymap) -> Option<String> {
 /// The tool whose shortcut was pressed this frame (the key press is consumed).
 /// A key the keymap binds is never taken, even when its action did not run
 /// (an editor action is left to the editor, which runs later in the frame).
-pub fn take_shortcut(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keymap) -> Option<String> {
+pub fn take_shortcut(
+    ctx: &egui::Context,
+    tools: &[ExternalTool],
+    keymap: &Keymap,
+) -> Option<String> {
     let shortcuts = tool_shortcuts(tools, keymap);
     if shortcuts.is_empty() {
         return None;
@@ -392,12 +507,22 @@ pub fn take_shortcut(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keyma
     ctx.input_mut(|i| {
         let (pos, name) = i.events.iter().enumerate().find_map(|(pos, e)| match e {
             // Holding the keys does not start the tool again and again.
-            egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers, .. } => {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } => {
                 if keymap.lookup_key(*key, *physical_key, *modifiers).is_some() {
                     return None;
                 }
                 let chord = KeyChord::new(*key, *modifiers);
-                shortcuts.iter().find(|(c, _)| *c == chord).map(|(_, name)| (pos, name.clone()))
+                shortcuts
+                    .iter()
+                    .find(|(c, _)| *c == chord)
+                    .map(|(_, name)| (pos, name.clone()))
             }
             _ => None,
         })?;
@@ -409,13 +534,24 @@ pub fn take_shortcut(ctx: &egui::Context, tools: &[ExternalTool], keymap: &Keyma
 /// An "External Tools" submenu for a context menu (nothing when no tool is
 /// configured); a click asks the application to run the tool on `file`.
 pub fn context_submenu(ui: &mut egui::Ui, file: Option<&Path>) {
-    let Some(groups) = ui.ctx().data(|d| d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id())) else { return };
+    let Some(groups) = ui
+        .ctx()
+        .data(|d| d.get_temp::<Arc<Vec<(String, Vec<String>)>>>(menu_id()))
+    else {
+        return;
+    };
     if groups.is_empty() {
         return;
     }
     ui.menu_button("External Tools", |ui| {
         if let Some(name) = tools_menu(ui, &groups) {
-            request_run(ui.ctx(), ToolRequest { name, file: file.map(Path::to_path_buf) });
+            request_run(
+                ui.ctx(),
+                ToolRequest {
+                    name,
+                    file: file.map(Path::to_path_buf),
+                },
+            );
         }
     });
 }
@@ -448,7 +584,12 @@ mod tests {
         }
     }
 
-    fn build(program: &str, args: &str, dir: &str, c: &MacroContext) -> Result<Invocation, InvocationError> {
+    fn build(
+        program: &str,
+        args: &str,
+        dir: &str,
+        c: &MacroContext,
+    ) -> Result<Invocation, InvocationError> {
         build_invocation(program, args, dir, c, |_| false)
     }
 
@@ -459,32 +600,73 @@ mod tests {
             project_root: Some(PathBuf::from("/actual")),
             ..Default::default()
         };
-        assert!(!uses_prompt("$$Prompt$$/run", "--dir=$$Prompt$$", "$$Prompt$$"));
+        assert!(!uses_prompt(
+            "$$Prompt$$/run",
+            "--dir=$$Prompt$$",
+            "$$Prompt$$"
+        ));
         assert!(uses_prompt("run", "$$$Prompt$", ""));
         assert_eq!(expand_macros("$$FilePath$$", &ctx), "$FilePath$");
         assert_eq!(expand_macros("$$$ProjectFileDir$", &ctx), "$/actual");
-        assert_eq!(expand_macros("$FilePath$", &ctx), "/p/$ProjectFileDir$ $$ 'file'\n.py");
+        assert_eq!(
+            expand_macros("$FilePath$", &ctx),
+            "/p/$ProjectFileDir$ $$ 'file'\n.py"
+        );
     }
 
     #[test]
     fn paths_with_spaces_stay_one_argument() {
-        let inv = build("black", "--line-length 88 $FilePath$", "$ProjectFileDir$", &ctx()).unwrap();
+        let inv = build(
+            "black",
+            "--line-length 88 $FilePath$",
+            "$ProjectFileDir$",
+            &ctx(),
+        )
+        .unwrap();
         assert_eq!(inv.program, PathBuf::from("black"));
-        assert_eq!(inv.args, vec!["--line-length", "88", "/home/jane/My Projects/app/pkg/a b.py"]);
-        assert_eq!(inv.working_dir, Some(PathBuf::from("/home/jane/My Projects/app")));
+        assert_eq!(
+            inv.args,
+            vec![
+                "--line-length",
+                "88",
+                "/home/jane/My Projects/app/pkg/a b.py"
+            ]
+        );
+        assert_eq!(
+            inv.working_dir,
+            Some(PathBuf::from("/home/jane/My Projects/app"))
+        );
         // Quoting the macro (as users used to, for the shell) changes nothing.
         let quoted = build("black", "\"$FilePath$\"", "", &ctx()).unwrap();
         assert_eq!(quoted.args, vec!["/home/jane/My Projects/app/pkg/a b.py"]);
         assert_eq!(quoted.working_dir, None);
         // Macros inside a larger argument.
-        let inner = build("tool", "--file=$FilePath$:$LineNumber$:$ColumnNumber$", "", &ctx()).unwrap();
-        assert_eq!(inner.args, vec!["--file=/home/jane/My Projects/app/pkg/a b.py:12:5"]);
+        let inner = build(
+            "tool",
+            "--file=$FilePath$:$LineNumber$:$ColumnNumber$",
+            "",
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(
+            inner.args,
+            vec!["--file=/home/jane/My Projects/app/pkg/a b.py:12:5"]
+        );
     }
 
     #[test]
     fn shell_characters_are_not_interpreted() {
-        let inv = build("echo", "$SelectedText$ '$ClipboardContent$' $Unknown$ $ 5$", "", &ctx()).unwrap();
-        assert_eq!(inv.args, vec!["x = $HOME; rm -rf /", "clip board", "$Unknown$", "$", "5$"]);
+        let inv = build(
+            "echo",
+            "$SelectedText$ '$ClipboardContent$' $Unknown$ $ 5$",
+            "",
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(
+            inv.args,
+            vec!["x = $HOME; rm -rf /", "clip board", "$Unknown$", "$", "5$"]
+        );
         let quotes = build("echo", "\"it's\" 'say \"hi\"'", "", &ctx()).unwrap();
         assert_eq!(quotes.args, vec!["it's", "say \"hi\""]);
     }
@@ -494,12 +676,31 @@ mod tests {
         let mut c = ctx();
         c.file = Some(PathBuf::from(r"C:\Users\Jane Doe\proj\a.py"));
         c.project_root = None;
-        let inv = build_invocation(r"C:\Program Files\Black\black.exe", "$FilePath$ --check", "", &c, |p| p == Path::new(r"C:\Program Files\Black\black.exe")).unwrap();
-        assert_eq!(inv.program, PathBuf::from(r"C:\Program Files\Black\black.exe"));
+        let inv = build_invocation(
+            r"C:\Program Files\Black\black.exe",
+            "$FilePath$ --check",
+            "",
+            &c,
+            |p| p == Path::new(r"C:\Program Files\Black\black.exe"),
+        )
+        .unwrap();
+        assert_eq!(
+            inv.program,
+            PathBuf::from(r"C:\Program Files\Black\black.exe")
+        );
         let file = c.file.as_ref().unwrap().display().to_string();
         assert_eq!(inv.args, vec![file.as_str(), "--check"]);
-        let quoted = build(r#""C:\Program Files\Tool\tool.exe" --fast"#, r#""C:\out dir\x.txt""#, "", &c).unwrap();
-        assert_eq!(quoted.program, PathBuf::from(r"C:\Program Files\Tool\tool.exe"));
+        let quoted = build(
+            r#""C:\Program Files\Tool\tool.exe" --fast"#,
+            r#""C:\out dir\x.txt""#,
+            "",
+            &c,
+        )
+        .unwrap();
+        assert_eq!(
+            quoted.program,
+            PathBuf::from(r"C:\Program Files\Tool\tool.exe")
+        );
         assert_eq!(quoted.args, vec!["--fast", r"C:\out dir\x.txt"]);
     }
 
@@ -509,17 +710,29 @@ mod tests {
         assert_eq!(inv.program, PathBuf::from("python3"));
         assert_eq!(inv.args, vec!["-m", "black", "-q", "a b.py"]);
         let interp = build("$PyInterpreterDirectory$/black", "", "", &ctx()).unwrap();
-        assert_eq!(interp.program, PathBuf::from("/home/jane/My Projects/app/.venv/bin/black"));
-        assert_eq!(build("  ", "x", "", &ctx()), Err(InvocationError::NoProgram));
+        assert_eq!(
+            interp.program,
+            PathBuf::from("/home/jane/My Projects/app/.venv/bin/black")
+        );
+        assert_eq!(
+            build("  ", "x", "", &ctx()),
+            Err(InvocationError::NoProgram)
+        );
     }
 
     #[test]
     fn prompt_is_asked_once_then_used_everywhere() {
         let mut c = ctx();
-        assert_eq!(build("pytest", "-k $Prompt$", "", &c), Err(InvocationError::NeedsPrompt));
+        assert_eq!(
+            build("pytest", "-k $Prompt$", "", &c),
+            Err(InvocationError::NeedsPrompt)
+        );
         c.prompt = Some("slow and not db".into());
         let inv = build("pytest", "-k $Prompt$ --tb=$Prompt$", "", &c).unwrap();
-        assert_eq!(inv.args, vec!["-k", "slow and not db", "--tb=slow and not db"]);
+        assert_eq!(
+            inv.args,
+            vec!["-k", "slow and not db", "--tb=slow and not db"]
+        );
     }
 
     #[test]
@@ -538,16 +751,31 @@ mod tests {
         assert_eq!(e("$FileNameWithoutExtension$"), "a b");
         assert_eq!(e("$FileExt$"), "py");
         assert_eq!(e("$FileDirName$"), "pkg");
-        assert_eq!(e("$FileRelativePath$"), Path::new("pkg").join("a b.py").display().to_string());
+        assert_eq!(
+            e("$FileRelativePath$"),
+            Path::new("pkg").join("a b.py").display().to_string()
+        );
         assert_eq!(e("$FileDirRelativeToProjectRoot$"), "pkg");
         assert_eq!(e("$ProjectName$"), "app");
         assert_eq!(e("$SelectionStartLine$-$SelectionEndLine$"), "3-4");
-        assert_eq!(e("$PyInterpreterDirectory$"), "/home/jane/My Projects/app/.venv/bin");
+        assert_eq!(
+            e("$PyInterpreterDirectory$"),
+            "/home/jane/My Projects/app/.venv/bin"
+        );
         let mut dotted = c.clone();
         dotted.file = Some(PathBuf::from("/p/archive.tar.gz"));
-        assert_eq!(expand_macros("$FileNameWithoutAllExtensions$|$FileNameWithoutExtension$", &dotted), "archive|archive.tar");
+        assert_eq!(
+            expand_macros(
+                "$FileNameWithoutAllExtensions$|$FileNameWithoutExtension$",
+                &dotted
+            ),
+            "archive|archive.tar"
+        );
         dotted.file = Some(PathBuf::from("/p/.gitignore"));
-        assert_eq!(expand_macros("$FileNameWithoutAllExtensions$", &dotted), ".gitignore");
+        assert_eq!(
+            expand_macros("$FileNameWithoutAllExtensions$", &dotted),
+            ".gitignore"
+        );
         // A file outside the project has no relative path.
         dotted.file = Some(PathBuf::from("/elsewhere/x.py"));
         assert_eq!(expand_macros("[$FileRelativePath$]", &dotted), "[]");
@@ -555,19 +783,54 @@ mod tests {
 
     #[test]
     fn tool_shortcuts_are_parsed_and_checked_against_the_keymap() {
-        let tool = |name: &str, shortcut: &str| ExternalTool { name: name.into(), shortcut: shortcut.into(), ..Default::default() };
+        let tool = |name: &str, shortcut: &str| ExternalTool {
+            name: name.into(),
+            shortcut: shortcut.into(),
+            ..Default::default()
+        };
         let km = Keymap::default_keymap();
-        let tools = vec![tool("Black", "Ctrl+Alt+Shift+B"), tool("Ruff", ""), tool("Bad", "Ctrl+Nope"), tool("", "Ctrl+Alt+Shift+K"), tool("Dup", "Ctrl+D"), tool("Impl", "Ctrl+Alt+B"), tool("Letter", "K"), tool("Fn", "F24")];
-        let parsed: Vec<(String, String)> = tool_shortcuts(&tools, &km).into_iter().map(|(c, n)| (c.to_string(), n)).collect();
-        assert_eq!(parsed, vec![("Ctrl+Alt+Shift+B".to_string(), "Black".to_string()), ("F24".to_string(), "Fn".to_string())]);
+        let tools = vec![
+            tool("Black", "Ctrl+Alt+Shift+B"),
+            tool("Ruff", ""),
+            tool("Bad", "Ctrl+Nope"),
+            tool("", "Ctrl+Alt+Shift+K"),
+            tool("Dup", "Ctrl+D"),
+            tool("Impl", "Ctrl+Alt+B"),
+            tool("Letter", "K"),
+            tool("Fn", "F24"),
+        ];
+        let parsed: Vec<(String, String)> = tool_shortcuts(&tools, &km)
+            .into_iter()
+            .map(|(c, n)| (c.to_string(), n))
+            .collect();
+        assert_eq!(
+            parsed,
+            vec![
+                ("Ctrl+Alt+Shift+B".to_string(), "Black".to_string()),
+                ("F24".to_string(), "Fn".to_string())
+            ]
+        );
         assert_eq!(shortcut_problem("", &km), None);
         assert_eq!(shortcut_problem("Ctrl+Alt+Shift+F11", &km), None);
-        assert!(shortcut_problem("Ctrl+Nope", &km).unwrap().starts_with("not a shortcut"));
-        assert_eq!(shortcut_problem("Ctrl+S", &km).as_deref(), Some("Ctrl+S is Save in the keymap, which wins"));
+        assert!(shortcut_problem("Ctrl+Nope", &km)
+            .unwrap()
+            .starts_with("not a shortcut"));
+        assert_eq!(
+            shortcut_problem("Ctrl+S", &km).as_deref(),
+            Some("Ctrl+S is Save in the keymap, which wins")
+        );
         // Editor actions too: the keymap wins whatever has the focus.
-        assert_eq!(shortcut_problem("Ctrl+D", &km).as_deref(), Some("Ctrl+D is Duplicate Line or Selection in the keymap, which wins"));
-        assert!(shortcut_problem("Tab", &km).unwrap().ends_with("in the keymap, which wins"));
-        assert_eq!(shortcut_problem("Shift+K", &km).as_deref(), Some("Shift+K types or edits text: add Ctrl or Alt"));
+        assert_eq!(
+            shortcut_problem("Ctrl+D", &km).as_deref(),
+            Some("Ctrl+D is Duplicate Line or Selection in the keymap, which wins")
+        );
+        assert!(shortcut_problem("Tab", &km)
+            .unwrap()
+            .ends_with("in the keymap, which wins"));
+        assert_eq!(
+            shortcut_problem("Shift+K", &km).as_deref(),
+            Some("Shift+K types or edits text: add Ctrl or Alt")
+        );
         // The selected keymap decides: a key the user unbound is free again.
         let mut custom = km.clone();
         custom.clear_action(crate::actions::Action::DuplicateLine);
@@ -578,18 +841,58 @@ mod tests {
     /// how many key presses it left for the rest of the frame (the editor). The
     /// keys are released in the next frame, as a keyboard does (egui marks a
     /// press of a key that is still down as a repeat).
-    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, tools: &[ExternalTool], km: &Keymap) -> (Option<String>, usize) {
-        let releases: Vec<egui::Event> = events.iter().filter_map(|e| match e {
-            egui::Event::Key { key, physical_key, modifiers, repeat: false, .. } => Some(egui::Event::Key { key: *key, physical_key: *physical_key, pressed: false, repeat: false, modifiers: *modifiers }),
-            _ => None,
-        }).collect();
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        tools: &[ExternalTool],
+        km: &Keymap,
+    ) -> (Option<String>, usize) {
+        let releases: Vec<egui::Event> = events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key {
+                    key,
+                    physical_key,
+                    modifiers,
+                    repeat: false,
+                    ..
+                } => Some(egui::Event::Key {
+                    key: *key,
+                    physical_key: *physical_key,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: *modifiers,
+                }),
+                _ => None,
+            })
+            .collect();
         let mut result = (None, 0);
-        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-            let taken = take_shortcut(ui.ctx(), tools, km);
-            result = (taken, ui.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { pressed: true, .. })).count()));
-        });
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let taken = take_shortcut(ui.ctx(), tools, km);
+                result = (
+                    taken,
+                    ui.input(|i| {
+                        i.events
+                            .iter()
+                            .filter(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+                            .count()
+                    }),
+                );
+            },
+        );
         out.textures_delta.clear();
-        let mut out = ctx.run_ui(egui::RawInput { events: releases, ..Default::default() }, |_| {});
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events: releases,
+                ..Default::default()
+            },
+            |_| {},
+        );
         out.textures_delta.clear();
         result
     }
@@ -598,12 +901,38 @@ mod tests {
     fn a_tool_shortcut_press_is_taken_once() {
         let ctx = egui::Context::default();
         let km = Keymap::default_keymap();
-        let tools = vec![ExternalTool { name: "Black".into(), shortcut: "Ctrl+Alt+Shift+B".into(), ..Default::default() }];
-        let press = |mods: egui::Modifiers| egui::Event::Key { key: egui::Key::B, physical_key: None, pressed: true, repeat: false, modifiers: mods };
-        let ctrl_alt = egui::Modifiers { alt: true, ..egui::Modifiers::COMMAND };
+        let tools = vec![ExternalTool {
+            name: "Black".into(),
+            shortcut: "Ctrl+Alt+Shift+B".into(),
+            ..Default::default()
+        }];
+        let press = |mods: egui::Modifiers| egui::Event::Key {
+            key: egui::Key::B,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        };
+        let ctrl_alt = egui::Modifiers {
+            alt: true,
+            ..egui::Modifiers::COMMAND
+        };
         // The exact chord only (Ctrl+Alt+B is Go to Implementation); a taken press is consumed.
-        let taken: Vec<(Option<String>, usize)> = [egui::Modifiers { shift: true, ..ctrl_alt }, ctrl_alt, egui::Modifiers::COMMAND].into_iter().map(|m| frame(&ctx, vec![press(m)], &tools, &km)).collect();
-        assert_eq!(taken, vec![(Some("Black".to_string()), 0), (None, 1), (None, 1)]);
+        let taken: Vec<(Option<String>, usize)> = [
+            egui::Modifiers {
+                shift: true,
+                ..ctrl_alt
+            },
+            ctrl_alt,
+            egui::Modifiers::COMMAND,
+        ]
+        .into_iter()
+        .map(|m| frame(&ctx, vec![press(m)], &tools, &km))
+        .collect();
+        assert_eq!(
+            taken,
+            vec![(Some("Black".to_string()), 0), (None, 1), (None, 1)]
+        );
     }
 
     #[test]
@@ -613,40 +942,127 @@ mod tests {
         // key used to take Ctrl+D instead of Duplicate Line.
         let ctx = egui::Context::default();
         let km = Keymap::default_keymap();
-        let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
         let ctrl = egui::Modifiers::COMMAND;
-        for (shortcut, k, mods) in [("Ctrl+D", egui::Key::D, ctrl), ("Ctrl+Y", egui::Key::Y, ctrl), ("Ctrl+Slash", egui::Key::Slash, ctrl), ("Ctrl+Z", egui::Key::Z, ctrl), ("Tab", egui::Key::Tab, egui::Modifiers::NONE)] {
-            let tools = vec![ExternalTool { name: "EchoTool".into(), shortcut: shortcut.into(), ..Default::default() }];
-            assert_eq!(frame(&ctx, vec![key(k, mods)], &tools, &km), (None, 1), "{shortcut}");
+        for (shortcut, k, mods) in [
+            ("Ctrl+D", egui::Key::D, ctrl),
+            ("Ctrl+Y", egui::Key::Y, ctrl),
+            ("Ctrl+Slash", egui::Key::Slash, ctrl),
+            ("Ctrl+Z", egui::Key::Z, ctrl),
+            ("Tab", egui::Key::Tab, egui::Modifiers::NONE),
+        ] {
+            let tools = vec![ExternalTool {
+                name: "EchoTool".into(),
+                shortcut: shortcut.into(),
+                ..Default::default()
+            }];
+            assert_eq!(
+                frame(&ctx, vec![key(k, mods)], &tools, &km),
+                (None, 1),
+                "{shortcut}"
+            );
         }
         // A key the keymap does not bind (here: unbound by the user) is the tool's,
         // once per press.
         let mut custom = km.clone();
         custom.clear_action(crate::actions::Action::DuplicateLine);
-        let tools = vec![ExternalTool { name: "EchoTool".into(), shortcut: "Ctrl+D".into(), ..Default::default() }];
-        assert_eq!(frame(&ctx, vec![key(egui::Key::D, ctrl)], &tools, &custom), (Some("EchoTool".into()), 0));
+        let tools = vec![ExternalTool {
+            name: "EchoTool".into(),
+            shortcut: "Ctrl+D".into(),
+            ..Default::default()
+        }];
+        assert_eq!(
+            frame(&ctx, vec![key(egui::Key::D, ctrl)], &tools, &custom),
+            (Some("EchoTool".into()), 0)
+        );
         // Holding the keys (a press while the key is still down) does not start it again.
         let mut taken = Vec::new();
         for _ in 0..2 {
-            let mut out = ctx.run_ui(egui::RawInput { events: vec![key(egui::Key::D, ctrl)], ..Default::default() }, |ui| taken.push(take_shortcut(ui.ctx(), &tools, &custom)));
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![key(egui::Key::D, ctrl)],
+                    ..Default::default()
+                },
+                |ui| taken.push(take_shortcut(ui.ctx(), &tools, &custom)),
+            );
             out.textures_delta.clear();
         }
         assert_eq!(taken, vec![Some("EchoTool".to_string()), None]);
         // A typing key is never a tool's.
-        let typing = vec![ExternalTool { name: "Typing".into(), shortcut: "K".into(), ..Default::default() }];
-        assert_eq!(frame(&ctx, vec![key(egui::Key::K, egui::Modifiers::NONE)], &typing, &km), (None, 1));
+        let typing = vec![ExternalTool {
+            name: "Typing".into(),
+            shortcut: "K".into(),
+            ..Default::default()
+        }];
+        assert_eq!(
+            frame(
+                &ctx,
+                vec![key(egui::Key::K, egui::Modifiers::NONE)],
+                &typing,
+                &km
+            ),
+            (None, 1)
+        );
         // Find Action shows only shortcuts that work.
-        let listed = vec![ExternalTool { name: "Echo".into(), shortcut: "Ctrl+D".into(), ..Default::default() }, ExternalTool { name: "Black".into(), shortcut: "ctrl+alt+shift+b".into(), ..Default::default() }];
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| publish(ui.ctx(), &listed, &km));
+        let listed = vec![
+            ExternalTool {
+                name: "Echo".into(),
+                shortcut: "Ctrl+D".into(),
+                ..Default::default()
+            },
+            ExternalTool {
+                name: "Black".into(),
+                shortcut: "ctrl+alt+shift+b".into(),
+                ..Default::default()
+            },
+        ];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            publish(ui.ctx(), &listed, &km)
+        });
         out.textures_delta.clear();
-        let shown: Vec<(String, String)> = published_tools(&ctx).iter().map(|t| (t.name.clone(), t.shortcut.clone())).collect();
-        assert_eq!(shown, vec![("Echo".to_string(), String::new()), ("Black".to_string(), "Ctrl+Alt+Shift+B".to_string())]);
+        let shown: Vec<(String, String)> = published_tools(&ctx)
+            .iter()
+            .map(|t| (t.name.clone(), t.shortcut.clone()))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("Echo".to_string(), String::new()),
+                ("Black".to_string(), "Ctrl+Alt+Shift+B".to_string())
+            ]
+        );
     }
 
     #[test]
     fn groups_for_menus() {
-        let tool = |name: &str, group: &str| ExternalTool { name: name.into(), group: group.into(), ..Default::default() };
-        let tools = vec![tool("Black", "Formatters"), tool("Ruff", "Linters"), tool("isort", "Formatters"), tool("Echo", ""), tool("", "x")];
-        assert_eq!(grouped(&tools), vec![("".to_string(), vec!["Echo".to_string()]), ("Formatters".to_string(), vec!["Black".to_string(), "isort".to_string()]), ("Linters".to_string(), vec!["Ruff".to_string()])]);
+        let tool = |name: &str, group: &str| ExternalTool {
+            name: name.into(),
+            group: group.into(),
+            ..Default::default()
+        };
+        let tools = vec![
+            tool("Black", "Formatters"),
+            tool("Ruff", "Linters"),
+            tool("isort", "Formatters"),
+            tool("Echo", ""),
+            tool("", "x"),
+        ];
+        assert_eq!(
+            grouped(&tools),
+            vec![
+                ("".to_string(), vec!["Echo".to_string()]),
+                (
+                    "Formatters".to_string(),
+                    vec!["Black".to_string(), "isort".to_string()]
+                ),
+                ("Linters".to_string(), vec!["Ruff".to_string()])
+            ]
+        );
     }
 }

@@ -1,10 +1,31 @@
 //! Dockerfile highlighter: instructions, flags, strings, variables, JSON exec
 //! forms, with shell-form `RUN`/`CMD`/`ENTRYPOINT` bodies highlighted as shell.
 
-use crate::common::{comment_tag, finish, is_ident_continue, is_ident_start, line_end, scan_quoted, skip_blank, Sink};
+use crate::common::{
+    comment_tag, finish, is_ident_continue, is_ident_start, line_end, scan_quoted, skip_blank, Sink,
+};
 use crate::{HighlightTag, Span};
 
-static INSTRUCTIONS: &[&str] = &["FROM", "RUN", "CMD", "LABEL", "MAINTAINER", "EXPOSE", "ENV", "ADD", "COPY", "ENTRYPOINT", "VOLUME", "USER", "WORKDIR", "ARG", "ONBUILD", "STOPSIGNAL", "HEALTHCHECK", "SHELL"];
+static INSTRUCTIONS: &[&str] = &[
+    "FROM",
+    "RUN",
+    "CMD",
+    "LABEL",
+    "MAINTAINER",
+    "EXPOSE",
+    "ENV",
+    "ADD",
+    "COPY",
+    "ENTRYPOINT",
+    "VOLUME",
+    "USER",
+    "WORKDIR",
+    "ARG",
+    "ONBUILD",
+    "STOPSIGNAL",
+    "HEALTHCHECK",
+    "SHELL",
+];
 
 /// Highlights `$VAR` / `${VAR}` / quoted strings / numbers in a generic argument range.
 fn generic_args(sink: &mut Sink, src: &str, start: usize, end: usize, key_values: bool) {
@@ -71,7 +92,9 @@ fn generic_args(sink: &mut Sink, src: &str, start: usize, end: usize, key_values
             }
             b if is_ident_start(b) => {
                 let mut j = i;
-                while j < end && (is_ident_continue(bytes[j]) || bytes[j] == b'.' || bytes[j] == b'-') {
+                while j < end
+                    && (is_ident_continue(bytes[j]) || bytes[j] == b'.' || bytes[j] == b'-')
+                {
                     j += 1;
                 }
                 let word = &src[i..j];
@@ -90,7 +113,12 @@ fn generic_args(sink: &mut Sink, src: &str, start: usize, end: usize, key_values
             }
             b'0'..=b'9' => {
                 let mut j = i;
-                while j < end && (bytes[j].is_ascii_digit() || bytes[j] == b'/' || bytes[j] == b'.' || bytes[j] == b'-') {
+                while j < end
+                    && (bytes[j].is_ascii_digit()
+                        || bytes[j] == b'/'
+                        || bytes[j] == b'.'
+                        || bytes[j] == b'-')
+                {
                     j += 1;
                 }
                 sink.push(i, j, HighlightTag::Number);
@@ -183,7 +211,9 @@ pub fn highlight_dockerfile(src: &str) -> Vec<Span> {
             }
             let first = if a < stmt_end { bytes[a] } else { b'\n' };
             match upper.as_str() {
-                "RUN" | "CMD" | "ENTRYPOINT" | "SHELL" | "HEALTHCHECK" if first == b'[' => json_args(&mut sink, src, a, stmt_end),
+                "RUN" | "CMD" | "ENTRYPOINT" | "SHELL" | "HEALTHCHECK" if first == b'[' => {
+                    json_args(&mut sink, src, a, stmt_end)
+                }
                 "RUN" | "CMD" | "ENTRYPOINT" => {
                     let spans = crate::shell::highlight_shell(&src[a..stmt_end]);
                     sink.push_offset(spans, a);
@@ -233,7 +263,11 @@ mod tests {
     #[test]
     fn tags() {
         let t = tagged(SAMPLE, &highlight_dockerfile(SAMPLE));
-        assert!(has(&t, "# syntax=docker/dockerfile:1", HighlightTag::Comment));
+        assert!(has(
+            &t,
+            "# syntax=docker/dockerfile:1",
+            HighlightTag::Comment
+        ));
         assert!(has(&t, "FROM", HighlightTag::Keyword));
         assert!(has(&t, "AS", HighlightTag::Keyword));
         assert!(has(&t, "ARG", HighlightTag::Keyword));
@@ -258,7 +292,13 @@ mod tests {
     #[test]
     fn invariants_and_truncation() {
         check_all(highlight_dockerfile, SAMPLE);
-        check_all(highlight_dockerfile, "RUN echo \"open \\\n  more\nENV X=\nCMD [\"a\", \n");
-        check_all(highlight_dockerfile, "LABEL описание=\"значение\"\nRUN echo привет\n");
+        check_all(
+            highlight_dockerfile,
+            "RUN echo \"open \\\n  more\nENV X=\nCMD [\"a\", \n",
+        );
+        check_all(
+            highlight_dockerfile,
+            "LABEL описание=\"значение\"\nRUN echo привет\n",
+        );
     }
 }

@@ -48,7 +48,12 @@ pub struct Constraint {
 
 impl Default for Constraint {
     fn default() -> Self {
-        Self { regex: None, min: 0, max: usize::MAX, kind: None }
+        Self {
+            regex: None,
+            min: 0,
+            max: usize::MAX,
+            kind: None,
+        }
     }
 }
 
@@ -121,7 +126,10 @@ pub fn compile(pattern: &str, opts: &PatternOptions) -> Result<Pattern, String> 
         return Err(format!("Pattern syntax error: {}", e.message));
     }
     let root = parsed.syntax_node();
-    let stmts: Vec<SyntaxNode> = root.children().filter(|n| n.kind() != SyntaxKind::ERROR).collect();
+    let stmts: Vec<SyntaxNode> = root
+        .children()
+        .filter(|n| n.kind() != SyntaxKind::ERROR)
+        .collect();
     if stmts.is_empty() {
         return Err("The pattern contains no statement or expression".into());
     }
@@ -129,9 +137,15 @@ pub fn compile(pattern: &str, opts: &PatternOptions) -> Result<Pattern, String> 
     let lone_placeholder = stmts.len() == 1 && {
         let mut toks = significant_tokens(&stmts[0]);
         let first = toks.next();
-        toks.next().is_none() && first.is_some_and(|t| t.kind() == SyntaxKind::IDENT && placeholders.contains_key(t.text()))
+        toks.next().is_none()
+            && first.is_some_and(|t| {
+                t.kind() == SyntaxKind::IDENT && placeholders.contains_key(t.text())
+            })
     };
-    let is_expression = stmts.len() == 1 && stmts[0].kind() == SyntaxKind::EXPR_STMT && stmts[0].children().count() == 1 && !lone_placeholder;
+    let is_expression = stmts.len() == 1
+        && stmts[0].kind() == SyntaxKind::EXPR_STMT
+        && stmts[0].children().count() == 1
+        && !lone_placeholder;
     let mut regexes = HashMap::new();
     for (name, c) in &opts.constraints {
         if let Some(r) = &c.regex {
@@ -142,7 +156,14 @@ pub fn compile(pattern: &str, opts: &PatternOptions) -> Result<Pattern, String> 
             return Err(format!("Invalid count range for ${name}$"));
         }
     }
-    Ok(Pattern { source, parse: parsed, placeholders, is_expression, constraints: opts.constraints.clone(), regexes })
+    Ok(Pattern {
+        source,
+        parse: parsed,
+        placeholders,
+        is_expression,
+        constraints: opts.constraints.clone(),
+        regexes,
+    })
 }
 
 impl Pattern {
@@ -169,9 +190,14 @@ impl Pattern {
 
     fn roots(&self) -> Vec<SyntaxNode> {
         let root = self.parse.syntax_node();
-        let stmts: Vec<SyntaxNode> = root.children().filter(|n| n.kind() != SyntaxKind::ERROR).collect();
+        let stmts: Vec<SyntaxNode> = root
+            .children()
+            .filter(|n| n.kind() != SyntaxKind::ERROR)
+            .collect();
         if self.is_expression {
-            vec![stmts[0].first_child().expect("expression statement has a child")]
+            vec![stmts[0]
+                .first_child()
+                .expect("expression statement has a child")]
         } else {
             stmts
         }
@@ -208,11 +234,25 @@ impl Pattern {
 }
 
 fn dedent(text: &str) -> String {
-    let indent = text.lines().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+    let indent = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
     if indent == 0 {
         return text.to_string();
     }
-    text.lines().map(|l| if l.len() >= indent { &l[indent..] } else { l.trim_start() }).collect::<Vec<_>>().join("\n")
+    text.lines()
+        .map(|l| {
+            if l.len() >= indent {
+                &l[indent..]
+            } else {
+                l.trim_start()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn is_block_like(kind: SyntaxKind) -> bool {
@@ -223,7 +263,22 @@ fn is_list_like(kind: SyntaxKind) -> bool {
     use SyntaxKind::*;
     matches!(
         kind,
-        ARG_LIST | PARAM_LIST | TUPLE_EXPR | LIST_EXPR | SET_EXPR | DICT_EXPR | SLICE_LIST | IMPORT_FROM_STMT | IMPORT_STMT | GLOBAL_STMT | NONLOCAL_STMT | DEL_STMT | WITH_STMT | MATCH_SEQUENCE_PATTERN | MATCH_CLASS_PATTERN | MATCH_MAPPING_PATTERN
+        ARG_LIST
+            | PARAM_LIST
+            | TUPLE_EXPR
+            | LIST_EXPR
+            | SET_EXPR
+            | DICT_EXPR
+            | SLICE_LIST
+            | IMPORT_FROM_STMT
+            | IMPORT_STMT
+            | GLOBAL_STMT
+            | NONLOCAL_STMT
+            | DEL_STMT
+            | WITH_STMT
+            | MATCH_SEQUENCE_PATTERN
+            | MATCH_CLASS_PATTERN
+            | MATCH_MAPPING_PATTERN
     )
 }
 
@@ -237,7 +292,12 @@ fn significant_children(node: &SyntaxNode) -> Vec<SyntaxElement> {
         .filter(|e| match e {
             NodeOrToken::Token(t) => {
                 let k = t.kind();
-                let separator = (block && matches!(k, SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT)) || (list && k == SyntaxKind::COMMA);
+                let separator = (block
+                    && matches!(
+                        k,
+                        SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT
+                    ))
+                    || (list && k == SyntaxKind::COMMA);
                 !(k.is_trivia() || k == SyntaxKind::EOF || separator)
             }
             NodeOrToken::Node(n) => n.kind() != SyntaxKind::ERROR,
@@ -246,13 +306,27 @@ fn significant_children(node: &SyntaxNode) -> Vec<SyntaxElement> {
 }
 
 fn significant_tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
-    node.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia() && !matches!(t.kind(), SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT | SyntaxKind::EOF))
+    node.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| {
+            !t.kind().is_trivia()
+                && !matches!(
+                    t.kind(),
+                    SyntaxKind::NEWLINE | SyntaxKind::INDENT | SyntaxKind::DEDENT | SyntaxKind::EOF
+                )
+        })
 }
 
 /// Range of a node without its trailing newline / dedent / trivia tokens.
 fn trimmed_range(node: &SyntaxNode) -> TextRange {
-    let end = significant_tokens(node).last().map(|t| t.text_range().end()).unwrap_or(node.text_range().end());
-    TextRange::new(node.text_range().start(), end.max(node.text_range().start()))
+    let end = significant_tokens(node)
+        .last()
+        .map(|t| t.text_range().end())
+        .unwrap_or(node.text_range().end());
+    TextRange::new(
+        node.text_range().start(),
+        end.max(node.text_range().start()),
+    )
 }
 
 fn elem_range(e: &SyntaxElement) -> TextRange {
@@ -264,7 +338,10 @@ fn elem_range(e: &SyntaxElement) -> TextRange {
 
 /// Whitespace-insensitive text of a node, used for placeholder consistency.
 fn normalized(node: &SyntaxNode) -> String {
-    significant_tokens(node).map(|t| t.text().to_string()).collect::<Vec<_>>().join(" ")
+    significant_tokens(node)
+        .map(|t| t.text().to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn normalized_range(elems: &[SyntaxElement]) -> String {
@@ -289,20 +366,34 @@ struct Binding {
 struct Bindings(Vec<Binding>);
 
 impl Bindings {
-    fn bind(&mut self, pat: &Pattern, name: &str, text: String, range: TextRange, source: &str, count: usize) -> bool {
+    fn bind(
+        &mut self,
+        pat: &Pattern,
+        name: &str,
+        text: String,
+        range: TextRange,
+        source: &str,
+        count: usize,
+    ) -> bool {
         if let Some(c) = pat.constraint(name) {
             if count < c.min || count > c.max {
                 return false;
             }
         }
-        let slice = source.get(usize::from(range.start())..usize::from(range.end())).unwrap_or("");
+        let slice = source
+            .get(usize::from(range.start())..usize::from(range.end()))
+            .unwrap_or("");
         if !pat.regex_ok(name, slice) {
             return false;
         }
         if let Some(existing) = self.0.iter().find(|b| b.name == name) {
             return existing.text == text;
         }
-        self.0.push(Binding { name: name.to_string(), text, range });
+        self.0.push(Binding {
+            name: name.to_string(),
+            text,
+            range,
+        });
         true
     }
 }
@@ -314,16 +405,25 @@ fn kind_filter_ok(filter: Option<NodeKindFilter>, target: &SyntaxNode) -> bool {
         NodeKindFilter::Expression => k.is_expression(),
         NodeKindFilter::Statement => k.is_statement(),
         NodeKindFilter::Identifier => k == SyntaxKind::NAME_EXPR,
-        NodeKindFilter::Literal => matches!(k, SyntaxKind::LITERAL_EXPR | SyntaxKind::STRING_EXPR | SyntaxKind::CONCAT_STRING_EXPR),
+        NodeKindFilter::Literal => matches!(
+            k,
+            SyntaxKind::LITERAL_EXPR | SyntaxKind::STRING_EXPR | SyntaxKind::CONCAT_STRING_EXPR
+        ),
         NodeKindFilter::Call => k == SyntaxKind::CALL_EXPR,
-        NodeKindFilter::String => matches!(k, SyntaxKind::STRING_EXPR | SyntaxKind::FSTRING_EXPR | SyntaxKind::CONCAT_STRING_EXPR),
+        NodeKindFilter::String => matches!(
+            k,
+            SyntaxKind::STRING_EXPR | SyntaxKind::FSTRING_EXPR | SyntaxKind::CONCAT_STRING_EXPR
+        ),
     }
 }
 
 /// Kinds for which a bare placeholder binds the whole target node of the same kind.
 fn whole_node_kind(kind: SyntaxKind) -> bool {
     use SyntaxKind::*;
-    matches!(kind, PARAM | IMPORT_ALIAS | DOTTED_NAME | WITH_ITEM | DECORATOR | DICT_ITEM)
+    matches!(
+        kind,
+        PARAM | IMPORT_ALIAS | DOTTED_NAME | WITH_ITEM | DECORATOR | DICT_ITEM
+    )
 }
 
 struct Matcher<'a> {
@@ -345,7 +445,14 @@ impl Matcher<'_> {
                 if !kind_filter_ok(filter, t) {
                     return false;
                 }
-                return b.bind(self.pat, &ph.name, normalized(t), trimmed_range(t), self.source, 1);
+                return b.bind(
+                    self.pat,
+                    &ph.name,
+                    normalized(t),
+                    trimmed_range(t),
+                    self.source,
+                    1,
+                );
             }
             // Wrapper kinds (e.g. `ARG(NAME_EXPR(ph))`) fall through to structural matching.
         }
@@ -355,7 +462,8 @@ impl Matcher<'_> {
         let pc = significant_children(p);
         let mut tc = significant_children(t);
         // A pattern without decorators matches decorated definitions too.
-        let has_decorators = |elems: &[SyntaxElement]| elems.iter().any(|e| e.kind() == SyntaxKind::DECORATORS);
+        let has_decorators =
+            |elems: &[SyntaxElement]| elems.iter().any(|e| e.kind() == SyntaxKind::DECORATORS);
         if !has_decorators(&pc) && has_decorators(&tc) {
             tc.retain(|e| e.kind() != SyntaxKind::DECORATORS);
         }
@@ -371,7 +479,14 @@ impl Matcher<'_> {
             if matches!(filter, Some(f) if f != NodeKindFilter::Identifier) {
                 return false;
             }
-            return b.bind(self.pat, &ph.name, t.text().to_string(), t.text_range(), self.source, 1);
+            return b.bind(
+                self.pat,
+                &ph.name,
+                t.text().to_string(),
+                t.text_range(),
+                self.source,
+                1,
+            );
         }
         if p.kind() != t.kind() {
             return false;
@@ -390,9 +505,21 @@ impl Matcher<'_> {
     /// Matches pattern elements `ps[i..]` against target elements `ts[j..]`.
     /// Returns the index just past the last consumed target element. With
     /// `allow_tail` the target may continue after the pattern ends.
-    fn match_seq_from(&self, ps: &[SyntaxElement], ts: &[SyntaxElement], i: usize, j: usize, b: &mut Bindings, allow_tail: bool) -> Option<usize> {
+    fn match_seq_from(
+        &self,
+        ps: &[SyntaxElement],
+        ts: &[SyntaxElement],
+        i: usize,
+        j: usize,
+        b: &mut Bindings,
+        allow_tail: bool,
+    ) -> Option<usize> {
         if i == ps.len() {
-            return if allow_tail || j == ts.len() { Some(j) } else { None };
+            return if allow_tail || j == ts.len() {
+                Some(j)
+            } else {
+                None
+            };
         }
         if let Some(ph) = self.variadic_of(&ps[i]) {
             // Only nodes can be swallowed; count how many consecutive nodes follow.
@@ -400,7 +527,11 @@ impl Matcher<'_> {
             while j + max < ts.len() && ts[j + max].as_node().is_some() {
                 max += 1;
             }
-            let (lo, hi) = self.pat.constraint(&ph.name).map(|c| (c.min, c.max.min(max))).unwrap_or((0, max));
+            let (lo, hi) = self
+                .pat
+                .constraint(&ph.name)
+                .map(|c| (c.min, c.max.min(max)))
+                .unwrap_or((0, max));
             if lo > hi {
                 return None;
             }
@@ -409,16 +540,30 @@ impl Matcher<'_> {
                 let mut trial = b.clone();
                 let elems = &ts[j..j + k];
                 let range = match (elems.first(), elems.last()) {
-                    (Some(f), Some(l)) => TextRange::new(f.text_range().start(), elem_range(l).end()),
+                    (Some(f), Some(l)) => {
+                        TextRange::new(f.text_range().start(), elem_range(l).end())
+                    }
                     _ => {
-                        let pos = ts.get(j).map(|e| e.text_range().start()).or_else(|| ts.last().map(|e| e.text_range().end())).unwrap_or(TextSize::new(0));
+                        let pos = ts
+                            .get(j)
+                            .map(|e| e.text_range().start())
+                            .or_else(|| ts.last().map(|e| e.text_range().end()))
+                            .unwrap_or(TextSize::new(0));
                         TextRange::empty(pos)
                     }
                 };
-                if !trial.bind(self.pat, &ph.name, normalized_range(elems), range, self.source, k) {
+                if !trial.bind(
+                    self.pat,
+                    &ph.name,
+                    normalized_range(elems),
+                    range,
+                    self.source,
+                    k,
+                ) {
                     continue;
                 }
-                if let Some(end) = self.match_seq_from(ps, ts, i + 1, j + k, &mut trial, allow_tail) {
+                if let Some(end) = self.match_seq_from(ps, ts, i + 1, j + k, &mut trial, allow_tail)
+                {
                     *b = trial;
                     return Some(end);
                 }
@@ -439,12 +584,18 @@ impl Matcher<'_> {
 }
 
 fn finish(b: Bindings, range: TextRange) -> Match {
-    Match { range, bindings: b.0.into_iter().map(|b| (b.name, b.range)).collect() }
+    Match {
+        range,
+        bindings: b.0.into_iter().map(|b| (b.name, b.range)).collect(),
+    }
 }
 
 /// Searches a parsed tree whose source text is `source`.
 pub fn search_tree(pattern: &Pattern, root: &SyntaxNode, source: &str) -> Vec<Match> {
-    let m = Matcher { pat: pattern, source };
+    let m = Matcher {
+        pat: pattern,
+        source,
+    };
     let roots = pattern.roots();
     let mut out = Vec::new();
     if pattern.is_expression {
@@ -463,7 +614,10 @@ pub fn search_tree(pattern: &Pattern, root: &SyntaxNode, source: &str) -> Vec<Ma
                 let mut b = Bindings::default();
                 if let Some(end) = m.match_seq_from(&ps, &ts, 0, j, &mut b, true) {
                     if end > j {
-                        let range = TextRange::new(ts[j].text_range().start(), elem_range(&ts[end - 1]).end());
+                        let range = TextRange::new(
+                            ts[j].text_range().start(),
+                            elem_range(&ts[end - 1]).end(),
+                        );
                         out.push(finish(b, range));
                     }
                 }
@@ -492,7 +646,10 @@ pub fn expand_replacement(replacement: &str, m: &Match, source: &str) -> String 
         .replace_all(replacement, |caps: &regex::Captures| {
             let name = &caps[1];
             match m.bindings.iter().find(|(n, _)| n == name) {
-                Some((_, r)) => source.get(usize::from(r.start())..usize::from(r.end())).unwrap_or("").to_string(),
+                Some((_, r)) => source
+                    .get(usize::from(r.start())..usize::from(r.end()))
+                    .unwrap_or("")
+                    .to_string(),
                 None => caps[0].to_string(),
             }
         })
@@ -500,7 +657,12 @@ pub fn expand_replacement(replacement: &str, m: &Match, source: &str) -> String 
 }
 
 /// Replacement edits (non-overlapping, outermost matches win) for a parsed tree.
-pub fn replace_tree(pattern: &Pattern, replacement: &str, root: &SyntaxNode, source: &str) -> Vec<(TextRange, String)> {
+pub fn replace_tree(
+    pattern: &Pattern,
+    replacement: &str,
+    root: &SyntaxNode,
+    source: &str,
+) -> Vec<(TextRange, String)> {
     let mut out: Vec<(TextRange, String)> = Vec::new();
     let mut last_end: Option<TextSize> = None;
     for m in search_tree(pattern, root, source) {
@@ -549,12 +711,24 @@ pub fn builtin_templates() -> Vec<(&'static str, &'static str)> {
         ("Comparison with None", "$x$ == None"),
         ("Print call", "print($args...$)"),
         ("Return statement", "return $value$"),
-        ("If with else", "if $cond$:\n    $then...$\nelse:\n    $otherwise...$"),
+        (
+            "If with else",
+            "if $cond$:\n    $then...$\nelse:\n    $otherwise...$",
+        ),
         ("For loop", "for $item$ in $iterable$:\n    $body...$"),
         ("While loop", "while $cond$:\n    $body...$"),
-        ("Try/except", "try:\n    $body...$\nexcept $exc$:\n    $handler...$"),
-        ("Function definition", "def $name$($params...$):\n    $body...$"),
-        ("Decorated function", "@$decorator$\ndef $name$($params...$):\n    $body...$"),
+        (
+            "Try/except",
+            "try:\n    $body...$\nexcept $exc$:\n    $handler...$",
+        ),
+        (
+            "Function definition",
+            "def $name$($params...$):\n    $body...$",
+        ),
+        (
+            "Decorated function",
+            "@$decorator$\ndef $name$($params...$):\n    $body...$",
+        ),
         ("Class with base", "class $name$($base$):\n    $body...$"),
         ("Lambda", "lambda $params...$: $body$"),
         ("From import", "from $module$ import $names...$"),
@@ -571,11 +745,17 @@ mod tests {
     }
 
     fn texts(text: &str, ms: &[Match]) -> Vec<String> {
-        ms.iter().map(|m| text[usize::from(m.range.start())..usize::from(m.range.end())].to_string()).collect()
+        ms.iter()
+            .map(|m| text[usize::from(m.range.start())..usize::from(m.range.end())].to_string())
+            .collect()
     }
 
     fn bound<'a>(text: &'a str, m: &Match, name: &str) -> &'a str {
-        let (_, r) = m.bindings.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no binding {name}"));
+        let (_, r) = m
+            .bindings
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no binding {name}"));
         &text[usize::from(r.start())..usize::from(r.end())]
     }
 
@@ -607,17 +787,38 @@ mod tests {
     fn variadic_arguments_and_counts() {
         let text = "print()\nprint(1)\nprint(1, 2, k=3)\nlog(1)\n";
         let ms = search_text(&pat("print($args...$)"), text);
-        assert_eq!(texts(text, &ms), vec!["print()", "print(1)", "print(1, 2, k=3)"]);
+        assert_eq!(
+            texts(text, &ms),
+            vec!["print()", "print(1)", "print(1, 2, k=3)"]
+        );
         assert_eq!(bound(text, &ms[2], "args"), "1, 2, k=3");
         assert_eq!(bound(text, &ms[0], "args"), "");
         let mut opts = PatternOptions::default();
-        opts.constraints.insert("args".into(), Constraint { max: 1, ..Default::default() });
+        opts.constraints.insert(
+            "args".into(),
+            Constraint {
+                max: 1,
+                ..Default::default()
+            },
+        );
         let p = compile("print($args...$)", &opts).unwrap();
-        assert_eq!(texts(text, &search_text(&p, text)), vec!["print()", "print(1)"]);
+        assert_eq!(
+            texts(text, &search_text(&p, text)),
+            vec!["print()", "print(1)"]
+        );
         let mut opts = PatternOptions::default();
-        opts.constraints.insert("args".into(), Constraint { min: 2, ..Default::default() });
+        opts.constraints.insert(
+            "args".into(),
+            Constraint {
+                min: 2,
+                ..Default::default()
+            },
+        );
         let p = compile("print($args...$)", &opts).unwrap();
-        assert_eq!(texts(text, &search_text(&p, text)), vec!["print(1, 2, k=3)"]);
+        assert_eq!(
+            texts(text, &search_text(&p, text)),
+            vec!["print(1, 2, k=3)"]
+        );
     }
 
     #[test]
@@ -636,7 +837,10 @@ mod tests {
         let ms = search_text(&pat("if $c$:\n    $body...$"), text);
         assert_eq!(ms.len(), 1);
         assert_eq!(bound(text, &ms[0], "c"), "it");
-        assert_eq!(bound(text, &ms[0], "body"), "handle(it)\n            log(it)");
+        assert_eq!(
+            bound(text, &ms[0], "body"),
+            "handle(it)\n            log(it)"
+        );
         let ms = search_text(&pat("for $x$ in $xs$:\n    $body...$"), text);
         assert_eq!(ms.len(), 1);
         assert_eq!(bound(text, &ms[0], "xs"), "items");
@@ -646,20 +850,41 @@ mod tests {
     fn regex_constraint() {
         let text = "print(1)\nlog(2)\nprint_debug(3)\n";
         let mut opts = PatternOptions::default();
-        opts.constraints.insert("func".into(), Constraint { regex: Some("^print$".into()), ..Default::default() });
+        opts.constraints.insert(
+            "func".into(),
+            Constraint {
+                regex: Some("^print$".into()),
+                ..Default::default()
+            },
+        );
         let p = compile("$func$($args...$)", &opts).unwrap();
         assert_eq!(texts(text, &search_text(&p, text)), vec!["print(1)"]);
         let mut opts = PatternOptions::default();
-        opts.constraints.insert("func".into(), Constraint { regex: Some("^print".into()), ..Default::default() });
+        opts.constraints.insert(
+            "func".into(),
+            Constraint {
+                regex: Some("^print".into()),
+                ..Default::default()
+            },
+        );
         let p = compile("$func$($args...$)", &opts).unwrap();
-        assert_eq!(texts(text, &search_text(&p, text)), vec!["print(1)", "print_debug(3)"]);
+        assert_eq!(
+            texts(text, &search_text(&p, text)),
+            vec!["print(1)", "print_debug(3)"]
+        );
     }
 
     #[test]
     fn kind_constraint() {
         let text = "f(1)\nf(x)\nf('s')\n";
         let mut opts = PatternOptions::default();
-        opts.constraints.insert("a".into(), Constraint { kind: Some(NodeKindFilter::Literal), ..Default::default() });
+        opts.constraints.insert(
+            "a".into(),
+            Constraint {
+                kind: Some(NodeKindFilter::Literal),
+                ..Default::default()
+            },
+        );
         let p = compile("f($a$)", &opts).unwrap();
         assert_eq!(texts(text, &search_text(&p, text)), vec!["f(1)", "f('s')"]);
     }
@@ -670,11 +895,17 @@ mod tests {
         let p = pat("$x$ == None");
         let edits = replace_text(&p, "$x$ is None", text);
         assert_eq!(edits.len(), 2);
-        assert_eq!(apply_edits(text, &edits), "if a is None:\n    pass\nb = c is None\n");
+        assert_eq!(
+            apply_edits(text, &edits),
+            "if a is None:\n    pass\nb = c is None\n"
+        );
         // Variadic placeholders in the replacement keep the original argument text.
         let text = "print(1, 2)\nprint()\n";
         let edits = replace_text(&pat("print($args...$)"), "logger.info($args...$)", text);
-        assert_eq!(apply_edits(text, &edits), "logger.info(1, 2)\nlogger.info()\n");
+        assert_eq!(
+            apply_edits(text, &edits),
+            "logger.info(1, 2)\nlogger.info()\n"
+        );
     }
 
     #[test]
@@ -686,7 +917,8 @@ mod tests {
 
     #[test]
     fn statement_sequence() {
-        let text = "def f():\n    tmp = compute()\n    return tmp\n\ndef g():\n    a = 1\n    return b\n";
+        let text =
+            "def f():\n    tmp = compute()\n    return tmp\n\ndef g():\n    a = 1\n    return b\n";
         let ms = search_text(&pat("$x$ = $v$\nreturn $x$"), text);
         assert_eq!(ms.len(), 1);
         assert_eq!(texts(text, &ms), vec!["tmp = compute()\n    return tmp"]);
@@ -698,7 +930,10 @@ mod tests {
         let text = "x = 1\nif c:\n    pass\nreturn 2\n";
         let ms = search_text(&pat("$s$"), text);
         // Three top-level statements plus the nested `pass`.
-        assert_eq!(texts(text, &ms), vec!["x = 1", "if c:\n    pass", "pass", "return 2"]);
+        assert_eq!(
+            texts(text, &ms),
+            vec!["x = 1", "if c:\n    pass", "pass", "return 2"]
+        );
     }
 
     #[test]
@@ -742,7 +977,13 @@ mod tests {
         assert!(compile("", &PatternOptions::default()).is_err());
         assert!(compile("def (", &PatternOptions::default()).is_err());
         let mut opts = PatternOptions::default();
-        opts.constraints.insert("x".into(), Constraint { regex: Some("(".into()), ..Default::default() });
+        opts.constraints.insert(
+            "x".into(),
+            Constraint {
+                regex: Some("(".into()),
+                ..Default::default()
+            },
+        );
         assert!(compile("$x$", &opts).is_err());
     }
 

@@ -18,7 +18,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
 use egui::{Align2, RichText, Vec2};
-use rustpy_deploy::{AutoUpload, DeploymentConfig, Mapping, RemoteEntry, Server, ServerKind, SyncAction, SyncDirection, SyncItem};
+use rustpy_deploy::{
+    AutoUpload, DeploymentConfig, Mapping, RemoteEntry, Server, ServerKind, SyncAction,
+    SyncDirection, SyncItem,
+};
 use rustpy_secrets::SafeError;
 
 use crate::netsec::{self, SecretOp};
@@ -56,7 +59,14 @@ struct ConfigState {
 /// Password-safe key of an FTP server's password: `deployment/ftp://user@host:port`.
 pub fn password_key(server: &Server) -> Option<String> {
     match &server.kind {
-        ServerKind::Ftp { host, port, user, .. } => Some(rustpy_secrets::deployment_key("ftp", user.trim(), &host.trim().to_ascii_lowercase(), *port)),
+        ServerKind::Ftp {
+            host, port, user, ..
+        } => Some(rustpy_secrets::deployment_key(
+            "ftp",
+            user.trim(),
+            &host.trim().to_ascii_lowercase(),
+            *port,
+        )),
         _ => None,
     }
 }
@@ -66,9 +76,20 @@ pub fn password_key(server: &Server) -> Option<String> {
 pub fn take_passwords(cfg: &mut DeploymentConfig) -> Vec<(String, Option<String>, bool)> {
     let mut out = Vec::new();
     for server in &mut cfg.servers {
-        let Some(key) = password_key(server) else { continue };
-        if let ServerKind::Ftp { password, save_password, .. } = &mut server.kind {
-            out.push((key, password.take().filter(|p| !p.is_empty()), *save_password));
+        let Some(key) = password_key(server) else {
+            continue;
+        };
+        if let ServerKind::Ftp {
+            password,
+            save_password,
+            ..
+        } = &mut server.kind
+        {
+            out.push((
+                key,
+                password.take().filter(|p| !p.is_empty()),
+                *save_password,
+            ));
         }
     }
     out
@@ -99,7 +120,10 @@ fn with_stored_password(mut server: Server) -> (Server, bool) {
                 Ok(found) => *password = found,
                 // Not unlocked: try without (e.g. ~/.netrc); a failure then says why.
                 Err(SafeError::Locked) => locked = true,
-                Err(e) => log::warn!("deployment: cannot read the password of {} from the password safe: {e}", server.name),
+                Err(e) => log::warn!(
+                    "deployment: cannot read the password of {} from the password safe: {e}",
+                    server.name
+                ),
             }
         }
     }
@@ -135,7 +159,11 @@ impl rustpy_deploy::Transport for WithoutSavedPassword {
     fn coarse_times(&self) -> bool {
         self.0.coarse_times()
     }
-    fn list_recursive(&self, remote_dir: &str, excluded: &[String]) -> anyhow::Result<Vec<RemoteEntry>> {
+    fn list_recursive(
+        &self,
+        remote_dir: &str,
+        excluded: &[String],
+    ) -> anyhow::Result<Vec<RemoteEntry>> {
         self.0.list_recursive(remote_dir, excluded).map_err(hinted)
     }
     fn creates_parent_dirs(&self) -> bool {
@@ -150,7 +178,11 @@ impl rustpy_deploy::Transport for WithoutSavedPassword {
 fn transport(server: &Server) -> anyhow::Result<Box<dyn rustpy_deploy::Transport>> {
     let (server, locked) = with_stored_password(server.clone());
     let transport = rustpy_deploy::transport_for(&server)?;
-    Ok(if locked { Box::new(WithoutSavedPassword(transport)) } else { transport })
+    Ok(if locked {
+        Box::new(WithoutSavedPassword(transport))
+    } else {
+        transport
+    })
 }
 
 /// Moves FTP passwords that older versions stored in plain text in the
@@ -166,11 +198,24 @@ pub fn migrate_plaintext_passwords(root: &Path) -> Option<String> {
     }
     let (mut moved, mut failed) = (Vec::new(), Vec::new());
     for server in &mut cfg.servers {
-        let Some(key) = password_key(server) else { continue };
+        let Some(key) = password_key(server) else {
+            continue;
+        };
         let name = server.name.clone();
-        if let ServerKind::Ftp { password, save_password, .. } = &mut server.kind {
-            let Some(secret) = password.clone().filter(|p| !p.is_empty()) else { continue };
-            let result = if *save_password { rustpy_secrets::set(&key, &secret) } else { rustpy_secrets::set_for_session(&key, &secret) };
+        if let ServerKind::Ftp {
+            password,
+            save_password,
+            ..
+        } = &mut server.kind
+        {
+            let Some(secret) = password.clone().filter(|p| !p.is_empty()) else {
+                continue;
+            };
+            let result = if *save_password {
+                rustpy_secrets::set(&key, &secret)
+            } else {
+                rustpy_secrets::set_for_session(&key, &secret)
+            };
             match result {
                 Ok(()) => {
                     *password = None;
@@ -184,14 +229,20 @@ pub fn migrate_plaintext_passwords(root: &Path) -> Option<String> {
     if !moved.is_empty() {
         match cfg.save(root) {
             Ok(()) => {
-                log::info!("deployment: moved the FTP password(s) of {} into the password safe", moved.join(", "));
+                log::info!(
+                    "deployment: moved the FTP password(s) of {} into the password safe",
+                    moved.join(", ")
+                );
                 messages.push(format!("Moved the FTP password of {} from .rustpy/deployment.json into the password safe", moved.join(", ")));
             }
             Err(e) => messages.push(format!("Cannot update .rustpy/deployment.json: {e:#}")),
         }
     }
     if !failed.is_empty() {
-        messages.push(format!("FTP passwords stay in plain text in .rustpy/deployment.json: {}", failed.join(", ")));
+        messages.push(format!(
+            "FTP passwords stay in plain text in .rustpy/deployment.json: {}",
+            failed.join(", ")
+        ));
     }
     Some(messages.join(". "))
 }
@@ -201,14 +252,19 @@ pub fn migrate_plaintext_passwords(root: &Path) -> Option<String> {
 /// does not take is kept for this session (and, when the database was locked,
 /// stored once it is unlocked). Passwords are never written back into
 /// deployment.json.
-fn store_passwords(secrets: Vec<(String, Option<String>, bool)>, stored: Option<HashMap<String, String>>) -> JobResult {
+fn store_passwords(
+    secrets: Vec<(String, Option<String>, bool)>,
+    stored: Option<HashMap<String, String>>,
+) -> JobResult {
     let (mut waiting, mut failed) = (0usize, Vec::new());
     for (key, password, save) in secrets {
         let result = match &password {
             Some(p) if save => with_unlock(|| rustpy_secrets::set(&key, p)),
             Some(p) => with_unlock(|| rustpy_secrets::set_for_session(&key, p)),
             // Cleared field: forget the stored password (only one this dialog had read).
-            None if save && stored.as_ref().is_some_and(|s| s.contains_key(&key)) => with_unlock(|| rustpy_secrets::delete(&key)),
+            None if save && stored.as_ref().is_some_and(|s| s.contains_key(&key)) => {
+                with_unlock(|| rustpy_secrets::delete(&key))
+            }
             None if save => Ok(()),
             // "Save password" off before the dialog had read the password: keep a
             // stored one for this session only.
@@ -224,7 +280,11 @@ fn store_passwords(secrets: Vec<(String, Option<String>, bool)>, stored: Option<
                 rustpy_secrets::keep_for_session(&key, &p);
                 if e == SafeError::Locked {
                     waiting += 1;
-                    netsec::store_after_unlock(if save { SecretOp::Store { key, secret: p } } else { SecretOp::Session { key, secret: p } });
+                    netsec::store_after_unlock(if save {
+                        SecretOp::Store { key, secret: p }
+                    } else {
+                        SecretOp::Session { key, secret: p }
+                    });
                 } else {
                     failed.push(e.to_string());
                 }
@@ -288,10 +348,16 @@ impl DeployUi {
         std::thread::spawn(move || {
             let _ = tx.send(f());
         });
-        self.jobs.push(Job { label: label.into(), rx });
+        self.jobs.push(Job {
+            label: label.into(),
+            rx,
+        });
     }
 
-    fn server_or_default(root: &Path, name: Option<&str>) -> Result<(DeploymentConfig, Server), String> {
+    fn server_or_default(
+        root: &Path,
+        name: Option<&str>,
+    ) -> Result<(DeploymentConfig, Server), String> {
         let cfg = DeploymentConfig::load(root).map_err(|e| e.to_string())?;
         let server = match name {
             Some(n) => cfg.server(n).cloned(),
@@ -299,7 +365,9 @@ impl DeployUi {
         };
         match server {
             Some(s) => Ok((cfg, s)),
-            None => Err("No deployment server is configured (Tools › Deployment › Configuration…)".into()),
+            None => Err(
+                "No deployment server is configured (Tools › Deployment › Configuration…)".into(),
+            ),
         }
     }
 
@@ -307,7 +375,12 @@ impl DeployUi {
         let config = DeploymentConfig::load_or_default(root);
         // The password fields show what the password safe holds (read off the UI thread).
         let keys: Vec<String> = config.servers.iter().filter_map(password_key).collect();
-        self.config_dialog = Some(ConfigState { config, selected: 0, errors: Vec::new(), stored: None });
+        self.config_dialog = Some(ConfigState {
+            config,
+            selected: 0,
+            errors: Vec::new(),
+            stored: None,
+        });
         self.spawn("Reading deployment passwords", move || {
             let mut found = HashMap::new();
             for key in keys {
@@ -316,7 +389,9 @@ impl DeployUi {
                         found.insert(key, p);
                     }
                     Ok(None) => {}
-                    Err(e) => log::warn!("deployment: cannot read a password from the password safe: {e}"),
+                    Err(e) => {
+                        log::warn!("deployment: cannot read a password from the password safe: {e}")
+                    }
                 }
             }
             JobResult::Passwords(found)
@@ -336,12 +411,32 @@ impl DeployUi {
                 Ok(t) => t,
                 Err(e) => return JobResult::Message(format!("Upload failed: {e}"), false),
             };
-            let results = rustpy_deploy::upload_paths(transport.as_ref(), &server, &root, &paths, |_, _, _| {});
-            let failed: Vec<String> = results.iter().filter_map(|(p, r)| r.as_ref().err().map(|e| format!("{}: {e}", p.display()))).collect();
+            let results = rustpy_deploy::upload_paths(
+                transport.as_ref(),
+                &server,
+                &root,
+                &paths,
+                |_, _, _| {},
+            );
+            let failed: Vec<String> = results
+                .iter()
+                .filter_map(|(p, r)| r.as_ref().err().map(|e| format!("{}: {e}", p.display())))
+                .collect();
             if failed.is_empty() {
-                JobResult::Message(format!("Uploaded {} file(s) to {}", results.len(), server.name), false)
+                JobResult::Message(
+                    format!("Uploaded {} file(s) to {}", results.len(), server.name),
+                    false,
+                )
             } else {
-                JobResult::Message(format!("Upload to {}: {} failed — {}", server.name, failed.len(), failed.join("; ")), false)
+                JobResult::Message(
+                    format!(
+                        "Upload to {}: {} failed — {}",
+                        server.name,
+                        failed.len(),
+                        failed.join("; ")
+                    ),
+                    false,
+                )
             }
         });
         None
@@ -359,9 +454,28 @@ impl DeployUi {
                 Ok(t) => t,
                 Err(e) => return JobResult::Message(format!("Download failed: {e}"), false),
             };
-            let results = rustpy_deploy::download_paths(transport.as_ref(), &server, &root, &paths, &cfg.excluded, |_, _, _| {});
+            let results = rustpy_deploy::download_paths(
+                transport.as_ref(),
+                &server,
+                &root,
+                &paths,
+                &cfg.excluded,
+                |_, _, _| {},
+            );
             let failed = results.iter().filter(|(_, r)| r.is_err()).count();
-            JobResult::Message(format!("Downloaded {} file(s) from {}{}", results.len() - failed, server.name, if failed > 0 { format!(", {failed} failed") } else { String::new() }), true)
+            JobResult::Message(
+                format!(
+                    "Downloaded {} file(s) from {}{}",
+                    results.len() - failed,
+                    server.name,
+                    if failed > 0 {
+                        format!(", {failed} failed")
+                    } else {
+                        String::new()
+                    }
+                ),
+                true,
+            )
         });
         None
     }
@@ -378,11 +492,22 @@ impl DeployUi {
             self.spawn(format!("Auto-upload {}", file.display()), move || {
                 let transport = match transport(&server) {
                     Ok(t) => t,
-                    Err(e) => return JobResult::Message(format!("Automatic upload failed: {e}"), false),
+                    Err(e) => {
+                        return JobResult::Message(format!("Automatic upload failed: {e}"), false)
+                    }
                 };
-                let results = rustpy_deploy::upload_paths(transport.as_ref(), &server, &root, &[file], |_, _, _| {});
+                let results = rustpy_deploy::upload_paths(
+                    transport.as_ref(),
+                    &server,
+                    &root,
+                    &[file],
+                    |_, _, _| {},
+                );
                 match results.iter().find_map(|(_, r)| r.as_ref().err()) {
-                    Some(e) => JobResult::Message(format!("Automatic upload to {} failed: {e}", server.name), false),
+                    Some(e) => JobResult::Message(
+                        format!("Automatic upload to {} failed: {e}", server.name),
+                        false,
+                    ),
                     None => JobResult::Message(format!("Uploaded to {}", server.name), false),
                 }
             });
@@ -394,15 +519,29 @@ impl DeployUi {
             Ok(v) => v,
             Err(e) => return Some(e),
         };
-        self.sync_dialog = Some(SyncState { server: server.name.clone(), direction: SyncDirection::Both, items: None, error: None });
+        self.sync_dialog = Some(SyncState {
+            server: server.name.clone(),
+            direction: SyncDirection::Both,
+            items: None,
+            error: None,
+        });
         self.plan(root, server, cfg.excluded, SyncDirection::Both);
         None
     }
 
-    fn plan(&mut self, root: &Path, server: Server, excluded: Vec<String>, direction: SyncDirection) {
+    fn plan(
+        &mut self,
+        root: &Path,
+        server: Server,
+        excluded: Vec<String>,
+        direction: SyncDirection,
+    ) {
         let root = root.to_path_buf();
         self.spawn(format!("Comparing with {}", server.name), move || {
-            let res = transport(&server).map_err(|e| e.to_string()).and_then(|t| rustpy_deploy::plan_server_sync(t.as_ref(), &server, &root, &excluded, direction).map_err(|e| e.to_string()));
+            let res = transport(&server).map_err(|e| e.to_string()).and_then(|t| {
+                rustpy_deploy::plan_server_sync(t.as_ref(), &server, &root, &excluded, direction)
+                    .map_err(|e| e.to_string())
+            });
             JobResult::Plan(res)
         });
     }
@@ -413,20 +552,32 @@ impl DeployUi {
             Err(e) => return Some(e),
         };
         let dir = server.root_path.clone();
-        self.browser = Some(BrowseState { server: server.name.clone(), dir: dir.clone(), entries: Vec::new(), error: None });
+        self.browser = Some(BrowseState {
+            server: server.name.clone(),
+            dir: dir.clone(),
+            entries: Vec::new(),
+            error: None,
+        });
         self.list(server, dir);
         None
     }
 
     fn list(&mut self, server: Server, dir: String) {
         self.spawn(format!("Listing {dir}"), move || {
-            let res = transport(&server).map_err(|e| e.to_string()).and_then(|t| t.list(&dir).map_err(|e| e.to_string()));
+            let res = transport(&server)
+                .map_err(|e| e.to_string())
+                .and_then(|t| t.list(&dir).map_err(|e| e.to_string()));
             JobResult::Listing(dir, res)
         });
     }
 
     /// Draws the open dialogs and collects finished jobs.
-    pub fn ui(&mut self, ctx: &egui::Context, theme: &UiTheme, root: Option<&Path>) -> Vec<DeployEvent> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        root: Option<&Path>,
+    ) -> Vec<DeployEvent> {
         let mut events = Vec::new();
         // Finished jobs.
         let mut finished = Vec::new();
@@ -453,7 +604,20 @@ impl DeployUi {
                 JobResult::Plan(res) => {
                     if let Some(s) = &mut self.sync_dialog {
                         match res {
-                            Ok(items) => s.items = Some(items.into_iter().map(|i| { let on = matches!(i.action, SyncAction::Upload | SyncAction::Download); (i, on) }).collect()),
+                            Ok(items) => {
+                                s.items = Some(
+                                    items
+                                        .into_iter()
+                                        .map(|i| {
+                                            let on = matches!(
+                                                i.action,
+                                                SyncAction::Upload | SyncAction::Download
+                                            );
+                                            (i, on)
+                                        })
+                                        .collect(),
+                                )
+                            }
                             Err(e) => s.error = Some(e),
                         }
                     }
@@ -463,7 +627,9 @@ impl DeployUi {
                         if b.dir == dir {
                             match res {
                                 Ok(mut entries) => {
-                                    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
+                                    entries.sort_by(|a, b| {
+                                        b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name))
+                                    });
                                     b.entries = entries;
                                     b.error = None;
                                 }
@@ -477,7 +643,9 @@ impl DeployUi {
                         // Fill the fields the user has not typed into yet.
                         for server in &mut st.config.servers {
                             let key = password_key(server);
-                            if let (Some(key), ServerKind::Ftp { password, .. }) = (key, &mut server.kind) {
+                            if let (Some(key), ServerKind::Ftp { password, .. }) =
+                                (key, &mut server.kind)
+                            {
                                 if password.is_none() {
                                     *password = found.get(&key).cloned();
                                 }
@@ -496,8 +664,16 @@ impl DeployUi {
         events
     }
 
-    fn config_window(&mut self, ctx: &egui::Context, theme: &UiTheme, root: &Path, events: &mut Vec<DeployEvent>) {
-        let Some(st) = &mut self.config_dialog else { return };
+    fn config_window(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        root: &Path,
+        events: &mut Vec<DeployEvent>,
+    ) {
+        let Some(st) = &mut self.config_dialog else {
+            return;
+        };
         let mut open = true;
         let mut save = false;
         let mut test: Option<Server> = None;
@@ -667,12 +843,22 @@ impl DeployUi {
             });
         });
         if let Some(server) = test {
-            self.spawn(format!("Testing {}", server.name), move || match transport(&server).and_then(|t| t.test_connection()) {
-                Ok(m) => JobResult::Message(format!("{}: connection OK — {m}", server.name), false),
-                Err(e) => JobResult::Message(format!("{}: connection failed — {e}", server.name), false),
-            });
+            self.spawn(
+                format!("Testing {}", server.name),
+                move || match transport(&server).and_then(|t| t.test_connection()) {
+                    Ok(m) => {
+                        JobResult::Message(format!("{}: connection OK — {m}", server.name), false)
+                    }
+                    Err(e) => JobResult::Message(
+                        format!("{}: connection failed — {e}", server.name),
+                        false,
+                    ),
+                },
+            );
         }
-        let Some(st) = &mut self.config_dialog else { return };
+        let Some(st) = &mut self.config_dialog else {
+            return;
+        };
         if save {
             if st.config.default_server.is_none() {
                 st.config.default_server = st.config.servers.first().map(|s| s.name.clone());
@@ -688,7 +874,9 @@ impl DeployUi {
                         let stored = st.stored.take();
                         self.config_dialog = None;
                         if !secrets.is_empty() {
-                            self.spawn("Storing deployment passwords", move || store_passwords(secrets, stored));
+                            self.spawn("Storing deployment passwords", move || {
+                                store_passwords(secrets, stored)
+                            });
                         }
                         return;
                     }
@@ -701,78 +889,166 @@ impl DeployUi {
         }
     }
 
-    fn sync_window(&mut self, ctx: &egui::Context, theme: &UiTheme, root: &Path, events: &mut Vec<DeployEvent>) {
-        let Some(st) = &mut self.sync_dialog else { return };
+    fn sync_window(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        root: &Path,
+        events: &mut Vec<DeployEvent>,
+    ) {
+        let Some(st) = &mut self.sync_dialog else {
+            return;
+        };
         let mut open = true;
         let mut run = false;
         let mut replan: Option<SyncDirection> = None;
         let busy = !self.jobs.is_empty();
-        egui::Window::new(format!("Sync with {}", st.server)).collapsible(false).resizable(true).default_size([720.0, 440.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (label, d) in [("Both ways", SyncDirection::Both), ("Upload only", SyncDirection::Upload), ("Download only", SyncDirection::Download)] {
-                    if ui.selectable_label(st.direction == d, label).clicked() && st.direction != d {
-                        st.direction = d;
-                        replan = Some(d);
+        egui::Window::new(format!("Sync with {}", st.server))
+            .collapsible(false)
+            .resizable(true)
+            .default_size([720.0, 440.0])
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    for (label, d) in [
+                        ("Both ways", SyncDirection::Both),
+                        ("Upload only", SyncDirection::Upload),
+                        ("Download only", SyncDirection::Download),
+                    ] {
+                        if ui.selectable_label(st.direction == d, label).clicked()
+                            && st.direction != d
+                        {
+                            st.direction = d;
+                            replan = Some(d);
+                        }
+                    }
+                });
+                ui.separator();
+                if let Some(e) = &st.error {
+                    ui.colored_label(theme.error, e);
+                }
+                match &mut st.items {
+                    None => {
+                        ui.label(
+                            RichText::new("Comparing local files with the server…")
+                                .color(theme.text_dim),
+                        );
+                    }
+                    Some(items) if items.is_empty() => {
+                        ui.label(RichText::new("Everything is in sync.").color(theme.success));
+                    }
+                    Some(items) => {
+                        egui::ScrollArea::vertical()
+                            .max_height(320.0)
+                            .show(ui, |ui| {
+                                egui::Grid::new("sync_grid")
+                                    .striped(true)
+                                    .spacing([12.0, 3.0])
+                                    .show(ui, |ui| {
+                                        ui.label("");
+                                        ui.label(RichText::new("File").strong());
+                                        ui.label(RichText::new("Action").strong());
+                                        ui.label(RichText::new("Local / remote size").strong());
+                                        ui.end_row();
+                                        for (item, on) in items.iter_mut() {
+                                            ui.checkbox(on, "");
+                                            ui.label(&item.rel_path);
+                                            let mut action = item.action;
+                                            egui::ComboBox::from_id_salt((
+                                                "sync_action",
+                                                &item.rel_path,
+                                            ))
+                                            .selected_text(format!("{action:?}"))
+                                            .show_ui(
+                                                ui,
+                                                |ui| {
+                                                    for a in [
+                                                        SyncAction::Upload,
+                                                        SyncAction::Download,
+                                                        SyncAction::Skip,
+                                                        SyncAction::DeleteRemote,
+                                                    ] {
+                                                        let allowed = match a {
+                                                            SyncAction::Upload => {
+                                                                item.exists_locally()
+                                                            }
+                                                            SyncAction::Download
+                                                            | SyncAction::DeleteRemote => {
+                                                                item.exists_remotely()
+                                                            }
+                                                            _ => true,
+                                                        };
+                                                        if allowed
+                                                            && ui
+                                                                .selectable_label(
+                                                                    action == a,
+                                                                    format!("{a:?}"),
+                                                                )
+                                                                .clicked()
+                                                        {
+                                                            action = a;
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                            if action != item.action {
+                                                item.action = action;
+                                                *on = matches!(
+                                                    action,
+                                                    SyncAction::Upload
+                                                        | SyncAction::Download
+                                                        | SyncAction::DeleteRemote
+                                                );
+                                            }
+                                            let fmt = |s: Option<u64>| {
+                                                s.map(|b| format!("{b} B"))
+                                                    .unwrap_or_else(|| "—".into())
+                                            };
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} / {}",
+                                                    fmt(item.local_size),
+                                                    fmt(item.remote_size)
+                                                ))
+                                                .color(theme.text_dim)
+                                                .small(),
+                                            );
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                        let n = items
+                            .iter()
+                            .filter(|(i, on)| {
+                                *on && matches!(
+                                    i.action,
+                                    SyncAction::Upload
+                                        | SyncAction::Download
+                                        | SyncAction::DeleteRemote
+                                )
+                            })
+                            .count();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    n > 0 && !busy,
+                                    egui::Button::new(format!("Synchronize {n} item(s)")),
+                                )
+                                .clicked()
+                            {
+                                run = true;
+                            }
+                            if items
+                                .iter()
+                                .any(|(i, on)| *on && i.action == SyncAction::DeleteRemote)
+                            {
+                                ui.colored_label(theme.warning, "Remote files will be deleted");
+                            }
+                        });
                     }
                 }
             });
-            ui.separator();
-            if let Some(e) = &st.error {
-                ui.colored_label(theme.error, e);
-            }
-            match &mut st.items {
-                None => {
-                    ui.label(RichText::new("Comparing local files with the server…").color(theme.text_dim));
-                }
-                Some(items) if items.is_empty() => {
-                    ui.label(RichText::new("Everything is in sync.").color(theme.success));
-                }
-                Some(items) => {
-                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        egui::Grid::new("sync_grid").striped(true).spacing([12.0, 3.0]).show(ui, |ui| {
-                            ui.label("");
-                            ui.label(RichText::new("File").strong());
-                            ui.label(RichText::new("Action").strong());
-                            ui.label(RichText::new("Local / remote size").strong());
-                            ui.end_row();
-                            for (item, on) in items.iter_mut() {
-                                ui.checkbox(on, "");
-                                ui.label(&item.rel_path);
-                                let mut action = item.action;
-                                egui::ComboBox::from_id_salt(("sync_action", &item.rel_path)).selected_text(format!("{action:?}")).show_ui(ui, |ui| {
-                                    for a in [SyncAction::Upload, SyncAction::Download, SyncAction::Skip, SyncAction::DeleteRemote] {
-                                        let allowed = match a {
-                                            SyncAction::Upload => item.exists_locally(),
-                                            SyncAction::Download | SyncAction::DeleteRemote => item.exists_remotely(),
-                                            _ => true,
-                                        };
-                                        if allowed && ui.selectable_label(action == a, format!("{a:?}")).clicked() {
-                                            action = a;
-                                        }
-                                    }
-                                });
-                                if action != item.action {
-                                    item.action = action;
-                                    *on = matches!(action, SyncAction::Upload | SyncAction::Download | SyncAction::DeleteRemote);
-                                }
-                                let fmt = |s: Option<u64>| s.map(|b| format!("{b} B")).unwrap_or_else(|| "—".into());
-                                ui.label(RichText::new(format!("{} / {}", fmt(item.local_size), fmt(item.remote_size))).color(theme.text_dim).small());
-                                ui.end_row();
-                            }
-                        });
-                    });
-                    let n = items.iter().filter(|(i, on)| *on && matches!(i.action, SyncAction::Upload | SyncAction::Download | SyncAction::DeleteRemote)).count();
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(n > 0 && !busy, egui::Button::new(format!("Synchronize {n} item(s)"))).clicked() {
-                            run = true;
-                        }
-                        if items.iter().any(|(i, on)| *on && i.action == SyncAction::DeleteRemote) {
-                            ui.colored_label(theme.warning, "Remote files will be deleted");
-                        }
-                    });
-                }
-            }
-        });
         let server_name = st.server.clone();
         if let Some(d) = replan {
             st.items = None;
@@ -781,7 +1057,18 @@ impl DeployUi {
             }
         }
         if run {
-            let chosen: Vec<SyncItem> = self.sync_dialog.as_ref().and_then(|s| s.items.as_ref()).map(|items| items.iter().filter(|(_, on)| *on).map(|(i, _)| i.clone()).collect()).unwrap_or_default();
+            let chosen: Vec<SyncItem> = self
+                .sync_dialog
+                .as_ref()
+                .and_then(|s| s.items.as_ref())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|(_, on)| *on)
+                        .map(|(i, _)| i.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
             if let Ok((_, server)) = Self::server_or_default(root, Some(&server_name)) {
                 let root_c = root.to_path_buf();
                 self.spawn(format!("Synchronizing with {}", server.name), move || {
@@ -789,9 +1076,36 @@ impl DeployUi {
                         Ok(t) => t,
                         Err(e) => return JobResult::Message(format!("Sync failed: {e}"), false),
                     };
-                    let results = rustpy_deploy::execute_sync(transport.as_ref(), &server, &root_c, &chosen, |_, _, _| {});
-                    let failed: Vec<String> = results.iter().filter_map(|(p, r)| r.as_ref().err().map(|e| format!("{}: {e}", p.display()))).collect();
-                    JobResult::Message(if failed.is_empty() { format!("Synchronized {} item(s) with {}", results.len(), server.name) } else { format!("Sync with {}: {} failed — {}", server.name, failed.len(), failed.join("; ")) }, true)
+                    let results = rustpy_deploy::execute_sync(
+                        transport.as_ref(),
+                        &server,
+                        &root_c,
+                        &chosen,
+                        |_, _, _| {},
+                    );
+                    let failed: Vec<String> = results
+                        .iter()
+                        .filter_map(|(p, r)| {
+                            r.as_ref().err().map(|e| format!("{}: {e}", p.display()))
+                        })
+                        .collect();
+                    JobResult::Message(
+                        if failed.is_empty() {
+                            format!(
+                                "Synchronized {} item(s) with {}",
+                                results.len(),
+                                server.name
+                            )
+                        } else {
+                            format!(
+                                "Sync with {}: {} failed — {}",
+                                server.name,
+                                failed.len(),
+                                failed.join("; ")
+                            )
+                        },
+                        true,
+                    )
                 });
                 self.sync_dialog = None;
                 events.push(DeployEvent::Status("Synchronizing…".into()));
@@ -803,42 +1117,59 @@ impl DeployUi {
         }
     }
 
-    fn browser_window(&mut self, ctx: &egui::Context, theme: &UiTheme, root: &Path, events: &mut Vec<DeployEvent>) {
+    fn browser_window(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &UiTheme,
+        root: &Path,
+        events: &mut Vec<DeployEvent>,
+    ) {
         let Some(st) = &mut self.browser else { return };
         let mut open = true;
         let mut go: Option<String> = None;
         let mut download: Option<String> = None;
-        egui::Window::new(format!("Remote Host: {}", st.server)).collapsible(false).resizable(true).default_size([560.0, 420.0]).open(&mut open).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Up").clicked() {
-                    go = Some(rustpy_deploy::remote_parent(&st.dir).unwrap_or_else(|| "/".into()));
+        egui::Window::new(format!("Remote Host: {}", st.server))
+            .collapsible(false)
+            .resizable(true)
+            .default_size([560.0, 420.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Up").clicked() {
+                        go = Some(
+                            rustpy_deploy::remote_parent(&st.dir).unwrap_or_else(|| "/".into()),
+                        );
+                    }
+                    ui.label(RichText::new(&st.dir).monospace());
+                    if ui.button("⟳").clicked() {
+                        go = Some(st.dir.clone());
+                    }
+                });
+                if let Some(e) = &st.error {
+                    ui.colored_label(theme.error, e);
                 }
-                ui.label(RichText::new(&st.dir).monospace());
-                if ui.button("⟳").clicked() {
-                    go = Some(st.dir.clone());
-                }
-            });
-            if let Some(e) = &st.error {
-                ui.colored_label(theme.error, e);
-            }
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for e in &st.entries {
-                    ui.horizontal(|ui| {
-                        if e.is_dir {
-                            if ui.link(format!("{}/", e.name)).clicked() {
-                                go = Some(rustpy_deploy::join_remote(&st.dir, &e.name));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for e in &st.entries {
+                        ui.horizontal(|ui| {
+                            if e.is_dir {
+                                if ui.link(format!("{}/", e.name)).clicked() {
+                                    go = Some(rustpy_deploy::join_remote(&st.dir, &e.name));
+                                }
+                            } else {
+                                ui.label(&e.name);
+                                ui.label(
+                                    RichText::new(format!("{} B", e.size))
+                                        .color(theme.text_dim)
+                                        .small(),
+                                );
+                                if ui.small_button("Download").clicked() {
+                                    download = Some(rustpy_deploy::join_remote(&st.dir, &e.name));
+                                }
                             }
-                        } else {
-                            ui.label(&e.name);
-                            ui.label(RichText::new(format!("{} B", e.size)).color(theme.text_dim).small());
-                            if ui.small_button("Download").clicked() {
-                                download = Some(rustpy_deploy::join_remote(&st.dir, &e.name));
-                            }
-                        }
-                    });
-                }
+                        });
+                    }
+                });
             });
-        });
         let server_name = st.server.clone();
         if let Some(dir) = go {
             if let Some(b) = &mut self.browser {
@@ -854,12 +1185,21 @@ impl DeployUi {
                 match rustpy_deploy::local_path(&server, root, &remote) {
                     Some(local) => {
                         let label = format!("Downloading {remote}");
-                        self.spawn(label, move || match transport(&server).and_then(|t| t.download(&remote, &local)) {
-                            Ok(()) => JobResult::Message(format!("Downloaded {}", local.display()), true),
-                            Err(e) => JobResult::Message(format!("Download failed: {e}"), false),
+                        self.spawn(label, move || {
+                            match transport(&server).and_then(|t| t.download(&remote, &local)) {
+                                Ok(()) => JobResult::Message(
+                                    format!("Downloaded {}", local.display()),
+                                    true,
+                                ),
+                                Err(e) => {
+                                    JobResult::Message(format!("Download failed: {e}"), false)
+                                }
+                            }
                         });
                     }
-                    None => events.push(DeployEvent::Status(format!("{remote} is outside the deployment mappings"))),
+                    None => events.push(DeployEvent::Status(format!(
+                        "{remote} is outside the deployment mappings"
+                    ))),
                 }
             }
         }
@@ -872,7 +1212,9 @@ impl DeployUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustpy_secrets::{Backend as _, EncryptedFile, PasswordSettings, PasswordStorage, Safe, SafeConfig};
+    use rustpy_secrets::{
+        Backend as _, EncryptedFile, PasswordSettings, PasswordStorage, Safe, SafeConfig,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -882,13 +1224,30 @@ mod tests {
     #[test]
     fn passwords_are_taken_out_of_the_configuration() {
         let mut cfg = DeploymentConfig::default();
-        cfg.servers.push(Server::ftp("f", " FTP.Example.com ", "bob", Some("pw".into()), "/"));
-        cfg.servers.push(Server::ftp("g", "h", "", Some(String::new()), "/"));
+        cfg.servers.push(Server::ftp(
+            "f",
+            " FTP.Example.com ",
+            "bob",
+            Some("pw".into()),
+            "/",
+        ));
+        cfg.servers
+            .push(Server::ftp("g", "h", "", Some(String::new()), "/"));
         cfg.servers.push(Server::sftp("s", "h", "me", "/"));
-        assert_eq!(password_key(&cfg.servers[0]).as_deref(), Some(KEY), "host case and spaces do not matter");
+        assert_eq!(
+            password_key(&cfg.servers[0]).as_deref(),
+            Some(KEY),
+            "host case and spaces do not matter"
+        );
         assert_eq!(password_key(&cfg.servers[2]), None);
         let taken = take_passwords(&mut cfg);
-        assert_eq!(taken, vec![(KEY.to_string(), Some("pw".to_string()), true), ("deployment/ftp://@h:21".to_string(), None, true)]);
+        assert_eq!(
+            taken,
+            vec![
+                (KEY.to_string(), Some("pw".to_string()), true),
+                ("deployment/ftp://@h:21".to_string(), None, true)
+            ]
+        );
         assert!(cfg.plaintext_password_servers().is_empty());
         assert!(!serde_json::to_string(&cfg).unwrap().contains("\"pw\""));
     }
@@ -899,8 +1258,15 @@ mod tests {
         rustpy_secrets::install(Safe::new(SafeConfig::memory()));
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = DeploymentConfig::default();
-        cfg.servers.push(Server::ftp("legacy", "ftp.example.com", "bob", Some("s3cret".into()), "/"));
-        cfg.servers.push(Server::local("folder", dir.path().join("out")));
+        cfg.servers.push(Server::ftp(
+            "legacy",
+            "ftp.example.com",
+            "bob",
+            Some("s3cret".into()),
+            "/",
+        ));
+        cfg.servers
+            .push(Server::local("folder", dir.path().join("out")));
         cfg.save(dir.path()).unwrap();
         // Older versions kept the password in deployment.json: it moves into the safe.
         let msg = migrate_plaintext_passwords(dir.path()).unwrap();
@@ -908,29 +1274,51 @@ mod tests {
         let text = std::fs::read_to_string(DeploymentConfig::path(dir.path())).unwrap();
         assert!(!text.contains("s3cret"), "{text}");
         assert_eq!(rustpy_secrets::get(KEY).unwrap().as_deref(), Some("s3cret"));
-        assert_eq!(migrate_plaintext_passwords(dir.path()), None, "nothing left to move");
+        assert_eq!(
+            migrate_plaintext_passwords(dir.path()),
+            None,
+            "nothing left to move"
+        );
         // Transfers find it in the safe.
         let server = DeploymentConfig::load(dir.path()).unwrap().servers[0].clone();
         let (server, locked) = with_stored_password(server);
-        let ServerKind::Ftp { password, .. } = server.kind else { panic!("ftp") };
+        let ServerKind::Ftp { password, .. } = server.kind else {
+            panic!("ftp")
+        };
         assert_eq!((password.as_deref(), locked), (Some("s3cret"), false));
         // "Save password" off: usable this session, gone from storage — also when
         // the dialog had not read the password yet (empty field).
         for typed in [Some("s3cret".to_string()), None] {
             rustpy_secrets::set(KEY, "s3cret").unwrap();
-            assert!(matches!(store_passwords(vec![(KEY.into(), typed.clone(), false)], None), JobResult::Done));
+            assert!(matches!(
+                store_passwords(vec![(KEY.into(), typed.clone(), false)], None),
+                JobResult::Done
+            ));
             assert_eq!(rustpy_secrets::safe().get(KEY).unwrap(), None, "{typed:?}");
-            assert_eq!(rustpy_secrets::peek(KEY).as_deref(), Some("s3cret"), "{typed:?}");
+            assert_eq!(
+                rustpy_secrets::peek(KEY).as_deref(),
+                Some("s3cret"),
+                "{typed:?}"
+            );
         }
         // A cleared field forgets the password the dialog had read.
         rustpy_secrets::set(KEY, "s3cret").unwrap();
         let stored = HashMap::from([(KEY.to_string(), "s3cret".to_string())]);
-        assert!(matches!(store_passwords(vec![(KEY.into(), None, true)], Some(stored)), JobResult::Done));
+        assert!(matches!(
+            store_passwords(vec![(KEY.into(), None, true)], Some(stored)),
+            JobResult::Done
+        ));
         assert_eq!(rustpy_secrets::get(KEY).unwrap(), None);
         // An empty field the dialog never filled leaves the stored password alone.
         rustpy_secrets::set(KEY, "kept").unwrap();
-        assert!(matches!(store_passwords(vec![(KEY.into(), None, true)], None), JobResult::Done));
-        assert_eq!(rustpy_secrets::safe().get(KEY).unwrap().as_deref(), Some("kept"));
+        assert!(matches!(
+            store_passwords(vec![(KEY.into(), None, true)], None),
+            JobResult::Done
+        ));
+        assert_eq!(
+            rustpy_secrets::safe().get(KEY).unwrap().as_deref(),
+            Some("kept")
+        );
         rustpy_secrets::install(Safe::new(SafeConfig::memory()));
     }
 
@@ -938,7 +1326,9 @@ mod tests {
     /// protected by the master password "master" that was not entered yet.
     fn install_locked_safe(dir: &Path, name: &str, entries: &[(&str, &str)]) -> std::path::PathBuf {
         let db = dir.join(name);
-        let file = || EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000);
+        let file = || {
+            EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000)
+        };
         let setup = file();
         setup.set("x", "y").unwrap();
         for (k, v) in entries {
@@ -947,14 +1337,22 @@ mod tests {
         setup.set_master_password(Some("master")).unwrap();
         // A safe for another configuration first, so that this one is new (no unlocked key, no session values).
         rustpy_secrets::install(Safe::new(SafeConfig::memory()));
-        let config = SafeConfig::from_settings(&PasswordSettings { storage: PasswordStorage::EncryptedFile, database: String::new() }, &db);
+        let config = SafeConfig::from_settings(
+            &PasswordSettings {
+                storage: PasswordStorage::EncryptedFile,
+                database: String::new(),
+            },
+            &db,
+        );
         rustpy_secrets::install(Safe::new(config).with_file(file()));
         db
     }
 
     /// Answers the master-password prompt once, like the UI: `password`
     /// unlocks, `None` is "Not now". Join the thread, then read how often it was asked.
-    fn answer_unlock_prompt(password: Option<&'static str>) -> (Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+    fn answer_unlock_prompt(
+        password: Option<&'static str>,
+    ) -> (Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
         let asked = Arc::new(AtomicUsize::new(0));
         let a = asked.clone();
         netsec::set_unlock_handler(|| {});
@@ -979,7 +1377,8 @@ mod tests {
         let _g = crate::netsec::safe_test_lock();
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = DeploymentConfig::default();
-        cfg.servers.push(Server::ftp("f", "ftp.example.com", "bob", None, "/"));
+        cfg.servers
+            .push(Server::ftp("f", "ftp.example.com", "bob", None, "/"));
         cfg.save(dir.path()).unwrap();
         let file_text = || std::fs::read_to_string(DeploymentConfig::path(dir.path())).unwrap();
         let message = |r: &JobResult| match r {
@@ -993,20 +1392,42 @@ mod tests {
         let (asked, answering) = answer_unlock_prompt(None);
         let result = store_passwords(vec![(KEY.into(), Some("typed-pw".into()), true)], None);
         answering.join().unwrap();
-        assert_eq!(asked.load(Ordering::SeqCst), 1, "the master password was asked for");
-        assert!(message(&result).contains("saved once you unlock the database"), "{}", message(&result));
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            1,
+            "the master password was asked for"
+        );
+        assert!(
+            message(&result).contains("saved once you unlock the database"),
+            "{}",
+            message(&result)
+        );
         assert!(!file_text().contains("typed-pw"), "{}", file_text());
-        assert_eq!(rustpy_secrets::get(KEY).unwrap().as_deref(), Some("typed-pw"), "kept for the session");
-        assert_eq!(netsec::take_stores_after_unlock(), vec![SecretOp::Store { key: KEY.into(), secret: "typed-pw".into() }]);
+        assert_eq!(
+            rustpy_secrets::get(KEY).unwrap().as_deref(),
+            Some("typed-pw"),
+            "kept for the session"
+        );
+        assert_eq!(
+            netsec::take_stores_after_unlock(),
+            vec![SecretOp::Store {
+                key: KEY.into(),
+                secret: "typed-pw".into()
+            }]
+        );
 
         // Save, unlocked when asked: the password lands in the safe.
         let db = install_locked_safe(dir.path(), "b", &[]);
         let (asked, answering) = answer_unlock_prompt(Some("master"));
-        assert!(matches!(store_passwords(vec![(KEY.into(), Some("typed-pw".into()), true)], None), JobResult::Done));
+        assert!(matches!(
+            store_passwords(vec![(KEY.into(), Some("typed-pw".into()), true)], None),
+            JobResult::Done
+        ));
         answering.join().unwrap();
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert!(!file_text().contains("typed-pw"));
-        let reopened = EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000);
+        let reopened =
+            EncryptedFile::with_iterations(db.join("passwords.db"), db.join("passwords.key"), 1000);
         reopened.unlock("master").unwrap();
         assert_eq!(reopened.get(KEY).unwrap().as_deref(), Some("typed-pw"));
 
@@ -1016,20 +1437,38 @@ mod tests {
         let (asked, answering) = answer_unlock_prompt(Some("master"));
         let (with, locked) = with_stored_password(server.clone());
         answering.join().unwrap();
-        let ServerKind::Ftp { password, .. } = with.kind else { panic!("ftp") };
-        assert_eq!((password.as_deref(), locked, asked.load(Ordering::SeqCst)), (Some("saved-pw"), false, 1));
+        let ServerKind::Ftp { password, .. } = with.kind else {
+            panic!("ftp")
+        };
+        assert_eq!(
+            (password.as_deref(), locked, asked.load(Ordering::SeqCst)),
+            (Some("saved-pw"), false, 1)
+        );
 
         // A transfer, "Not now": it tries without, and a failure says why.
         install_locked_safe(dir.path(), "d", &[(KEY, "saved-pw")]);
         let (asked, answering) = answer_unlock_prompt(None);
         let (without, locked) = with_stored_password(server);
         answering.join().unwrap();
-        let ServerKind::Ftp { password, .. } = &without.kind else { panic!("ftp") };
-        assert_eq!((password, locked, asked.load(Ordering::SeqCst)), (&None, true, 1));
+        let ServerKind::Ftp { password, .. } = &without.kind else {
+            panic!("ftp")
+        };
+        assert_eq!(
+            (password, locked, asked.load(Ordering::SeqCst)),
+            (&None, true, 1)
+        );
         let failing = WithoutSavedPassword(Box::new(Failing));
-        let e = rustpy_deploy::Transport::test_connection(&failing).unwrap_err().to_string();
-        assert!(e.starts_with("530 Login incorrect") && e.contains("password database is locked"), "{e}");
-        assert_eq!(rustpy_deploy::Transport::describe(&failing), "ftp://bob@ftp.example.com:21");
+        let e = rustpy_deploy::Transport::test_connection(&failing)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.starts_with("530 Login incorrect") && e.contains("password database is locked"),
+            "{e}"
+        );
+        assert_eq!(
+            rustpy_deploy::Transport::describe(&failing),
+            "ftp://bob@ftp.example.com:21"
+        );
         netsec::clear_unlock_handler();
         rustpy_secrets::install(Safe::new(SafeConfig::memory()));
     }

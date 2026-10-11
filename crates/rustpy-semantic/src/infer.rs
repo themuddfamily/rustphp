@@ -86,11 +86,55 @@ pub struct Inferer<'a> {
     synth_cache: RefCell<FxHashMap<ClassRef, Option<SynthSpec>>>,
 }
 
-const BUILTIN_SPECIAL: &[&str] = &["Any", "Union", "Optional", "List", "Dict", "Set", "FrozenSet", "Tuple", "Type", "Callable", "Literal", "Final", "ClassVar", "Annotated", "TypeAlias", "Self", "Never", "NoReturn", "Required", "NotRequired", "ReadOnly", "TypeGuard", "TypeIs", "Unpack", "Concatenate", "LiteralString", "DefaultDict", "OrderedDict", "Counter", "Deque", "ChainMap", "Awaitable", "Coroutine"];
+const BUILTIN_SPECIAL: &[&str] = &[
+    "Any",
+    "Union",
+    "Optional",
+    "List",
+    "Dict",
+    "Set",
+    "FrozenSet",
+    "Tuple",
+    "Type",
+    "Callable",
+    "Literal",
+    "Final",
+    "ClassVar",
+    "Annotated",
+    "TypeAlias",
+    "Self",
+    "Never",
+    "NoReturn",
+    "Required",
+    "NotRequired",
+    "ReadOnly",
+    "TypeGuard",
+    "TypeIs",
+    "Unpack",
+    "Concatenate",
+    "LiteralString",
+    "DefaultDict",
+    "OrderedDict",
+    "Counter",
+    "Deque",
+    "ChainMap",
+    "Awaitable",
+    "Coroutine",
+];
 
 impl<'a> Inferer<'a> {
     pub fn new(db: &'a Analysis) -> Self {
-        Self { db, guard: RefCell::new(FxHashMap::default()), frames: RefCell::new(Vec::new()), binding_cache: RefCell::new(FxHashMap::default()), provisional: RefCell::new(FxHashMap::default()), class_cache: RefCell::new(FxHashMap::default()), mro_cache: RefCell::new(FxHashMap::default()), sig_cache: RefCell::new(FxHashMap::default()), synth_cache: RefCell::new(FxHashMap::default()) }
+        Self {
+            db,
+            guard: RefCell::new(FxHashMap::default()),
+            frames: RefCell::new(Vec::new()),
+            binding_cache: RefCell::new(FxHashMap::default()),
+            provisional: RefCell::new(FxHashMap::default()),
+            class_cache: RefCell::new(FxHashMap::default()),
+            mro_cache: RefCell::new(FxHashMap::default()),
+            sig_cache: RefCell::new(FxHashMap::default()),
+            synth_cache: RefCell::new(FxHashMap::default()),
+        }
     }
 
     // ----- builtins helpers ---------------------------------------------------
@@ -98,37 +142,73 @@ impl<'a> Inferer<'a> {
     pub fn builtin_class(&self, name: &str) -> Option<ClassRef> {
         let b = self.db.builtins()?;
         let scope = b.scopes.module_scope();
-        let id = *b.scopes.bindings_in(scope, name).iter().find(|id| matches!(b.scopes.binding(**id).kind, BindingKind::Class))?;
+        let id = *b
+            .scopes
+            .bindings_in(scope, name)
+            .iter()
+            .find(|id| matches!(b.scopes.binding(**id).kind, BindingKind::Class))?;
         let binding = b.scopes.binding(id);
-        Some(ClassRef { file: b.id, range: binding.node_range, name: SmolStr::new(name) })
+        Some(ClassRef {
+            file: b.id,
+            range: binding.node_range,
+            name: SmolStr::new(name),
+        })
     }
 
     pub fn instance_of(&self, name: &str) -> Type {
-        self.builtin_class(name).map(|c| Type::Instance(c, Vec::new())).unwrap_or(Type::Unknown)
+        self.builtin_class(name)
+            .map(|c| Type::Instance(c, Vec::new()))
+            .unwrap_or(Type::Unknown)
     }
 
     fn typing_class(&self, name: &str) -> Option<ClassRef> {
         let m = self.db.module("typing")?;
         let scope = m.scopes.module_scope();
-        let id = *m.scopes.bindings_in(scope, name).iter().find(|id| matches!(m.scopes.binding(**id).kind, BindingKind::Class))?;
-        Some(ClassRef { file: m.id, range: m.scopes.binding(id).node_range, name: SmolStr::new(name) })
+        let id = *m
+            .scopes
+            .bindings_in(scope, name)
+            .iter()
+            .find(|id| matches!(m.scopes.binding(**id).kind, BindingKind::Class))?;
+        Some(ClassRef {
+            file: m.id,
+            range: m.scopes.binding(id).node_range,
+            name: SmolStr::new(name),
+        })
     }
 
     // ----- name resolution ----------------------------------------------------
 
     /// Resolves `name` seen from `scope` in `file`, falling back to star
     /// imports and builtins.
-    pub fn resolve_name(&self, file: &Arc<FileInfo>, scope: ScopeId, name: &str) -> Option<Definition> {
+    pub fn resolve_name(
+        &self,
+        file: &Arc<FileInfo>,
+        scope: ScopeId,
+        name: &str,
+    ) -> Option<Definition> {
         self.resolve_name_inner(file, scope, name, 0)
     }
 
-    fn resolve_name_inner(&self, file: &Arc<FileInfo>, scope: ScopeId, name: &str, depth: usize) -> Option<Definition> {
+    fn resolve_name_inner(
+        &self,
+        file: &Arc<FileInfo>,
+        scope: ScopeId,
+        name: &str,
+        depth: usize,
+    ) -> Option<Definition> {
         if depth > 8 {
             return None;
         }
         if let Some(ids) = file.scopes.resolve(scope, name) {
-            if let Some(id) = ids.iter().rev().find(|id| file.scopes.binding(**id).is_definition()) {
-                return Some(Definition { file: file.clone(), binding: *id });
+            if let Some(id) = ids
+                .iter()
+                .rev()
+                .find(|id| file.scopes.binding(**id).is_definition())
+            {
+                return Some(Definition {
+                    file: file.clone(),
+                    binding: *id,
+                });
             }
         }
         // Star imports in the module scope (and enclosing scopes).
@@ -136,7 +216,10 @@ impl<'a> Inferer<'a> {
         while let Some(s) = cur {
             let sc = file.scopes.scope(s);
             for star in &sc.star_imports {
-                if let Some(m) = self.db.module_relative(file, star.level, star.module.trim_start_matches('.')) {
+                if let Some(m) =
+                    self.db
+                        .module_relative(file, star.level, star.module.trim_start_matches('.'))
+                {
                     if let Some(def) = self.resolve_in_module(&m, name, depth + 1) {
                         return Some(def);
                     }
@@ -155,17 +238,32 @@ impl<'a> Inferer<'a> {
     }
 
     /// Resolves a name exported by a module (module scope, then its star imports).
-    pub fn resolve_in_module(&self, module: &Arc<FileInfo>, name: &str, depth: usize) -> Option<Definition> {
+    pub fn resolve_in_module(
+        &self,
+        module: &Arc<FileInfo>,
+        name: &str,
+        depth: usize,
+    ) -> Option<Definition> {
         let scope = module.scopes.module_scope();
         let ids = module.scopes.bindings_in(scope, name);
-        if let Some(id) = ids.iter().rev().find(|id| module.scopes.binding(**id).is_definition()) {
-            return Some(Definition { file: module.clone(), binding: *id });
+        if let Some(id) = ids
+            .iter()
+            .rev()
+            .find(|id| module.scopes.binding(**id).is_definition())
+        {
+            return Some(Definition {
+                file: module.clone(),
+                binding: *id,
+            });
         }
         if depth > 8 {
             return None;
         }
         for star in &module.scopes.scope(scope).star_imports {
-            if let Some(m) = self.db.module_relative(module, star.level, star.module.trim_start_matches('.')) {
+            if let Some(m) =
+                self.db
+                    .module_relative(module, star.level, star.module.trim_start_matches('.'))
+            {
                 if let Some(def) = self.resolve_in_module(&m, name, depth + 1) {
                     return Some(def);
                 }
@@ -179,12 +277,19 @@ impl<'a> Inferer<'a> {
         let mut cur = def;
         for _ in 0..16 {
             let b = cur.binding().clone();
-            let BindingKind::Import(info) = &b.kind else { return cur };
+            let BindingKind::Import(info) = &b.kind else {
+                return cur;
+            };
             let Some(name) = &info.name else {
                 // `import a.b` → the module file itself.
                 return cur;
             };
-            let Some(module) = self.db.module_relative(&cur.file, info.level, info.module.trim_start_matches('.')) else { return cur };
+            let Some(module) =
+                self.db
+                    .module_relative(&cur.file, info.level, info.module.trim_start_matches('.'))
+            else {
+                return cur;
+            };
             match self.resolve_in_module(&module, name, 0) {
                 Some(next) => cur = next,
                 None => return cur,
@@ -196,14 +301,20 @@ impl<'a> Inferer<'a> {
     /// The module file an import binding points to (for `import x` / `from x import y`).
     pub fn import_target_module(&self, def: &Definition) -> Option<Arc<FileInfo>> {
         let b = def.binding();
-        let BindingKind::Import(info) = &b.kind else { return None };
+        let BindingKind::Import(info) = &b.kind else {
+            return None;
+        };
         let module = info.module.trim_start_matches('.');
         if let Some(name) = &info.name {
             let m = self.db.module_relative(&def.file, info.level, module)?;
             if self.resolve_in_module(&m, name, 0).is_some() {
                 return Some(m);
             }
-            let full = if module.is_empty() { name.to_string() } else { format!("{module}.{name}") };
+            let full = if module.is_empty() {
+                name.to_string()
+            } else {
+                format!("{module}.{name}")
+            };
             return self.db.module_relative(&def.file, info.level, &full);
         }
         let first = module.split('.').next().unwrap_or(module);
@@ -222,7 +333,10 @@ impl<'a> Inferer<'a> {
             return false;
         }
         let mut frames = self.frames.borrow_mut();
-        frames.push(Frame { low: usize::MAX, dependents: Vec::new() });
+        frames.push(Frame {
+            low: usize::MAX,
+            dependents: Vec::new(),
+        });
         guard.insert(key, frames.len());
         true
     }
@@ -254,7 +368,10 @@ impl<'a> Inferer<'a> {
 
     /// The depth of the computation of binding `id` when it is in progress.
     pub(crate) fn binding_in_progress(&self, file: &FileInfo, id: BindingId) -> Option<usize> {
-        self.guard.borrow().get(&(file.id, file.scopes.binding(id).range, GuardKind::Binding)).copied()
+        self.guard
+            .borrow()
+            .get(&(file.id, file.scopes.binding(id).range, GuardKind::Binding))
+            .copied()
     }
 
     /// Notes that the current computation used the unfinished result of the
@@ -284,18 +401,25 @@ impl<'a> Inferer<'a> {
         crate::infer::DBG_BINDINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(test)]
         BINDING_BUDGET.with(|left| {
-            assert!(left.get() > 0, "binding type computations over the test budget");
+            assert!(
+                left.get() > 0,
+                "binding type computations over the test budget"
+            );
             left.set(left.get() - 1);
         });
         let ty = self.type_of_binding_inner(file, id, &b);
         match self.leave(key) {
             // No cycle leads outside this computation: final.
             None => {
-                self.binding_cache.borrow_mut().insert(cache_key, ty.clone());
+                self.binding_cache
+                    .borrow_mut()
+                    .insert(cache_key, ty.clone());
             }
             // Read an enclosing unfinished computation: valid until it ends.
             Some(head) => {
-                self.provisional.borrow_mut().insert(cache_key, (head, ty.clone()));
+                self.provisional
+                    .borrow_mut()
+                    .insert(cache_key, (head, ty.clone()));
                 if let Some(frame) = self.frames.borrow_mut().get_mut(head - 1) {
                     frame.dependents.push(cache_key);
                 }
@@ -304,24 +428,40 @@ impl<'a> Inferer<'a> {
         ty
     }
 
-    fn type_of_binding_inner(&self, file: &Arc<FileInfo>, id: BindingId, b: &crate::scope::Binding) -> Type {
+    fn type_of_binding_inner(
+        &self,
+        file: &Arc<FileInfo>,
+        id: BindingId,
+        b: &crate::scope::Binding,
+    ) -> Type {
         match &b.kind {
             BindingKind::Import(info) => {
                 let module = info.module.trim_start_matches('.');
                 match &info.name {
                     None => {
                         let first = module.split('.').next().unwrap_or(module);
-                        self.db.module(first).map(|m| Type::Module(m.id)).unwrap_or(Type::Unknown)
+                        self.db
+                            .module(first)
+                            .map(|m| Type::Module(m.id))
+                            .unwrap_or(Type::Unknown)
                     }
                     Some(name) => {
-                        let Some(m) = self.db.module_relative(file, info.level, module) else { return Type::Unknown };
-                        let attr = self.resolve_in_module(&m, name, 0).map(|def| self.type_of_binding(&def.file, def.binding));
+                        let Some(m) = self.db.module_relative(file, info.level, module) else {
+                            return Type::Unknown;
+                        };
+                        let attr = self
+                            .resolve_in_module(&m, name, 0)
+                            .map(|def| self.type_of_binding(&def.file, def.binding));
                         if let Some(t) = &attr {
                             if !t.is_unknown() {
                                 return t.clone();
                             }
                         }
-                        let full = if module.is_empty() { name.to_string() } else { format!("{module}.{name}") };
+                        let full = if module.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{module}.{name}")
+                        };
                         match self.db.module_relative(file, info.level, &full) {
                             Some(sub) => Type::Module(sub.id),
                             None => attr.unwrap_or(Type::Unknown),
@@ -329,7 +469,14 @@ impl<'a> Inferer<'a> {
                     }
                 }
             }
-            BindingKind::Class => Type::Class(ClassRef { file: file.id, range: b.node_range, name: b.name.clone() }, Vec::new()),
+            BindingKind::Class => Type::Class(
+                ClassRef {
+                    file: file.id,
+                    range: b.node_range,
+                    name: b.name.clone(),
+                },
+                Vec::new(),
+            ),
             BindingKind::Function => {
                 let root = file.parse.syntax_node();
                 // Collect every `def` of this name in the scope; @overload sets become Overloaded.
@@ -338,20 +485,37 @@ impl<'a> Inferer<'a> {
                     .bindings_in(b.scope, &b.name)
                     .iter()
                     .filter(|x| matches!(file.scopes.binding(**x).kind, BindingKind::Function))
-                    .filter_map(|x| node_with_range(&root, file.scopes.binding(*x).node_range, |n| n.kind() == SyntaxKind::FUNC_DEF).and_then(ast::FuncDef::cast))
+                    .filter_map(|x| {
+                        node_with_range(&root, file.scopes.binding(*x).node_range, |n| {
+                            n.kind() == SyntaxKind::FUNC_DEF
+                        })
+                        .and_then(ast::FuncDef::cast)
+                    })
                     .collect();
-                let overloads: Vec<&ast::FuncDef> = defs.iter().filter(|f| f.has_decorator("overload") || f.has_decorator("typing.overload")).collect();
+                let overloads: Vec<&ast::FuncDef> = defs
+                    .iter()
+                    .filter(|f| f.has_decorator("overload") || f.has_decorator("typing.overload"))
+                    .collect();
                 if overloads.len() > 1 {
                     let class = self.enclosing_class(file, b.scope);
-                    return Type::Overloaded(overloads.iter().map(|f| self.signature(file, f, class.as_ref())).collect());
+                    return Type::Overloaded(
+                        overloads
+                            .iter()
+                            .map(|f| self.signature(file, f, class.as_ref()))
+                            .collect(),
+                    );
                 }
-                let node = node_with_range(&root, b.node_range, |n| n.kind() == SyntaxKind::FUNC_DEF).and_then(ast::FuncDef::cast);
+                let node =
+                    node_with_range(&root, b.node_range, |n| n.kind() == SyntaxKind::FUNC_DEF)
+                        .and_then(ast::FuncDef::cast);
                 match node {
                     Some(f) => self.function_type(file, &f, None),
                     None => Type::Unknown,
                 }
             }
-            BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam => self.param_type(file, id, b),
+            BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam => {
+                self.param_type(file, id, b)
+            }
             BindingKind::Assignment | BindingKind::Walrus => {
                 // `x: Optional[str] = None` declares more than its value shows.
                 if let Some(a) = b.annotation {
@@ -365,14 +529,25 @@ impl<'a> Inferer<'a> {
                     None => self.unpacked_target_type(file, b),
                 }
             }
-            BindingKind::Annotation => b.annotation.map(|a| self.annotation_type_range(file, a)).unwrap_or(Type::Unknown),
+            BindingKind::Annotation => b
+                .annotation
+                .map(|a| self.annotation_type_range(file, a))
+                .unwrap_or(Type::Unknown),
             BindingKind::AugAssignment => {
                 let old = match self.aug_assign_read_type(file, b) {
                     Some(t) => t,
                     None => {
                         let ids = file.scopes.bindings_in(b.scope, &b.name);
-                        let prev = ids.iter().rev().find(|x| file.scopes.binding(**x).range.start() < b.range.start() && file.scopes.binding(**x).is_definition()).copied();
-                        prev.map(|p| self.type_of_binding(file, p)).unwrap_or(Type::Unknown)
+                        let prev = ids
+                            .iter()
+                            .rev()
+                            .find(|x| {
+                                file.scopes.binding(**x).range.start() < b.range.start()
+                                    && file.scopes.binding(**x).is_definition()
+                            })
+                            .copied();
+                        prev.map(|p| self.type_of_binding(file, p))
+                            .unwrap_or(Type::Unknown)
                     }
                 };
                 self.aug_assign_result(file, b, old)
@@ -384,40 +559,74 @@ impl<'a> Inferer<'a> {
             BindingKind::With => match b.value {
                 Some(v) => {
                     let ctx = self.type_of_range(file, v);
-                    let is_async = node_with_range(&file.parse.syntax_node(), b.node_range, |_| true).map(|n| n.ancestors().any(|a| a.kind() == SyntaxKind::WITH_STMT && ast::WithStmt::cast(a).is_some_and(|w| w.is_async()))).unwrap_or(false);
-                    let enter = self.lookup_member(&ctx, if is_async { "__aenter__" } else { "__enter__" }).map(|m| self.call_result(&m, &[], &[])).unwrap_or(Type::Unknown);
-                    if is_async { self.await_type(&enter) } else { enter }
+                    let is_async =
+                        node_with_range(&file.parse.syntax_node(), b.node_range, |_| true)
+                            .map(|n| {
+                                n.ancestors().any(|a| {
+                                    a.kind() == SyntaxKind::WITH_STMT
+                                        && ast::WithStmt::cast(a).is_some_and(|w| w.is_async())
+                                })
+                            })
+                            .unwrap_or(false);
+                    let enter = self
+                        .lookup_member(&ctx, if is_async { "__aenter__" } else { "__enter__" })
+                        .map(|m| self.call_result(&m, &[], &[]))
+                        .unwrap_or(Type::Unknown);
+                    if is_async {
+                        self.await_type(&enter)
+                    } else {
+                        enter
+                    }
                 }
                 None => Type::Unknown,
             },
             BindingKind::Except => match b.value {
                 Some(v) => match self.type_of_range(file, v) {
                     Type::Class(c, args) => Type::Instance(c, args),
-                    Type::Tuple(ts) => Type::union(ts.into_iter().map(|t| match t {
-                        Type::Class(c, a) => Type::Instance(c, a),
-                        o => o,
-                    }).collect()),
+                    Type::Tuple(ts) => Type::union(
+                        ts.into_iter()
+                            .map(|t| match t {
+                                Type::Class(c, a) => Type::Instance(c, a),
+                                o => o,
+                            })
+                            .collect(),
+                    ),
                     _ => Type::Unknown,
                 },
                 None => Type::Unknown,
             },
-            BindingKind::TypeAlias => b.value.map(|v| self.annotation_type_range(file, v)).unwrap_or(Type::Unknown),
+            BindingKind::TypeAlias => b
+                .value
+                .map(|v| self.annotation_type_range(file, v))
+                .unwrap_or(Type::Unknown),
             BindingKind::TypeParam => Type::TypeVar(b.name.clone()),
-            BindingKind::MatchCapture | BindingKind::Global | BindingKind::Nonlocal | BindingKind::Del => Type::Unknown,
+            BindingKind::MatchCapture
+            | BindingKind::Global
+            | BindingKind::Nonlocal
+            | BindingKind::Del => Type::Unknown,
         }
     }
 
     /// Type of an element of a tuple-unpacking target (`a, b = value`).
     fn unpacked_target_type(&self, file: &Arc<FileInfo>, b: &crate::scope::Binding) -> Type {
         let root = file.parse.syntax_node();
-        let Some(tok) = root.token_at_offset(b.range.start()).right_biased() else { return Type::Unknown };
+        let Some(tok) = root.token_at_offset(b.range.start()).right_biased() else {
+            return Type::Unknown;
+        };
         // Walk up to find the enclosing tuple/list target and the statement.
         let mut index_path: Vec<usize> = Vec::new();
         let mut node = tok.parent();
         while let Some(n) = node {
             if let Some(parent) = n.parent() {
-                if matches!(parent.kind(), SyntaxKind::TUPLE_EXPR | SyntaxKind::LIST_EXPR) {
-                    let idx = parent.children().filter(|c| ast::Expr::can_cast(c.kind())).position(|c| c == n).unwrap_or(0);
+                if matches!(
+                    parent.kind(),
+                    SyntaxKind::TUPLE_EXPR | SyntaxKind::LIST_EXPR
+                ) {
+                    let idx = parent
+                        .children()
+                        .filter(|c| ast::Expr::can_cast(c.kind()))
+                        .position(|c| c == n)
+                        .unwrap_or(0);
                     index_path.push(idx);
                     node = Some(parent);
                     continue;
@@ -428,9 +637,15 @@ impl<'a> Inferer<'a> {
                 }
                 // Reached the statement that owns the target.
                 let value_ty = match parent.kind() {
-                    SyntaxKind::ASSIGN_STMT => ast::AssignStmt::cast(parent.clone()).and_then(|a| a.value()).map(|v| self.type_of_expr(file, &v)),
-                    SyntaxKind::FOR_STMT => ast::ForStmt::cast(parent.clone()).and_then(|f| f.iter()).map(|v| self.iter_type(&self.type_of_expr(file, &v))),
-                    SyntaxKind::COMP_FOR => ast::CompFor::cast(parent.clone()).and_then(|f| f.iter()).map(|v| self.iter_type(&self.type_of_expr(file, &v))),
+                    SyntaxKind::ASSIGN_STMT => ast::AssignStmt::cast(parent.clone())
+                        .and_then(|a| a.value())
+                        .map(|v| self.type_of_expr(file, &v)),
+                    SyntaxKind::FOR_STMT => ast::ForStmt::cast(parent.clone())
+                        .and_then(|f| f.iter())
+                        .map(|v| self.iter_type(&self.type_of_expr(file, &v))),
+                    SyntaxKind::COMP_FOR => ast::CompFor::cast(parent.clone())
+                        .and_then(|f| f.iter())
+                        .map(|v| self.iter_type(&self.type_of_expr(file, &v))),
                     _ => None,
                 };
                 let mut ty = value_ty.unwrap_or(Type::Unknown);
@@ -455,8 +670,14 @@ impl<'a> Inferer<'a> {
         if let Some(a) = b.annotation {
             let t = self.annotation_type_range(file, a);
             return match b.kind {
-                BindingKind::StarParam => Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![t]),
-                BindingKind::StarStarParam => Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![self.instance_of("str"), t]),
+                BindingKind::StarParam => Type::Instance(
+                    self.builtin_class("tuple").unwrap_or_else(unknown_class),
+                    vec![t],
+                ),
+                BindingKind::StarStarParam => Type::Instance(
+                    self.builtin_class("dict").unwrap_or_else(unknown_class),
+                    vec![self.instance_of("str"), t],
+                ),
                 _ => t,
             };
         }
@@ -466,30 +687,69 @@ impl<'a> Inferer<'a> {
             let first = scope.bindings.values().flatten().next().copied();
             if first == Some(id) {
                 if let Some(class) = self.enclosing_class(file, b.scope) {
-                    let func = file.parse.syntax_node().covering_element(scope.range).into_node().and_then(ast::FuncDef::cast);
-                    let decos: Vec<String> = func.iter().flat_map(|f| f.decorators().filter_map(|d| d.name_text()).collect::<Vec<_>>()).collect();
+                    let func = file
+                        .parse
+                        .syntax_node()
+                        .covering_element(scope.range)
+                        .into_node()
+                        .and_then(ast::FuncDef::cast);
+                    let decos: Vec<String> = func
+                        .iter()
+                        .flat_map(|f| {
+                            f.decorators()
+                                .filter_map(|d| d.name_text())
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
                     if decos.iter().any(|d| d == "staticmethod") {
                         return Type::Unknown;
                     }
                     let cref = class;
-                    if decos.iter().any(|d| d == "classmethod") || func.as_ref().is_some_and(|f| matches!(f.name_text().as_str(), "__new__" | "__init_subclass__" | "__class_getitem__")) {
+                    if decos.iter().any(|d| d == "classmethod")
+                        || func.as_ref().is_some_and(|f| {
+                            matches!(
+                                f.name_text().as_str(),
+                                "__new__" | "__init_subclass__" | "__class_getitem__"
+                            )
+                        })
+                    {
                         return Type::Class(cref, Vec::new());
                     }
                     let info = self.class_info(&cref);
-                    let args = info.map(|i| i.type_params.iter().map(|p| Type::TypeVar(p.clone())).collect()).unwrap_or_default();
+                    let args = info
+                        .map(|i| {
+                            i.type_params
+                                .iter()
+                                .map(|p| Type::TypeVar(p.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     return Type::Instance(cref, args);
                 }
             }
         }
         match b.kind {
-            BindingKind::StarParam => Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown]),
-            BindingKind::StarStarParam => Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![self.instance_of("str"), Type::Unknown]),
+            BindingKind::StarParam => Type::Instance(
+                self.builtin_class("tuple").unwrap_or_else(unknown_class),
+                vec![Type::Unknown],
+            ),
+            BindingKind::StarStarParam => Type::Instance(
+                self.builtin_class("dict").unwrap_or_else(unknown_class),
+                vec![self.instance_of("str"), Type::Unknown],
+            ),
             _ => match b.value {
                 Some(v) => {
                     let t = self.widen(self.type_of_range(file, v));
-                    if t.is_none() { self.runtime_param_type(file, b.scope, &b.name).unwrap_or(Type::Unknown) } else { t }
+                    if t.is_none() {
+                        self.runtime_param_type(file, b.scope, &b.name)
+                            .unwrap_or(Type::Unknown)
+                    } else {
+                        t
+                    }
                 }
-                None => self.runtime_param_type(file, b.scope, &b.name).unwrap_or(Type::Unknown),
+                None => self
+                    .runtime_param_type(file, b.scope, &b.name)
+                    .unwrap_or(Type::Unknown),
             },
         }
     }
@@ -534,7 +794,10 @@ impl<'a> Inferer<'a> {
             return None;
         }
         let range = f.syntax().text_range();
-        let mut cur = Some(file.scopes.scope_at(f.body()?.syntax().text_range().start()));
+        let mut cur = Some(
+            file.scopes
+                .scope_at(f.body()?.syntax().text_range().start()),
+        );
         let mut scope = None;
         while let Some(sid) = cur {
             let sc = file.scopes.scope(sid);
@@ -561,8 +824,18 @@ impl<'a> Inferer<'a> {
                     let m = self.db.module(module);
                     m.and_then(|m| {
                         let scope = m.scopes.module_scope();
-                        let id = *m.scopes.bindings_in(scope, class).iter().find(|id| matches!(m.scopes.binding(**id).kind, BindingKind::Class))?;
-                        Some(Type::Instance(ClassRef { file: m.id, range: m.scopes.binding(id).node_range, name: SmolStr::new(class) }, Vec::new()))
+                        let id =
+                            *m.scopes.bindings_in(scope, class).iter().find(|id| {
+                                matches!(m.scopes.binding(**id).kind, BindingKind::Class)
+                            })?;
+                        Some(Type::Instance(
+                            ClassRef {
+                                file: m.id,
+                                range: m.scopes.binding(id).node_range,
+                                name: SmolStr::new(class),
+                            },
+                            Vec::new(),
+                        ))
                     })
                     .unwrap_or(Type::Unknown)
                 }
@@ -584,7 +857,13 @@ impl<'a> Inferer<'a> {
         while let Some(p) = parent {
             let s = file.scopes.scope(p);
             match s.kind {
-                ScopeKind::Class => return Some(ClassRef { file: file.id, range: s.range, name: s.name.clone().unwrap_or_default() }),
+                ScopeKind::Class => {
+                    return Some(ClassRef {
+                        file: file.id,
+                        range: s.range,
+                        name: s.name.clone().unwrap_or_default(),
+                    })
+                }
                 ScopeKind::TypeParams => parent = s.parent,
                 _ => return None,
             }
@@ -633,16 +912,38 @@ impl<'a> Inferer<'a> {
         // Expressions in default values / decorators / base classes belong to the enclosing scope.
         let mut n = Some(node.clone());
         while let Some(cur) = n {
-            if matches!(cur.kind(), SyntaxKind::DEFAULT_VALUE | SyntaxKind::DECORATOR | SyntaxKind::ANNOTATION | SyntaxKind::RETURN_ANNOTATION) {
-                if let Some(def) = cur.ancestors().find(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR)) {
+            if matches!(
+                cur.kind(),
+                SyntaxKind::DEFAULT_VALUE
+                    | SyntaxKind::DECORATOR
+                    | SyntaxKind::ANNOTATION
+                    | SyntaxKind::RETURN_ANNOTATION
+            ) {
+                if let Some(def) = cur.ancestors().find(|a| {
+                    matches!(
+                        a.kind(),
+                        SyntaxKind::FUNC_DEF | SyntaxKind::CLASS_DEF | SyntaxKind::LAMBDA_EXPR
+                    )
+                }) {
                     if let Some(p) = def.parent() {
-                        return file.scopes.scope_at(p.text_range().start().max(def.text_range().start() - TextSize::new(0)));
+                        return file.scopes.scope_at(
+                            p.text_range()
+                                .start()
+                                .max(def.text_range().start() - TextSize::new(0)),
+                        );
                     }
                 }
             }
-            if cur.kind() == SyntaxKind::ARG_LIST && cur.parent().is_some_and(|p| p.kind() == SyntaxKind::CLASS_DEF) {
+            if cur.kind() == SyntaxKind::ARG_LIST
+                && cur
+                    .parent()
+                    .is_some_and(|p| p.kind() == SyntaxKind::CLASS_DEF)
+            {
                 let def = cur.parent().unwrap();
-                return def.parent().map(|p| file.scopes.scope_at(p.text_range().start())).unwrap_or(file.scopes.module_scope());
+                return def
+                    .parent()
+                    .map(|p| file.scopes.scope_at(p.text_range().start()))
+                    .unwrap_or(file.scopes.module_scope());
             }
             n = cur.parent();
         }
@@ -678,53 +979,116 @@ impl<'a> Inferer<'a> {
             }
             ast::Expr::FString(_) => self.instance_of("str"),
             ast::Expr::ConcatString(c) => {
-                let bytes = c.parts().any(|p| matches!(&p, ast::Expr::String(s) if s.is_bytes()));
+                let bytes = c
+                    .parts()
+                    .any(|p| matches!(&p, ast::Expr::String(s) if s.is_bytes()));
                 self.instance_of(if bytes { "bytes" } else { "str" })
             }
-            ast::Expr::Paren(p) => p.inner().map(|i| self.type_of_expr(file, &i)).unwrap_or(Type::Unknown),
+            ast::Expr::Paren(p) => p
+                .inner()
+                .map(|i| self.type_of_expr(file, &i))
+                .unwrap_or(Type::Unknown),
             ast::Expr::Tuple(t) => {
-                let elems: Vec<Type> = t.elements().map(|e| self.widen(self.type_of_expr(file, &e))).collect();
+                let elems: Vec<Type> = t
+                    .elements()
+                    .map(|e| self.widen(self.type_of_expr(file, &e)))
+                    .collect();
                 if t.elements().any(|e| matches!(e, ast::Expr::Star(_))) {
-                    Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown])
+                    Type::Instance(
+                        self.builtin_class("tuple").unwrap_or_else(unknown_class),
+                        vec![Type::Unknown],
+                    )
                 } else {
                     Type::Tuple(elems)
                 }
             }
-            ast::Expr::List(l) => self.container("list", l.elements().map(|e| self.element_type(file, &e)).collect()),
-            ast::Expr::Set(s) => self.container("set", s.elements().map(|e| self.element_type(file, &e)).collect()),
+            ast::Expr::List(l) => self.container(
+                "list",
+                l.elements().map(|e| self.element_type(file, &e)).collect(),
+            ),
+            ast::Expr::Set(s) => self.container(
+                "set",
+                s.elements().map(|e| self.element_type(file, &e)).collect(),
+            ),
             ast::Expr::Dict(d) => {
-                let keys: Vec<Type> = d.items().filter_map(|i| i.key()).map(|k| self.widen(self.type_of_expr(file, &k))).collect();
-                let vals: Vec<Type> = d.items().filter_map(|i| i.value()).map(|v| self.widen(self.type_of_expr(file, &v))).collect();
+                let keys: Vec<Type> = d
+                    .items()
+                    .filter_map(|i| i.key())
+                    .map(|k| self.widen(self.type_of_expr(file, &k)))
+                    .collect();
+                let vals: Vec<Type> = d
+                    .items()
+                    .filter_map(|i| i.value())
+                    .map(|v| self.widen(self.type_of_expr(file, &v)))
+                    .collect();
                 let mut k = Type::union(keys);
                 let mut v = Type::union(vals);
                 for u in d.unpacks() {
-                    if let Some(Type::Instance(c, args)) = u.expr().map(|e| self.type_of_expr(file, &e)) {
+                    if let Some(Type::Instance(c, args)) =
+                        u.expr().map(|e| self.type_of_expr(file, &e))
+                    {
                         if c.name == "dict" && args.len() == 2 {
                             k = Type::union(vec![k, args[0].clone()]);
                             v = Type::union(vec![v, args[1].clone()]);
                         }
                     }
                 }
-                Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![k, v])
+                Type::Instance(
+                    self.builtin_class("dict").unwrap_or_else(unknown_class),
+                    vec![k, v],
+                )
             }
-            ast::Expr::ListComp(c) => self.container("list", c.element().map(|e| self.widen(self.type_of_expr(file, &e))).into_iter().collect()),
-            ast::Expr::SetComp(c) => self.container("set", c.element().map(|e| self.widen(self.type_of_expr(file, &e))).into_iter().collect()),
+            ast::Expr::ListComp(c) => self.container(
+                "list",
+                c.element()
+                    .map(|e| self.widen(self.type_of_expr(file, &e)))
+                    .into_iter()
+                    .collect(),
+            ),
+            ast::Expr::SetComp(c) => self.container(
+                "set",
+                c.element()
+                    .map(|e| self.widen(self.type_of_expr(file, &e)))
+                    .into_iter()
+                    .collect(),
+            ),
             ast::Expr::Generator(c) => {
-                let elem = c.element().map(|e| self.widen(self.type_of_expr(file, &e))).unwrap_or(Type::Unknown);
-                self.typing_class("Generator").map(|g| Type::Instance(g, vec![elem, Type::None, Type::None])).unwrap_or(Type::Unknown)
+                let elem = c
+                    .element()
+                    .map(|e| self.widen(self.type_of_expr(file, &e)))
+                    .unwrap_or(Type::Unknown);
+                self.typing_class("Generator")
+                    .map(|g| Type::Instance(g, vec![elem, Type::None, Type::None]))
+                    .unwrap_or(Type::Unknown)
             }
             ast::Expr::DictComp(c) => {
-                let k = c.item().and_then(|i| i.key()).map(|k| self.widen(self.type_of_expr(file, &k))).unwrap_or(Type::Unknown);
-                let v = c.item().and_then(|i| i.value()).map(|v| self.widen(self.type_of_expr(file, &v))).unwrap_or(Type::Unknown);
-                Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![k, v])
+                let k = c
+                    .item()
+                    .and_then(|i| i.key())
+                    .map(|k| self.widen(self.type_of_expr(file, &k)))
+                    .unwrap_or(Type::Unknown);
+                let v = c
+                    .item()
+                    .and_then(|i| i.value())
+                    .map(|v| self.widen(self.type_of_expr(file, &v)))
+                    .unwrap_or(Type::Unknown);
+                Type::Instance(
+                    self.builtin_class("dict").unwrap_or_else(unknown_class),
+                    vec![k, v],
+                )
             }
             ast::Expr::Attribute(a) => {
-                let Some(obj) = a.object() else { return Type::Unknown };
+                let Some(obj) = a.object() else {
+                    return Type::Unknown;
+                };
                 let base = self.type_of_expr(file, &obj);
-                self.lookup_member(&base, &a.attr_text()).unwrap_or(Type::Unknown)
+                self.lookup_member(&base, &a.attr_text())
+                    .unwrap_or(Type::Unknown)
             }
             ast::Expr::Call(c) => {
-                let Some(callee) = c.callee() else { return Type::Unknown };
+                let Some(callee) = c.callee() else {
+                    return Type::Unknown;
+                };
                 let callee_ty = self.type_of_expr(file, &callee);
                 // Special forms.
                 if let ast::Expr::Name(n) = &callee {
@@ -733,12 +1097,18 @@ impl<'a> Inferer<'a> {
                             let arg = c.arg_list().unwrap().positional().next().unwrap();
                             return match self.type_of_expr(file, &arg) {
                                 Type::Instance(cr, args) => Type::Class(cr, args),
-                                Type::Literal(l) => Type::Class(self.builtin_class(literal_class_name(&l)).unwrap_or_else(unknown_class), vec![]),
+                                Type::Literal(l) => Type::Class(
+                                    self.builtin_class(literal_class_name(&l))
+                                        .unwrap_or_else(unknown_class),
+                                    vec![],
+                                ),
                                 _ => self.instance_of("type"),
                             };
                         }
                         "TypeVar" | "ParamSpec" | "TypeVarTuple" => {
-                            if let Some(ast::Expr::String(s)) = c.arg_list().and_then(|a| a.positional().next()) {
+                            if let Some(ast::Expr::String(s)) =
+                                c.arg_list().and_then(|a| a.positional().next())
+                            {
                                 return Type::TypeVar(SmolStr::new(s.value()));
                             }
                         }
@@ -753,7 +1123,11 @@ impl<'a> Inferer<'a> {
                 // `object.__new__(cls)` / `super().__new__(cls)` create a `cls` instance.
                 if let ast::Expr::Attribute(a) = &callee {
                     if a.attr_text() == "__new__" {
-                        if let Some(Type::Class(cls, args)) = c.arg_list().and_then(|l| l.positional().next()).map(|first| self.type_of_expr(file, &first)) {
+                        if let Some(Type::Class(cls, args)) = c
+                            .arg_list()
+                            .and_then(|l| l.positional().next())
+                            .map(|first| self.type_of_expr(file, &first))
+                        {
                             return Type::Instance(cls, args);
                         }
                     }
@@ -762,7 +1136,9 @@ impl<'a> Inferer<'a> {
                 self.call_result(&callee_ty, &pos, &kw)
             }
             ast::Expr::Subscript(s) => {
-                let Some(obj) = s.object() else { return Type::Unknown };
+                let Some(obj) = s.object() else {
+                    return Type::Unknown;
+                };
                 let base = self.type_of_expr(file, &obj);
                 match base {
                     Type::Class(c, _) => {
@@ -771,45 +1147,94 @@ impl<'a> Inferer<'a> {
                         Type::Class(c, args)
                     }
                     base => {
-                        let idx_ty = s.index_expr().map(|i| self.type_of_expr(file, &i)).unwrap_or(Type::Unknown);
+                        let idx_ty = s
+                            .index_expr()
+                            .map(|i| self.type_of_expr(file, &i))
+                            .unwrap_or(Type::Unknown);
                         self.subscript_result(&base, &idx_ty)
                     }
                 }
             }
             ast::Expr::Unary(u) => {
                 let op = u.op().map(|t| t.kind());
-                let operand = u.operand().map(|o| self.type_of_expr(file, &o)).unwrap_or(Type::Unknown);
+                let operand = u
+                    .operand()
+                    .map(|o| self.type_of_expr(file, &o))
+                    .unwrap_or(Type::Unknown);
                 match op {
                     Some(SyntaxKind::MINUS) => match &operand {
                         Type::Literal(LiteralValue::Int(i)) => Type::Literal(LiteralValue::Int(-i)),
-                        _ => self.dunder_call(&operand, "__neg__", &[]).unwrap_or_else(|| self.widen(operand.clone())),
+                        _ => self
+                            .dunder_call(&operand, "__neg__", &[])
+                            .unwrap_or_else(|| self.widen(operand.clone())),
                     },
-                    Some(SyntaxKind::PLUS) => self.dunder_call(&operand, "__pos__", &[]).unwrap_or_else(|| self.widen(operand.clone())),
-                    Some(SyntaxKind::TILDE) => self.dunder_call(&operand, "__invert__", &[]).unwrap_or_else(|| self.widen(operand.clone())),
+                    Some(SyntaxKind::PLUS) => self
+                        .dunder_call(&operand, "__pos__", &[])
+                        .unwrap_or_else(|| self.widen(operand.clone())),
+                    Some(SyntaxKind::TILDE) => self
+                        .dunder_call(&operand, "__invert__", &[])
+                        .unwrap_or_else(|| self.widen(operand.clone())),
                     _ => Type::Unknown,
                 }
             }
             ast::Expr::Binary(b) => {
-                let lhs = b.lhs().map(|l| self.type_of_expr(file, &l)).unwrap_or(Type::Unknown);
-                let rhs = b.rhs().map(|r| self.type_of_expr(file, &r)).unwrap_or(Type::Unknown);
-                let Some(op) = b.op() else { return Type::Unknown };
+                let lhs = b
+                    .lhs()
+                    .map(|l| self.type_of_expr(file, &l))
+                    .unwrap_or(Type::Unknown);
+                let rhs = b
+                    .rhs()
+                    .map(|r| self.type_of_expr(file, &r))
+                    .unwrap_or(Type::Unknown);
+                let Some(op) = b.op() else {
+                    return Type::Unknown;
+                };
                 self.binary_op(op.kind(), &lhs, &rhs)
             }
             ast::Expr::BoolOp(b) => {
-                let ts: Vec<Type> = b.operands().map(|o| self.widen(self.type_of_expr(file, &o))).collect();
+                let ts: Vec<Type> = b
+                    .operands()
+                    .map(|o| self.widen(self.type_of_expr(file, &o)))
+                    .collect();
                 Type::union(ts)
             }
             ast::Expr::Compare(_) | ast::Expr::Not(_) => self.instance_of("bool"),
-            ast::Expr::Conditional(c) => Type::union(vec![c.true_expr().map(|e| self.widen(self.type_of_expr(file, &e))).unwrap_or(Type::Unknown), c.false_expr().map(|e| self.widen(self.type_of_expr(file, &e))).unwrap_or(Type::Unknown)]),
-            ast::Expr::Named(n) => n.value().map(|v| self.type_of_expr(file, &v)).unwrap_or(Type::Unknown),
+            ast::Expr::Conditional(c) => Type::union(vec![
+                c.true_expr()
+                    .map(|e| self.widen(self.type_of_expr(file, &e)))
+                    .unwrap_or(Type::Unknown),
+                c.false_expr()
+                    .map(|e| self.widen(self.type_of_expr(file, &e)))
+                    .unwrap_or(Type::Unknown),
+            ]),
+            ast::Expr::Named(n) => n
+                .value()
+                .map(|v| self.type_of_expr(file, &v))
+                .unwrap_or(Type::Unknown),
             ast::Expr::Await(a) => {
-                let inner = a.expr().map(|e| self.type_of_expr(file, &e)).unwrap_or(Type::Unknown);
+                let inner = a
+                    .expr()
+                    .map(|e| self.type_of_expr(file, &e))
+                    .unwrap_or(Type::Unknown);
                 self.await_type(&inner)
             }
             ast::Expr::Lambda(l) => {
-                let params = l.params().map(|p| self.params_from_list(file, &p, None, false)).unwrap_or_default();
-                let ret = l.body().map(|b| self.widen(self.type_of_expr(file, &b))).unwrap_or(Type::Unknown);
-                Type::Function(Arc::new(Signature { params, ret, is_async: false, def: None, docstring: None, ret_inferred: true }))
+                let params = l
+                    .params()
+                    .map(|p| self.params_from_list(file, &p, None, false))
+                    .unwrap_or_default();
+                let ret = l
+                    .body()
+                    .map(|b| self.widen(self.type_of_expr(file, &b)))
+                    .unwrap_or(Type::Unknown);
+                Type::Function(Arc::new(Signature {
+                    params,
+                    ret,
+                    is_async: false,
+                    def: None,
+                    docstring: None,
+                    ret_inferred: true,
+                }))
             }
             ast::Expr::Slice(_) => self.instance_of("slice"),
             ast::Expr::Star(_) | ast::Expr::Yield(_) | ast::Expr::YieldFrom(_) => Type::Unknown,
@@ -818,21 +1243,34 @@ impl<'a> Inferer<'a> {
 
     fn element_type(&self, file: &Arc<FileInfo>, e: &ast::Expr) -> Type {
         match e {
-            ast::Expr::Star(s) => s.expr().map(|inner| self.iter_type(&self.type_of_expr(file, &inner))).unwrap_or(Type::Unknown),
+            ast::Expr::Star(s) => s
+                .expr()
+                .map(|inner| self.iter_type(&self.type_of_expr(file, &inner)))
+                .unwrap_or(Type::Unknown),
             other => self.widen(self.type_of_expr(file, other)),
         }
     }
 
     fn container(&self, name: &str, elems: Vec<Type>) -> Type {
         let elem = Type::union(elems);
-        Type::Instance(self.builtin_class(name).unwrap_or_else(unknown_class), vec![elem])
+        Type::Instance(
+            self.builtin_class(name).unwrap_or_else(unknown_class),
+            vec![elem],
+        )
     }
 
     fn subscript_args(&self, file: &Arc<FileInfo>, s: &ast::SubscriptExpr) -> Vec<Type> {
         match s.index() {
-            Some(idx) if idx.kind() == SyntaxKind::SLICE_LIST => idx.children().filter_map(ast::Expr::cast).map(|e| self.annotation_type(file, &e)).collect(),
+            Some(idx) if idx.kind() == SyntaxKind::SLICE_LIST => idx
+                .children()
+                .filter_map(ast::Expr::cast)
+                .map(|e| self.annotation_type(file, &e))
+                .collect(),
             Some(idx) => match ast::Expr::cast(idx) {
-                Some(ast::Expr::Tuple(t)) => t.elements().map(|e| self.annotation_type(file, &e)).collect(),
+                Some(ast::Expr::Tuple(t)) => t
+                    .elements()
+                    .map(|e| self.annotation_type(file, &e))
+                    .collect(),
                 Some(e) => vec![self.annotation_type(file, &e)],
                 None => Vec::new(),
             },
@@ -849,9 +1287,13 @@ impl<'a> Inferer<'a> {
                 }
                 _ => Type::union(ts.clone()),
             },
-            Type::Union(ts) => Type::union(ts.iter().map(|t| self.subscript_result(t, index)).collect()),
+            Type::Union(ts) => {
+                Type::union(ts.iter().map(|t| self.subscript_result(t, index)).collect())
+            }
             Type::Literal(_) => self.subscript_result(&self.widen(base.clone()), index),
-            _ => self.dunder_call(base, "__getitem__", std::slice::from_ref(index)).unwrap_or(Type::Unknown),
+            _ => self
+                .dunder_call(base, "__getitem__", std::slice::from_ref(index))
+                .unwrap_or(Type::Unknown),
         }
     }
 
@@ -873,7 +1315,9 @@ impl<'a> Inferer<'a> {
             _ => return Type::Unknown,
         };
         // Constant folding for small ints / string concatenation keeps literal types.
-        if let (Type::Literal(LiteralValue::Int(a)), Type::Literal(LiteralValue::Int(b))) = (lhs, rhs) {
+        if let (Type::Literal(LiteralValue::Int(a)), Type::Literal(LiteralValue::Int(b))) =
+            (lhs, rhs)
+        {
             let v = match op {
                 SyntaxKind::PLUS => a.checked_add(*b),
                 SyntaxKind::MINUS => a.checked_sub(*b),
@@ -884,7 +1328,9 @@ impl<'a> Inferer<'a> {
                 return Type::Literal(LiteralValue::Int(v));
             }
         }
-        if let (Type::Literal(LiteralValue::Str(a)), Type::Literal(LiteralValue::Str(b))) = (lhs, rhs) {
+        if let (Type::Literal(LiteralValue::Str(a)), Type::Literal(LiteralValue::Str(b))) =
+            (lhs, rhs)
+        {
             if op == SyntaxKind::PLUS {
                 return Type::Literal(LiteralValue::Str(SmolStr::new(format!("{a}{b}"))));
             }
@@ -911,20 +1357,39 @@ impl<'a> Inferer<'a> {
         }
         // Type-expression unions: `int | None` as a runtime value.
         if op == SyntaxKind::PIPE && matches!(l, Type::Class(..) | Type::None) {
-            return Type::Class(self.builtin_class("type").unwrap_or_else(unknown_class), vec![]);
+            return Type::Class(
+                self.builtin_class("type").unwrap_or_else(unknown_class),
+                vec![],
+            );
         }
         Type::Unknown
     }
 
     /// The value `x op= v` binds: `x.__iop__(v)`, else `x op v` (with the
     /// reflected operator); `old`, the value read, when neither is known.
-    fn aug_assign_result(&self, file: &Arc<FileInfo>, b: &crate::scope::Binding, old: Type) -> Type {
+    fn aug_assign_result(
+        &self,
+        file: &Arc<FileInfo>,
+        b: &crate::scope::Binding,
+        old: Type,
+    ) -> Type {
         use SyntaxKind as K;
         if old.is_unknown() {
             return old;
         }
-        let Some(stmt) = node_with_range(&file.parse.syntax_node(), b.node_range, |n| n.kind() == K::AUG_ASSIGN_STMT) else { return old };
-        let Some(op) = stmt.children_with_tokens().filter_map(|e| e.into_token()).map(|t| t.kind()).find(|k| k.is_augmented_assign_op()) else { return old };
+        let Some(stmt) = node_with_range(&file.parse.syntax_node(), b.node_range, |n| {
+            n.kind() == K::AUG_ASSIGN_STMT
+        }) else {
+            return old;
+        };
+        let Some(op) = stmt
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .map(|t| t.kind())
+            .find(|k| k.is_augmented_assign_op())
+        else {
+            return old;
+        };
         let (binary, inplace) = match op {
             K::PLUS_EQ => (K::PLUS, "__iadd__"),
             K::MINUS_EQ => (K::MINUS, "__isub__"),
@@ -941,11 +1406,26 @@ impl<'a> Inferer<'a> {
             K::SHR_EQ => (K::SHR, "__irshift__"),
             _ => return old,
         };
-        let Some(rhs) = b.value.map(|v| self.type_of_range(file, v)) else { return old };
+        let Some(rhs) = b.value.map(|v| self.type_of_range(file, v)) else {
+            return old;
+        };
         let lhs = self.widen(old.clone());
-        let inplace_result = if matches!(lhs, Type::Union(_)) { None } else { self.dunder_call_checked(&lhs, inplace, std::slice::from_ref(&self.widen(rhs.clone()))).filter(|t| !t.is_unknown()) };
+        let inplace_result = if matches!(lhs, Type::Union(_)) {
+            None
+        } else {
+            self.dunder_call_checked(
+                &lhs,
+                inplace,
+                std::slice::from_ref(&self.widen(rhs.clone())),
+            )
+            .filter(|t| !t.is_unknown())
+        };
         let result = inplace_result.unwrap_or_else(|| self.binary_op(binary, &lhs, &rhs));
-        if result.is_unknown() { old } else { self.widen(result) }
+        if result.is_unknown() {
+            old
+        } else {
+            self.widen(result)
+        }
     }
 
     fn dunder_call(&self, recv: &Type, name: &str, args: &[Type]) -> Option<Type> {
@@ -971,14 +1451,29 @@ impl<'a> Inferer<'a> {
 
     pub fn await_type(&self, t: &Type) -> Type {
         match t {
-            Type::Instance(c, args) if matches!(c.name.as_str(), "Coroutine" | "CoroutineType") && args.len() == 3 => args[2].clone(),
-            Type::Instance(c, args) if matches!(c.name.as_str(), "Awaitable" | "Future" | "Task" | "Generator") && !args.is_empty() => {
-                if c.name == "Generator" { args.last().cloned().unwrap_or(Type::Unknown) } else { args[0].clone() }
+            Type::Instance(c, args)
+                if matches!(c.name.as_str(), "Coroutine" | "CoroutineType") && args.len() == 3 =>
+            {
+                args[2].clone()
+            }
+            Type::Instance(c, args)
+                if matches!(
+                    c.name.as_str(),
+                    "Awaitable" | "Future" | "Task" | "Generator"
+                ) && !args.is_empty() =>
+            {
+                if c.name == "Generator" {
+                    args.last().cloned().unwrap_or(Type::Unknown)
+                } else {
+                    args[0].clone()
+                }
             }
             Type::Union(ts) => Type::union(ts.iter().map(|t| self.await_type(t)).collect()),
             Type::Unknown | Type::Any => t.clone(),
             other => match self.dunder_call(other, "__await__", &[]) {
-                Some(Type::Instance(g, args)) if g.name == "Generator" && args.len() == 3 => args[2].clone(),
+                Some(Type::Instance(g, args)) if g.name == "Generator" && args.len() == 3 => {
+                    args[2].clone()
+                }
                 _ => Type::Unknown,
             },
         }
@@ -990,21 +1485,60 @@ impl<'a> Inferer<'a> {
             Type::Tuple(ts) => Type::union(ts.clone()),
             Type::Literal(LiteralValue::Str(_)) => self.instance_of("str"),
             Type::Literal(LiteralValue::Bytes(_)) => self.instance_of("int"),
-            Type::Instance(c, args) if c.name == "str" && args.is_empty() => self.instance_of("str"),
-            Type::Instance(c, args) if matches!(c.name.as_str(), "list" | "set" | "frozenset" | "deque" | "Iterator" | "Iterable" | "Sequence" | "MutableSequence" | "Collection" | "AbstractSet" | "KeysView" | "ValuesView" | "Generator") && args.len() == 1 || matches!(c.name.as_str(), "Generator") && !args.is_empty() => args[0].clone(),
-            Type::Instance(c, args) if matches!(c.name.as_str(), "dict" | "Mapping" | "MutableMapping" | "defaultdict" | "OrderedDict") && args.len() == 2 => args[0].clone(),
-            Type::Instance(c, args) if c.name == "tuple" && args.len() > 1 => Type::union(args.clone()),
-            Type::Instance(c, args) if c.name == "range" && args.is_empty() => self.instance_of("int"),
+            Type::Instance(c, args) if c.name == "str" && args.is_empty() => {
+                self.instance_of("str")
+            }
+            Type::Instance(c, args)
+                if matches!(
+                    c.name.as_str(),
+                    "list"
+                        | "set"
+                        | "frozenset"
+                        | "deque"
+                        | "Iterator"
+                        | "Iterable"
+                        | "Sequence"
+                        | "MutableSequence"
+                        | "Collection"
+                        | "AbstractSet"
+                        | "KeysView"
+                        | "ValuesView"
+                        | "Generator"
+                ) && args.len() == 1
+                    || matches!(c.name.as_str(), "Generator") && !args.is_empty() =>
+            {
+                args[0].clone()
+            }
+            Type::Instance(c, args)
+                if matches!(
+                    c.name.as_str(),
+                    "dict" | "Mapping" | "MutableMapping" | "defaultdict" | "OrderedDict"
+                ) && args.len() == 2 =>
+            {
+                args[0].clone()
+            }
+            Type::Instance(c, args) if c.name == "tuple" && args.len() > 1 => {
+                Type::union(args.clone())
+            }
+            Type::Instance(c, args) if c.name == "range" && args.is_empty() => {
+                self.instance_of("int")
+            }
             Type::Union(ts) => Type::union(ts.iter().map(|t| self.iter_type(t)).collect()),
             Type::Unknown | Type::Any => t.clone(),
             other => {
-                let it = self.dunder_call(other, "__iter__", &[]).unwrap_or(Type::Unknown);
+                let it = self
+                    .dunder_call(other, "__iter__", &[])
+                    .unwrap_or(Type::Unknown);
                 if it.is_unknown() {
                     return Type::Unknown;
                 }
                 match &it {
-                    Type::Instance(c, args) if c.name == "Iterator" && args.len() == 1 => args[0].clone(),
-                    _ => self.dunder_call(&it, "__next__", &[]).unwrap_or(Type::Unknown),
+                    Type::Instance(c, args) if c.name == "Iterator" && args.len() == 1 => {
+                        args[0].clone()
+                    }
+                    _ => self
+                        .dunder_call(&it, "__next__", &[])
+                        .unwrap_or(Type::Unknown),
                 }
             }
         }
@@ -1015,15 +1549,30 @@ impl<'a> Inferer<'a> {
     /// Inferred positional, generator and named argument types for a call.
     /// Unpacked `*args` and `**kwargs` are omitted, as their arity and names
     /// may be unknown. The result can be passed to overload selection.
-    pub fn call_args(&self, file: &Arc<FileInfo>, c: &ast::CallExpr) -> (Vec<Type>, Vec<(SmolStr, Type)>) {
+    pub fn call_args(
+        &self,
+        file: &Arc<FileInfo>,
+        c: &ast::CallExpr,
+    ) -> (Vec<Type>, Vec<(SmolStr, Type)>) {
         let mut pos = Vec::new();
         let mut kw = Vec::new();
         if let Some(args) = c.arg_list() {
             for a in args.args() {
                 match &a {
-                    ast::AnyArg::Positional(p) => pos.push(p.expr().map(|e| self.type_of_expr(file, &e)).unwrap_or(Type::Unknown)),
-                    ast::AnyArg::Keyword(k) => kw.push((SmolStr::new(k.name_text()), k.value().map(|e| self.type_of_expr(file, &e)).unwrap_or(Type::Unknown))),
-                    ast::AnyArg::Generator(g) => pos.push(self.type_of_expr(file, &ast::Expr::Generator(g.clone()))),
+                    ast::AnyArg::Positional(p) => pos.push(
+                        p.expr()
+                            .map(|e| self.type_of_expr(file, &e))
+                            .unwrap_or(Type::Unknown),
+                    ),
+                    ast::AnyArg::Keyword(k) => kw.push((
+                        SmolStr::new(k.name_text()),
+                        k.value()
+                            .map(|e| self.type_of_expr(file, &e))
+                            .unwrap_or(Type::Unknown),
+                    )),
+                    ast::AnyArg::Generator(g) => {
+                        pos.push(self.type_of_expr(file, &ast::Expr::Generator(g.clone())))
+                    }
                     _ => {}
                 }
             }
@@ -1034,7 +1583,9 @@ impl<'a> Inferer<'a> {
     /// Result type of calling `callee` with the given argument types.
     pub fn call_result(&self, callee: &Type, pos: &[Type], kw: &[(SmolStr, Type)]) -> Type {
         match callee {
-            Type::Function(sig) | Type::BoundMethod(sig, _) | Type::Callable(sig) => self.apply_signature(sig, pos, kw),
+            Type::Function(sig) | Type::BoundMethod(sig, _) | Type::Callable(sig) => {
+                self.apply_signature(sig, pos, kw)
+            }
             Type::Overloaded(sigs) => {
                 let sig = self.select_overload(sigs, pos, kw);
                 self.apply_signature(&sig, pos, kw)
@@ -1058,18 +1609,28 @@ impl<'a> Inferer<'a> {
                                     Type::Overloaded(v) => v.clone(),
                                     other => other.signature().cloned().into_iter().collect(),
                                 };
-                                if let Some(sig) = sigs.first().map(|_| self.select_overload(&sigs, pos, kw)) {
+                                if let Some(sig) =
+                                    sigs.first().map(|_| self.select_overload(&sigs, pos, kw))
+                                {
                                     self.solve_typevars(&sig.params, pos, kw, &mut subst);
                                 }
                             }
-                            args = info.type_params.iter().map(|p| subst.get(p).cloned().unwrap_or(Type::Unknown)).collect();
+                            args = info
+                                .type_params
+                                .iter()
+                                .map(|p| subst.get(p).cloned().unwrap_or(Type::Unknown))
+                                .collect();
                         }
                     }
                 }
                 Type::Instance(c.clone(), args)
             }
-            Type::Instance(..) | Type::SelfType(_) => self.dunder_call(callee, "__call__", pos).unwrap_or(Type::Unknown),
-            Type::Union(ts) => Type::union(ts.iter().map(|t| self.call_result(t, pos, kw)).collect()),
+            Type::Instance(..) | Type::SelfType(_) => self
+                .dunder_call(callee, "__call__", pos)
+                .unwrap_or(Type::Unknown),
+            Type::Union(ts) => {
+                Type::union(ts.iter().map(|t| self.call_result(t, pos, kw)).collect())
+            }
             Type::Any => Type::Any,
             _ => Type::Unknown,
         }
@@ -1090,15 +1651,34 @@ impl<'a> Inferer<'a> {
         ret.substitute(&|_| Some(Type::Unknown))
     }
 
-    fn solve_typevars(&self, params: &[Param], pos: &[Type], kw: &[(SmolStr, Type)], subst: &mut FxHashMap<SmolStr, Type>) {
+    fn solve_typevars(
+        &self,
+        params: &[Param],
+        pos: &[Type],
+        kw: &[(SmolStr, Type)],
+        subst: &mut FxHashMap<SmolStr, Type>,
+    ) {
         let mut pos_iter = pos.iter();
         for p in params {
             let arg = match p.kind {
-                ParamKind::PositionalOnly | ParamKind::Normal => pos_iter.next().cloned().or_else(|| kw.iter().find(|(n, _)| *n == p.name).map(|(_, t)| t.clone())),
-                ParamKind::KeywordOnly => kw.iter().find(|(n, _)| *n == p.name).map(|(_, t)| t.clone()),
+                ParamKind::PositionalOnly | ParamKind::Normal => {
+                    pos_iter.next().cloned().or_else(|| {
+                        kw.iter()
+                            .find(|(n, _)| *n == p.name)
+                            .map(|(_, t)| t.clone())
+                    })
+                }
+                ParamKind::KeywordOnly => kw
+                    .iter()
+                    .find(|(n, _)| *n == p.name)
+                    .map(|(_, t)| t.clone()),
                 ParamKind::VarArgs => {
                     let rest: Vec<Type> = pos_iter.by_ref().cloned().collect();
-                    if rest.is_empty() { None } else { Some(Type::union(rest)) }
+                    if rest.is_empty() {
+                        None
+                    } else {
+                        Some(Type::union(rest))
+                    }
                 }
                 ParamKind::KwArgs => None,
             };
@@ -1136,7 +1716,9 @@ impl<'a> Inferer<'a> {
                     }
                 }
             }
-            (Type::Instance(pc, pargs), Type::Tuple(ts)) if pc.name == "tuple" || pc.name == "Iterable" || pc.name == "Sequence" => {
+            (Type::Instance(pc, pargs), Type::Tuple(ts))
+                if pc.name == "tuple" || pc.name == "Iterable" || pc.name == "Sequence" =>
+            {
                 if let Some(p) = pargs.first() {
                     self.unify(p, &Type::union(ts.clone()), subst);
                 }
@@ -1153,7 +1735,10 @@ impl<'a> Inferer<'a> {
                     }
                 }
             }
-            (Type::Callable(psig) | Type::Function(psig), Type::Function(asig) | Type::BoundMethod(asig, _) | Type::Callable(asig)) => {
+            (
+                Type::Callable(psig) | Type::Function(psig),
+                Type::Function(asig) | Type::BoundMethod(asig, _) | Type::Callable(asig),
+            ) => {
                 for (p, a) in psig.params.iter().zip(&asig.params) {
                     self.unify(&p.ty, &a.ty, subst);
                 }
@@ -1174,23 +1759,44 @@ impl<'a> Inferer<'a> {
                     self.unify(p, a, subst);
                 }
             }
-            (Type::Class(pc, pargs), Type::Class(ac, _)) if pc.name == "type" && pargs.len() == 1 => {
+            (Type::Class(pc, pargs), Type::Class(ac, _))
+                if pc.name == "type" && pargs.len() == 1 =>
+            {
                 self.unify(&pargs[0], &Type::Instance(ac.clone(), vec![]), subst);
             }
             _ => {}
         }
     }
 
-    fn select_overload(&self, sigs: &[Arc<Signature>], pos: &[Type], kw: &[(SmolStr, Type)]) -> Arc<Signature> {
+    fn select_overload(
+        &self,
+        sigs: &[Arc<Signature>],
+        pos: &[Type],
+        kw: &[(SmolStr, Type)],
+    ) -> Arc<Signature> {
         for sig in sigs {
             if self.arguments_fit(sig, pos, kw) {
                 return sig.clone();
             }
         }
-        sigs.last().cloned().unwrap_or_else(|| Arc::new(Signature { params: vec![], ret: Type::Unknown, is_async: false, def: None, docstring: None, ret_inferred: false }))
+        sigs.last().cloned().unwrap_or_else(|| {
+            Arc::new(Signature {
+                params: vec![],
+                ret: Type::Unknown,
+                is_async: false,
+                def: None,
+                docstring: None,
+                ret_inferred: false,
+            })
+        })
     }
 
-    pub(crate) fn arguments_fit(&self, sig: &Signature, pos: &[Type], kw: &[(SmolStr, Type)]) -> bool {
+    pub(crate) fn arguments_fit(
+        &self,
+        sig: &Signature,
+        pos: &[Type],
+        kw: &[(SmolStr, Type)],
+    ) -> bool {
         let mut pos_iter = pos.iter();
         let has_varargs = sig.params.iter().any(|p| p.kind == ParamKind::VarArgs);
         for p in &sig.params {
@@ -1209,7 +1815,9 @@ impl<'a> Inferer<'a> {
                                     return false;
                                 }
                             }
-                            None if !p.has_default && p.kind != ParamKind::PositionalOnly => return false,
+                            None if !p.has_default && p.kind != ParamKind::PositionalOnly => {
+                                return false
+                            }
                             None if !p.has_default => return false,
                             None => {}
                         }
@@ -1243,21 +1851,44 @@ impl<'a> Inferer<'a> {
     /// Loose assignability used for overload selection.
     pub fn is_compatible(&self, arg: &Type, param: &Type) -> bool {
         match (arg, param) {
-            (_, Type::Unknown | Type::Any | Type::TypeVar(_)) | (Type::Unknown | Type::Any, _) => true,
+            (_, Type::Unknown | Type::Any | Type::TypeVar(_)) | (Type::Unknown | Type::Any, _) => {
+                true
+            }
             (_, Type::Union(ps)) => ps.iter().any(|p| self.is_compatible(arg, p)),
             (Type::Union(ts), _) => ts.iter().all(|t| self.is_compatible(t, param)),
             (Type::None, Type::None) => true,
             (Type::None, Type::Instance(c, _)) => c.name == "object" || c.name == "NoneType",
             (Type::Literal(a), Type::Literal(b)) => a == b,
-            (Type::Literal(l), p) => self.is_compatible(&self.instance_of(literal_class_name(l)), p),
-            (Type::Tuple(_), Type::Instance(c, _)) => matches!(c.name.as_str(), "tuple" | "Sequence" | "Iterable" | "Collection" | "object" | "Container" | "Reversible" | "SupportsLenAndGetItem"),
+            (Type::Literal(l), p) => {
+                self.is_compatible(&self.instance_of(literal_class_name(l)), p)
+            }
+            (Type::Tuple(_), Type::Instance(c, _)) => matches!(
+                c.name.as_str(),
+                "tuple"
+                    | "Sequence"
+                    | "Iterable"
+                    | "Collection"
+                    | "object"
+                    | "Container"
+                    | "Reversible"
+                    | "SupportsLenAndGetItem"
+            ),
             (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len(),
-            (Type::Instance(ac, _), Type::Instance(pc, _)) | (Type::SelfType(ac), Type::Instance(pc, _)) => {
+            (Type::Instance(ac, _), Type::Instance(pc, _))
+            | (Type::SelfType(ac), Type::Instance(pc, _)) => {
                 if ac == pc || pc.name == "object" {
                     return true;
                 }
                 // Numeric tower.
-                if matches!((ac.name.as_str(), pc.name.as_str()), ("int", "float") | ("int", "complex") | ("float", "complex") | ("bool", "int") | ("bool", "float") | ("bool", "complex")) {
+                if matches!(
+                    (ac.name.as_str(), pc.name.as_str()),
+                    ("int", "float")
+                        | ("int", "complex")
+                        | ("float", "complex")
+                        | ("bool", "int")
+                        | ("bool", "float")
+                        | ("bool", "complex")
+                ) {
                     return true;
                 }
                 if self.mro(ac).iter().any(|c| c == pc) {
@@ -1266,16 +1897,40 @@ impl<'a> Inferer<'a> {
                 // Structural check for protocols: every method of the protocol must exist.
                 if let Some(info) = self.class_info(pc) {
                     if info.is_protocol {
-                        return info.members.values().filter(|m| m.kind == MemberKind::Method && !m.name.starts_with("__init") && m.name != "__class_getitem__").all(|m| self.lookup_member(arg, &m.name).is_some());
+                        return info
+                            .members
+                            .values()
+                            .filter(|m| {
+                                m.kind == MemberKind::Method
+                                    && !m.name.starts_with("__init")
+                                    && m.name != "__class_getitem__"
+                            })
+                            .all(|m| self.lookup_member(arg, &m.name).is_some());
                     }
                 }
                 false
             }
-            (Type::Class(..), Type::Instance(pc, _)) => matches!(pc.name.as_str(), "type" | "object" | "Callable") || self.class_info(pc).is_some_and(|i| i.is_protocol),
-            (Type::Class(ac, _), Type::Class(pc, _)) => ac == pc || self.mro(ac).iter().any(|c| c == pc),
-            (Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_), Type::Callable(_) | Type::Function(_)) => true,
-            (Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_), Type::Instance(pc, _)) => matches!(pc.name.as_str(), "object" | "function" | "Callable") || self.class_info(pc).is_some_and(|i| i.is_protocol),
-            (Type::Module(_), Type::Instance(pc, _)) => matches!(pc.name.as_str(), "object" | "ModuleType"),
+            (Type::Class(..), Type::Instance(pc, _)) => {
+                matches!(pc.name.as_str(), "type" | "object" | "Callable")
+                    || self.class_info(pc).is_some_and(|i| i.is_protocol)
+            }
+            (Type::Class(ac, _), Type::Class(pc, _)) => {
+                ac == pc || self.mro(ac).iter().any(|c| c == pc)
+            }
+            (
+                Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_),
+                Type::Callable(_) | Type::Function(_),
+            ) => true,
+            (
+                Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_),
+                Type::Instance(pc, _),
+            ) => {
+                matches!(pc.name.as_str(), "object" | "function" | "Callable")
+                    || self.class_info(pc).is_some_and(|i| i.is_protocol)
+            }
+            (Type::Module(_), Type::Instance(pc, _)) => {
+                matches!(pc.name.as_str(), "object" | "ModuleType")
+            }
             _ => false,
         }
     }
@@ -1287,9 +1942,14 @@ impl<'a> Inferer<'a> {
             return Some(i.clone());
         }
         let file = self.db.file(c.file)?;
-        let class = node_with_range(&file.parse.syntax_node(), c.range, |n| n.kind() == SyntaxKind::CLASS_DEF).and_then(ast::ClassDef::cast)?;
+        let class = node_with_range(&file.parse.syntax_node(), c.range, |n| {
+            n.kind() == SyntaxKind::CLASS_DEF
+        })
+        .and_then(ast::ClassDef::cast)?;
         let info = Arc::new(ClassInfo::new(&file, &class)?);
-        self.class_cache.borrow_mut().insert(c.clone(), info.clone());
+        self.class_cache
+            .borrow_mut()
+            .insert(c.clone(), info.clone());
         Some(info)
     }
 
@@ -1303,32 +1963,52 @@ impl<'a> Inferer<'a> {
     /// [`Self::has_unknown_base`], also accepting the special-form bases named in `ignore`.
     pub fn has_unknown_base_ignoring(&self, c: &ClassRef, ignore: &[&str]) -> bool {
         self.mro(c).iter().any(|cls| {
-            let (Some(info), Some(file)) = (self.class_info(cls), self.db.file(cls.file)) else { return false };
+            let (Some(info), Some(file)) = (self.class_info(cls), self.db.file(cls.file)) else {
+                return false;
+            };
             let root = file.parse.syntax_node();
             info.base_exprs.iter().any(|r| {
-                let Some(expr) = node_with_range(&root, *r, |a| ast::Expr::can_cast(a.kind())).and_then(ast::Expr::cast) else { return false };
+                let Some(expr) = node_with_range(&root, *r, |a| ast::Expr::can_cast(a.kind()))
+                    .and_then(ast::Expr::cast)
+                else {
+                    return false;
+                };
                 // `Generic[T]` / `Protocol[T]` markers are declared as special forms in typeshed.
                 let head = match &expr {
-                    ast::Expr::Subscript(s) => s.object().map(|o| o.syntax().text().to_string()).unwrap_or_default(),
+                    ast::Expr::Subscript(s) => s
+                        .object()
+                        .map(|o| o.syntax().text().to_string())
+                        .unwrap_or_default(),
                     other => other.syntax().text().to_string(),
                 };
                 let last = head.rsplit('.').next().unwrap_or("");
                 if matches!(last, "Generic" | "Protocol") || ignore.contains(&last) {
                     return false;
                 }
-                !matches!(self.annotation_type(&file, &expr), Type::Instance(..) | Type::Class(..))
+                !matches!(
+                    self.annotation_type(&file, &expr),
+                    Type::Instance(..) | Type::Class(..)
+                )
             })
         })
     }
 
     /// Direct bases as `(class, type args)`; unknown bases are skipped.
     fn direct_bases(&self, c: &ClassRef) -> Vec<(ClassRef, Vec<Type>)> {
-        let Some(info) = self.class_info(c) else { return Vec::new() };
-        let Some(file) = self.db.file(c.file) else { return Vec::new() };
+        let Some(info) = self.class_info(c) else {
+            return Vec::new();
+        };
+        let Some(file) = self.db.file(c.file) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for r in &info.base_exprs {
             let root = file.parse.syntax_node();
-            let Some(expr) = node_with_range(&root, *r, |a| ast::Expr::can_cast(a.kind())).and_then(ast::Expr::cast) else { continue };
+            let Some(expr) = node_with_range(&root, *r, |a| ast::Expr::can_cast(a.kind()))
+                .and_then(ast::Expr::cast)
+            else {
+                continue;
+            };
             // Skip Generic[...] / Protocol[...] marker bases but keep real classes.
             let text = expr.syntax().text().to_string();
             if text.starts_with("Generic[") || text == "Generic" {
@@ -1349,9 +2029,12 @@ impl<'a> Inferer<'a> {
             return m.clone();
         }
         // Guard against cycles while computing.
-        self.mro_cache.borrow_mut().insert(c.clone(), Arc::new(vec![c.clone()]));
+        self.mro_cache
+            .borrow_mut()
+            .insert(c.clone(), Arc::new(vec![c.clone()]));
         let bases = self.direct_bases(c);
-        let base_mros: Vec<Vec<ClassRef>> = bases.iter().map(|(b, _)| (*self.mro(b)).clone()).collect();
+        let base_mros: Vec<Vec<ClassRef>> =
+            bases.iter().map(|(b, _)| (*self.mro(b)).clone()).collect();
         let mut mro = c3_merge(c.clone(), base_mros);
         if let Some(obj) = self.builtin_class("object") {
             if !mro.contains(&obj) {
@@ -1370,13 +2053,25 @@ impl<'a> Inferer<'a> {
         arg_map.insert(c.clone(), args.to_vec());
         for cls in mro.iter() {
             let own_args = arg_map.get(cls).cloned().unwrap_or_default();
-            let params = self.class_info(cls).map(|i| i.type_params.clone()).unwrap_or_default();
-            let subst = |n: &str| params.iter().position(|p| p == n).and_then(|i| own_args.get(i).cloned());
+            let params = self
+                .class_info(cls)
+                .map(|i| i.type_params.clone())
+                .unwrap_or_default();
+            let subst = |n: &str| {
+                params
+                    .iter()
+                    .position(|p| p == n)
+                    .and_then(|i| own_args.get(i).cloned())
+            };
             for (b, bargs) in self.direct_bases(cls) {
-                arg_map.entry(b).or_insert_with(|| bargs.iter().map(|a| a.substitute(&subst)).collect());
+                arg_map
+                    .entry(b)
+                    .or_insert_with(|| bargs.iter().map(|a| a.substitute(&subst)).collect());
             }
         }
-        mro.iter().map(|cls| (cls.clone(), arg_map.get(cls).cloned().unwrap_or_default())).collect()
+        mro.iter()
+            .map(|cls| (cls.clone(), arg_map.get(cls).cloned().unwrap_or_default()))
+            .collect()
     }
 
     /// Looks up an attribute on any type.
@@ -1384,7 +2079,9 @@ impl<'a> Inferer<'a> {
         match ty {
             Type::Module(fid) => {
                 let m = self.db.file(*fid)?;
-                let attr = self.resolve_in_module(&m, name, 0).map(|def| self.type_of_binding(&def.file, def.binding));
+                let attr = self
+                    .resolve_in_module(&m, name, 0)
+                    .map(|def| self.type_of_binding(&def.file, def.binding));
                 if let Some(t) = &attr {
                     if !t.is_unknown() {
                         return Some(t.clone());
@@ -1399,7 +2096,9 @@ impl<'a> Inferer<'a> {
                     return attr;
                 }
                 match name {
-                    "__name__" | "__file__" | "__doc__" | "__package__" => Some(self.instance_of("str")),
+                    "__name__" | "__file__" | "__doc__" | "__package__" => {
+                        Some(self.instance_of("str"))
+                    }
                     "__dict__" => Some(self.instance_of("dict")),
                     // PEP 562: a module-level `__getattr__` provides every other
                     // attribute (incomplete stubs, compiled modules, lazy imports).
@@ -1418,12 +2117,25 @@ impl<'a> Inferer<'a> {
             Type::SelfType(c) => self.lookup_in_mro(c, &[], name, true, ty),
             Type::Class(c, args) => self.lookup_in_mro(c, args, name, false, ty).or_else(|| {
                 let meta = self.builtin_class("type")?;
-                self.lookup_in_mro(&meta, &[], name, true, &Type::Instance(meta.clone(), vec![]))
+                self.lookup_in_mro(
+                    &meta,
+                    &[],
+                    name,
+                    true,
+                    &Type::Instance(meta.clone(), vec![]),
+                )
             }),
-            Type::Tuple(_) => self.lookup_member(&Type::Instance(self.builtin_class("tuple")?, vec![Type::Unknown]), name),
+            Type::Tuple(_) => self.lookup_member(
+                &Type::Instance(self.builtin_class("tuple")?, vec![Type::Unknown]),
+                name,
+            ),
             Type::Literal(l) => self.lookup_member(&self.instance_of(literal_class_name(l)), name),
             Type::None => {
-                let nt = self.db.module("types").and_then(|m| self.resolve_in_module(&m, "NoneType", 0)).map(|d| self.type_of_binding(&d.file, d.binding));
+                let nt = self
+                    .db
+                    .module("types")
+                    .and_then(|m| self.resolve_in_module(&m, "NoneType", 0))
+                    .map(|d| self.type_of_binding(&d.file, d.binding));
                 match nt {
                     Some(Type::Class(c, _)) => self.lookup_in_mro(&c, &[], name, true, ty),
                     _ => None,
@@ -1431,18 +2143,34 @@ impl<'a> Inferer<'a> {
             }
             Type::Function(_) | Type::BoundMethod(..) | Type::Callable(_) | Type::Overloaded(_) => {
                 // `@functools.cache` functions also have `cache_clear()` & co.
-                if let Some(found) = ty.signature().and_then(|s| self.function_wrapper(s)).and_then(|w| self.lookup_member(&w, name)) {
+                if let Some(found) = ty
+                    .signature()
+                    .and_then(|s| self.function_wrapper(s))
+                    .and_then(|w| self.lookup_member(&w, name))
+                {
                     return Some(found);
                 }
-                let f = self.db.module("types").and_then(|m| self.resolve_in_module(&m, "FunctionType", 0)).map(|d| self.type_of_binding(&d.file, d.binding));
+                let f = self
+                    .db
+                    .module("types")
+                    .and_then(|m| self.resolve_in_module(&m, "FunctionType", 0))
+                    .map(|d| self.type_of_binding(&d.file, d.binding));
                 match f {
                     Some(Type::Class(c, _)) => self.lookup_in_mro(&c, &[], name, true, ty),
                     _ => None,
                 }
             }
             Type::Union(ts) => {
-                let found: Vec<Type> = ts.iter().filter(|t| !t.is_none()).filter_map(|t| self.lookup_member(t, name)).collect();
-                if found.is_empty() { None } else { Some(Type::union(found)) }
+                let found: Vec<Type> = ts
+                    .iter()
+                    .filter(|t| !t.is_none())
+                    .filter_map(|t| self.lookup_member(t, name))
+                    .collect();
+                if found.is_empty() {
+                    None
+                } else {
+                    Some(Type::union(found))
+                }
             }
             Type::Any => Some(Type::Any),
             Type::Super { after, receiver } => {
@@ -1453,7 +2181,14 @@ impl<'a> Inferer<'a> {
         }
     }
 
-    fn lookup_in_mro(&self, c: &ClassRef, args: &[Type], name: &str, is_instance: bool, receiver: &Type) -> Option<Type> {
+    fn lookup_in_mro(
+        &self,
+        c: &ClassRef,
+        args: &[Type],
+        name: &str,
+        is_instance: bool,
+        receiver: &Type,
+    ) -> Option<Type> {
         self.lookup_in_classes(self.mro_with_args(c, args), name, is_instance, receiver)
     }
 
@@ -1477,13 +2212,25 @@ impl<'a> Inferer<'a> {
 
     /// The type of `super()` / `super(C, obj)` at `call`, when the callee is
     /// the builtin `super` and the class and receiver are known.
-    fn super_call_type(&self, file: &Arc<FileInfo>, call: &ast::CallExpr, callee_ty: &Type) -> Option<Type> {
-        let Type::Class(sc, _) = callee_ty else { return None };
+    fn super_call_type(
+        &self,
+        file: &Arc<FileInfo>,
+        call: &ast::CallExpr,
+        callee_ty: &Type,
+    ) -> Option<Type> {
+        let Type::Class(sc, _) = callee_ty else {
+            return None;
+        };
         if sc.name != "super" || self.builtin_class("super").as_ref() != Some(sc) {
             return None;
         }
-        let args: Vec<ast::Expr> = call.arg_list().map(|a| a.positional().collect()).unwrap_or_default();
-        let receiver_of = |t: Type| matches!(t, Type::Instance(..) | Type::Class(..) | Type::SelfType(_)).then_some(t);
+        let args: Vec<ast::Expr> = call
+            .arg_list()
+            .map(|a| a.positional().collect())
+            .unwrap_or_default();
+        let receiver_of = |t: Type| {
+            matches!(t, Type::Instance(..) | Type::Class(..) | Type::SelfType(_)).then_some(t)
+        };
         match args.as_slice() {
             [] => {
                 // Zero-argument form: the class enclosing the innermost function
@@ -1498,32 +2245,60 @@ impl<'a> Inferer<'a> {
                     }
                 }
                 let after = self.enclosing_class(file, scope)?;
-                let first = *file.scopes.scope(scope).bindings.values().flatten().next()?;
+                let first = *file
+                    .scopes
+                    .scope(scope)
+                    .bindings
+                    .values()
+                    .flatten()
+                    .next()?;
                 if file.scopes.binding(first).kind != BindingKind::Param {
                     return None;
                 }
                 let receiver = receiver_of(self.type_of_binding(file, first))?;
-                Some(Type::Super { after, receiver: Box::new(receiver) })
+                Some(Type::Super {
+                    after,
+                    receiver: Box::new(receiver),
+                })
             }
             [class, obj] => {
-                let Type::Class(after, _) = self.type_of_expr(file, class) else { return None };
-                let receiver = receiver_of(self.type_of_expr(file, obj)).unwrap_or_else(|| Type::Instance(after.clone(), Vec::new()));
-                Some(Type::Super { after, receiver: Box::new(receiver) })
+                let Type::Class(after, _) = self.type_of_expr(file, class) else {
+                    return None;
+                };
+                let receiver = receiver_of(self.type_of_expr(file, obj))
+                    .unwrap_or_else(|| Type::Instance(after.clone(), Vec::new()));
+                Some(Type::Super {
+                    after,
+                    receiver: Box::new(receiver),
+                })
             }
             _ => None,
         }
     }
 
     /// First definition of `name` in `classes` (an MRO or a tail of one).
-    fn lookup_in_classes(&self, classes: Vec<(ClassRef, Vec<Type>)>, name: &str, is_instance: bool, receiver: &Type) -> Option<Type> {
+    fn lookup_in_classes(
+        &self,
+        classes: Vec<(ClassRef, Vec<Type>)>,
+        name: &str,
+        is_instance: bool,
+        receiver: &Type,
+    ) -> Option<Type> {
         for (cls, cls_args) in classes {
-            let Some(info) = self.class_info(&cls) else { continue };
+            let Some(info) = self.class_info(&cls) else {
+                continue;
+            };
             if let Some(m) = info.members.get(name) {
                 if !is_instance && m.kind == MemberKind::InstanceVar && m.value.is_none() {
                     continue;
                 }
                 let params = info.type_params.clone();
-                let subst = move |n: &str| params.iter().position(|p| p == n).and_then(|i| cls_args.get(i).cloned());
+                let subst = move |n: &str| {
+                    params
+                        .iter()
+                        .position(|p| p == n)
+                        .and_then(|i| cls_args.get(i).cloned())
+                };
                 let t = self.member_type(&cls, m, is_instance, receiver)?;
                 return Some(t.substitute(&subst));
             }
@@ -1531,18 +2306,35 @@ impl<'a> Inferer<'a> {
         None
     }
 
-    fn member_type(&self, cls: &ClassRef, m: &Member, is_instance: bool, receiver: &Type) -> Option<Type> {
+    fn member_type(
+        &self,
+        cls: &ClassRef,
+        m: &Member,
+        is_instance: bool,
+        receiver: &Type,
+    ) -> Option<Type> {
         let file = self.db.file(m.file)?;
         match m.kind {
-            MemberKind::Method | MemberKind::StaticMethod | MemberKind::ClassMethod | MemberKind::Property => {
+            MemberKind::Method
+            | MemberKind::StaticMethod
+            | MemberKind::ClassMethod
+            | MemberKind::Property => {
                 let funcs = self.overloads_named(&file, cls, &m.name);
                 if funcs.is_empty() {
                     return None;
                 }
-                let sigs: Vec<Arc<Signature>> = funcs.iter().map(|f| self.decorated_signature(&file, f, self.signature(&file, f, Some(cls)))).collect();
+                let sigs: Vec<Arc<Signature>> = funcs
+                    .iter()
+                    .map(|f| {
+                        self.decorated_signature(&file, f, self.signature(&file, f, Some(cls)))
+                    })
+                    .collect();
                 let bind = |sig: &Arc<Signature>, drop_first: bool| -> Arc<Signature> {
                     if drop_first && !sig.params.is_empty() {
-                        Arc::new(Signature { params: sig.params[1..].to_vec(), ..(**sig).clone() })
+                        Arc::new(Signature {
+                            params: sig.params[1..].to_vec(),
+                            ..(**sig).clone()
+                        })
                     } else {
                         sig.clone()
                     }
@@ -1550,15 +2342,29 @@ impl<'a> Inferer<'a> {
                 let is_new = m.name == "__new__";
                 let result = match m.kind {
                     MemberKind::StaticMethod if !is_new => {
-                        if sigs.len() == 1 { Type::Function(sigs[0].clone()) } else { Type::Overloaded(sigs.clone()) }
+                        if sigs.len() == 1 {
+                            Type::Function(sigs[0].clone())
+                        } else {
+                            Type::Overloaded(sigs.clone())
+                        }
                     }
                     MemberKind::Method | MemberKind::StaticMethod if is_new => {
-                        let bound: Vec<Arc<Signature>> = sigs.iter().map(|s| bind(s, true)).collect();
-                        if bound.len() == 1 { Type::BoundMethod(bound[0].clone(), Box::new(receiver.clone())) } else { Type::Overloaded(bound) }
+                        let bound: Vec<Arc<Signature>> =
+                            sigs.iter().map(|s| bind(s, true)).collect();
+                        if bound.len() == 1 {
+                            Type::BoundMethod(bound[0].clone(), Box::new(receiver.clone()))
+                        } else {
+                            Type::Overloaded(bound)
+                        }
                     }
                     MemberKind::ClassMethod => {
-                        let bound: Vec<Arc<Signature>> = sigs.iter().map(|s| bind(s, true)).collect();
-                        if bound.len() == 1 { Type::BoundMethod(bound[0].clone(), Box::new(receiver.clone())) } else { Type::Overloaded(bound) }
+                        let bound: Vec<Arc<Signature>> =
+                            sigs.iter().map(|s| bind(s, true)).collect();
+                        if bound.len() == 1 {
+                            Type::BoundMethod(bound[0].clone(), Box::new(receiver.clone()))
+                        } else {
+                            Type::Overloaded(bound)
+                        }
                     }
                     MemberKind::Property => {
                         if is_instance {
@@ -1569,8 +2375,13 @@ impl<'a> Inferer<'a> {
                     }
                     _ => {
                         if is_instance {
-                            let bound: Vec<Arc<Signature>> = sigs.iter().map(|s| bind(s, true)).collect();
-                            if bound.len() == 1 { Type::BoundMethod(bound[0].clone(), Box::new(receiver.clone())) } else { Type::Overloaded(bound) }
+                            let bound: Vec<Arc<Signature>> =
+                                sigs.iter().map(|s| bind(s, true)).collect();
+                            if bound.len() == 1 {
+                                Type::BoundMethod(bound[0].clone(), Box::new(receiver.clone()))
+                            } else {
+                                Type::Overloaded(bound)
+                            }
                         } else if sigs.len() == 1 {
                             Type::Function(sigs[0].clone())
                         } else {
@@ -1585,7 +2396,13 @@ impl<'a> Inferer<'a> {
                     other => other.clone(),
                 };
                 let recv_class = receiver.class_ref().cloned();
-                let result = result.substitute(&|n| if n == "Self" { Some(recv_instance.clone()) } else { None });
+                let result = result.substitute(&|n| {
+                    if n == "Self" {
+                        Some(recv_instance.clone())
+                    } else {
+                        None
+                    }
+                });
                 let result = replace_self_type(&result, &recv_instance);
                 let result = match recv_class {
                     Some(rc) if &rc != cls => specialize_self(&result, cls, &rc),
@@ -1605,29 +2422,61 @@ impl<'a> Inferer<'a> {
                     None => (m.kind == MemberKind::InstanceVar).then_some(Type::Unknown),
                 }
             }
-            MemberKind::NestedClass => Some(Type::Class(ClassRef { file: m.file, range: file.scopes.binding(m.binding?).node_range, name: m.name.clone() }, vec![])),
+            MemberKind::NestedClass => Some(Type::Class(
+                ClassRef {
+                    file: m.file,
+                    range: file.scopes.binding(m.binding?).node_range,
+                    name: m.name.clone(),
+                },
+                vec![],
+            )),
         }
     }
 
     /// All `def name` overloads in the class body (in order).
-    fn overloads_named(&self, file: &Arc<FileInfo>, cls: &ClassRef, name: &str) -> Vec<ast::FuncDef> {
+    fn overloads_named(
+        &self,
+        file: &Arc<FileInfo>,
+        cls: &ClassRef,
+        name: &str,
+    ) -> Vec<ast::FuncDef> {
         let root = file.parse.syntax_node();
-        let Some(class) = node_with_range(&root, cls.range, |n| n.kind() == SyntaxKind::CLASS_DEF).and_then(ast::ClassDef::cast) else { return Vec::new() };
+        let Some(class) = node_with_range(&root, cls.range, |n| n.kind() == SyntaxKind::CLASS_DEF)
+            .and_then(ast::ClassDef::cast)
+        else {
+            return Vec::new();
+        };
         let mut out: Vec<ast::FuncDef> = Vec::new();
         // Version/platform branches: in stubs only the live ones (see `static_cond`).
-        let stmts = class.body().map(|b| crate::static_cond::flatten_live(&b, file.static_env.as_ref())).unwrap_or_default();
+        let stmts = class
+            .body()
+            .map(|b| crate::static_cond::flatten_live(&b, file.static_env.as_ref()))
+            .unwrap_or_default();
         for stmt in stmts {
             if let ast::Stmt::FuncDef(f) = stmt {
                 // Property setters/deleters don't define the value type.
-                if f.name_text() != name || f.decorators().any(|d| d.name_text().is_some_and(|n| n.ends_with(".setter") || n.ends_with(".deleter"))) {
+                if f.name_text() != name
+                    || f.decorators().any(|d| {
+                        d.name_text()
+                            .is_some_and(|n| n.ends_with(".setter") || n.ends_with(".deleter"))
+                    })
+                {
                     continue;
                 }
                 out.push(f);
             }
         }
         // Keep only @overload variants if present (drop the implementation).
-        let overloads: Vec<ast::FuncDef> = out.iter().filter(|f| f.has_decorator("overload") || f.has_decorator("typing.overload")).cloned().collect();
-        if overloads.is_empty() { out } else { overloads }
+        let overloads: Vec<ast::FuncDef> = out
+            .iter()
+            .filter(|f| f.has_decorator("overload") || f.has_decorator("typing.overload"))
+            .cloned()
+            .collect();
+        if overloads.is_empty() {
+            out
+        } else {
+            overloads
+        }
     }
 
     /// Members visible on a type (for completion): name → type, nearest class first.
@@ -1638,7 +2487,11 @@ impl<'a> Inferer<'a> {
                 if let Some(m) = self.db.file(*fid) {
                     let scope = m.scopes.module_scope();
                     for (name, ids) in &m.scopes.scope(scope).bindings {
-                        if let Some(id) = ids.iter().rev().find(|id| m.scopes.binding(**id).is_definition()) {
+                        if let Some(id) = ids
+                            .iter()
+                            .rev()
+                            .find(|id| m.scopes.binding(**id).is_definition())
+                        {
                             out.insert(name.clone(), self.type_of_binding(&m, *id));
                         }
                     }
@@ -1655,7 +2508,8 @@ impl<'a> Inferer<'a> {
                     if let Some(info) = self.class_info(&cls) {
                         for (name, _) in &info.members {
                             if !out.contains_key(name) {
-                                if let Some(t) = self.lookup_in_mro(c, args, name, is_instance, ty) {
+                                if let Some(t) = self.lookup_in_mro(c, args, name, is_instance, ty)
+                                {
                                     out.insert(name.clone(), t);
                                 }
                             }
@@ -1674,10 +2528,17 @@ impl<'a> Inferer<'a> {
             Type::Super { after, receiver } => {
                 if let Some((classes, is_instance)) = self.super_mro(after, receiver) {
                     for (cls, _) in &classes {
-                        let Some(info) = self.class_info(cls) else { continue };
+                        let Some(info) = self.class_info(cls) else {
+                            continue;
+                        };
                         for name in info.members.keys() {
                             if !out.contains_key(name) {
-                                if let Some(t) = self.lookup_in_classes(classes.clone(), name, is_instance, receiver) {
+                                if let Some(t) = self.lookup_in_classes(
+                                    classes.clone(),
+                                    name,
+                                    is_instance,
+                                    receiver,
+                                ) {
                                     out.insert(name.clone(), t);
                                 }
                             }
@@ -1685,7 +2546,12 @@ impl<'a> Inferer<'a> {
                     }
                 }
             }
-            Type::Tuple(_) => return self.all_members(&Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown])),
+            Type::Tuple(_) => {
+                return self.all_members(&Type::Instance(
+                    self.builtin_class("tuple").unwrap_or_else(unknown_class),
+                    vec![Type::Unknown],
+                ))
+            }
             Type::Literal(l) => return self.all_members(&self.instance_of(literal_class_name(l))),
             Type::Function(sig) => {
                 if let Some(w) = self.function_wrapper(sig) {
@@ -1708,31 +2574,65 @@ impl<'a> Inferer<'a> {
 
     // ----- signatures -------------------------------------------------------------
 
-    pub fn function_type(&self, file: &Arc<FileInfo>, f: &ast::FuncDef, class: Option<&ClassRef>) -> Type {
+    pub fn function_type(
+        &self,
+        file: &Arc<FileInfo>,
+        f: &ast::FuncDef,
+        class: Option<&ClassRef>,
+    ) -> Type {
         let decos: Vec<String> = f.decorators().filter_map(|d| d.name_text()).collect();
         let sig = self.decorated_signature(file, f, self.signature(file, f, class));
-        if decos.iter().any(|d| d == "property" || d == "cached_property" || d == "functools.cached_property") {
+        if decos
+            .iter()
+            .any(|d| d == "property" || d == "cached_property" || d == "functools.cached_property")
+        {
             return sig.ret.clone();
         }
         Type::Function(sig)
     }
 
-    pub fn signature(&self, file: &Arc<FileInfo>, f: &ast::FuncDef, class: Option<&ClassRef>) -> Arc<Signature> {
-        let key = FunctionRef { file: file.id, range: f.text_range(), name: SmolStr::new(f.name_text()) };
+    pub fn signature(
+        &self,
+        file: &Arc<FileInfo>,
+        f: &ast::FuncDef,
+        class: Option<&ClassRef>,
+    ) -> Arc<Signature> {
+        let key = FunctionRef {
+            file: file.id,
+            range: f.text_range(),
+            name: SmolStr::new(f.name_text()),
+        };
         if let Some(s) = self.sig_cache.borrow().get(&key) {
             return s.clone();
         }
         let is_static = f.has_decorator("staticmethod");
-        let params = f.params().map(|p| self.params_from_list(file, &p, class, !is_static && f.is_method())).unwrap_or_default();
+        let params = f
+            .params()
+            .map(|p| self.params_from_list(file, &p, class, !is_static && f.is_method()))
+            .unwrap_or_default();
         let (ret, ret_inferred) = match f.return_annotation() {
             Some(r) => {
                 let t = self.annotation_type(file, &r);
                 // `async def` returns a coroutine, except async generators (annotated `AsyncIterator[...]`).
-                (if f.is_async() && !has_own_yield(f) { self.wrap_coroutine(t) } else { t }, false)
+                (
+                    if f.is_async() && !has_own_yield(f) {
+                        self.wrap_coroutine(t)
+                    } else {
+                        t
+                    },
+                    false,
+                )
             }
             None => (self.infer_return_type(file, f), true),
         };
-        let sig = Arc::new(Signature { params, ret, is_async: f.is_async(), def: Some(key.clone()), docstring: f.docstring().map(|d| Arc::from(d.value().as_str())), ret_inferred });
+        let sig = Arc::new(Signature {
+            params,
+            ret,
+            is_async: f.is_async(),
+            def: Some(key.clone()),
+            docstring: f.docstring().map(|d| Arc::from(d.value().as_str())),
+            ret_inferred,
+        });
         self.sig_cache.borrow_mut().insert(key, sig.clone());
         sig
     }
@@ -1744,7 +2644,13 @@ impl<'a> Inferer<'a> {
         }
     }
 
-    fn params_from_list(&self, file: &Arc<FileInfo>, list: &ast::ParamList, class: Option<&ClassRef>, is_method: bool) -> Vec<Param> {
+    fn params_from_list(
+        &self,
+        file: &Arc<FileInfo>,
+        list: &ast::ParamList,
+        class: Option<&ClassRef>,
+        is_method: bool,
+    ) -> Vec<Param> {
         let mut out = Vec::new();
         let mut kw_only = false;
         let mut seen_slash_pos = None;
@@ -1776,21 +2682,41 @@ impl<'a> Inferer<'a> {
                 None => match p.default() {
                     Some(d) => {
                         let t = self.widen(self.type_of_expr(file, &d));
-                        if t.is_none() { Type::Unknown } else { t }
+                        if t.is_none() {
+                            Type::Unknown
+                        } else {
+                            t
+                        }
                     }
                     None => Type::Unknown,
                 },
             };
             if i == 0 && is_method && p.annotation().is_none() {
                 if let Some(c) = class {
-                    let args: Vec<Type> = self.class_info(c).map(|i| i.type_params.iter().map(|n| Type::TypeVar(n.clone())).collect()).unwrap_or_default();
+                    let args: Vec<Type> = self
+                        .class_info(c)
+                        .map(|i| {
+                            i.type_params
+                                .iter()
+                                .map(|n| Type::TypeVar(n.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     ty = Type::Instance(c.clone(), args);
                 }
             }
             // `*args: T` / `**kw: T` keep the element type `T` in the signature;
             // the tuple/dict wrapping applies to the parameter binding inside the body.
-            let default_text = p.default().map(|d| SmolStr::new(d.syntax().text().to_string()));
-            out.push(Param { name, kind, ty, has_default: p.default().is_some(), default_text });
+            let default_text = p
+                .default()
+                .map(|d| SmolStr::new(d.syntax().text().to_string()));
+            out.push(Param {
+                name,
+                kind,
+                ty,
+                has_default: p.default().is_some(),
+                default_text,
+            });
         }
         if let Some(n) = seen_slash_pos {
             for p in out.iter_mut().take(n) {
@@ -1814,7 +2740,9 @@ impl<'a> Inferer<'a> {
         if file.is_stub {
             return Type::Unknown;
         }
-        let Some(body) = f.body() else { return Type::Unknown };
+        let Some(body) = f.body() else {
+            return Type::Unknown;
+        };
         let key = (file.id, f.text_range(), GuardKind::Return);
         if !self.enter(key) {
             return Type::Unknown;
@@ -1844,11 +2772,19 @@ impl<'a> Inferer<'a> {
                 }
                 SyntaxKind::YIELD_EXPR => {
                     let y = ast::YieldExpr::cast(n.clone()).unwrap();
-                    yields.push(y.value().map(|v| self.widen(self.type_of_expr(file, &v))).unwrap_or(Type::None));
+                    yields.push(
+                        y.value()
+                            .map(|v| self.widen(self.type_of_expr(file, &v)))
+                            .unwrap_or(Type::None),
+                    );
                 }
                 SyntaxKind::YIELD_FROM_EXPR => {
                     let y = ast::YieldFromExpr::cast(n.clone()).unwrap();
-                    yields.push(y.expr().map(|v| self.iter_type(&self.type_of_expr(file, &v))).unwrap_or(Type::Unknown));
+                    yields.push(
+                        y.expr()
+                            .map(|v| self.iter_type(&self.type_of_expr(file, &v)))
+                            .unwrap_or(Type::Unknown),
+                    );
                 }
                 _ => {}
             }
@@ -1856,16 +2792,34 @@ impl<'a> Inferer<'a> {
         self.leave(key);
         if !yields.is_empty() {
             let y = Type::union(yields);
-            let r = if returns.is_empty() { Type::None } else { Type::union(returns) };
-            let gen = if f.is_async() { self.typing_class("AsyncGenerator").map(|g| Type::Instance(g, vec![y, Type::None])) } else { self.typing_class("Generator").map(|g| Type::Instance(g, vec![y, Type::None, r])) };
+            let r = if returns.is_empty() {
+                Type::None
+            } else {
+                Type::union(returns)
+            };
+            let gen = if f.is_async() {
+                self.typing_class("AsyncGenerator")
+                    .map(|g| Type::Instance(g, vec![y, Type::None]))
+            } else {
+                self.typing_class("Generator")
+                    .map(|g| Type::Instance(g, vec![y, Type::None, r]))
+            };
             return gen.unwrap_or(Type::Unknown);
         }
         let falls_through = !ends_with_terminal(&body);
         if has_bare_return || falls_through {
             returns.push(Type::None);
         }
-        let ret = if returns.is_empty() { Type::None } else { Type::union(returns) };
-        if f.is_async() { self.wrap_coroutine(ret) } else { ret }
+        let ret = if returns.is_empty() {
+            Type::None
+        } else {
+            Type::union(returns)
+        };
+        if f.is_async() {
+            self.wrap_coroutine(ret)
+        } else {
+            ret
+        }
     }
 
     // ----- annotations ----------------------------------------------------------------
@@ -1898,10 +2852,15 @@ impl<'a> Inferer<'a> {
                 // Forward reference: parse the string as an expression.
                 let text = s.value();
                 let p = rustpy_syntax::parse_expression(&text);
-                let Some(inner) = p.syntax_node().children().find_map(ast::Expr::cast) else { return Type::Unknown };
+                let Some(inner) = p.syntax_node().children().find_map(ast::Expr::cast) else {
+                    return Type::Unknown;
+                };
                 self.annotation_type_in_scope(file, &inner, self.scope_of(file, expr.syntax()))
             }
-            ast::Expr::Paren(p) => p.inner().map(|i| self.annotation_type(file, &i)).unwrap_or(Type::Unknown),
+            ast::Expr::Paren(p) => p
+                .inner()
+                .map(|i| self.annotation_type(file, &i))
+                .unwrap_or(Type::Unknown),
             ast::Expr::Name(_) | ast::Expr::Attribute(_) => {
                 let special = self.special_form_name(file, expr);
                 match special.as_deref() {
@@ -1913,20 +2872,70 @@ impl<'a> Inferer<'a> {
                         while let Some(id) = s {
                             let sc = file.scopes.scope(id);
                             if sc.kind == ScopeKind::Class {
-                                return Type::SelfType(ClassRef { file: file.id, range: sc.range, name: sc.name.clone().unwrap_or_default() });
+                                return Type::SelfType(ClassRef {
+                                    file: file.id,
+                                    range: sc.range,
+                                    name: sc.name.clone().unwrap_or_default(),
+                                });
                             }
                             s = sc.parent;
                         }
                         return Type::Unknown;
                     }
                     Some("LiteralString") => return self.instance_of("str"),
-                    Some("List") => return Type::Instance(self.builtin_class("list").unwrap_or_else(unknown_class), vec![Type::Unknown]),
-                    Some("Dict") => return Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), vec![Type::Unknown, Type::Unknown]),
-                    Some("Set") => return Type::Instance(self.builtin_class("set").unwrap_or_else(unknown_class), vec![Type::Unknown]),
-                    Some("FrozenSet") => return Type::Instance(self.builtin_class("frozenset").unwrap_or_else(unknown_class), vec![Type::Unknown]),
-                    Some("Tuple") => return Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![Type::Unknown]),
-                    Some("Type") => return Type::Instance(self.builtin_class("type").unwrap_or_else(unknown_class), vec![]),
-                    Some("Callable") => return Type::Callable(Arc::new(Signature { params: vec![Param { name: "args".into(), kind: ParamKind::VarArgs, ty: Type::Unknown, has_default: false, default_text: None }], ret: Type::Unknown, is_async: false, def: None, docstring: None, ret_inferred: false })),
+                    Some("List") => {
+                        return Type::Instance(
+                            self.builtin_class("list").unwrap_or_else(unknown_class),
+                            vec![Type::Unknown],
+                        )
+                    }
+                    Some("Dict") => {
+                        return Type::Instance(
+                            self.builtin_class("dict").unwrap_or_else(unknown_class),
+                            vec![Type::Unknown, Type::Unknown],
+                        )
+                    }
+                    Some("Set") => {
+                        return Type::Instance(
+                            self.builtin_class("set").unwrap_or_else(unknown_class),
+                            vec![Type::Unknown],
+                        )
+                    }
+                    Some("FrozenSet") => {
+                        return Type::Instance(
+                            self.builtin_class("frozenset")
+                                .unwrap_or_else(unknown_class),
+                            vec![Type::Unknown],
+                        )
+                    }
+                    Some("Tuple") => {
+                        return Type::Instance(
+                            self.builtin_class("tuple").unwrap_or_else(unknown_class),
+                            vec![Type::Unknown],
+                        )
+                    }
+                    Some("Type") => {
+                        return Type::Instance(
+                            self.builtin_class("type").unwrap_or_else(unknown_class),
+                            vec![],
+                        )
+                    }
+                    Some("Callable") => {
+                        return Type::Callable(Arc::new(Signature {
+                            params: vec![Param {
+                                name: "args".into(),
+                                kind: ParamKind::VarArgs,
+                                ty: Type::Unknown,
+                                has_default: false,
+                                default_text: None,
+                            }],
+                            ret: Type::Unknown,
+                            is_async: false,
+                            def: None,
+                            docstring: None,
+                            ret_inferred: false,
+                        }))
+                    }
                     _ => {}
                 }
                 // Type aliases (`StrPath: TypeAlias = str | PathLike[str]`, `Alias = list[int]`)
@@ -1936,12 +2945,22 @@ impl<'a> Inferer<'a> {
                 }
                 match self.type_of_expr(file, expr) {
                     Type::Class(c, args) => {
-                        let args = if args.is_empty() { self.class_info(&c).map(|i| i.type_params.iter().map(|_| Type::Unknown).collect()).unwrap_or_default() } else { args };
+                        let args = if args.is_empty() {
+                            self.class_info(&c)
+                                .map(|i| i.type_params.iter().map(|_| Type::Unknown).collect())
+                                .unwrap_or_default()
+                        } else {
+                            args
+                        };
                         Type::Instance(c, args)
                     }
                     Type::TypeVar(n) => Type::TypeVar(n),
                     Type::None => Type::None,
-                    Type::Instance(c, _) if c.name == "TypeVar" || c.name == "ParamSpec" || c.name == "TypeVarTuple" => {
+                    Type::Instance(c, _)
+                        if c.name == "TypeVar"
+                            || c.name == "ParamSpec"
+                            || c.name == "TypeVarTuple" =>
+                    {
                         // `T = TypeVar("T")` resolved through a binding whose value call we did not special-case.
                         Type::TypeVar(SmolStr::new(expr.syntax().text().to_string()))
                     }
@@ -1949,26 +2968,68 @@ impl<'a> Inferer<'a> {
                 }
             }
             ast::Expr::Subscript(s) => {
-                let Some(obj) = s.object() else { return Type::Unknown };
+                let Some(obj) = s.object() else {
+                    return Type::Unknown;
+                };
                 let args = self.subscript_args(file, s);
                 let special = self.special_form_name(file, &obj);
                 match special.as_deref() {
-                    Some("Optional") => return Type::union(vec![args.into_iter().next().unwrap_or(Type::Unknown), Type::None]),
+                    Some("Optional") => {
+                        return Type::union(vec![
+                            args.into_iter().next().unwrap_or(Type::Unknown),
+                            Type::None,
+                        ])
+                    }
                     Some("Union") => return Type::union(args),
-                    Some("List") => return Type::Instance(self.builtin_class("list").unwrap_or_else(unknown_class), args),
-                    Some("Dict") | Some("DefaultDict") | Some("OrderedDict") | Some("Counter") | Some("ChainMap") => {
+                    Some("List") => {
+                        return Type::Instance(
+                            self.builtin_class("list").unwrap_or_else(unknown_class),
+                            args,
+                        )
+                    }
+                    Some("Dict") | Some("DefaultDict") | Some("OrderedDict") | Some("Counter")
+                    | Some("ChainMap") => {
                         let name = match special.as_deref() {
                             Some("Dict") => "dict",
                             _ => "dict",
                         };
-                        return Type::Instance(self.builtin_class(name).unwrap_or_else(unknown_class), args);
+                        return Type::Instance(
+                            self.builtin_class(name).unwrap_or_else(unknown_class),
+                            args,
+                        );
                     }
-                    Some("Set") => return Type::Instance(self.builtin_class("set").unwrap_or_else(unknown_class), args),
-                    Some("FrozenSet") => return Type::Instance(self.builtin_class("frozenset").unwrap_or_else(unknown_class), args),
-                    Some("Deque") => return Type::Instance(self.builtin_class("list").unwrap_or_else(unknown_class), args),
+                    Some("Set") => {
+                        return Type::Instance(
+                            self.builtin_class("set").unwrap_or_else(unknown_class),
+                            args,
+                        )
+                    }
+                    Some("FrozenSet") => {
+                        return Type::Instance(
+                            self.builtin_class("frozenset")
+                                .unwrap_or_else(unknown_class),
+                            args,
+                        )
+                    }
+                    Some("Deque") => {
+                        return Type::Instance(
+                            self.builtin_class("list").unwrap_or_else(unknown_class),
+                            args,
+                        )
+                    }
                     Some("Tuple") => {
-                        let is_variadic = s.index().map(|i| i.text().to_string().contains("...")).unwrap_or(false);
-                        return if is_variadic { Type::Instance(self.builtin_class("tuple").unwrap_or_else(unknown_class), vec![args.into_iter().next().unwrap_or(Type::Unknown)]) } else { Type::Tuple(args) };
+                        let is_variadic = s
+                            .index()
+                            .map(|i| i.text().to_string().contains("..."))
+                            .unwrap_or(false);
+                        return if is_variadic {
+                            Type::Instance(
+                                self.builtin_class("tuple").unwrap_or_else(unknown_class),
+                                vec![args.into_iter().next().unwrap_or(Type::Unknown)],
+                            )
+                        } else {
+                            Type::Tuple(args)
+                        };
                     }
                     Some("Type") => {
                         return match args.into_iter().next() {
@@ -1977,23 +3038,65 @@ impl<'a> Inferer<'a> {
                         }
                     }
                     Some("Callable") => {
-                        let params_node = s.index().and_then(|i| if i.kind() == SyntaxKind::SLICE_LIST { i.children().next() } else { None });
+                        let params_node = s.index().and_then(|i| {
+                            if i.kind() == SyntaxKind::SLICE_LIST {
+                                i.children().next()
+                            } else {
+                                None
+                            }
+                        });
                         let params: Vec<Param> = match params_node.and_then(ast::Expr::cast) {
-                            Some(ast::Expr::List(l)) => l.elements().enumerate().map(|(i, e)| Param { name: SmolStr::new(format!("p{i}")), kind: ParamKind::PositionalOnly, ty: self.annotation_type(file, &e), has_default: false, default_text: None }).collect(),
-                            _ => vec![Param { name: "args".into(), kind: ParamKind::VarArgs, ty: Type::Unknown, has_default: false, default_text: None }],
+                            Some(ast::Expr::List(l)) => l
+                                .elements()
+                                .enumerate()
+                                .map(|(i, e)| Param {
+                                    name: SmolStr::new(format!("p{i}")),
+                                    kind: ParamKind::PositionalOnly,
+                                    ty: self.annotation_type(file, &e),
+                                    has_default: false,
+                                    default_text: None,
+                                })
+                                .collect(),
+                            _ => vec![Param {
+                                name: "args".into(),
+                                kind: ParamKind::VarArgs,
+                                ty: Type::Unknown,
+                                has_default: false,
+                                default_text: None,
+                            }],
                         };
                         let ret = args.last().cloned().unwrap_or(Type::Unknown);
-                        return Type::Callable(Arc::new(Signature { params, ret, is_async: false, def: None, docstring: None, ret_inferred: false }));
+                        return Type::Callable(Arc::new(Signature {
+                            params,
+                            ret,
+                            is_async: false,
+                            def: None,
+                            docstring: None,
+                            ret_inferred: false,
+                        }));
                     }
                     Some("Literal") => {
-                        let lits: Vec<Type> = s.index().into_iter().flat_map(|i| if i.kind() == SyntaxKind::SLICE_LIST { i.children().filter_map(ast::Expr::cast).collect::<Vec<_>>() } else { ast::Expr::cast(i).into_iter().collect() }).map(|e| match self.type_of_expr(file, &e) {
-                            Type::Literal(l) => Type::Literal(l),
-                            Type::None => Type::None,
-                            other => self.widen(other),
-                        }).collect();
+                        let lits: Vec<Type> = s
+                            .index()
+                            .into_iter()
+                            .flat_map(|i| {
+                                if i.kind() == SyntaxKind::SLICE_LIST {
+                                    i.children().filter_map(ast::Expr::cast).collect::<Vec<_>>()
+                                } else {
+                                    ast::Expr::cast(i).into_iter().collect()
+                                }
+                            })
+                            .map(|e| match self.type_of_expr(file, &e) {
+                                Type::Literal(l) => Type::Literal(l),
+                                Type::None => Type::None,
+                                other => self.widen(other),
+                            })
+                            .collect();
                         return Type::union(lits);
                     }
-                    Some("Final") | Some("ClassVar") | Some("Annotated") | Some("Required") | Some("NotRequired") | Some("ReadOnly") | Some("TypeGuard") | Some("TypeIs") | Some("Unpack") => {
+                    Some("Final") | Some("ClassVar") | Some("Annotated") | Some("Required")
+                    | Some("NotRequired") | Some("ReadOnly") | Some("TypeGuard")
+                    | Some("TypeIs") | Some("Unpack") => {
                         if matches!(special.as_deref(), Some("TypeGuard") | Some("TypeIs")) {
                             return self.instance_of("bool");
                         }
@@ -2001,10 +3104,23 @@ impl<'a> Inferer<'a> {
                     }
                     _ => {}
                 }
-                let is_variadic = s.index().map(|i| i.text().to_string().contains("...")).unwrap_or(false);
+                let is_variadic = s
+                    .index()
+                    .map(|i| i.text().to_string().contains("..."))
+                    .unwrap_or(false);
                 match self.type_of_expr(file, &obj) {
-                    Type::Class(c, _) if c.name == "tuple" && self.builtin_class("tuple").as_ref() == Some(&c) => {
-                        if is_variadic { Type::Instance(c, vec![args.into_iter().next().unwrap_or(Type::Unknown)]) } else { Type::Tuple(args) }
+                    Type::Class(c, _)
+                        if c.name == "tuple"
+                            && self.builtin_class("tuple").as_ref() == Some(&c) =>
+                    {
+                        if is_variadic {
+                            Type::Instance(
+                                c,
+                                vec![args.into_iter().next().unwrap_or(Type::Unknown)],
+                            )
+                        } else {
+                            Type::Tuple(args)
+                        }
                     }
                     Type::Class(c, _) => Type::Instance(c, args),
                     _ => match self.alias_target(file, &obj) {
@@ -2014,21 +3130,44 @@ impl<'a> Inferer<'a> {
                 }
             }
             ast::Expr::Binary(b) if b.op().map(|t| t.kind()) == Some(SyntaxKind::PIPE) => {
-                Type::union(vec![b.lhs().map(|l| self.annotation_type(file, &l)).unwrap_or(Type::Unknown), b.rhs().map(|r| self.annotation_type(file, &r)).unwrap_or(Type::Unknown)])
+                Type::union(vec![
+                    b.lhs()
+                        .map(|l| self.annotation_type(file, &l))
+                        .unwrap_or(Type::Unknown),
+                    b.rhs()
+                        .map(|r| self.annotation_type(file, &r))
+                        .unwrap_or(Type::Unknown),
+                ])
             }
-            ast::Expr::Tuple(t) => Type::Tuple(t.elements().map(|e| self.annotation_type(file, &e)).collect()),
-            ast::Expr::List(l) => Type::Tuple(l.elements().map(|e| self.annotation_type(file, &e)).collect()),
+            ast::Expr::Tuple(t) => Type::Tuple(
+                t.elements()
+                    .map(|e| self.annotation_type(file, &e))
+                    .collect(),
+            ),
+            ast::Expr::List(l) => Type::Tuple(
+                l.elements()
+                    .map(|e| self.annotation_type(file, &e))
+                    .collect(),
+            ),
             _ => Type::Unknown,
         }
     }
 
-    fn annotation_type_in_scope(&self, file: &Arc<FileInfo>, expr: &ast::Expr, scope: ScopeId) -> Type {
+    fn annotation_type_in_scope(
+        &self,
+        file: &Arc<FileInfo>,
+        expr: &ast::Expr,
+        scope: ScopeId,
+    ) -> Type {
         // Forward-reference strings: resolve simple names in the given scope.
         match expr {
             ast::Expr::Name(n) => match self.resolve_name(file, scope, &n.name_text()) {
                 Some(def) => match self.type_of_binding(&def.file, def.binding) {
                     Type::Class(c, _) => {
-                        let args = self.class_info(&c).map(|i| i.type_params.iter().map(|_| Type::Unknown).collect()).unwrap_or_default();
+                        let args = self
+                            .class_info(&c)
+                            .map(|i| i.type_params.iter().map(|_| Type::Unknown).collect())
+                            .unwrap_or_default();
                         Type::Instance(c, args)
                     }
                     Type::TypeVar(t) => Type::TypeVar(t),
@@ -2042,25 +3181,55 @@ impl<'a> Inferer<'a> {
                 },
             },
             ast::Expr::Subscript(s) => {
-                let base = s.object().map(|o| self.annotation_type_in_scope(file, &o, scope)).unwrap_or(Type::Unknown);
+                let base = s
+                    .object()
+                    .map(|o| self.annotation_type_in_scope(file, &o, scope))
+                    .unwrap_or(Type::Unknown);
                 let args: Vec<Type> = match s.index() {
-                    Some(idx) if idx.kind() == SyntaxKind::SLICE_LIST => idx.children().filter_map(ast::Expr::cast).map(|e| self.annotation_type_in_scope(file, &e, scope)).collect(),
-                    Some(idx) => ast::Expr::cast(idx).map(|e| vec![self.annotation_type_in_scope(file, &e, scope)]).unwrap_or_default(),
+                    Some(idx) if idx.kind() == SyntaxKind::SLICE_LIST => idx
+                        .children()
+                        .filter_map(ast::Expr::cast)
+                        .map(|e| self.annotation_type_in_scope(file, &e, scope))
+                        .collect(),
+                    Some(idx) => ast::Expr::cast(idx)
+                        .map(|e| vec![self.annotation_type_in_scope(file, &e, scope)])
+                        .unwrap_or_default(),
                     None => Vec::new(),
                 };
-                let base_name = s.object().map(|o| o.syntax().text().to_string()).unwrap_or_default();
+                let base_name = s
+                    .object()
+                    .map(|o| o.syntax().text().to_string())
+                    .unwrap_or_default();
                 match base_name.rsplit('.').next().unwrap_or("") {
-                    "Optional" => Type::union(vec![args.into_iter().next().unwrap_or(Type::Unknown), Type::None]),
+                    "Optional" => Type::union(vec![
+                        args.into_iter().next().unwrap_or(Type::Unknown),
+                        Type::None,
+                    ]),
                     "Union" => Type::union(args),
-                    "List" => Type::Instance(self.builtin_class("list").unwrap_or_else(unknown_class), args),
-                    "Dict" => Type::Instance(self.builtin_class("dict").unwrap_or_else(unknown_class), args),
+                    "List" => Type::Instance(
+                        self.builtin_class("list").unwrap_or_else(unknown_class),
+                        args,
+                    ),
+                    "Dict" => Type::Instance(
+                        self.builtin_class("dict").unwrap_or_else(unknown_class),
+                        args,
+                    ),
                     _ => match base {
                         Type::Instance(c, _) => Type::Instance(c, args),
                         other => other,
                     },
                 }
             }
-            ast::Expr::Binary(b) if b.op().map(|t| t.kind()) == Some(SyntaxKind::PIPE) => Type::union(vec![b.lhs().map(|l| self.annotation_type_in_scope(file, &l, scope)).unwrap_or(Type::Unknown), b.rhs().map(|r| self.annotation_type_in_scope(file, &r, scope)).unwrap_or(Type::Unknown)]),
+            ast::Expr::Binary(b) if b.op().map(|t| t.kind()) == Some(SyntaxKind::PIPE) => {
+                Type::union(vec![
+                    b.lhs()
+                        .map(|l| self.annotation_type_in_scope(file, &l, scope))
+                        .unwrap_or(Type::Unknown),
+                    b.rhs()
+                        .map(|r| self.annotation_type_in_scope(file, &r, scope))
+                        .unwrap_or(Type::Unknown),
+                ])
+            }
             ast::Expr::Literal(l) if l.kind() == Some(SyntaxKind::NONE_KW) => Type::None,
             ast::Expr::Attribute(_) => self.annotation_type(file, expr),
             _ => Type::Unknown,
@@ -2079,7 +3248,15 @@ impl<'a> Inferer<'a> {
                     Type::Module(fid) => self.db.file(fid).and_then(|m| m.module_name.clone()),
                     _ => None,
                 }?;
-                return if matches!(module_name.as_str(), "typing" | "typing_extensions" | "collections.abc" | "collections") && BUILTIN_SPECIAL.contains(&attr.as_str()) { Some(attr) } else { None };
+                return if matches!(
+                    module_name.as_str(),
+                    "typing" | "typing_extensions" | "collections.abc" | "collections"
+                ) && BUILTIN_SPECIAL.contains(&attr.as_str())
+                {
+                    Some(attr)
+                } else {
+                    None
+                };
             }
             _ => return None,
         };
@@ -2087,7 +3264,16 @@ impl<'a> Inferer<'a> {
         let def = self.follow_imports(def);
         let module = def.file.module_name.as_deref()?;
         let b = def.binding();
-        if matches!(module, "typing" | "typing_extensions" | "_typeshed" | "builtins" | "collections.abc" | "collections") && BUILTIN_SPECIAL.contains(&b.name.as_str()) {
+        if matches!(
+            module,
+            "typing"
+                | "typing_extensions"
+                | "_typeshed"
+                | "builtins"
+                | "collections.abc"
+                | "collections"
+        ) && BUILTIN_SPECIAL.contains(&b.name.as_str())
+        {
             return Some(b.name.to_string());
         }
         None
@@ -2102,7 +3288,9 @@ impl<'a> Inferer<'a> {
             }
             ast::Expr::Attribute(a) => {
                 let obj = a.object()?;
-                let Type::Module(fid) = self.type_of_expr(file, &obj) else { return None };
+                let Type::Module(fid) = self.type_of_expr(file, &obj) else {
+                    return None;
+                };
                 let m = self.db.file(fid)?;
                 self.follow_imports(self.resolve_in_module(&m, &a.attr_text(), 0)?)
             }
@@ -2114,11 +3302,14 @@ impl<'a> Inferer<'a> {
                 let v = b.value?;
                 // Only treat the value as a type expression when it looks like one.
                 let root = def.file.parse.syntax_node();
-                let value = node_with_range(&root, v, |a| ast::Expr::can_cast(a.kind())).and_then(ast::Expr::cast)?;
+                let value = node_with_range(&root, v, |a| ast::Expr::can_cast(a.kind()))
+                    .and_then(ast::Expr::cast)?;
                 let looks_like_type = match &value {
                     ast::Expr::Subscript(_) | ast::Expr::String(_) => true,
                     ast::Expr::Binary(bin) => bin.op().map(|t| t.kind()) == Some(SyntaxKind::PIPE),
-                    ast::Expr::Name(_) | ast::Expr::Attribute(_) => matches!(self.type_of_expr(&def.file, &value), Type::Class(..)),
+                    ast::Expr::Name(_) | ast::Expr::Attribute(_) => {
+                        matches!(self.type_of_expr(&def.file, &value), Type::Class(..))
+                    }
                     ast::Expr::Literal(l) => l.kind() == Some(SyntaxKind::NONE_KW),
                     _ => false,
                 };
@@ -2126,7 +3317,11 @@ impl<'a> Inferer<'a> {
                     return None;
                 }
                 let t = self.annotation_type_range(&def.file, v);
-                if t.is_unknown() { None } else { Some(t) }
+                if t.is_unknown() {
+                    None
+                } else {
+                    Some(t)
+                }
             }
             _ => None,
         }
@@ -2137,20 +3332,43 @@ impl<'a> Inferer<'a> {
 fn replace_self_type(ty: &Type, recv: &Type) -> Type {
     match ty {
         Type::SelfType(_) => recv.clone(),
-        Type::Instance(c, a) => Type::Instance(c.clone(), a.iter().map(|x| replace_self_type(x, recv)).collect()),
-        Type::Class(c, a) => Type::Class(c.clone(), a.iter().map(|x| replace_self_type(x, recv)).collect()),
+        Type::Instance(c, a) => Type::Instance(
+            c.clone(),
+            a.iter().map(|x| replace_self_type(x, recv)).collect(),
+        ),
+        Type::Class(c, a) => Type::Class(
+            c.clone(),
+            a.iter().map(|x| replace_self_type(x, recv)).collect(),
+        ),
         Type::Tuple(ts) => Type::Tuple(ts.iter().map(|x| replace_self_type(x, recv)).collect()),
         Type::Union(ts) => Type::union(ts.iter().map(|x| replace_self_type(x, recv)).collect()),
         Type::Function(sig) => Type::Function(Arc::new(replace_self_sig(sig, recv))),
         Type::Callable(sig) => Type::Callable(Arc::new(replace_self_sig(sig, recv))),
-        Type::BoundMethod(sig, r) => Type::BoundMethod(Arc::new(replace_self_sig(sig, recv)), r.clone()),
-        Type::Overloaded(sigs) => Type::Overloaded(sigs.iter().map(|s| Arc::new(replace_self_sig(s, recv))).collect()),
+        Type::BoundMethod(sig, r) => {
+            Type::BoundMethod(Arc::new(replace_self_sig(sig, recv)), r.clone())
+        }
+        Type::Overloaded(sigs) => Type::Overloaded(
+            sigs.iter()
+                .map(|s| Arc::new(replace_self_sig(s, recv)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
 
 fn replace_self_sig(sig: &Signature, recv: &Type) -> Signature {
-    Signature { params: sig.params.iter().map(|p| Param { ty: replace_self_type(&p.ty, recv), ..p.clone() }).collect(), ret: replace_self_type(&sig.ret, recv), ..sig.clone() }
+    Signature {
+        params: sig
+            .params
+            .iter()
+            .map(|p| Param {
+                ty: replace_self_type(&p.ty, recv),
+                ..p.clone()
+            })
+            .collect(),
+        ret: replace_self_type(&sig.ret, recv),
+        ..sig.clone()
+    }
 }
 
 /// Rewrites inferred return types mentioning `declaring` into `receiver` (self-type
@@ -2161,30 +3379,66 @@ fn specialize_self(ty: &Type, declaring: &ClassRef, receiver: &ClassRef) -> Type
             Type::Instance(c, a) if c == declaring => Type::Instance(receiver.clone(), a.clone()),
             Type::Class(c, a) if c == declaring => Type::Class(receiver.clone(), a.clone()),
             Type::SelfType(c) if c == declaring => Type::Instance(receiver.clone(), vec![]),
-            Type::Union(ts) => Type::union(ts.iter().map(|x| specialize_self(x, declaring, receiver)).collect()),
+            Type::Union(ts) => Type::union(
+                ts.iter()
+                    .map(|x| specialize_self(x, declaring, receiver))
+                    .collect(),
+            ),
             other => other.clone(),
         }
     };
     match ty {
-        Type::Function(sig) if sig.ret_inferred => Type::Function(Arc::new(Signature { ret: map(&sig.ret), ..(**sig).clone() })),
-        Type::BoundMethod(sig, r) if sig.ret_inferred => Type::BoundMethod(Arc::new(Signature { ret: map(&sig.ret), ..(**sig).clone() }), r.clone()),
-        Type::Overloaded(sigs) => Type::Overloaded(sigs.iter().map(|s| if s.ret_inferred { Arc::new(Signature { ret: map(&s.ret), ..(**s).clone() }) } else { s.clone() }).collect()),
+        Type::Function(sig) if sig.ret_inferred => Type::Function(Arc::new(Signature {
+            ret: map(&sig.ret),
+            ..(**sig).clone()
+        })),
+        Type::BoundMethod(sig, r) if sig.ret_inferred => Type::BoundMethod(
+            Arc::new(Signature {
+                ret: map(&sig.ret),
+                ..(**sig).clone()
+            }),
+            r.clone(),
+        ),
+        Type::Overloaded(sigs) => Type::Overloaded(
+            sigs.iter()
+                .map(|s| {
+                    if s.ret_inferred {
+                        Arc::new(Signature {
+                            ret: map(&s.ret),
+                            ..(**s).clone()
+                        })
+                    } else {
+                        s.clone()
+                    }
+                })
+                .collect(),
+        ),
         other => map(other),
     }
 }
 
 /// Finds the node with exactly `range` (optionally filtered by `pred`).
-fn node_with_range(root: &SyntaxNode, range: TextRange, pred: impl Fn(&SyntaxNode) -> bool) -> Option<SyntaxNode> {
+fn node_with_range(
+    root: &SyntaxNode,
+    range: TextRange,
+    pred: impl Fn(&SyntaxNode) -> bool,
+) -> Option<SyntaxNode> {
     let el = root.covering_element(range);
     let start = match el {
         rustpy_syntax::rowan::NodeOrToken::Node(n) => n,
         rustpy_syntax::rowan::NodeOrToken::Token(t) => t.parent()?,
     };
-    start.ancestors().find(|a| a.text_range() == range && pred(a))
+    start
+        .ancestors()
+        .find(|a| a.text_range() == range && pred(a))
 }
 
 fn unknown_class() -> ClassRef {
-    ClassRef { file: FileId(0), range: TextRange::empty(TextSize::new(0)), name: "Unknown".into() }
+    ClassRef {
+        file: FileId(0),
+        range: TextRange::empty(TextSize::new(0)),
+        name: "Unknown".into(),
+    }
 }
 
 fn literal_class_name(l: &LiteralValue) -> &'static str {
@@ -2214,20 +3468,55 @@ fn parse_int(text: &str) -> Option<i64> {
 /// Whether `f`'s own body (not nested functions, lambdas or classes) yields.
 fn has_own_yield(f: &ast::FuncDef) -> bool {
     let Some(body) = f.body() else { return false };
-    let own = |n: &SyntaxNode| !n.ancestors().take_while(|a| a != f.syntax()).any(|a| matches!(a.kind(), SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF));
-    body.syntax().descendants().any(|n| matches!(n.kind(), SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR) && own(&n))
+    let own = |n: &SyntaxNode| {
+        !n.ancestors().take_while(|a| a != f.syntax()).any(|a| {
+            matches!(
+                a.kind(),
+                SyntaxKind::FUNC_DEF | SyntaxKind::LAMBDA_EXPR | SyntaxKind::CLASS_DEF
+            )
+        })
+    };
+    body.syntax().descendants().any(|n| {
+        matches!(
+            n.kind(),
+            SyntaxKind::YIELD_EXPR | SyntaxKind::YIELD_FROM_EXPR
+        ) && own(&n)
+    })
 }
 
 /// Whether a block always ends in return/raise (so no implicit `None`).
 fn ends_with_terminal(block: &ast::Block) -> bool {
-    let Some(last) = block.statements().last() else { return false };
+    let Some(last) = block.statements().last() else {
+        return false;
+    };
     match last {
         ast::Stmt::Return(_) | ast::Stmt::Raise(_) => true,
-        ast::Stmt::If(i) => i.else_clause().is_some() && i.body().is_some_and(|b| ends_with_terminal(&b)) && i.elif_clauses().all(|e| e.body().is_some_and(|b| ends_with_terminal(&b))) && i.else_clause().and_then(|e| e.body()).is_some_and(|b| ends_with_terminal(&b)),
-        ast::Stmt::Try(t) => t.body().is_some_and(|b| ends_with_terminal(&b)) && t.except_clauses().all(|e| e.body().is_some_and(|b| ends_with_terminal(&b))),
+        ast::Stmt::If(i) => {
+            i.else_clause().is_some()
+                && i.body().is_some_and(|b| ends_with_terminal(&b))
+                && i.elif_clauses()
+                    .all(|e| e.body().is_some_and(|b| ends_with_terminal(&b)))
+                && i.else_clause()
+                    .and_then(|e| e.body())
+                    .is_some_and(|b| ends_with_terminal(&b))
+        }
+        ast::Stmt::Try(t) => {
+            t.body().is_some_and(|b| ends_with_terminal(&b))
+                && t.except_clauses()
+                    .all(|e| e.body().is_some_and(|b| ends_with_terminal(&b)))
+        }
         ast::Stmt::While(w) => w.condition().is_some_and(|c| c.syntax().text() == "True"),
         ast::Stmt::With(w) => w.body().is_some_and(|b| ends_with_terminal(&b)),
-        ast::Stmt::Match(m) => m.cases().all(|c| c.body().is_some_and(|b| ends_with_terminal(&b))) && m.cases().any(|c| c.pattern().is_some_and(|p| p.kind() == SyntaxKind::MATCH_WILDCARD_PATTERN || p.kind() == SyntaxKind::MATCH_CAPTURE_PATTERN)),
+        ast::Stmt::Match(m) => {
+            m.cases()
+                .all(|c| c.body().is_some_and(|b| ends_with_terminal(&b)))
+                && m.cases().any(|c| {
+                    c.pattern().is_some_and(|p| {
+                        p.kind() == SyntaxKind::MATCH_WILDCARD_PATTERN
+                            || p.kind() == SyntaxKind::MATCH_CAPTURE_PATTERN
+                    })
+                })
+        }
         _ => false,
     }
 }
@@ -2245,7 +3534,9 @@ mod tests {
         let inf = Inferer::new(&db);
         let module = ast::Module::cast(file.parse.syntax_node()).unwrap();
         let last = module.statements().last().unwrap();
-        let ast::Stmt::Expr(e) = last else { panic!("last statement must be an expression") };
+        let ast::Stmt::Expr(e) = last else {
+            panic!("last statement must be an expression")
+        };
         inf.type_of_expr(&file, &e.expr().unwrap()).to_string()
     }
 
@@ -2322,26 +3613,56 @@ mod tests {
 
     #[test]
     fn functions_generics_and_annotations() {
-        assert_eq!(infer("def f(a: int, b: str = 'x') -> list[str]: ...\nf(1)\n"), "list[str]");
+        assert_eq!(
+            infer("def f(a: int, b: str = 'x') -> list[str]: ...\nf(1)\n"),
+            "list[str]"
+        );
         assert_eq!(infer("def f(a, b=2):\n    return b\nf(1)\n"), "int");
-        assert_eq!(infer("def f(x):\n    if x:\n        return 1\n    return 'a'\nf(0)\n"), "int | str");
+        assert_eq!(
+            infer("def f(x):\n    if x:\n        return 1\n    return 'a'\nf(0)\n"),
+            "int | str"
+        );
         assert_eq!(infer("def f():\n    pass\nf()\n"), "None");
-        assert_eq!(infer("def g():\n    yield 1\ng()\n"), "Generator[int, None, None]");
+        assert_eq!(
+            infer("def g():\n    yield 1\ng()\n"),
+            "Generator[int, None, None]"
+        );
         assert_eq!(infer("from typing import Optional, List, Dict\ndef f(a: Optional[int], b: List[str], c: Dict[str, int]) -> Optional[str]: ...\nf(None, [], {})\n"), "str | None");
-        assert_eq!(infer("def f(a: 'int | None'): return a\nf(1)\n"), "int | None");
+        assert_eq!(
+            infer("def f(a: 'int | None'): return a\nf(1)\n"),
+            "int | None"
+        );
         assert_eq!(infer("from typing import TypeVar, Generic\nT = TypeVar('T')\nclass Box(Generic[T]):\n    def __init__(self, item: T):\n        self.item = item\n    def get(self) -> T:\n        return self.item\nb = Box(1)\nb.get()\n"), "int");
         assert_eq!(infer("from typing import TypeVar, Generic\nT = TypeVar('T')\nclass Box(Generic[T]):\n    def __init__(self, item: T):\n        self.item = item\nBox('s').item\n"), "str");
         assert_eq!(infer("class Stack[T]:\n    def __init__(self) -> None:\n        self.items: list[T] = []\n    def pop(self) -> T: ...\nStack[int]().pop()\n"), "int");
-        assert_eq!(infer("def first(xs: list[int]):\n    for x in xs:\n        return x\nfirst([1])\n"), "int | None");
-        assert!(infer("async def f() -> int: ...\nasync def g():\n    v = await f()\n    return v\ng()\n").contains("Coroutine"));
+        assert_eq!(
+            infer("def first(xs: list[int]):\n    for x in xs:\n        return x\nfirst([1])\n"),
+            "int | None"
+        );
+        assert!(infer(
+            "async def f() -> int: ...\nasync def g():\n    v = await f()\n    return v\ng()\n"
+        )
+        .contains("Coroutine"));
         assert_eq!(infer("async def f() -> int: ...\nasync def g():\n    return await f()\nimport asyncio\nasyncio.run(g())\n"), "int");
         assert_eq!(infer("lam = lambda x: 1\nlam(0)\n"), "int");
-        assert_eq!(infer("def f(*args: int, **kw: str): return args\nf()\n"), "tuple[int]");
+        assert_eq!(
+            infer("def f(*args: int, **kw: str): return args\nf()\n"),
+            "tuple[int]"
+        );
         assert_eq!(infer("a, b = 1, 'x'\nb\n"), "str");
         assert_eq!(infer("for i, s in enumerate(['a']):\n    pass\ns\n"), "str");
-        assert_eq!(infer("with open('f') as fh:\n    pass\nfh\n"), "TextIOWrapper");
-        assert_eq!(infer("with open('f', 'rb') as fh:\n    pass\nfh\n"), "BufferedReader");
-        assert_eq!(infer("try:\n    pass\nexcept ValueError as e:\n    pass\ne\n"), "ValueError");
+        assert_eq!(
+            infer("with open('f') as fh:\n    pass\nfh\n"),
+            "TextIOWrapper"
+        );
+        assert_eq!(
+            infer("with open('f', 'rb') as fh:\n    pass\nfh\n"),
+            "BufferedReader"
+        );
+        assert_eq!(
+            infer("try:\n    pass\nexcept ValueError as e:\n    pass\ne\n"),
+            "ValueError"
+        );
     }
 
     #[test]
@@ -2351,12 +3672,20 @@ mod tests {
         assert_eq!(infer("from os import getcwd\ngetcwd()\n"), "str");
         assert_eq!(infer("from os import path as p\np.exists('x')\n"), "bool");
         assert_eq!(infer("import json\njson.loads('1')\n"), "Any");
-        assert_eq!(infer("import re\nm = re.match('a', 'b')\nm\n"), "Match[str] | None");
+        assert_eq!(
+            infer("import re\nm = re.match('a', 'b')\nm\n"),
+            "Match[str] | None"
+        );
         assert_eq!(infer("import re\nre.match('a', 'b').group(0)\n"), "str");
-        assert_eq!(infer("from collections import defaultdict\nd = defaultdict(list)\nd\n"), "defaultdict[Unknown, list]");
+        assert_eq!(
+            infer("from collections import defaultdict\nd = defaultdict(list)\nd\n"),
+            "defaultdict[Unknown, list]"
+        );
         assert_eq!(infer("import sys\nsys.argv\n"), "list[str]");
-        assert_eq!(infer("from pathlib import Path\nPath('x').read_text()\n"), "str");
+        assert_eq!(
+            infer("from pathlib import Path\nPath('x').read_text()\n"),
+            "str"
+        );
         assert_eq!(infer("from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\n    y: float = 0.0\nP(1).y\n"), "float");
     }
 }
-

@@ -127,7 +127,11 @@ fn dense_body(n: u64, varied: bool) -> Vec<u8> {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        let (line, detail) = if varied { (state % 100_000, (state >> 20) % (n + 1)) } else { (0, 0) };
+        let (line, detail) = if varied {
+            (state % 100_000, (state >> 20) % (n + 1))
+        } else {
+            (0, 0)
+        };
         varint(&mut b, i + 1); // name
         b.push(1); // function
         b.push(0); // flags
@@ -160,7 +164,11 @@ fn hostile_bundles_cannot_take_much_more_memory_than_their_size() {
     let (result, peak) = peak_during(|| store.import_bundle(&path).map(|_| ()));
     assert!(result.is_err());
     assert!(peak < 16 << 20, "peak {} MB", peak >> 20);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     // The same without padding.
     let path = dir.path().join("bomb.rpidx");
     std::fs::write(&path, &bomb).unwrap();
@@ -171,7 +179,10 @@ fn hostile_bundles_cannot_take_much_more_memory_than_their_size() {
     // A file larger than any index (sparse: it takes no disk space) is
     // refused before it is read; so is something that is not a file.
     let huge = dir.path().join("huge.rpidx");
-    std::fs::File::create(&huge).unwrap().set_len(MAX_FILE + 1).unwrap();
+    std::fs::File::create(&huge)
+        .unwrap()
+        .set_len(MAX_FILE + 1)
+        .unwrap();
     let (result, peak) = peak_during(|| store.import_bundle(&huge).map(|_| ()));
     assert!(result.unwrap_err().to_string().contains("file too large"));
     assert!(peak < 1 << 20, "peak {} KB", peak >> 10);
@@ -180,8 +191,12 @@ fn hostile_bundles_cannot_take_much_more_memory_than_their_size() {
     #[cfg(unix)]
     {
         // Endless, and reported as 0 bytes long.
-        let (result, peak) = peak_during(|| IndexStore::load(std::path::Path::new("/dev/zero")).map(|_| ()));
-        assert!(result.unwrap_err().to_string().contains("not a RustPy index"));
+        let (result, peak) =
+            peak_during(|| IndexStore::load(std::path::Path::new("/dev/zero")).map(|_| ()));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("not a RustPy index"));
         assert!(peak < 1 << 20, "peak {} KB", peak >> 10);
     }
 
@@ -199,7 +214,17 @@ fn hostile_bundles_cannot_take_much_more_memory_than_their_size() {
             assert_eq!(result.unwrap(), n as usize);
         }
         // About 8–12× in practice (vectors grow by doubling).
-        assert!(peak as f64 <= 16.0 * body.len() as f64, "peak {} MB for a {} KB body", peak >> 20, body.len() >> 10);
-        assert!((peak as u64) <= 16 * (MAX_RATIO * file.len() as u64 + (4 << 20)), "peak {} MB for a {} KB file", peak >> 20, file.len() >> 10);
+        assert!(
+            peak as f64 <= 16.0 * body.len() as f64,
+            "peak {} MB for a {} KB body",
+            peak >> 20,
+            body.len() >> 10
+        );
+        assert!(
+            (peak as u64) <= 16 * (MAX_RATIO * file.len() as u64 + (4 << 20)),
+            "peak {} MB for a {} KB file",
+            peak >> 20,
+            file.len() >> 10
+        );
     }
 }

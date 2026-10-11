@@ -15,7 +15,9 @@ fn ts(n: usize) -> TextSize {
 
 /// Whether `content` (a trimmed line) is wrapped in `open` … `close`.
 fn is_wrapped(content: &str, open: &str, close: &str) -> bool {
-    content.len() >= open.len() + close.len() && content.starts_with(open) && content.ends_with(close)
+    content.len() >= open.len() + close.len()
+        && content.starts_with(open)
+        && content.ends_with(close)
 }
 
 /// Delete ranges (relative to `content`) that unwrap `open … close`,
@@ -24,7 +26,10 @@ fn unwrap_ranges(content: &str, open: &str, close: &str) -> [(usize, usize); 2] 
     let inner = &content[open.len()..content.len() - close.len()];
     let sp1 = usize::from(inner.starts_with(' '));
     let sp2 = usize::from(inner.len() > sp1 && inner.ends_with(' '));
-    [(0, open.len() + sp1), (content.len() - close.len() - sp2, content.len())]
+    [
+        (0, open.len() + sp1),
+        (content.len() - close.len() - sp2, content.len()),
+    ]
 }
 
 impl EditorState {
@@ -33,23 +38,37 @@ impl EditorState {
     /// unwraps them when all are wrapped.
     pub(super) fn toggle_lines_block_wrapped(&mut self, open: &str, close: &str) {
         let lines = self.selected_lines();
-        let non_blank: Vec<usize> = lines.iter().copied().filter(|&l| !self.doc.line_text(l).trim().is_empty()).collect();
+        let non_blank: Vec<usize> = lines
+            .iter()
+            .copied()
+            .filter(|&l| !self.doc.line_text(l).trim().is_empty())
+            .collect();
         let mut edits = Vec::new();
         if non_blank.is_empty() {
             // Blank line: an empty comment with the caret inside it.
             if self.carets.len() == 1 && !self.has_selection() {
                 let at = self.primary().head();
                 let group = self.group_for(LastOp::Other);
-                self.apply(vec![Edit::insert(at, format!("{open}  {close}"))], vec![Caret::at(at + ts(open.len() + 1))], group, Some("Comment"));
+                self.apply(
+                    vec![Edit::insert(at, format!("{open}  {close}"))],
+                    vec![Caret::at(at + ts(open.len() + 1))],
+                    group,
+                    Some("Comment"),
+                );
             }
             return;
         }
         let content_of = |s: &Self, l: usize| -> (TextSize, String) {
             let text = s.doc.line_text(l);
             let ws = leading_whitespace(&text).len();
-            (s.doc.line_range(l).start() + ts(ws), text[ws..].trim_end().to_string())
+            (
+                s.doc.line_range(l).start() + ts(ws),
+                text[ws..].trim_end().to_string(),
+            )
         };
-        let all_wrapped = non_blank.iter().all(|&l| is_wrapped(&content_of(self, l).1, open, close));
+        let all_wrapped = non_blank
+            .iter()
+            .all(|&l| is_wrapped(&content_of(self, l).1, open, close));
         for &l in &non_blank {
             let (start, content) = content_of(self, l);
             if all_wrapped {
@@ -63,7 +82,16 @@ impl EditorState {
         }
         let group = self.group_for(LastOp::Other);
         edits.sort_by_key(|e| (e.range.start(), e.range.end()));
-        let carets = self.carets.iter().map(|k| Caret::new(map_offset(&edits, k.sel.anchor, true), map_offset(&edits, k.sel.head, true))).collect();
+        let carets = self
+            .carets
+            .iter()
+            .map(|k| {
+                Caret::new(
+                    map_offset(&edits, k.sel.anchor, true),
+                    map_offset(&edits, k.sel.head, true),
+                )
+            })
+            .collect();
         self.apply(edits, carets, group, Some("Comment"));
         self.caret_down_after_single_line_comment(lines.len());
     }
@@ -75,7 +103,10 @@ impl EditorState {
             let line = self.doc.line_of(k.head());
             if line + 1 < self.doc.line_count() {
                 let col = self.doc.offset_to_position(k.head()).column;
-                self.set_carets(vec![Caret::at(self.doc.position_to_offset(Position::new(line as u32 + 1, col)))]);
+                self.set_carets(vec![Caret::at(
+                    self.doc
+                        .position_to_offset(Position::new(line as u32 + 1, col)),
+                )]);
             }
         }
     }
@@ -99,7 +130,10 @@ impl EditorState {
                 let text = self.doc.line_text(line);
                 let ws = leading_whitespace(&text).len();
                 let start = self.doc.line_range(line).start() + ts(ws);
-                (TextRange::new(start, start + ts(text[ws..].trim_end().len())), false)
+                (
+                    TextRange::new(start, start + ts(text[ws..].trim_end().len())),
+                    false,
+                )
             };
             if targets.iter().any(|(r, _)| r.intersect(range).is_some()) {
                 continue;
@@ -110,14 +144,29 @@ impl EditorState {
         let mut new_sels: Vec<(TextSize, TextSize, bool)> = Vec::new();
         for (range, from_selection) in &targets {
             let text = self.doc.slice(*range);
-            let before = TextRange::new(range.start().checked_sub(ts(open.len())).unwrap_or_default(), range.start());
-            let after = TextRange::new(range.end(), (range.end() + ts(close.len())).min(self.doc.len()));
+            let before = TextRange::new(
+                range
+                    .start()
+                    .checked_sub(ts(open.len()))
+                    .unwrap_or_default(),
+                range.start(),
+            );
+            let after = TextRange::new(
+                range.end(),
+                (range.end() + ts(close.len())).min(self.doc.len()),
+            );
             if is_wrapped(&text, open, close) {
                 for (a, b) in unwrap_ranges(&text, open, close) {
-                    edits.push(Edit::delete(TextRange::new(range.start() + ts(a), range.start() + ts(b))));
+                    edits.push(Edit::delete(TextRange::new(
+                        range.start() + ts(a),
+                        range.start() + ts(b),
+                    )));
                 }
                 new_sels.push((range.start(), range.end(), *from_selection));
-            } else if *from_selection && self.doc.slice(before) == open && self.doc.slice(after) == close {
+            } else if *from_selection
+                && self.doc.slice(before) == open
+                && self.doc.slice(after) == close
+            {
                 // The selection is exactly the inside of a block comment.
                 edits.push(Edit::delete(before));
                 edits.push(Edit::delete(after));
@@ -136,7 +185,11 @@ impl EditorState {
             .iter()
             .map(|&(s, e, sel)| {
                 let (s, e) = (map_offset(&edits, s, true), map_offset(&edits, e, false));
-                if sel { Caret::new(s, e.max(s)) } else { Caret::at(e.max(s)) }
+                if sel {
+                    Caret::new(s, e.max(s))
+                } else {
+                    Caret::at(e.max(s))
+                }
             })
             .collect();
         let group = self.group_for(LastOp::Other);
@@ -164,7 +217,8 @@ impl EditorState {
         let mut edits = Vec::new();
         let mut block_ranges = Vec::new();
         for &(a, b) in &blocks {
-            let range = TextRange::new(self.doc.line_range(a).start(), self.doc.line_range(b).end());
+            let range =
+                TextRange::new(self.doc.line_range(a).start(), self.doc.line_range(b).end());
             block_ranges.push(range);
             let lines: Vec<String> = (a..=b).map(|l| self.doc.line_text(l)).collect();
             let new_lines = f(lines.clone());
@@ -175,11 +229,33 @@ impl EditorState {
         if edits.is_empty() {
             return;
         }
-        let positions: Vec<Position> = self.carets.iter().map(|k| self.doc.offset_to_position(k.head())).collect();
-        let carets: Vec<Caret> = if had_selection { block_ranges.iter().map(|r| Caret::new(map_offset(&edits, r.start(), false), map_offset(&edits, r.end(), true))).collect() } else { self.carets.iter().map(|k| Caret::at(map_offset(&edits, k.head(), false))).collect() };
+        let positions: Vec<Position> = self
+            .carets
+            .iter()
+            .map(|k| self.doc.offset_to_position(k.head()))
+            .collect();
+        let carets: Vec<Caret> = if had_selection {
+            block_ranges
+                .iter()
+                .map(|r| {
+                    Caret::new(
+                        map_offset(&edits, r.start(), false),
+                        map_offset(&edits, r.end(), true),
+                    )
+                })
+                .collect()
+        } else {
+            self.carets
+                .iter()
+                .map(|k| Caret::at(map_offset(&edits, k.head(), false)))
+                .collect()
+        };
         let group = self.group_for(LastOp::Other);
         if self.apply(edits, carets, group, Some(label)) && !had_selection {
-            let restored = positions.into_iter().map(|p| Caret::at(self.doc.position_to_offset(p))).collect();
+            let restored = positions
+                .into_iter()
+                .map(|p| Caret::at(self.doc.position_to_offset(p)))
+                .collect();
             self.set_carets(restored);
         }
     }
@@ -205,7 +281,10 @@ impl EditorState {
     pub fn remove_duplicate_lines(&mut self) {
         self.transform_line_blocks("Remove Duplicate Lines", |lines| {
             let mut seen = std::collections::HashSet::new();
-            lines.into_iter().filter(|l| l.trim().is_empty() || seen.insert(l.clone())).collect()
+            lines
+                .into_iter()
+                .filter(|l| l.trim().is_empty() || seen.insert(l.clone()))
+                .collect()
         });
     }
 
@@ -218,14 +297,26 @@ impl EditorState {
                 let trimmed = text.trim_end_matches([' ', '\t']).len();
                 if trimmed < text.len() {
                     let start = self.doc.line_range(l).start();
-                    edits.push(Edit::delete(TextRange::new(start + ts(trimmed), start + ts(text.len()))));
+                    edits.push(Edit::delete(TextRange::new(
+                        start + ts(trimmed),
+                        start + ts(text.len()),
+                    )));
                 }
             }
         }
         if edits.is_empty() {
             return;
         }
-        let carets = self.carets.iter().map(|k| Caret::new(map_offset(&edits, k.sel.anchor, false), map_offset(&edits, k.sel.head, false))).collect();
+        let carets = self
+            .carets
+            .iter()
+            .map(|k| {
+                Caret::new(
+                    map_offset(&edits, k.sel.anchor, false),
+                    map_offset(&edits, k.sel.head, false),
+                )
+            })
+            .collect();
         let group = self.group_for(LastOp::Other);
         self.apply(edits, carets, group, Some("Strip Trailing Spaces"));
     }
@@ -242,11 +333,18 @@ impl EditorState {
                 }
                 // Spaces to tabs: one tab per indent level (a file indented by 2
                 // spaces gets one tab per 2 spaces, not a mix of tabs and spaces).
-                let unit = if to_tabs && !ws.contains('\t') { opts.indent_size.max(1) } else { opts.tab_size };
+                let unit = if to_tabs && !ws.contains('\t') {
+                    opts.indent_size.max(1)
+                } else {
+                    opts.tab_size
+                };
                 let indent = make_indent(indent_width(&text, opts.tab_size), to_tabs, unit);
                 if indent != ws {
                     let start = self.doc.line_range(l).start();
-                    edits.push(Edit::replace(TextRange::new(start, start + ts(ws.len())), indent));
+                    edits.push(Edit::replace(
+                        TextRange::new(start, start + ts(ws.len())),
+                        indent,
+                    ));
                 }
             }
         }
@@ -254,10 +352,24 @@ impl EditorState {
             return;
         }
         // Carets at a line start stay there; carets inside the indent go to its end.
-        let map = |off: TextSize| map_offset(&edits, off, !edits.iter().any(|e| e.range.start() == off));
-        let carets = self.carets.iter().map(|k| Caret::new(map(k.sel.anchor), map(k.sel.head))).collect();
+        let map =
+            |off: TextSize| map_offset(&edits, off, !edits.iter().any(|e| e.range.start() == off));
+        let carets = self
+            .carets
+            .iter()
+            .map(|k| Caret::new(map(k.sel.anchor), map(k.sel.head)))
+            .collect();
         let group = self.group_for(LastOp::Other);
-        self.apply(edits, carets, group, Some(if to_tabs { "Convert Indents to Tabs" } else { "Convert Indents to Spaces" }));
+        self.apply(
+            edits,
+            carets,
+            group,
+            Some(if to_tabs {
+                "Convert Indents to Tabs"
+            } else {
+                "Convert Indents to Spaces"
+            }),
+        );
     }
 }
 
@@ -272,7 +384,12 @@ mod tests {
 
     #[test]
     fn line_comments_in_more_languages() {
-        for (lang, expected) in [(Language::Dockerfile, "# RUN x\n"), (Language::Requirements, "# requests\n"), (Language::Http, "# GET /\n"), (Language::Sql, "-- SELECT 1\n")] {
+        for (lang, expected) in [
+            (Language::Dockerfile, "# RUN x\n"),
+            (Language::Requirements, "# requests\n"),
+            (Language::Http, "# GET /\n"),
+            (Language::Sql, "-- SELECT 1\n"),
+        ] {
             let src = expected.split_once(' ').unwrap().1;
             let mut e = EditorState::from_text(src, lang);
             e.toggle_line_comment();
@@ -288,7 +405,10 @@ mod tests {
         let mut e = EditorState::from_text("<div>\n  <p>x</p>\n</div>\n", Language::Html);
         e.set_carets(vec![Caret::new(ts(0), ts(17))]);
         e.toggle_line_comment();
-        assert_eq!(e.doc.text(), "<!-- <div> -->\n  <!-- <p>x</p> -->\n</div>\n");
+        assert_eq!(
+            e.doc.text(),
+            "<!-- <div> -->\n  <!-- <p>x</p> -->\n</div>\n"
+        );
         e.toggle_line_comment();
         assert_eq!(e.doc.text(), "<div>\n  <p>x</p>\n</div>\n");
         // Templates use `{# … #}`; a single line moves the caret down.
@@ -324,13 +444,25 @@ mod tests {
         let mut e = EditorState::from_text("pear\napple\nfig\napple\n", Language::PlainText);
         e.move_primary_to(Position::new(1, 2));
         e.sort_lines();
-        assert_eq!(e.doc.text(), "apple\napple\nfig\npear\n", "whole file without a selection; final newline kept");
-        assert_eq!(e.primary_position(), Position::new(1, 2), "caret keeps line and column");
+        assert_eq!(
+            e.doc.text(),
+            "apple\napple\nfig\npear\n",
+            "whole file without a selection; final newline kept"
+        );
+        assert_eq!(
+            e.primary_position(),
+            Position::new(1, 2),
+            "caret keeps line and column"
+        );
         e.remove_duplicate_lines();
         assert_eq!(e.doc.text(), "apple\nfig\npear\n");
         e.set_carets(vec![Caret::new(ts(0), ts(10))]);
         e.reverse_lines();
-        assert_eq!(e.doc.text(), "fig\napple\npear\n", "only the selected lines");
+        assert_eq!(
+            e.doc.text(),
+            "fig\napple\npear\n",
+            "only the selected lines"
+        );
         assert_eq!(e.doc.slice(e.primary().range()), "fig\napple");
         assert!(e.undo());
         assert_eq!(e.doc.text(), "apple\nfig\npear\n");

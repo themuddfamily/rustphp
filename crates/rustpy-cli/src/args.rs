@@ -72,7 +72,11 @@ pub struct OpenTarget {
 
 impl OpenTarget {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into(), line: None, column: None }
+        Self {
+            path: path.into(),
+            line: None,
+            column: None,
+        }
     }
 }
 
@@ -222,7 +226,10 @@ pub struct ArgError {
 
 impl ArgError {
     fn new(command: Option<&'static str>, message: impl Into<String>) -> Self {
-        Self { message: message.into(), command }
+        Self {
+            message: message.into(),
+            command,
+        }
     }
 }
 
@@ -235,7 +242,17 @@ impl fmt::Display for ArgError {
 impl std::error::Error for ArgError {}
 
 /// The subcommand names (shell completion uses the same list).
-pub const COMMANDS: &[&str] = &["diff", "merge", "format", "inspect", "lsp", "completions", "install-launcher", "diagnostics", "help"];
+pub const COMMANDS: &[&str] = &[
+    "diff",
+    "merge",
+    "format",
+    "inspect",
+    "lsp",
+    "completions",
+    "install-launcher",
+    "diagnostics",
+    "help",
+];
 
 #[cfg(test)]
 mod diagnostics_argument_tests {
@@ -243,15 +260,42 @@ mod diagnostics_argument_tests {
 
     #[test]
     fn diagnostics_accepts_explicit_outputs_and_global_options_without_becoming_a_window() {
-        assert_eq!(parse(["diagnostics"]).unwrap().command, Command::Diagnostics(None));
-        let cli = parse(["diagnostics", "--output=report.tar.gz", "--log-dir", "logs", "--verbose"]).unwrap();
-        assert_eq!(cli.command, Command::Diagnostics(Some("report.tar.gz".into())));
+        assert_eq!(
+            parse(["diagnostics"]).unwrap().command,
+            Command::Diagnostics(None)
+        );
+        let cli = parse([
+            "diagnostics",
+            "--output=report.tar.gz",
+            "--log-dir",
+            "logs",
+            "--verbose",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Diagnostics(Some("report.tar.gz".into()))
+        );
         assert_eq!(cli.global.log_dir, Some("logs".into()));
         assert!(cli.global.verbose);
-        assert_eq!(parse(["diagnostics", "-h"]).unwrap().command, Command::Help(Some("diagnostics".into())));
-        assert_eq!(parse(["help", "diagnostics"]).unwrap().command, Command::Help(Some("diagnostics".into())));
-        assert!(matches!(parse(["./diagnostics"]).unwrap().command, Command::Open(_)));
-        for args in [vec!["diagnostics", "--output"], vec!["diagnostics", "--output="], vec!["diagnostics", "--output", "a", "--output", "b"], vec!["diagnostics", "extra"]] {
+        assert_eq!(
+            parse(["diagnostics", "-h"]).unwrap().command,
+            Command::Help(Some("diagnostics".into()))
+        );
+        assert_eq!(
+            parse(["help", "diagnostics"]).unwrap().command,
+            Command::Help(Some("diagnostics".into()))
+        );
+        assert!(matches!(
+            parse(["./diagnostics"]).unwrap().command,
+            Command::Open(_)
+        ));
+        for args in [
+            vec!["diagnostics", "--output"],
+            vec!["diagnostics", "--output="],
+            vec!["diagnostics", "--output", "a", "--output", "b"],
+            vec!["diagnostics", "extra"],
+        ] {
             assert_eq!(parse(args).unwrap_err().command, Some("diagnostics"));
         }
     }
@@ -268,7 +312,11 @@ struct Args {
 
 impl Args {
     fn new(items: Vec<String>) -> Self {
-        Self { items, pos: 0, inline: None }
+        Self {
+            items,
+            pos: 0,
+            inline: None,
+        }
     }
 
     fn peek(&self) -> Option<&str> {
@@ -300,24 +348,39 @@ impl Args {
                 self.pos += 1;
                 Ok(v.clone())
             }
-            None => Err(ArgError::new(command, format!("option '{name}' needs a value"))),
+            None => Err(ArgError::new(
+                command,
+                format!("option '{name}' needs a value"),
+            )),
         }
     }
 
     /// An option that takes no value was written `--name=value`.
     fn reject_inline(&mut self, name: &str, command: Option<&'static str>) -> Result<(), ArgError> {
         match self.inline.take() {
-            Some(_) => Err(ArgError::new(command, format!("option '{name}' takes no value"))),
+            Some(_) => Err(ArgError::new(
+                command,
+                format!("option '{name}' takes no value"),
+            )),
             None => Ok(()),
         }
     }
 }
 
 /// Handles a global option; returns false when `arg` is not one.
-fn global_option(arg: &str, it: &mut Args, global: &mut GlobalOptions, command: Option<&'static str>) -> Result<bool, ArgError> {
+fn global_option(
+    arg: &str,
+    it: &mut Args,
+    global: &mut GlobalOptions,
+    command: Option<&'static str>,
+) -> Result<bool, ArgError> {
     match arg {
-        "--config-dir" => global.config_dir = Some(nonempty_path(arg, it.value(arg, command)?, command)?),
-        "--system-dir" => global.system_dir = Some(nonempty_path(arg, it.value(arg, command)?, command)?),
+        "--config-dir" => {
+            global.config_dir = Some(nonempty_path(arg, it.value(arg, command)?, command)?)
+        }
+        "--system-dir" => {
+            global.system_dir = Some(nonempty_path(arg, it.value(arg, command)?, command)?)
+        }
         "--log-dir" => global.log_dir = Some(nonempty_path(arg, it.value(arg, command)?, command)?),
         "--disable-plugins" | "disableNonBundledPlugins" => {
             it.reject_inline(arg, command)?;
@@ -332,9 +395,16 @@ fn global_option(arg: &str, it: &mut Args, global: &mut GlobalOptions, command: 
     Ok(true)
 }
 
-fn nonempty_path(name: &str, value: String, command: Option<&'static str>) -> Result<PathBuf, ArgError> {
+fn nonempty_path(
+    name: &str,
+    value: String,
+    command: Option<&'static str>,
+) -> Result<PathBuf, ArgError> {
     if value.is_empty() {
-        return Err(ArgError::new(command, format!("option '{name}' needs a directory")));
+        return Err(ArgError::new(
+            command,
+            format!("option '{name}' needs a directory"),
+        ));
     }
     Ok(PathBuf::from(value))
 }
@@ -342,7 +412,10 @@ fn nonempty_path(name: &str, value: String, command: Option<&'static str>) -> Re
 fn number(name: &str, value: &str, command: Option<&'static str>) -> Result<u32, ArgError> {
     match value.trim().parse::<u32>() {
         Ok(n) if n >= 1 => Ok(n),
-        _ => Err(ArgError::new(command, format!("option '{name}' needs a positive number, not '{value}'"))),
+        _ => Err(ArgError::new(
+            command,
+            format!("option '{name}' needs a positive number, not '{value}'"),
+        )),
     }
 }
 
@@ -380,7 +453,12 @@ where
                         it.reject_inline(&arg, Some("lsp"))?;
                         command = Command::Help(Some("lsp".into()));
                     }
-                    _ => return Err(ArgError::new(Some("lsp"), format!("unexpected argument '{arg}'"))),
+                    _ => {
+                        return Err(ArgError::new(
+                            Some("lsp"),
+                            format!("unexpected argument '{arg}'"),
+                        ))
+                    }
                 }
             }
             command
@@ -414,25 +492,57 @@ where
             let mut output = None;
             let mut help = false;
             while let Some(arg) = it.next() {
-                if global_option(&arg, &mut it, &mut global, Some("diagnostics"))? { continue; }
+                if global_option(&arg, &mut it, &mut global, Some("diagnostics"))? {
+                    continue;
+                }
                 match arg.as_str() {
                     "--output" => {
-                        if output.is_some() { return Err(ArgError::new(Some("diagnostics"), "--output may only be supplied once")); }
+                        if output.is_some() {
+                            return Err(ArgError::new(
+                                Some("diagnostics"),
+                                "--output may only be supplied once",
+                            ));
+                        }
                         let value = it.value(&arg, Some("diagnostics"))?;
-                        if value.is_empty() { return Err(ArgError::new(Some("diagnostics"), "--output needs a file")); }
+                        if value.is_empty() {
+                            return Err(ArgError::new(
+                                Some("diagnostics"),
+                                "--output needs a file",
+                            ));
+                        }
                         output = Some(value.into());
                     }
-                    "-h" | "--help" => { it.reject_inline(&arg, Some("diagnostics"))?; help = true; }
-                    _ => return Err(ArgError::new(Some("diagnostics"), format!("unexpected argument '{arg}'"))),
+                    "-h" | "--help" => {
+                        it.reject_inline(&arg, Some("diagnostics"))?;
+                        help = true;
+                    }
+                    _ => {
+                        return Err(ArgError::new(
+                            Some("diagnostics"),
+                            format!("unexpected argument '{arg}'"),
+                        ))
+                    }
                 }
             }
-            if help { Command::Help(Some("diagnostics".into())) } else { Command::Diagnostics(output) }
+            if help {
+                Command::Help(Some("diagnostics".into()))
+            } else {
+                Command::Diagnostics(output)
+            }
         }
         Some("help") => {
             it.next();
             let topic = it.next();
             match topic {
-                Some(t) if !COMMANDS.contains(&t.as_str()) && t != "open" => return Err(ArgError::new(None, format!("no help for '{t}': the commands are {}", COMMANDS.join(", ")))),
+                Some(t) if !COMMANDS.contains(&t.as_str()) && t != "open" => {
+                    return Err(ArgError::new(
+                        None,
+                        format!(
+                            "no help for '{t}': the commands are {}",
+                            COMMANDS.join(", ")
+                        ),
+                    ))
+                }
                 _ => Command::Help(topic),
             }
         }
@@ -449,10 +559,16 @@ fn lsp_accepts_global_options_on_either_side() {
     assert_eq!(cli.global.config_dir, Some(PathBuf::from("cfg")));
     assert_eq!(cli.global.log_dir, Some(PathBuf::from("logs")));
     assert!(cli.global.verbose);
-    assert_eq!(parse(["lsp", "--help"]).unwrap().command, Command::Help(Some("lsp".into())));
+    assert_eq!(
+        parse(["lsp", "--help"]).unwrap().command,
+        Command::Help(Some("lsp".into()))
+    );
     assert!(parse(["lsp", "--bogus"]).is_err());
     assert!(parse(["lsp", "--config-dir"]).is_err());
-    assert!(matches!(parse(["./lsp"]).unwrap().command, Command::Open(_)));
+    assert!(matches!(
+        parse(["./lsp"]).unwrap().command,
+        Command::Open(_)
+    ));
 }
 
 fn parse_open(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {
@@ -478,10 +594,15 @@ fn parse_open(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgE
                 }
             }
             if column.is_some() && line.is_none() {
-                o.warnings.push(format!("--column is ignored without --line for {a}"));
+                o.warnings
+                    .push(format!("--column is ignored without --line for {a}"));
                 column = None;
             }
-            o.targets.push(OpenTarget { path: PathBuf::from(&a), line: line.take(), column: column.take() });
+            o.targets.push(OpenTarget {
+                path: PathBuf::from(&a),
+                line: line.take(),
+                column: column.take(),
+            });
             continue;
         }
         match a.as_str() {
@@ -508,8 +629,14 @@ fn parse_open(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgE
             "--goto" => {
                 let v = it.value(&a, None)?;
                 let mut parts = v.split(':');
-                let line = parts.next().and_then(|l| l.trim().parse().ok()).unwrap_or(1);
-                let col = parts.next().and_then(|c| c.trim().parse().ok()).unwrap_or(1);
+                let line = parts
+                    .next()
+                    .and_then(|l| l.trim().parse().ok())
+                    .unwrap_or(1);
+                let col = parts
+                    .next()
+                    .and_then(|c| c.trim().parse().ok())
+                    .unwrap_or(1);
                 o.goto = Some((line, col));
             }
             "--action" => o.actions.push(it.value(&a, None)?),
@@ -517,13 +644,17 @@ fn parse_open(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgE
             _ if a.starts_with("-psn_") => {}
             _ => {
                 if !global_option(&a, it, global, None)? {
-                    o.warnings.push(format!("unknown option '{a}' ignored (see rustpy --help)"));
+                    o.warnings
+                        .push(format!("unknown option '{a}' ignored (see rustpy --help)"));
                 }
             }
         }
     }
     if line.is_some() || column.is_some() {
-        return Err(ArgError::new(None, "--line and --column must be followed by the file they apply to"));
+        return Err(ArgError::new(
+            None,
+            "--line and --column must be followed by the file they apply to",
+        ));
     }
     Ok(Command::Open(o))
 }
@@ -531,7 +662,12 @@ fn parse_open(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgE
 /// Collects the positional arguments of a command, handling `-h`, `--` and
 /// global options; `option` handles the command's own options and returns
 /// false for unknown ones.
-fn positionals(it: &mut Args, global: &mut GlobalOptions, command: &'static str, mut option: impl FnMut(&str, &mut Args) -> Result<bool, ArgError>) -> Result<Result<Vec<String>, Command>, ArgError> {
+fn positionals(
+    it: &mut Args,
+    global: &mut GlobalOptions,
+    command: &'static str,
+    mut option: impl FnMut(&str, &mut Args) -> Result<bool, ArgError>,
+) -> Result<Result<Vec<String>, Command>, ArgError> {
     let mut out = Vec::new();
     let mut only_paths = false;
     while let Some(a) = it.next() {
@@ -541,12 +677,17 @@ fn positionals(it: &mut Args, global: &mut GlobalOptions, command: &'static str,
         }
         match a.as_str() {
             "--" => only_paths = true,
-            "-h" | "-help" | "--help" | "-?" => return Ok(Err(Command::Help(Some(command.to_string())))),
+            "-h" | "-help" | "--help" | "-?" => {
+                return Ok(Err(Command::Help(Some(command.to_string()))))
+            }
             _ => {
                 if option(&a, it)? || global_option(&a, it, global, Some(command))? {
                     continue;
                 }
-                return Err(ArgError::new(Some(command), format!("unknown option '{a}'")));
+                return Err(ArgError::new(
+                    Some(command),
+                    format!("unknown option '{a}'"),
+                ));
             }
         }
     }
@@ -554,7 +695,10 @@ fn positionals(it: &mut Args, global: &mut GlobalOptions, command: &'static str,
 }
 
 /// `--screenshot <png>` of the diff and merge windows (headless UI tests).
-fn screenshot_option<'a>(command: &'static str, screenshot: &'a mut Option<PathBuf>) -> impl FnMut(&str, &mut Args) -> Result<bool, ArgError> + 'a {
+fn screenshot_option<'a>(
+    command: &'static str,
+    screenshot: &'a mut Option<PathBuf>,
+) -> impl FnMut(&str, &mut Args) -> Result<bool, ArgError> + 'a {
     move |a, it| {
         if a == "--screenshot" {
             *screenshot = Some(PathBuf::from(it.value(a, Some(command))?));
@@ -566,27 +710,68 @@ fn screenshot_option<'a>(command: &'static str, screenshot: &'a mut Option<PathB
 
 fn parse_diff(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {
     let mut screenshot = None;
-    let args = match positionals(it, global, "diff", screenshot_option("diff", &mut screenshot))? {
+    let args = match positionals(
+        it,
+        global,
+        "diff",
+        screenshot_option("diff", &mut screenshot),
+    )? {
         Ok(a) => a,
         Err(help) => return Ok(help),
     };
     match args.as_slice() {
-        [l, r] => Ok(Command::Diff(DiffArgs { left: l.into(), right: r.into(), base: None, screenshot })),
-        [l, r, b] => Ok(Command::Diff(DiffArgs { left: l.into(), right: r.into(), base: Some(b.into()), screenshot })),
-        _ => Err(ArgError::new(Some("diff"), format!("diff needs two or three files, got {}", args.len()))),
+        [l, r] => Ok(Command::Diff(DiffArgs {
+            left: l.into(),
+            right: r.into(),
+            base: None,
+            screenshot,
+        })),
+        [l, r, b] => Ok(Command::Diff(DiffArgs {
+            left: l.into(),
+            right: r.into(),
+            base: Some(b.into()),
+            screenshot,
+        })),
+        _ => Err(ArgError::new(
+            Some("diff"),
+            format!("diff needs two or three files, got {}", args.len()),
+        )),
     }
 }
 
 fn parse_merge(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {
     let mut screenshot = None;
-    let args = match positionals(it, global, "merge", screenshot_option("merge", &mut screenshot))? {
+    let args = match positionals(
+        it,
+        global,
+        "merge",
+        screenshot_option("merge", &mut screenshot),
+    )? {
         Ok(a) => a,
         Err(help) => return Ok(help),
     };
     match args.as_slice() {
-        [l, r, out] => Ok(Command::Merge(MergeArgs { left: l.into(), right: r.into(), base: None, output: out.into(), screenshot })),
-        [l, r, b, out] => Ok(Command::Merge(MergeArgs { left: l.into(), right: r.into(), base: Some(b.into()), output: out.into(), screenshot })),
-        _ => Err(ArgError::new(Some("merge"), format!("merge needs <left> <right> [<base>] <output>, got {} file(s)", args.len()))),
+        [l, r, out] => Ok(Command::Merge(MergeArgs {
+            left: l.into(),
+            right: r.into(),
+            base: None,
+            output: out.into(),
+            screenshot,
+        })),
+        [l, r, b, out] => Ok(Command::Merge(MergeArgs {
+            left: l.into(),
+            right: r.into(),
+            base: Some(b.into()),
+            output: out.into(),
+            screenshot,
+        })),
+        _ => Err(ArgError::new(
+            Some("merge"),
+            format!(
+                "merge needs <left> <right> [<base>] <output>, got {} file(s)",
+                args.len()
+            ),
+        )),
     }
 }
 
@@ -602,7 +787,13 @@ fn parse_format(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, Ar
         match option_name(a) {
             "s" | "settings" => f.settings = Some(PathBuf::from(it.value(a, cmd)?)),
             "r" | "R" | "recursive" => f.recursive = true,
-            "m" | "mask" => f.masks.extend(it.value(a, cmd)?.split(',').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)),
+            "m" | "mask" => f.masks.extend(
+                it.value(a, cmd)?
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string),
+            ),
             "charset" => f.charset = Some(it.value(a, cmd)?),
             "d" | "dry" | "dry-run" => f.dry = true,
             "allowDefaults" | "allow-defaults" => f.allow_defaults = true,
@@ -614,7 +805,10 @@ fn parse_format(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, Ar
         Err(help) => return Ok(help),
     };
     if args.is_empty() {
-        return Err(ArgError::new(cmd, "format needs at least one file or directory"));
+        return Err(ArgError::new(
+            cmd,
+            "format needs at least one file or directory",
+        ));
     }
     f.paths = args.into_iter().map(PathBuf::from).collect();
     Ok(Command::Format(f))
@@ -633,7 +827,12 @@ fn parse_inspect(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, A
             "changes" => changes = true,
             "format" => {
                 let v = it.value(a, cmd)?;
-                format = ReportFormat::parse(&v).ok_or_else(|| ArgError::new(cmd, format!("unknown report format '{v}': use xml, json, plain or sarif")))?;
+                format = ReportFormat::parse(&v).ok_or_else(|| {
+                    ArgError::new(
+                        cmd,
+                        format!("unknown report format '{v}': use xml, json, plain or sarif"),
+                    )
+                })?;
             }
             "v0" => verbosity = 0,
             "v1" => verbosity = 1,
@@ -649,10 +848,26 @@ fn parse_inspect(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, A
     let (project, profile, output) = match (args.as_slice(), profile_option) {
         ([project, profile, output], None) => (project.clone(), profile.clone(), output.clone()),
         ([project, output], Some(profile)) => (project.clone(), profile, output.clone()),
-        ([_, _, _], Some(_)) => return Err(ArgError::new(cmd, "give the profile either as an argument or with -profileName / -profilePath, not both")),
-        _ => return Err(ArgError::new(cmd, "inspect needs <project> <profile> <output-dir>")),
+        ([_, _, _], Some(_)) => return Err(ArgError::new(
+            cmd,
+            "give the profile either as an argument or with -profileName / -profilePath, not both",
+        )),
+        _ => {
+            return Err(ArgError::new(
+                cmd,
+                "inspect needs <project> <profile> <output-dir>",
+            ))
+        }
     };
-    Ok(Command::Inspect(InspectArgs { project: project.into(), profile, output: output.into(), dir, changes, format, verbosity }))
+    Ok(Command::Inspect(InspectArgs {
+        project: project.into(),
+        profile,
+        output: output.into(),
+        dir,
+        changes,
+        format,
+        verbosity,
+    }))
 }
 
 fn parse_completions(it: &mut Args, global: &mut GlobalOptions) -> Result<Command, ArgError> {
@@ -661,8 +876,16 @@ fn parse_completions(it: &mut Args, global: &mut GlobalOptions) -> Result<Comman
         Err(help) => return Ok(help),
     };
     match args.as_slice() {
-        [s] => Shell::parse(s).map(Command::Completions).ok_or_else(|| ArgError::new(Some("completions"), format!("unknown shell '{s}': use bash, zsh, fish or powershell"))),
-        _ => Err(ArgError::new(Some("completions"), "completions needs a shell: bash, zsh, fish or powershell")),
+        [s] => Shell::parse(s).map(Command::Completions).ok_or_else(|| {
+            ArgError::new(
+                Some("completions"),
+                format!("unknown shell '{s}': use bash, zsh, fish or powershell"),
+            )
+        }),
+        _ => Err(ArgError::new(
+            Some("completions"),
+            "completions needs a shell: bash, zsh, fish or powershell",
+        )),
     }
 }
 
@@ -680,8 +903,14 @@ fn parse_install_launcher(it: &mut Args, global: &mut GlobalOptions) -> Result<C
     };
     match args.as_slice() {
         [] => Ok(Command::InstallLauncher(LauncherArgs { path: None, force })),
-        [p] => Ok(Command::InstallLauncher(LauncherArgs { path: Some(p.into()), force })),
-        _ => Err(ArgError::new(Some("install-launcher"), "install-launcher takes at most one directory or file")),
+        [p] => Ok(Command::InstallLauncher(LauncherArgs {
+            path: Some(p.into()),
+            force,
+        })),
+        _ => Err(ArgError::new(
+            Some("install-launcher"),
+            "install-launcher takes at most one directory or file",
+        )),
     }
 }
 
@@ -711,22 +940,48 @@ mod tests {
 
     #[test]
     fn line_and_column_apply_to_the_next_file_only() {
-        let o = open(&["--line", "12", "--column", "4", "a.py", "b.py", "-l", "3", "c.py", "proj"]);
-        assert_eq!(o.targets, vec![
-            OpenTarget { path: "a.py".into(), line: Some(12), column: Some(4) },
-            OpenTarget::new("b.py"),
-            OpenTarget { path: "c.py".into(), line: Some(3), column: None },
-            OpenTarget::new("proj"),
+        let o = open(&[
+            "--line", "12", "--column", "4", "a.py", "b.py", "-l", "3", "c.py", "proj",
         ]);
+        assert_eq!(
+            o.targets,
+            vec![
+                OpenTarget {
+                    path: "a.py".into(),
+                    line: Some(12),
+                    column: Some(4)
+                },
+                OpenTarget::new("b.py"),
+                OpenTarget {
+                    path: "c.py".into(),
+                    line: Some(3),
+                    column: None
+                },
+                OpenTarget::new("proj"),
+            ]
+        );
         let o = open(&["--line=7", "--column=2", "x.py"]);
-        assert_eq!(o.targets[0], OpenTarget { path: "x.py".into(), line: Some(7), column: Some(2) });
+        assert_eq!(
+            o.targets[0],
+            OpenTarget {
+                path: "x.py".into(),
+                line: Some(7),
+                column: Some(2)
+            }
+        );
     }
 
     #[test]
     fn line_without_a_file_or_a_number_is_an_error() {
-        assert!(err(&["--line", "3"]).message.contains("followed by the file"));
-        assert!(err(&["--line", "x", "a.py"]).message.contains("positive number"));
-        assert!(err(&["--line", "0", "a.py"]).message.contains("positive number"));
+        assert!(err(&["--line", "3"])
+            .message
+            .contains("followed by the file"));
+        assert!(err(&["--line", "x", "a.py"])
+            .message
+            .contains("positive number"));
+        assert!(err(&["--line", "0", "a.py"])
+            .message
+            .contains("positive number"));
         assert!(err(&["a.py", "--line"]).message.contains("needs a value"));
     }
 
@@ -748,13 +1003,38 @@ mod tests {
 
     #[test]
     fn smoke_test_flags_keep_working() {
-        let o = open(&["/tmp/proj", "--open-file", "main.py", "--goto", "3:5", "--action", "SaveAll", "--action", "$Undo", "--tool", "find:TODO", "--terminal", "python3 --version", "--run", "--welcome", "--input-script", "s.txt", "--screenshot", "/tmp/s.png", "--verbose"]);
+        let o = open(&[
+            "/tmp/proj",
+            "--open-file",
+            "main.py",
+            "--goto",
+            "3:5",
+            "--action",
+            "SaveAll",
+            "--action",
+            "$Undo",
+            "--tool",
+            "find:TODO",
+            "--terminal",
+            "python3 --version",
+            "--run",
+            "--welcome",
+            "--input-script",
+            "s.txt",
+            "--screenshot",
+            "/tmp/s.png",
+            "--verbose",
+        ]);
         assert_eq!(o.targets, vec![OpenTarget::new("/tmp/proj")]);
         assert_eq!(o.open_file, Some("main.py".into()));
         assert_eq!(o.goto, Some((3, 5)));
         assert_eq!(o.actions, vec!["SaveAll".to_string(), "$Undo".to_string()]);
         assert_eq!(o.tool.as_deref(), Some("find:TODO"));
-        assert_eq!(o.terminal.as_deref(), Some("python3 --version"), "a value that looks like an option is still the value");
+        assert_eq!(
+            o.terminal.as_deref(),
+            Some("python3 --version"),
+            "a value that looks like an option is still the value"
+        );
         assert!(o.run && o.welcome);
         assert_eq!(o.input_script, Some("s.txt".into()));
         assert_eq!(o.screenshot, Some("/tmp/s.png".into()));
@@ -767,23 +1047,60 @@ mod tests {
 
     #[test]
     fn global_options_anywhere_before_or_inside_a_command() {
-        let cli = p(&["--config-dir", "/c", "--system-dir=/s", "--log-dir", "/l", "--disable-plugins", "--verbose", "proj"]);
-        assert_eq!(cli.global, GlobalOptions { config_dir: Some("/c".into()), system_dir: Some("/s".into()), log_dir: Some("/l".into()), disable_plugins: true, verbose: true });
-        assert_eq!(cli.command, Command::Open(OpenArgs { targets: vec![OpenTarget::new("proj")], ..Default::default() }));
+        let cli = p(&[
+            "--config-dir",
+            "/c",
+            "--system-dir=/s",
+            "--log-dir",
+            "/l",
+            "--disable-plugins",
+            "--verbose",
+            "proj",
+        ]);
+        assert_eq!(
+            cli.global,
+            GlobalOptions {
+                config_dir: Some("/c".into()),
+                system_dir: Some("/s".into()),
+                log_dir: Some("/l".into()),
+                disable_plugins: true,
+                verbose: true
+            }
+        );
+        assert_eq!(
+            cli.command,
+            Command::Open(OpenArgs {
+                targets: vec![OpenTarget::new("proj")],
+                ..Default::default()
+            })
+        );
         let cli = p(&["format", "--config-dir", "/c", "-r", "src"]);
         assert_eq!(cli.global.config_dir, Some("/c".into()));
-        assert!(matches!(cli.command, Command::Format(ref f) if f.recursive && f.paths == vec![PathBuf::from("src")]));
-        let cli = p(&["--config-dir", "/c", "inspect", ".", "Project Default", "out"]);
+        assert!(
+            matches!(cli.command, Command::Format(ref f) if f.recursive && f.paths == vec![PathBuf::from("src")])
+        );
+        let cli = p(&[
+            "--config-dir",
+            "/c",
+            "inspect",
+            ".",
+            "Project Default",
+            "out",
+        ]);
         assert_eq!(cli.global.config_dir, Some("/c".into()));
         assert!(err(&["--config-dir"]).message.contains("needs a value"));
-        assert!(err(&["--config-dir="]).message.contains("needs a directory"));
+        assert!(err(&["--config-dir="])
+            .message
+            .contains("needs a directory"));
     }
 
     #[test]
     fn intellij_style_arguments() {
         let cli = p(&["nosplash", "dontReopenProjects", "disableNonBundledPlugins"]);
         assert!(cli.global.disable_plugins);
-        let Command::Open(o) = cli.command else { panic!() };
+        let Command::Open(o) = cli.command else {
+            panic!()
+        };
         assert!(o.dont_reopen_projects && o.targets.is_empty());
         // macOS process serial number.
         assert!(open(&["-psn_0_12345"]).warnings.is_empty());
@@ -800,8 +1117,14 @@ mod tests {
     fn double_dash_ends_options() {
         let o = open(&["--", "--wait", "-x"]);
         assert!(!o.wait);
-        assert_eq!(o.targets, vec![OpenTarget::new("--wait"), OpenTarget::new("-x")]);
-        assert_eq!(open(&["./format"]).targets, vec![OpenTarget::new("./format")]);
+        assert_eq!(
+            o.targets,
+            vec![OpenTarget::new("--wait"), OpenTarget::new("-x")]
+        );
+        assert_eq!(
+            open(&["./format"]).targets,
+            vec![OpenTarget::new("./format")]
+        );
     }
 
     #[test]
@@ -809,63 +1132,246 @@ mod tests {
         assert_eq!(p(&["--help"]).command, Command::Help(None));
         assert_eq!(p(&["-h"]).command, Command::Help(None));
         assert_eq!(p(&["help"]).command, Command::Help(None));
-        assert_eq!(p(&["help", "format"]).command, Command::Help(Some("format".into())));
-        assert_eq!(p(&["format", "-h"]).command, Command::Help(Some("format".into())));
-        assert_eq!(p(&["inspect", "-help"]).command, Command::Help(Some("inspect".into())));
-        assert_eq!(p(&["merge", "--help"]).command, Command::Help(Some("merge".into())));
+        assert_eq!(
+            p(&["help", "format"]).command,
+            Command::Help(Some("format".into()))
+        );
+        assert_eq!(
+            p(&["format", "-h"]).command,
+            Command::Help(Some("format".into()))
+        );
+        assert_eq!(
+            p(&["inspect", "-help"]).command,
+            Command::Help(Some("inspect".into()))
+        );
+        assert_eq!(
+            p(&["merge", "--help"]).command,
+            Command::Help(Some("merge".into()))
+        );
         assert_eq!(p(&["--version"]).command, Command::Version);
         assert!(err(&["help", "bogus"]).message.contains("no help"));
     }
 
     #[test]
     fn diff_and_merge() {
-        assert_eq!(p(&["diff", "a", "b"]).command, Command::Diff(DiffArgs { left: "a".into(), right: "b".into(), ..Default::default() }));
-        assert_eq!(p(&["diff", "a", "b", "base"]).command, Command::Diff(DiffArgs { left: "a".into(), right: "b".into(), base: Some("base".into()), screenshot: None }));
-        assert_eq!(p(&["diff", "a", "--screenshot", "s.png", "b"]).command, Command::Diff(DiffArgs { left: "a".into(), right: "b".into(), base: None, screenshot: Some("s.png".into()) }));
+        assert_eq!(
+            p(&["diff", "a", "b"]).command,
+            Command::Diff(DiffArgs {
+                left: "a".into(),
+                right: "b".into(),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            p(&["diff", "a", "b", "base"]).command,
+            Command::Diff(DiffArgs {
+                left: "a".into(),
+                right: "b".into(),
+                base: Some("base".into()),
+                screenshot: None
+            })
+        );
+        assert_eq!(
+            p(&["diff", "a", "--screenshot", "s.png", "b"]).command,
+            Command::Diff(DiffArgs {
+                left: "a".into(),
+                right: "b".into(),
+                base: None,
+                screenshot: Some("s.png".into())
+            })
+        );
         assert!(err(&["diff", "a"]).message.contains("two or three"));
         assert_eq!(err(&["diff", "a", "b", "c", "d"]).command, Some("diff"));
-        assert_eq!(p(&["merge", "l", "r", "out"]).command, Command::Merge(MergeArgs { left: "l".into(), right: "r".into(), output: "out".into(), ..Default::default() }));
-        assert_eq!(p(&["merge", "l", "r", "b", "out"]).command, Command::Merge(MergeArgs { left: "l".into(), right: "r".into(), base: Some("b".into()), output: "out".into(), screenshot: None }));
+        assert_eq!(
+            p(&["merge", "l", "r", "out"]).command,
+            Command::Merge(MergeArgs {
+                left: "l".into(),
+                right: "r".into(),
+                output: "out".into(),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            p(&["merge", "l", "r", "b", "out"]).command,
+            Command::Merge(MergeArgs {
+                left: "l".into(),
+                right: "r".into(),
+                base: Some("b".into()),
+                output: "out".into(),
+                screenshot: None
+            })
+        );
         assert!(err(&["merge", "l", "r"]).message.contains("<output>"));
-        assert!(err(&["diff", "-x", "a", "b"]).message.contains("unknown option"));
+        assert!(err(&["diff", "-x", "a", "b"])
+            .message
+            .contains("unknown option"));
     }
 
     #[test]
     fn format_options_in_pycharm_and_gnu_spellings() {
-        let Command::Format(f) = p(&["format", "-s", "style.xml", "-R", "-m", "*.py, *.pyi", "-charset", "ISO-8859-1", "-dry", "-allowDefaults", "src", "tests/x.py"]).command else { panic!() };
-        assert_eq!(f, FormatArgs { settings: Some("style.xml".into()), recursive: true, masks: vec!["*.py".into(), "*.pyi".into()], charset: Some("ISO-8859-1".into()), dry: true, allow_defaults: true, paths: vec!["src".into(), "tests/x.py".into()] });
-        let Command::Format(f) = p(&["format", "-settings", "s.json", "-r", "-mask", "*.py", "-mask", "bin/*", "-d", "."]).command else { panic!() };
+        let Command::Format(f) = p(&[
+            "format",
+            "-s",
+            "style.xml",
+            "-R",
+            "-m",
+            "*.py, *.pyi",
+            "-charset",
+            "ISO-8859-1",
+            "-dry",
+            "-allowDefaults",
+            "src",
+            "tests/x.py",
+        ])
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(
+            f,
+            FormatArgs {
+                settings: Some("style.xml".into()),
+                recursive: true,
+                masks: vec!["*.py".into(), "*.pyi".into()],
+                charset: Some("ISO-8859-1".into()),
+                dry: true,
+                allow_defaults: true,
+                paths: vec!["src".into(), "tests/x.py".into()]
+            }
+        );
+        let Command::Format(f) = p(&[
+            "format",
+            "-settings",
+            "s.json",
+            "-r",
+            "-mask",
+            "*.py",
+            "-mask",
+            "bin/*",
+            "-d",
+            ".",
+        ])
+        .command
+        else {
+            panic!()
+        };
         assert_eq!(f.settings, Some("s.json".into()));
         assert_eq!(f.masks, vec!["*.py".to_string(), "bin/*".to_string()]);
         assert!(f.dry && f.recursive);
-        let Command::Format(f) = p(&["format", "--settings=s.json", "--dry-run", "--allow-defaults", "a.py"]).command else { panic!() };
+        let Command::Format(f) = p(&[
+            "format",
+            "--settings=s.json",
+            "--dry-run",
+            "--allow-defaults",
+            "a.py",
+        ])
+        .command
+        else {
+            panic!()
+        };
         assert!(f.dry && f.allow_defaults && f.settings == Some("s.json".into()));
         assert!(err(&["format"]).message.contains("at least one"));
-        assert!(err(&["format", "-x", "a.py"]).message.contains("unknown option"));
-        assert!(err(&["format", "a.py", "-s"]).message.contains("needs a value"));
+        assert!(err(&["format", "-x", "a.py"])
+            .message
+            .contains("unknown option"));
+        assert!(err(&["format", "a.py", "-s"])
+            .message
+            .contains("needs a value"));
     }
 
     #[test]
     fn inspect_arguments() {
-        let Command::Inspect(i) = p(&["inspect", "proj", "Project Default", "out", "-d", "proj/src", "-changes", "-format", "sarif", "-v2"]).command else { panic!() };
-        assert_eq!(i, InspectArgs { project: "proj".into(), profile: "Project Default".into(), output: "out".into(), dir: Some("proj/src".into()), changes: true, format: ReportFormat::Sarif, verbosity: 2 });
-        let Command::Inspect(i) = p(&["inspect", "proj", "out", "-profileName", "Strict", "-v0", "-format", "json"]).command else { panic!() };
-        assert_eq!((i.profile.as_str(), i.output, i.verbosity, i.format), ("Strict", PathBuf::from("out"), 0, ReportFormat::Json));
-        let Command::Inspect(i) = p(&["inspect", "proj", "p.xml", "out"]).command else { panic!() };
-        assert_eq!((i.format, i.verbosity, i.changes, i.dir), (ReportFormat::Xml, 1, false, None));
-        assert!(err(&["inspect", "proj", "out"]).message.contains("<profile>"));
-        assert!(err(&["inspect", "proj", "p", "out", "-format", "html"]).message.contains("unknown report format"));
-        assert!(err(&["inspect", "a", "b", "c", "-profileName", "x"]).message.contains("not both"));
+        let Command::Inspect(i) = p(&[
+            "inspect",
+            "proj",
+            "Project Default",
+            "out",
+            "-d",
+            "proj/src",
+            "-changes",
+            "-format",
+            "sarif",
+            "-v2",
+        ])
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(
+            i,
+            InspectArgs {
+                project: "proj".into(),
+                profile: "Project Default".into(),
+                output: "out".into(),
+                dir: Some("proj/src".into()),
+                changes: true,
+                format: ReportFormat::Sarif,
+                verbosity: 2
+            }
+        );
+        let Command::Inspect(i) = p(&[
+            "inspect",
+            "proj",
+            "out",
+            "-profileName",
+            "Strict",
+            "-v0",
+            "-format",
+            "json",
+        ])
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (i.profile.as_str(), i.output, i.verbosity, i.format),
+            ("Strict", PathBuf::from("out"), 0, ReportFormat::Json)
+        );
+        let Command::Inspect(i) = p(&["inspect", "proj", "p.xml", "out"]).command else {
+            panic!()
+        };
+        assert_eq!(
+            (i.format, i.verbosity, i.changes, i.dir),
+            (ReportFormat::Xml, 1, false, None)
+        );
+        assert!(err(&["inspect", "proj", "out"])
+            .message
+            .contains("<profile>"));
+        assert!(err(&["inspect", "proj", "p", "out", "-format", "html"])
+            .message
+            .contains("unknown report format"));
+        assert!(err(&["inspect", "a", "b", "c", "-profileName", "x"])
+            .message
+            .contains("not both"));
     }
 
     #[test]
     fn completions_and_launcher() {
-        assert_eq!(p(&["completions", "zsh"]).command, Command::Completions(Shell::Zsh));
-        assert_eq!(p(&["completions", "pwsh"]).command, Command::Completions(Shell::PowerShell));
-        assert!(err(&["completions", "tcsh"]).message.contains("unknown shell"));
+        assert_eq!(
+            p(&["completions", "zsh"]).command,
+            Command::Completions(Shell::Zsh)
+        );
+        assert_eq!(
+            p(&["completions", "pwsh"]).command,
+            Command::Completions(Shell::PowerShell)
+        );
+        assert!(err(&["completions", "tcsh"])
+            .message
+            .contains("unknown shell"));
         assert!(err(&["completions"]).message.contains("needs a shell"));
-        assert_eq!(p(&["install-launcher"]).command, Command::InstallLauncher(LauncherArgs::default()));
-        assert_eq!(p(&["install-launcher", "/usr/local/bin", "--force"]).command, Command::InstallLauncher(LauncherArgs { path: Some("/usr/local/bin".into()), force: true }));
-        assert!(err(&["install-launcher", "a", "b"]).message.contains("at most one"));
+        assert_eq!(
+            p(&["install-launcher"]).command,
+            Command::InstallLauncher(LauncherArgs::default())
+        );
+        assert_eq!(
+            p(&["install-launcher", "/usr/local/bin", "--force"]).command,
+            Command::InstallLauncher(LauncherArgs {
+                path: Some("/usr/local/bin".into()),
+                force: true
+            })
+        );
+        assert!(err(&["install-launcher", "a", "b"])
+            .message
+            .contains("at most one"));
     }
 }

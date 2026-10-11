@@ -62,15 +62,26 @@ struct Manifest<'a> {
 }
 
 fn timestamp_nanos() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
 }
 
 fn unique_name(prefix: &str, extension: &str) -> String {
-    format!("{prefix}-{:039}-{:010}-{:020}.{}", timestamp_nanos(), std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed), extension)
+    format!(
+        "{prefix}-{:039}-{:010}-{:020}.{}",
+        timestamp_nanos(),
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        extension
+    )
 }
 
 pub fn default_destination(log_dir: &Path) -> PathBuf {
-    log_dir.join("diagnostics").join(unique_name("rustpy-diagnostics", "tar.gz"))
+    log_dir
+        .join("diagnostics")
+        .join(unique_name("rustpy-diagnostics", "tar.gz"))
 }
 
 pub(crate) fn set_runtime_mode(mode: &'static str) {
@@ -81,14 +92,21 @@ fn issue(issues: &mut Vec<CollectionIssue>, name: &str, reason: impl ToString) {
     // The directory walk is also bounded, but keep manifest errors bounded
     // independently of unusual filesystem failures.
     if issues.len() < 64 {
-        issues.push(CollectionIssue { name: name.into(), reason: truncate(&reason.to_string(), 1024) });
+        issues.push(CollectionIssue {
+            name: name.into(),
+            reason: truncate(&reason.to_string(), 1024),
+        });
     }
 }
 
 fn truncate(text: &str, limit: usize) -> String {
-    if text.len() <= limit { return text.into(); }
+    if text.len() <= limit {
+        return text.into();
+    }
     let mut end = limit;
-    while !text.is_char_boundary(end) { end -= 1; }
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
     format!("{}\n[truncated]", &text[..end])
 }
 
@@ -96,7 +114,10 @@ fn truncate(text: &str, limit: usize) -> String {
 fn regular_file(path: &Path) -> io::Result<File> {
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.file_type().is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file (symlinks are excluded)"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file (symlinks are excluded)",
+        ));
     }
     let mut options = OpenOptions::new();
     options.read(true);
@@ -117,11 +138,17 @@ fn regular_file(path: &Path) -> io::Result<File> {
     {
         use std::os::windows::fs::MetadataExt;
         if file.metadata()?.file_attributes() & 0x400 != 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "reparse points are excluded"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reparse points are excluded",
+            ));
         }
     }
     if !file.metadata()?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
     }
     Ok(file)
 }
@@ -139,51 +166,88 @@ impl SourceDirectory {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            let handle = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?;
-            Ok(Self { path: path.into(), handle })
+            let handle = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)?;
+            Ok(Self {
+                path: path.into(),
+                handle,
+            })
         }
         #[cfg(windows)]
         {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
             // Keep the directory open without FILE_SHARE_DELETE so it cannot
             // be renamed/replaced while path-based Windows reads run.
-            let handle = OpenOptions::new().read(true).share_mode(3)
-                .custom_flags(0x0200_0000 | 0x0020_0000).open(path)?;
+            let handle = OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .custom_flags(0x0200_0000 | 0x0020_0000)
+                .open(path)?;
             let metadata = handle.metadata()?;
-            if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 { return Err(io::Error::other("not a regular directory")); }
-            Ok(Self { path: path.into(), handle })
+            if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("not a regular directory"));
+            }
+            Ok(Self {
+                path: path.into(),
+                handle,
+            })
         }
         #[cfg(not(any(unix, windows)))]
         {
             let metadata = std::fs::symlink_metadata(path)?;
-            if !metadata.is_dir() || metadata.file_type().is_symlink() { return Err(io::Error::other("not a regular directory")); }
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(io::Error::other("not a regular directory"));
+            }
             Ok(Self { path: path.into() })
         }
     }
 
     #[cfg(unix)]
     fn open_child(&self, name: &std::ffi::OsStr, flags: i32) -> io::Result<File> {
-        use std::os::{fd::{AsRawFd, FromRawFd}, unix::ffi::OsStrExt};
-        let name = std::ffi::CString::new(name.as_bytes()).map_err(|_| io::Error::other("invalid filename"))?;
+        use std::os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::ffi::OsStrExt,
+        };
+        let name = std::ffi::CString::new(name.as_bytes())
+            .map_err(|_| io::Error::other("invalid filename"))?;
         // SAFETY: directory and C string remain live through openat. A
         // successful descriptor is transferred exactly once to File.
-        let fd = unsafe { libc::openat(self.handle.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC) };
-        if fd < 0 { return Err(io::Error::last_os_error()); }
+        let fd = unsafe {
+            libc::openat(
+                self.handle.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 
     fn child_directory(&self, name: &str) -> io::Result<Self> {
         #[cfg(unix)]
-        { Ok(Self { path: self.path.join(name), handle: self.open_child(name.as_ref(), libc::O_RDONLY | libc::O_DIRECTORY)? }) }
+        {
+            Ok(Self {
+                path: self.path.join(name),
+                handle: self.open_child(name.as_ref(), libc::O_RDONLY | libc::O_DIRECTORY)?,
+            })
+        }
         #[cfg(not(unix))]
-        { Self::open(&self.path.join(name)) }
+        {
+            Self::open(&self.path.join(name))
+        }
     }
 
     fn file(&self, name: &std::ffi::OsStr) -> io::Result<File> {
         #[cfg(unix)]
         {
             let file = self.open_child(name, libc::O_RDONLY)?;
-            if !file.metadata()?.is_file() { return Err(io::Error::other("not a regular file")); }
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("not a regular file"));
+            }
             Ok(file)
         }
         #[cfg(not(unix))]
@@ -209,30 +273,51 @@ fn append(builder: &mut tar::Builder<GzEncoder<File>>, name: &str, bytes: &[u8])
 /// are never overwritten, and a failed archive leaves no partial destination.
 pub fn collect(log_dir: &Path, output: Option<&Path>) -> io::Result<BundleReport> {
     log::logger().flush();
-    let destination = output.map(Path::to_path_buf).unwrap_or_else(|| default_destination(log_dir));
-    let parent = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let destination = output
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_destination(log_dir));
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     let temporary = tempfile::NamedTempFile::new_in(parent)?;
     let file = temporary.reopen()?;
     let mut builder = tar::Builder::new(GzEncoder::new(file, Compression::fast()));
     let mut issues = Vec::new();
     let source = SourceDirectory::open(log_dir);
-    if let Err(e) = &source { if e.kind() != io::ErrorKind::NotFound { issue(&mut issues, "logs", e); } }
+    if let Err(e) = &source {
+        if e.kind() != io::ErrorKind::NotFound {
+            issue(&mut issues, "logs", e);
+        }
+    }
     let mut candidates = Vec::new();
     for name in ["rustpy.log", "rustpy.1.log", "rustpy.2.log", "rustpy.3.log"] {
         candidates.push((format!("logs/{name}"), log_dir.join(name), LOG_BYTES, true));
     }
-    let crash_source = source.as_ref().ok().map(|directory| directory.child_directory("crashes"));
+    let crash_source = source
+        .as_ref()
+        .ok()
+        .map(|directory| directory.child_directory("crashes"));
     match crash_source.as_ref() {
         Some(Ok(directory)) => match std::fs::read_dir(&directory.path) {
             Ok(entries) => {
                 let mut crashes = Vec::new();
                 for (index, entry) in entries.take(SCAN_ENTRIES + 1).enumerate() {
-                    if index == SCAN_ENTRIES { issue(&mut issues, "crashes", "directory scan limit reached; further entries omitted"); break; }
+                    if index == SCAN_ENTRIES {
+                        issue(
+                            &mut issues,
+                            "crashes",
+                            "directory scan limit reached; further entries omitted",
+                        );
+                        break;
+                    }
                     match entry {
                         Ok(entry) => {
                             let name = entry.file_name().to_string_lossy().into_owned();
-                            if crash_name(&name) { crashes.push((name, entry.path())); }
+                            if crash_name(&name) {
+                                crashes.push((name, entry.path()));
+                            }
                         }
                         Err(e) => issue(&mut issues, "crashes", e),
                     }
@@ -240,34 +325,65 @@ pub fn collect(log_dir: &Path, output: Option<&Path>) -> io::Result<BundleReport
                 // Generated names use fixed-width timestamps, so descending
                 // lexical order chooses the newest reports deterministically.
                 crashes.sort_by(|a, b| b.0.cmp(&a.0));
-                if crashes.len() > CRASH_FILES { issue(&mut issues, "crashes", format!("{} older reports omitted", crashes.len() - CRASH_FILES)); }
-                candidates.extend(crashes.into_iter().take(CRASH_FILES).map(|(name, path)| (format!("crashes/{name}"), path, CRASH_BYTES, false)));
+                if crashes.len() > CRASH_FILES {
+                    issue(
+                        &mut issues,
+                        "crashes",
+                        format!("{} older reports omitted", crashes.len() - CRASH_FILES),
+                    );
+                }
+                candidates.extend(
+                    crashes
+                        .into_iter()
+                        .take(CRASH_FILES)
+                        .map(|(name, path)| (format!("crashes/{name}"), path, CRASH_BYTES, false)),
+                );
             }
             Err(e) => issue(&mut issues, "crashes", e),
         },
-        Some(Err(e)) if e.kind() == io::ErrorKind::NotFound => {},
+        Some(Err(e)) if e.kind() == io::ErrorKind::NotFound => {}
         Some(Err(e)) => issue(&mut issues, "crashes", e),
-        None => {},
+        None => {}
     }
     let mut files = Vec::new();
     let mut remaining = TOTAL_BYTES;
     for (name, path, limit, tail) in candidates {
-        let directory = if tail { source.as_ref().ok() } else { crash_source.as_ref().and_then(|s| s.as_ref().ok()) };
+        let directory = if tail {
+            source.as_ref().ok()
+        } else {
+            crash_source.as_ref().and_then(|s| s.as_ref().ok())
+        };
         let Some(directory) = directory else { continue };
         let mut file = match directory.file(path.file_name().unwrap()) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => { issue(&mut issues, &name, e); continue; }
+            Err(e) => {
+                issue(&mut issues, &name, e);
+                continue;
+            }
         };
-        let source_bytes = match file.metadata() { Ok(m) => m.len(), Err(e) => { issue(&mut issues, &name, e); continue; } };
+        let source_bytes = match file.metadata() {
+            Ok(m) => m.len(),
+            Err(e) => {
+                issue(&mut issues, &name, e);
+                continue;
+            }
+        };
         if !tail && source_bytes > limit.min(remaining) {
-            issue(&mut issues, &name, "crash report exceeds the size limit; omitted rather than truncating JSON");
+            issue(
+                &mut issues,
+                &name,
+                "crash report exceeds the size limit; omitted rather than truncating JSON",
+            );
             continue;
         }
         let length = source_bytes.min(limit).min(remaining);
         let offset = if tail { source_bytes - length } else { 0 };
         let mut bytes = Vec::new();
-        if let Err(e) = file.seek(SeekFrom::Start(offset)).and_then(|_| file.take(length).read_to_end(&mut bytes)) {
+        if let Err(e) = file
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| file.take(length).read_to_end(&mut bytes))
+        {
             issue(&mut issues, &name, e);
             continue;
         }
@@ -276,34 +392,84 @@ pub fn collect(log_dir: &Path, output: Option<&Path>) -> io::Result<BundleReport
             continue;
         }
         let truncated = source_bytes > bytes.len() as u64;
-        if truncated { issue(&mut issues, &name, format!("{} of {source_bytes} bytes included{}", bytes.len(), if tail { " (log tail)" } else { "" })); }
+        if truncated {
+            issue(
+                &mut issues,
+                &name,
+                format!(
+                    "{} of {source_bytes} bytes included{}",
+                    bytes.len(),
+                    if tail { " (log tail)" } else { "" }
+                ),
+            );
+        }
         append(&mut builder, &name, &bytes)?;
         remaining -= bytes.len() as u64;
-        files.push(IncludedFile { name, source_bytes, included_bytes: bytes.len() as u64, truncated });
+        files.push(IncludedFile {
+            name,
+            source_bytes,
+            included_bytes: bytes.len() as u64,
+            truncated,
+        });
     }
-    if files.is_empty() { issue(&mut issues, "logs", "no log or crash files were available"); }
+    if files.is_empty() {
+        issue(&mut issues, "logs", "no log or crash files were available");
+    }
     let manifest = Manifest {
-        schema_version: 1, version: crate::help::VERSION, os: std::env::consts::OS,
-        arch: std::env::consts::ARCH, process_id: std::process::id(),
-        collected_unix_seconds: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+        schema_version: 1,
+        version: crate::help::VERSION,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        process_id: std::process::id(),
+        collected_unix_seconds: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
         runtime_mode: RUNTIME_MODE.get().copied().unwrap_or("unknown"),
-        log_tail_limit_bytes: LOG_BYTES, crash_limit_bytes: CRASH_BYTES,
-        total_limit_bytes: TOTAL_BYTES, files: &files, issues: &issues,
-        excluded: &["environment variables", "settings", "credentials databases", "project files"],
+        log_tail_limit_bytes: LOG_BYTES,
+        crash_limit_bytes: CRASH_BYTES,
+        total_limit_bytes: TOTAL_BYTES,
+        files: &files,
+        issues: &issues,
+        excluded: &[
+            "environment variables",
+            "settings",
+            "credentials databases",
+            "project files",
+        ],
     };
-    append(&mut builder, "report.json", &serde_json::to_vec_pretty(&manifest)?)?;
+    append(
+        &mut builder,
+        "report.json",
+        &serde_json::to_vec_pretty(&manifest)?,
+    )?;
     let encoder = builder.into_inner()?;
     let file = encoder.finish()?;
     file.sync_all()?;
     drop(file);
-    temporary.persist_noclobber(&destination).map_err(|e| e.error)?;
-    Ok(BundleReport { path: destination, collected_files: files.len(), issues })
+    temporary
+        .persist_noclobber(&destination)
+        .map_err(|e| e.error)?;
+    Ok(BundleReport {
+        path: destination,
+        collected_files: files.len(),
+        issues,
+    })
 }
 
 fn crash_name(name: &str) -> bool {
-    let Some(body) = name.strip_prefix("crash-").and_then(|s| s.strip_suffix(".json")) else { return false };
+    let Some(body) = name
+        .strip_prefix("crash-")
+        .and_then(|s| s.strip_suffix(".json"))
+    else {
+        return false;
+    };
     let parts: Vec<_> = body.split('-').collect();
-    parts.len() == 3 && parts[0].len() == 39 && parts[1].len() == 10 && parts[2].len() == 20 && parts.iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    parts.len() == 3
+        && parts[0].len() == 39
+        && parts[1].len() == 10
+        && parts[2].len() == 20
+        && parts.iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[derive(Serialize)]
@@ -339,21 +505,41 @@ pub fn install_panic_hook() {
 fn write_crash_report(log_dir: &Path, info: &std::panic::PanicHookInfo<'_>) -> io::Result<PathBuf> {
     let directory = log_dir.join("crashes");
     std::fs::create_dir_all(&directory)?;
-    if std::fs::symlink_metadata(&directory)?.file_type().is_symlink() {
+    if std::fs::symlink_metadata(&directory)?
+        .file_type()
+        .is_symlink()
+    {
         return Err(io::Error::other("crash directory must not be a symlink"));
     }
     let path = directory.join(unique_name("crash", "json"));
     let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
     let thread = std::thread::current();
-    let message = info.payload().downcast_ref::<&str>().copied().or_else(|| info.payload().downcast_ref::<String>().map(String::as_str)).unwrap_or("non-string panic payload");
+    let message = info
+        .payload()
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload");
     let mut report = CrashReport {
-        schema_version: 1, version: crate::help::VERSION, os: std::env::consts::OS,
-        arch: std::env::consts::ARCH, process_id: std::process::id(),
+        schema_version: 1,
+        version: crate::help::VERSION,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        process_id: std::process::id(),
         runtime_mode: RUNTIME_MODE.get().copied().unwrap_or("launcher"),
-        crashed_unix_seconds: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
-        thread: truncate(thread.name().unwrap_or("unnamed"), 256), message: truncate(message, MESSAGE_BYTES),
-        location: info.location().map(|l| truncate(&format!("{}:{}:{}", l.file(), l.line(), l.column()), 1024)),
-        backtrace: truncate(&std::backtrace::Backtrace::force_capture().to_string(), BACKTRACE_BYTES),
+        crashed_unix_seconds: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        thread: truncate(thread.name().unwrap_or("unnamed"), 256),
+        message: truncate(message, MESSAGE_BYTES),
+        location: info
+            .location()
+            .map(|l| truncate(&format!("{}:{}:{}", l.file(), l.line(), l.column()), 1024)),
+        backtrace: truncate(
+            &std::backtrace::Backtrace::force_capture().to_string(),
+            BACKTRACE_BYTES,
+        ),
     };
     let mut bytes = serde_json::to_vec_pretty(&report)?;
     // JSON escaping can expand control characters. Keep a complete JSON
@@ -370,12 +556,21 @@ fn write_crash_report(log_dir: &Path, info: &std::panic::PanicHookInfo<'_>) -> i
 }
 
 fn prune_crashes(directory: &Path) {
-    let Ok(entries) = std::fs::read_dir(directory) else { return };
-    let mut reports: Vec<_> = entries.take(SCAN_ENTRIES).flatten().filter(|entry| {
-        crash_name(&entry.file_name().to_string_lossy()) && entry.file_type().is_ok_and(|kind| kind.is_file())
-    }).collect();
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut reports: Vec<_> = entries
+        .take(SCAN_ENTRIES)
+        .flatten()
+        .filter(|entry| {
+            crash_name(&entry.file_name().to_string_lossy())
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+        })
+        .collect();
     reports.sort_by_key(|entry| std::cmp::Reverse(entry.file_name()));
-    for entry in reports.into_iter().skip(CRASH_FILES) { let _ = std::fs::remove_file(entry.path()); }
+    for entry in reports.into_iter().skip(CRASH_FILES) {
+        let _ = std::fs::remove_file(entry.path());
+    }
 }
 
 #[cfg(test)]
@@ -386,13 +581,17 @@ mod tests {
     fn archive(path: &Path) -> BTreeMap<String, Vec<u8>> {
         let decoder = flate2::read::GzDecoder::new(File::open(path).unwrap());
         let mut archive = tar::Archive::new(decoder);
-        archive.entries().unwrap().map(|entry| {
-            let mut entry = entry.unwrap();
-            let name = entry.path().unwrap().to_string_lossy().into_owned();
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).unwrap();
-            (name, bytes)
-        }).collect()
+        archive
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let mut entry = entry.unwrap();
+                let name = entry.path().unwrap().to_string_lossy().into_owned();
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).unwrap();
+                (name, bytes)
+            })
+            .collect()
     }
 
     fn crash_fixture(index: u64) -> String {
@@ -408,15 +607,24 @@ mod tests {
         std::fs::write(logs.join("rustpy.1.log"), "older log context\n").unwrap();
         std::fs::write(logs.join("settings.json"), "TOP_SECRET_SETTINGS_VALUE").unwrap();
         let crash = crash_fixture(1);
-        std::fs::write(logs.join("crashes").join(&crash), r#"{"message":"crash context"}"#).unwrap();
+        std::fs::write(
+            logs.join("crashes").join(&crash),
+            r#"{"message":"crash context"}"#,
+        )
+        .unwrap();
         let report = collect(&logs, Some(&dir.path().join("bundle.tar.gz"))).unwrap();
         assert_eq!(report.collected_files, 3);
         assert!(report.issues.is_empty());
         let contents = archive(&report.path);
         assert_eq!(contents["logs/rustpy.log"], b"recent log context\n");
         assert_eq!(contents["logs/rustpy.1.log"], b"older log context\n");
-        assert_eq!(contents[&format!("crashes/{crash}")], br#"{"message":"crash context"}"#);
-        assert!(contents.values().all(|bytes| !bytes.windows(b"TOP_SECRET_SETTINGS_VALUE".len()).any(|w| w == b"TOP_SECRET_SETTINGS_VALUE")));
+        assert_eq!(
+            contents[&format!("crashes/{crash}")],
+            br#"{"message":"crash context"}"#
+        );
+        assert!(contents.values().all(|bytes| !bytes
+            .windows(b"TOP_SECRET_SETTINGS_VALUE".len())
+            .any(|w| w == b"TOP_SECRET_SETTINGS_VALUE")));
         let manifest: serde_json::Value = serde_json::from_slice(&contents["report.json"]).unwrap();
         assert_eq!(manifest["version"], crate::help::VERSION);
         assert_eq!(manifest["os"], std::env::consts::OS);
@@ -426,7 +634,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(report.path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(report.path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
     }
 
@@ -438,13 +649,20 @@ mod tests {
         log.extend(vec![b'y'; LOG_BYTES as usize]);
         std::fs::write(dir.path().join("rustpy.log"), &log).unwrap();
         std::fs::write(dir.path().join("rustpy.1.log"), b"old context").unwrap();
-        std::fs::write(dir.path().join("crashes").join(crash_fixture(1)), vec![b'x'; CRASH_BYTES as usize + 1]).unwrap();
+        std::fs::write(
+            dir.path().join("crashes").join(crash_fixture(1)),
+            vec![b'x'; CRASH_BYTES as usize + 1],
+        )
+        .unwrap();
         let report = collect(dir.path(), None).unwrap();
         let contents = archive(&report.path);
         assert_eq!(contents["logs/rustpy.log"], vec![b'y'; LOG_BYTES as usize]);
         assert_eq!(report.collected_files, 2);
         assert!(report.issues.iter().any(|i| i.reason.contains("log tail")));
-        assert!(report.issues.iter().any(|i| i.reason.contains("rather than truncating JSON")));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.reason.contains("rather than truncating JSON")));
         let manifest: serde_json::Value = serde_json::from_slice(&contents["report.json"]).unwrap();
         assert_eq!(manifest["files"][0]["source_bytes"], log.len());
         assert_eq!(manifest["files"][0]["included_bytes"], LOG_BYTES);
@@ -456,13 +674,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("existing.tar.gz");
         std::fs::write(&output, "keep this file").unwrap();
-        assert_eq!(collect(&dir.path().join("missing"), Some(&output)).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            collect(&dir.path().join("missing"), Some(&output))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert_eq!(std::fs::read_to_string(output).unwrap(), "keep this file");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "temporary archives are removed");
-        let report = collect(&dir.path().join("missing"), Some(&dir.path().join("empty.tar.gz"))).unwrap();
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "temporary archives are removed"
+        );
+        let report = collect(
+            &dir.path().join("missing"),
+            Some(&dir.path().join("empty.tar.gz")),
+        )
+        .unwrap();
         assert_eq!(report.collected_files, 0);
-        assert!(report.issues.iter().any(|i| i.reason.contains("no log or crash")));
-        assert_eq!(archive(&report.path).keys().collect::<Vec<_>>(), [&"report.json".to_string()]);
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.reason.contains("no log or crash")));
+        assert_eq!(
+            archive(&report.path).keys().collect::<Vec<_>>(),
+            [&"report.json".to_string()]
+        );
     }
 
     #[cfg(unix)]
@@ -474,7 +711,8 @@ mod tests {
         std::fs::write(&secret, "TOP_SECRET_SYMLINK_VALUE").unwrap();
         symlink(&secret, dir.path().join("rustpy.log")).unwrap();
         std::fs::create_dir(dir.path().join("rustpy.1.log")).unwrap();
-        let fifo = std::ffi::CString::new(dir.path().join("rustpy.2.log").as_os_str().as_bytes()).unwrap();
+        let fifo =
+            std::ffi::CString::new(dir.path().join("rustpy.2.log").as_os_str().as_bytes()).unwrap();
         // SAFETY: valid NUL-terminated path, private fixture directory.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         symlink(dir.path(), dir.path().join("crashes")).unwrap();
@@ -482,7 +720,9 @@ mod tests {
         assert_eq!(report.collected_files, 0);
         assert!(report.issues.len() >= 4);
         let contents = archive(&report.path);
-        assert!(!contents["report.json"].windows(b"TOP_SECRET_SYMLINK_VALUE".len()).any(|w| w == b"TOP_SECRET_SYMLINK_VALUE"));
+        assert!(!contents["report.json"]
+            .windows(b"TOP_SECRET_SYMLINK_VALUE".len())
+            .any(|w| w == b"TOP_SECRET_SYMLINK_VALUE"));
     }
 
     #[cfg(unix)]
@@ -500,7 +740,11 @@ mod tests {
         std::fs::rename(&logs, dir.path().join("moved")).unwrap();
         symlink(&external, &logs).unwrap();
         let mut bytes = String::new();
-        source.file("rustpy.log".as_ref()).unwrap().read_to_string(&mut bytes).unwrap();
+        source
+            .file("rustpy.log".as_ref())
+            .unwrap()
+            .read_to_string(&mut bytes)
+            .unwrap();
         assert_eq!(bytes, "owned context");
         assert!(SourceDirectory::open(&logs).is_err());
     }
@@ -512,7 +756,10 @@ mod tests {
         std::fs::write(dir.path().join("crashes").join(crash_fixture(1)), "{broken").unwrap();
         let report = collect(dir.path(), None).unwrap();
         assert_eq!(report.collected_files, 0);
-        assert!(report.issues.iter().any(|i| i.reason.contains("invalid crash report JSON")));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.reason.contains("invalid crash report JSON")));
         assert_eq!(archive(&report.path).len(), 1);
     }
 
@@ -521,25 +768,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let crashes = dir.path().join("crashes");
         std::fs::create_dir(&crashes).unwrap();
-        for index in 1..=25 { std::fs::write(crashes.join(crash_fixture(index)), "{}").unwrap(); }
+        for index in 1..=25 {
+            std::fs::write(crashes.join(crash_fixture(index)), "{}").unwrap();
+        }
         let report = collect(dir.path(), None).unwrap();
         assert_eq!(report.collected_files, CRASH_FILES);
-        assert!(report.issues.iter().any(|i| i.reason.contains("5 older reports")));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.reason.contains("5 older reports")));
         let contents = archive(&report.path);
         assert!(contents.contains_key(&format!("crashes/{}", crash_fixture(25))));
         assert!(!contents.contains_key(&format!("crashes/{}", crash_fixture(1))));
-        for index in 0..=SCAN_ENTRIES { std::fs::write(crashes.join(format!("unrelated-{index}")), "").unwrap(); }
+        for index in 0..=SCAN_ENTRIES {
+            std::fs::write(crashes.join(format!("unrelated-{index}")), "").unwrap();
+        }
         let report = collect(dir.path(), None).unwrap();
-        assert!(report.issues.iter().any(|i| i.reason.contains("scan limit")));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.reason.contains("scan limit")));
     }
 
     #[test]
     fn panic_probe_child() {
-        if std::env::var_os("RUSTPY_TEST_DIAGNOSTIC_PANIC").is_none() { return; }
+        if std::env::var_os("RUSTPY_TEST_DIAGNOSTIC_PANIC").is_none() {
+            return;
+        }
         set_runtime_mode("lsp");
         install_panic_hook();
         std::io::stdout().write_all(b"protocol-marker\n").unwrap();
-        panic!("diagnostic panic regression {}", "\0".repeat(MESSAGE_BYTES * 2));
+        panic!(
+            "diagnostic panic regression {}",
+            "\0".repeat(MESSAGE_BYTES * 2)
+        );
     }
 
     #[test]
@@ -547,29 +809,53 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let crashes = dir.path().join("crashes");
         std::fs::create_dir(&crashes).unwrap();
-        for index in 0..20 { std::fs::write(crashes.join(crash_fixture(index)), "{}").unwrap(); }
-        let child = |log_dir: &Path| std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "diagnostics::tests::panic_probe_child", "--nocapture"])
-            .env("RUSTPY_TEST_DIAGNOSTIC_PANIC", "1").env("RUSTPY_LOG_DIR", log_dir).output().unwrap();
+        for index in 0..20 {
+            std::fs::write(crashes.join(crash_fixture(index)), "{}").unwrap();
+        }
+        let child = |log_dir: &Path| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "diagnostics::tests::panic_probe_child",
+                    "--nocapture",
+                ])
+                .env("RUSTPY_TEST_DIAGNOSTIC_PANIC", "1")
+                .env("RUSTPY_LOG_DIR", log_dir)
+                .output()
+                .unwrap()
+        };
         let result = child(dir.path());
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stdout).contains("protocol-marker"));
-        assert!(!String::from_utf8_lossy(&result.stdout).contains("diagnostic panic regression"), "panic hook must not write to protocol stdout");
+        assert!(
+            !String::from_utf8_lossy(&result.stdout).contains("diagnostic panic regression"),
+            "panic hook must not write to protocol stdout"
+        );
         assert!(String::from_utf8_lossy(&result.stderr).contains("diagnostic panic regression"));
         let reports: Vec<_> = std::fs::read_dir(&crashes).unwrap().flatten().collect();
         assert_eq!(reports.len(), 20, "old reports are pruned");
-        let latest = reports.into_iter().max_by_key(|entry| entry.file_name()).unwrap().path();
+        let latest = reports
+            .into_iter()
+            .max_by_key(|entry| entry.file_name())
+            .unwrap()
+            .path();
         let bytes = std::fs::read(&latest).unwrap();
         assert!(bytes.len() as u64 <= CRASH_BYTES);
         let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(report["runtime_mode"], "lsp");
         assert!(report["message"].as_str().unwrap().ends_with("[truncated]"));
-        assert!(report["location"].as_str().unwrap().contains("diagnostics.rs"));
+        assert!(report["location"]
+            .as_str()
+            .unwrap()
+            .contains("diagnostics.rs"));
         assert!(!report["backtrace"].as_str().unwrap().is_empty());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(latest).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(latest).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         #[cfg(unix)]
         {

@@ -75,8 +75,19 @@ pub struct ModuleResolver {
 }
 
 impl ModuleResolver {
-    pub fn new(roots: Vec<PathBuf>, search_paths: Vec<PathBuf>, python_version: typeshed::PyVersion) -> Self {
-        Self { roots, search_paths, python_version, platform: crate::static_cond::host_platform().to_string(), cache: RwLock::new(FxHashMap::default()), binaries: RwLock::new(FxHashMap::default()) }
+    pub fn new(
+        roots: Vec<PathBuf>,
+        search_paths: Vec<PathBuf>,
+        python_version: typeshed::PyVersion,
+    ) -> Self {
+        Self {
+            roots,
+            search_paths,
+            python_version,
+            platform: crate::static_cond::host_platform().to_string(),
+            cache: RwLock::new(FxHashMap::default()),
+            binaries: RwLock::new(FxHashMap::default()),
+        }
     }
 
     /// Targets the interpreter's `sys.platform` (an empty value keeps the host's).
@@ -113,7 +124,10 @@ impl ModuleResolver {
     fn resolve_uncached(&self, name: &str) -> Option<ModuleSource> {
         let parts: Vec<&str> = name.split('.').collect();
         // Project files shadow the stdlib (like sys.path[0]), except for `builtins`/`typing` core modules.
-        let protected = matches!(parts[0], "builtins" | "typing" | "typing_extensions" | "_typeshed" | "collections" | "abc");
+        let protected = matches!(
+            parts[0],
+            "builtins" | "typing" | "typing_extensions" | "_typeshed" | "collections" | "abc"
+        );
         if !protected {
             for root in &self.roots {
                 if let Some(src) = self.resolve_in_dir(root, &parts) {
@@ -123,7 +137,9 @@ impl ModuleResolver {
         }
         // The typed stdlib stubs win over the interpreter's untyped sources
         // (its sys.path includes the stdlib directory itself).
-        if typeshed::stub_for_module(name).is_some() && typeshed::module_available(name, self.python_version) {
+        if typeshed::stub_for_module(name).is_some()
+            && typeshed::module_available(name, self.python_version)
+        {
             return Some(ModuleSource::Stub(name.to_string()));
         }
         if !protected {
@@ -134,12 +150,18 @@ impl ModuleResolver {
             let mut stub_parts = parts.clone();
             stub_parts[0] = &stubs_top;
             for root in &self.search_paths {
-                if let Some(src @ ModuleSource::File { .. }) = self.resolve_in_dir(root, &stub_parts) {
+                if let Some(src @ ModuleSource::File { .. }) =
+                    self.resolve_in_dir(root, &stub_parts)
+                {
                     return Some(src);
                 }
             }
         }
-        let dirs: Vec<&PathBuf> = if protected { self.roots.iter().chain(self.search_paths.iter()).collect() } else { self.search_paths.iter().collect() };
+        let dirs: Vec<&PathBuf> = if protected {
+            self.roots.iter().chain(self.search_paths.iter()).collect()
+        } else {
+            self.search_paths.iter().collect()
+        };
         for root in dirs {
             if let Some(src) = self.resolve_in_dir(root, &parts) {
                 return Some(src);
@@ -173,9 +195,17 @@ impl ModuleResolver {
             let last = i + 1 == parts.len();
             let pkg_dir = dir.join(part);
             if last {
-                for (file, is_package) in [(pkg_dir.join("__init__.pyi"), true), (pkg_dir.join("__init__.py"), true), (dir.join(format!("{part}.pyi")), false), (dir.join(format!("{part}.py")), false)] {
+                for (file, is_package) in [
+                    (pkg_dir.join("__init__.pyi"), true),
+                    (pkg_dir.join("__init__.py"), true),
+                    (dir.join(format!("{part}.pyi")), false),
+                    (dir.join(format!("{part}.py")), false),
+                ] {
                     if file.is_file() {
-                        return Some(ModuleSource::File { path: file, is_package });
+                        return Some(ModuleSource::File {
+                            path: file,
+                            is_package,
+                        });
                     }
                 }
                 // A compiled module wins over a namespace directory of the same name
@@ -217,13 +247,20 @@ impl ModuleResolver {
             }
         }
         let hit = found.get(name).cloned();
-        self.binaries.write().insert(dir.to_path_buf(), std::sync::Arc::new(found));
+        self.binaries
+            .write()
+            .insert(dir.to_path_buf(), std::sync::Arc::new(found));
         hit
     }
 
     /// Resolves `from <dots><module> import …` relative to `from_file`.
     /// `level` is the number of leading dots.
-    pub fn resolve_relative(&self, from_file: &Path, level: usize, module: &str) -> Option<ModuleSource> {
+    pub fn resolve_relative(
+        &self,
+        from_file: &Path,
+        level: usize,
+        module: &str,
+    ) -> Option<ModuleSource> {
         if level == 0 {
             return self.resolve(module);
         }
@@ -232,7 +269,10 @@ impl ModuleResolver {
             for init in ["__init__.pyi", "__init__.py"] {
                 let p = dir.join(init);
                 if p.is_file() {
-                    return Some(ModuleSource::File { path: p, is_package: true });
+                    return Some(ModuleSource::File {
+                        path: p,
+                        is_package: true,
+                    });
                 }
             }
             return Some(ModuleSource::Namespace(dir));
@@ -265,8 +305,13 @@ impl ModuleResolver {
         let mut best: Option<(usize, Vec<String>)> = None;
         let mut fallback: Option<Vec<String>> = None;
         for root in self.roots.iter().chain(self.search_paths.iter()) {
-            let Ok(rel) = file.strip_prefix(root) else { continue };
-            let mut parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+            let Ok(rel) = file.strip_prefix(root) else {
+                continue;
+            };
+            let mut parts: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
             if let Some(last) = parts.last_mut() {
                 *last = module_file_stem(last);
             }
@@ -276,7 +321,11 @@ impl ModuleResolver {
             if parts.is_empty() {
                 continue;
             }
-            if let Some(stubbed) = parts[0].strip_suffix("-stubs").filter(|s| is_identifier(s)).map(str::to_owned) {
+            if let Some(stubbed) = parts[0]
+                .strip_suffix("-stubs")
+                .filter(|s| is_identifier(s))
+                .map(str::to_owned)
+            {
                 parts[0] = stubbed;
             }
             if parts.iter().all(|p| is_identifier(p)) {
@@ -295,16 +344,27 @@ impl ModuleResolver {
     pub fn submodules(&self, package: &str) -> Vec<String> {
         let mut out = Vec::new();
         match self.resolve(package) {
-            Some(ModuleSource::File { path, is_package: true }) => {
+            Some(ModuleSource::File {
+                path,
+                is_package: true,
+            }) => {
                 if let Some(dir) = path.parent() {
                     out.extend(list_dir_modules(dir));
                     // A stub-only package lists the runtime package's modules too.
-                    if let Some(runtime) = dir.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix("-stubs")).and_then(|n| dir.parent().map(|p| p.join(n))) {
+                    if let Some(runtime) = dir
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(|n| n.strip_suffix("-stubs"))
+                        .and_then(|n| dir.parent().map(|p| p.join(n)))
+                    {
                         out.extend(list_dir_modules(&runtime));
                     }
                 }
             }
-            Some(ModuleSource::File { is_package: false, .. }) | Some(ModuleSource::Binary(_)) => {}
+            Some(ModuleSource::File {
+                is_package: false, ..
+            })
+            | Some(ModuleSource::Binary(_)) => {}
             Some(ModuleSource::Namespace(dir)) => out.extend(list_dir_modules(&dir)),
             Some(ModuleSource::Stub(name)) => {
                 let prefix = format!("{name}.");
@@ -329,7 +389,13 @@ impl ModuleResolver {
         for root in self.roots.iter().chain(self.search_paths.iter()) {
             out.extend(list_dir_modules(root));
         }
-        out.extend(typeshed::top_level_modules().filter(|m| !m.starts_with('_') && typeshed::module_available(m, self.python_version)).map(str::to_owned));
+        out.extend(
+            typeshed::top_level_modules()
+                .filter(|m| {
+                    !m.starts_with('_') && typeshed::module_available(m, self.python_version)
+                })
+                .map(str::to_owned),
+        );
         out.sort();
         out.dedup();
         out
@@ -339,7 +405,8 @@ impl ModuleResolver {
 /// Whether `s` is a Python identifier (as a module name component).
 pub fn is_identifier(s: &str) -> bool {
     let mut chars = s.chars();
-    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || c == '_')
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
 /// The module name of a compiled extension module file name: `etree` for
@@ -347,7 +414,9 @@ pub fn is_identifier(s: &str) -> bool {
 /// `etree.pyd` or `etree.cp312-win_amd64.pyd`.
 pub fn extension_module_name(file_name: &str) -> Option<&str> {
     let parts: Vec<&str> = file_name.split('.').collect();
-    let ok = matches!(parts.len(), 2 | 3) && matches!(parts.last(), Some(&"so") | Some(&"pyd")) && is_identifier(parts[0]);
+    let ok = matches!(parts.len(), 2 | 3)
+        && matches!(parts.last(), Some(&"so") | Some(&"pyd"))
+        && is_identifier(parts[0]);
     ok.then_some(parts[0])
 }
 
@@ -357,7 +426,10 @@ fn module_file_stem(file_name: &str) -> String {
     if let Some(m) = extension_module_name(file_name) {
         return m.to_string();
     }
-    Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file_name.to_string())
+    Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_name.to_string())
 }
 
 /// Importable module names in `dir`: `.py`/`.pyi` modules, packages and
@@ -365,7 +437,9 @@ fn module_file_stem(file_name: &str) -> String {
 /// PEP 561 `<name>-stubs` directories.
 pub fn list_dir_modules(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
@@ -375,7 +449,11 @@ pub fn list_dir_modules(dir: &Path) -> Vec<String> {
             } else if is_identifier(&name) && name != "__pycache__" {
                 out.push(name);
             }
-        } else if let Some(stem) = name.strip_suffix(".py").or_else(|| name.strip_suffix(".pyi")).or_else(|| extension_module_name(&name)) {
+        } else if let Some(stem) = name
+            .strip_suffix(".py")
+            .or_else(|| name.strip_suffix(".pyi"))
+            .or_else(|| extension_module_name(&name))
+        {
             if stem != "__init__" && is_identifier(stem) {
                 out.push(stem.to_string());
             }
@@ -407,17 +485,60 @@ mod tests {
     fn resolves_project_modules_and_stubs() {
         let (dir, r) = project();
         let root = dir.path();
-        assert_eq!(r.resolve("main"), Some(ModuleSource::File { path: root.join("main.py"), is_package: false }));
-        assert_eq!(r.resolve("pkg"), Some(ModuleSource::File { path: root.join("pkg/__init__.py"), is_package: true }));
-        assert_eq!(r.resolve("pkg.util"), Some(ModuleSource::File { path: root.join("pkg/util.pyi"), is_package: false }), "stub beside source wins");
-        assert_eq!(r.resolve("pkg.sub.const").and_then(|s| s.path().map(Path::to_path_buf)), Some(root.join("pkg/sub/const.py")));
-        assert!(matches!(r.resolve("ns.inner"), Some(ModuleSource::Namespace(_))));
-        assert_eq!(r.resolve("os.path"), Some(ModuleSource::Stub("os.path".into())));
+        assert_eq!(
+            r.resolve("main"),
+            Some(ModuleSource::File {
+                path: root.join("main.py"),
+                is_package: false
+            })
+        );
+        assert_eq!(
+            r.resolve("pkg"),
+            Some(ModuleSource::File {
+                path: root.join("pkg/__init__.py"),
+                is_package: true
+            })
+        );
+        assert_eq!(
+            r.resolve("pkg.util"),
+            Some(ModuleSource::File {
+                path: root.join("pkg/util.pyi"),
+                is_package: false
+            }),
+            "stub beside source wins"
+        );
+        assert_eq!(
+            r.resolve("pkg.sub.const")
+                .and_then(|s| s.path().map(Path::to_path_buf)),
+            Some(root.join("pkg/sub/const.py"))
+        );
+        assert!(matches!(
+            r.resolve("ns.inner"),
+            Some(ModuleSource::Namespace(_))
+        ));
+        assert_eq!(
+            r.resolve("os.path"),
+            Some(ModuleSource::Stub("os.path".into()))
+        );
         assert_eq!(r.resolve("nope.nothing"), None);
-        assert_eq!(r.module_name_of(&root.join("pkg/sub/const.py")).as_deref(), Some("pkg.sub.const"));
-        assert_eq!(r.module_name_of(&root.join("pkg/__init__.py")).as_deref(), Some("pkg"));
-        assert_eq!(r.resolve_relative(&root.join("pkg/sub/const.py"), 2, "util").and_then(|s| s.path().map(Path::to_path_buf)), Some(root.join("pkg/util.pyi")));
-        assert_eq!(r.resolve_relative(&root.join("pkg/__init__.py"), 1, "util").and_then(|s| s.path().map(Path::to_path_buf)), Some(root.join("pkg/util.pyi")));
+        assert_eq!(
+            r.module_name_of(&root.join("pkg/sub/const.py")).as_deref(),
+            Some("pkg.sub.const")
+        );
+        assert_eq!(
+            r.module_name_of(&root.join("pkg/__init__.py")).as_deref(),
+            Some("pkg")
+        );
+        assert_eq!(
+            r.resolve_relative(&root.join("pkg/sub/const.py"), 2, "util")
+                .and_then(|s| s.path().map(Path::to_path_buf)),
+            Some(root.join("pkg/util.pyi"))
+        );
+        assert_eq!(
+            r.resolve_relative(&root.join("pkg/__init__.py"), 1, "util")
+                .and_then(|s| s.path().map(Path::to_path_buf)),
+            Some(root.join("pkg/util.pyi"))
+        );
         assert!(r.submodules("pkg").contains(&"util".to_string()));
         assert!(r.submodules("os").contains(&"path".to_string()));
         assert!(r.top_level_modules().contains(&"json".to_string()));
@@ -435,71 +556,206 @@ mod tests {
         let root = dir.path().to_path_buf();
         let src = root.join("src");
         let site = root.join(".venv/lib/python3.12/site-packages");
-        for f in ["src/pkg/__init__.py", "src/pkg/mod.py", "main.py", ".venv/lib/python3.12/site-packages/requests/api.py", "my-scripts/tool.py"] {
+        for f in [
+            "src/pkg/__init__.py",
+            "src/pkg/mod.py",
+            "main.py",
+            ".venv/lib/python3.12/site-packages/requests/api.py",
+            "my-scripts/tool.py",
+        ] {
             touch(&root.join(f));
         }
         let r = ModuleResolver::new(vec![root.clone(), src.clone()], vec![site.clone()], (3, 12));
         // A Sources Root names its modules (not `src.pkg.mod`).
-        assert_eq!(r.module_name_of(&src.join("pkg/mod.py")).as_deref(), Some("pkg.mod"));
-        assert_eq!(r.module_name_of(&src.join("pkg/__init__.py")).as_deref(), Some("pkg"));
-        assert_eq!(r.module_name_of(&root.join("main.py")).as_deref(), Some("main"));
+        assert_eq!(
+            r.module_name_of(&src.join("pkg/mod.py")).as_deref(),
+            Some("pkg.mod")
+        );
+        assert_eq!(
+            r.module_name_of(&src.join("pkg/__init__.py")).as_deref(),
+            Some("pkg")
+        );
+        assert_eq!(
+            r.module_name_of(&root.join("main.py")).as_deref(),
+            Some("main")
+        );
         // A library in a project-local virtual environment.
-        assert_eq!(r.module_name_of(&site.join("requests/api.py")).as_deref(), Some("requests.api"));
+        assert_eq!(
+            r.module_name_of(&site.join("requests/api.py")).as_deref(),
+            Some("requests.api")
+        );
         // No valid name anywhere: the first root as before.
-        assert_eq!(r.module_name_of(&root.join("my-scripts/tool.py")).as_deref(), Some("my-scripts.tool"));
+        assert_eq!(
+            r.module_name_of(&root.join("my-scripts/tool.py"))
+                .as_deref(),
+            Some("my-scripts.tool")
+        );
         // Without the search path, the venv file keeps its long name.
         let bare = ModuleResolver::new(vec![root.clone()], vec![], (3, 12));
-        assert_eq!(bare.module_name_of(&site.join("requests/api.py")).as_deref(), Some(".venv.lib.python3.12.site-packages.requests.api"));
+        assert_eq!(
+            bare.module_name_of(&site.join("requests/api.py"))
+                .as_deref(),
+            Some(".venv.lib.python3.12.site-packages.requests.api")
+        );
         // Resolution goes through the source root.
-        assert_eq!(r.resolve("pkg.mod").and_then(|s| s.path().map(Path::to_path_buf)), Some(src.join("pkg/mod.py")));
+        assert_eq!(
+            r.resolve("pkg.mod")
+                .and_then(|s| s.path().map(Path::to_path_buf)),
+            Some(src.join("pkg/mod.py"))
+        );
     }
 
     #[test]
     fn stub_only_packages_shadow_the_runtime_package() {
         let dir = tempdir::TempDir::new("rustpy-mod").unwrap();
         let site = dir.path().join("site-packages");
-        for f in ["requests/__init__.py", "requests/api.py", "requests/adapters.py", "requests-stubs/__init__.pyi", "requests-stubs/api.pyi", "google-stubs/protobuf/__init__.pyi", "google/cloud/__init__.py"] {
+        for f in [
+            "requests/__init__.py",
+            "requests/api.py",
+            "requests/adapters.py",
+            "requests-stubs/__init__.pyi",
+            "requests-stubs/api.pyi",
+            "google-stubs/protobuf/__init__.pyi",
+            "google/cloud/__init__.py",
+        ] {
             touch(&site.join(f));
         }
-        let r = ModuleResolver::new(vec![dir.path().join("project")], vec![site.clone()], (3, 12));
-        assert_eq!(r.resolve("requests"), Some(ModuleSource::File { path: site.join("requests-stubs/__init__.pyi"), is_package: true }));
-        assert_eq!(r.resolve("requests.api"), Some(ModuleSource::File { path: site.join("requests-stubs/api.pyi"), is_package: false }));
+        let r = ModuleResolver::new(
+            vec![dir.path().join("project")],
+            vec![site.clone()],
+            (3, 12),
+        );
+        assert_eq!(
+            r.resolve("requests"),
+            Some(ModuleSource::File {
+                path: site.join("requests-stubs/__init__.pyi"),
+                is_package: true
+            })
+        );
+        assert_eq!(
+            r.resolve("requests.api"),
+            Some(ModuleSource::File {
+                path: site.join("requests-stubs/api.pyi"),
+                is_package: false
+            })
+        );
         // Partial stubs: modules without a stub come from the runtime package.
-        assert_eq!(r.resolve("requests.adapters"), Some(ModuleSource::File { path: site.join("requests/adapters.py"), is_package: false }));
+        assert_eq!(
+            r.resolve("requests.adapters"),
+            Some(ModuleSource::File {
+                path: site.join("requests/adapters.py"),
+                is_package: false
+            })
+        );
         // A stub namespace directory does not hide the runtime namespace package.
-        assert_eq!(r.resolve("google"), Some(ModuleSource::Namespace(site.join("google"))));
-        assert_eq!(r.resolve("google.protobuf"), Some(ModuleSource::File { path: site.join("google-stubs/protobuf/__init__.pyi"), is_package: true }));
-        assert!(matches!(r.resolve("google.cloud"), Some(ModuleSource::File { .. })));
+        assert_eq!(
+            r.resolve("google"),
+            Some(ModuleSource::Namespace(site.join("google")))
+        );
+        assert_eq!(
+            r.resolve("google.protobuf"),
+            Some(ModuleSource::File {
+                path: site.join("google-stubs/protobuf/__init__.pyi"),
+                is_package: true
+            })
+        );
+        assert!(matches!(
+            r.resolve("google.cloud"),
+            Some(ModuleSource::File { .. })
+        ));
         // Stub files are named after the runtime package.
-        assert_eq!(r.module_name_of(&site.join("requests-stubs/api.pyi")).as_deref(), Some("requests.api"));
-        assert_eq!(r.module_name_of(&site.join("requests-stubs/__init__.pyi")).as_deref(), Some("requests"));
+        assert_eq!(
+            r.module_name_of(&site.join("requests-stubs/api.pyi"))
+                .as_deref(),
+            Some("requests.api")
+        );
+        assert_eq!(
+            r.module_name_of(&site.join("requests-stubs/__init__.pyi"))
+                .as_deref(),
+            Some("requests")
+        );
         let subs = r.submodules("requests");
-        assert!(subs.contains(&"api".to_string()) && subs.contains(&"adapters".to_string()), "{subs:?}");
+        assert!(
+            subs.contains(&"api".to_string()) && subs.contains(&"adapters".to_string()),
+            "{subs:?}"
+        );
         let top = r.top_level_modules();
-        assert!(top.contains(&"requests".to_string()) && !top.iter().any(|m| m.ends_with("-stubs")), "{top:?}");
+        assert!(
+            top.contains(&"requests".to_string()) && !top.iter().any(|m| m.ends_with("-stubs")),
+            "{top:?}"
+        );
     }
 
     #[test]
     fn compiled_extension_modules_resolve() {
         let dir = tempdir::TempDir::new("rustpy-mod").unwrap();
         let site = dir.path().join("site-packages");
-        for f in ["ujson.cpython-312-x86_64-linux-gnu.so", "lxml/__init__.py", "lxml/etree.cpython-312-x86_64-linux-gnu.so", "speedups.abi3.so", "winmod.cp312-win_amd64.pyd", "both.cpython-312-x86_64-linux-gnu.so", "both.py", "libfoo.so.1"] {
+        for f in [
+            "ujson.cpython-312-x86_64-linux-gnu.so",
+            "lxml/__init__.py",
+            "lxml/etree.cpython-312-x86_64-linux-gnu.so",
+            "speedups.abi3.so",
+            "winmod.cp312-win_amd64.pyd",
+            "both.cpython-312-x86_64-linux-gnu.so",
+            "both.py",
+            "libfoo.so.1",
+        ] {
             touch(&site.join(f));
         }
-        let r = ModuleResolver::new(vec![dir.path().join("project")], vec![site.clone()], (3, 12));
-        assert_eq!(r.resolve("ujson"), Some(ModuleSource::Binary(site.join("ujson.cpython-312-x86_64-linux-gnu.so"))));
-        assert_eq!(r.resolve("lxml.etree"), Some(ModuleSource::Binary(site.join("lxml/etree.cpython-312-x86_64-linux-gnu.so"))));
-        assert_eq!(r.resolve("speedups"), Some(ModuleSource::Binary(site.join("speedups.abi3.so"))));
-        assert_eq!(r.resolve("winmod"), Some(ModuleSource::Binary(site.join("winmod.cp312-win_amd64.pyd"))));
+        let r = ModuleResolver::new(
+            vec![dir.path().join("project")],
+            vec![site.clone()],
+            (3, 12),
+        );
+        assert_eq!(
+            r.resolve("ujson"),
+            Some(ModuleSource::Binary(
+                site.join("ujson.cpython-312-x86_64-linux-gnu.so")
+            ))
+        );
+        assert_eq!(
+            r.resolve("lxml.etree"),
+            Some(ModuleSource::Binary(
+                site.join("lxml/etree.cpython-312-x86_64-linux-gnu.so")
+            ))
+        );
+        assert_eq!(
+            r.resolve("speedups"),
+            Some(ModuleSource::Binary(site.join("speedups.abi3.so")))
+        );
+        assert_eq!(
+            r.resolve("winmod"),
+            Some(ModuleSource::Binary(
+                site.join("winmod.cp312-win_amd64.pyd")
+            ))
+        );
         // Python source beside a compiled module is analysed instead.
-        assert_eq!(r.resolve("both"), Some(ModuleSource::File { path: site.join("both.py"), is_package: false }));
+        assert_eq!(
+            r.resolve("both"),
+            Some(ModuleSource::File {
+                path: site.join("both.py"),
+                is_package: false
+            })
+        );
         assert_eq!(r.resolve("libfoo"), None);
         assert_eq!(r.resolve("lxml.objectify"), None);
-        assert_eq!(r.module_name_of(&site.join("lxml/etree.cpython-312-x86_64-linux-gnu.so")).as_deref(), Some("lxml.etree"));
+        assert_eq!(
+            r.module_name_of(&site.join("lxml/etree.cpython-312-x86_64-linux-gnu.so"))
+                .as_deref(),
+            Some("lxml.etree")
+        );
         assert!(r.submodules("lxml").contains(&"etree".to_string()));
         assert!(r.top_level_modules().contains(&"ujson".to_string()));
-        assert_eq!(ModuleSource::Binary(PathBuf::from("x.so")).text().as_deref(), Some(BINARY_MODULE_STUB));
-        assert_eq!(extension_module_name("etree.cpython-312-darwin.so"), Some("etree"));
+        assert_eq!(
+            ModuleSource::Binary(PathBuf::from("x.so"))
+                .text()
+                .as_deref(),
+            Some(BINARY_MODULE_STUB)
+        );
+        assert_eq!(
+            extension_module_name("etree.cpython-312-darwin.so"),
+            Some("etree")
+        );
         assert_eq!(extension_module_name("a.b.c.so"), None);
         assert_eq!(extension_module_name("module.py"), None);
         // A module appearing later is found after invalidation.

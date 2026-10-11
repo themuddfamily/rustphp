@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 
+use crate::process::RunSession;
 use rustpy_project::config::{RunConfig, RunConfigKind};
 use rustpy_project::interpreter::Interpreter;
-use crate::process::RunSession;
 
 /// How a child process ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,21 +46,40 @@ pub struct PythonCommand {
 
 impl PythonCommand {
     /// Splits the configuration's command; errors for non-Python configurations.
-    pub fn for_config(cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, feature: &str) -> anyhow::Result<PythonCommand> {
-        if matches!(cfg.kind, RunConfigKind::ShellScript { .. } | RunConfigKind::Program { .. }) {
+    pub fn for_config(
+        cfg: &RunConfig,
+        interpreter: Option<&Interpreter>,
+        project_root: &Path,
+        feature: &str,
+    ) -> anyhow::Result<PythonCommand> {
+        if matches!(
+            cfg.kind,
+            RunConfigKind::ShellScript { .. } | RunConfigKind::Program { .. }
+        ) {
             anyhow::bail!("{feature} is only available for Python run configurations");
         }
         let (program, args, cwd, env) = RunSession::command_for(cfg, interpreter, project_root);
-        let n = RunConfig::split_args(&cfg.interpreter_options).len().min(args.len());
+        let n = RunConfig::split_args(&cfg.interpreter_options)
+            .len()
+            .min(args.len());
         let (opts, target) = args.split_at(n);
-        Ok(PythonCommand { python: program, interpreter_options: opts.to_vec(), target: target.to_vec(), cwd, env, input: cfg.input_file(project_root) })
+        Ok(PythonCommand {
+            python: program,
+            interpreter_options: opts.to_vec(),
+            target: target.to_vec(),
+            cwd,
+            env,
+            input: cfg.input_file(project_root),
+        })
     }
 
     /// Standard input of the process: the redirect file (empty when it
     /// cannot be opened), otherwise none.
     pub(crate) fn stdin(&self) -> Stdio {
         match &self.input {
-            Some(path) => std::fs::File::open(path).map(Stdio::from).unwrap_or_else(|_| Stdio::null()),
+            Some(path) => std::fs::File::open(path)
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null()),
             None => Stdio::null(),
         }
     }
@@ -71,7 +90,13 @@ impl PythonCommand {
             .chain(self.interpreter_options.iter().cloned())
             .chain(inserted.iter().cloned())
             .chain(self.target.iter().cloned())
-            .map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a })
+            .map(|a| {
+                if a.contains(' ') {
+                    format!("\"{a}\"")
+                } else {
+                    a
+                }
+            })
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -88,15 +113,28 @@ pub(crate) struct Streamed {
 }
 
 impl Streamed {
-    pub(crate) fn spawn(python: &Path, args: &[String], cwd: &Path, env: &BTreeMap<String, String>, stdin: Stdio) -> anyhow::Result<Streamed> {
+    pub(crate) fn spawn(
+        python: &Path,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        stdin: Stdio,
+    ) -> anyhow::Result<Streamed> {
         let mut cmd = Command::new(python);
-        cmd.args(args).current_dir(cwd).envs(env).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args)
+            .current_dir(cwd)
+            .envs(env)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("Cannot run program \"{}\": {e}", python.display()))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("Cannot run program \"{}\": {e}", python.display()))?;
         let (tx, rx) = unbounded();
         let (exit_tx, exit_rx) = unbounded();
         if let Some(out) = child.stdout.take() {
@@ -125,9 +163,20 @@ impl Streamed {
             let killed = false;
             // Let the reader threads flush the last lines first.
             std::thread::sleep(Duration::from_millis(60));
-            let _ = exit_tx.send(if killed { Exit::Killed } else { Exit::Code(status.code().unwrap_or(-1)) });
+            let _ = exit_tx.send(if killed {
+                Exit::Killed
+            } else {
+                Exit::Code(status.code().unwrap_or(-1))
+            });
         });
-        Ok(Streamed { child, rx, exit_rx, exit: None, started: Instant::now(), finished_at: None })
+        Ok(Streamed {
+            child,
+            rx,
+            exit_rx,
+            exit: None,
+            started: Instant::now(),
+            finished_at: None,
+        })
     }
 
     /// New `(line, is_stderr)` pairs (lines keep no trailing newline).
@@ -169,7 +218,9 @@ impl Streamed {
     }
 
     pub(crate) fn elapsed(&self) -> Duration {
-        self.finished_at.unwrap_or_else(Instant::now).duration_since(self.started)
+        self.finished_at
+            .unwrap_or_else(Instant::now)
+            .duration_since(self.started)
     }
 }
 
@@ -181,7 +232,11 @@ unsafe fn kill_group(pid: i32, sig: i32) {
     unsafe { kill(pid, sig) };
 }
 
-fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, is_stderr: bool, tx: Sender<(String, bool)>) {
+fn spawn_reader<R: std::io::Read + Send + 'static>(
+    reader: R,
+    is_stderr: bool,
+    tx: Sender<(String, bool)>,
+) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(reader);
         let mut buf = Vec::new();
@@ -204,9 +259,17 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(reader: R, is_stderr: bool, t
 }
 
 /// Runs `python args…` to completion with a timeout, returning stdout on success.
-pub(crate) fn run_quiet(python: &Path, args: &[&str], cwd: Option<&Path>, timeout: Duration) -> Option<String> {
+pub(crate) fn run_quiet(
+    python: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> Option<String> {
     let mut cmd = Command::new(python);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     if let Some(c) = cwd {
         cmd.current_dir(c);
     }
@@ -216,7 +279,9 @@ pub(crate) fn run_quiet(python: &Path, args: &[&str], cwd: Option<&Path>, timeou
         match child.try_wait() {
             Ok(Some(status)) => {
                 let out = child.wait_with_output().ok()?;
-                return status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned());
+                return status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&out.stdout).into_owned());
             }
             Ok(None) => {
                 if start.elapsed() > timeout {

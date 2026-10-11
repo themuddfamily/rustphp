@@ -9,11 +9,17 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
     pub const fn hex(v: u32) -> Self {
-        Rgb(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8)
+        Rgb(
+            ((v >> 16) & 0xFF) as u8,
+            ((v >> 8) & 0xFF) as u8,
+            (v & 0xFF) as u8,
+        )
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub struct TextStyle {
     pub fg: Option<Rgb>,
     pub bg: Option<Rgb>,
@@ -24,7 +30,13 @@ pub struct TextStyle {
 
 impl TextStyle {
     pub const fn fg(c: u32) -> Self {
-        Self { fg: Some(Rgb::hex(c)), bg: None, bold: false, italic: false, underline: false }
+        Self {
+            fg: Some(Rgb::hex(c)),
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+        }
     }
     pub const fn bold(mut self) -> Self {
         self.bold = true;
@@ -86,7 +98,10 @@ impl ColorScheme {
         match self.styles.get(&tag) {
             Some(style) => *style,
             // Schemes saved before the tag existed gray unused code like comments.
-            None if tag == HighlightTag::Unused => TextStyle { fg: self.styles.get(&HighlightTag::Comment).and_then(|c| c.fg), ..Default::default() },
+            None if tag == HighlightTag::Unused => TextStyle {
+                fg: self.styles.get(&HighlightTag::Comment).and_then(|c| c.fg),
+                ..Default::default()
+            },
             None => TextStyle::default(),
         }
     }
@@ -108,7 +123,12 @@ impl ColorScheme {
         use HighlightTag as T;
         let styles = [
             (T::Default, TextStyle::fg(0xA9B7C6)),
-            (T::Rainbow1, TextStyle::fg(0x9ACD68)), (T::Rainbow2, TextStyle::fg(0x6AB7FF)), (T::Rainbow3, TextStyle::fg(0xE2A96B)), (T::Rainbow4, TextStyle::fg(0xD28CDB)), (T::Rainbow5, TextStyle::fg(0x5BD4C8)), (T::Rainbow6, TextStyle::fg(0xF2D96B)),
+            (T::Rainbow1, TextStyle::fg(0x9ACD68)),
+            (T::Rainbow2, TextStyle::fg(0x6AB7FF)),
+            (T::Rainbow3, TextStyle::fg(0xE2A96B)),
+            (T::Rainbow4, TextStyle::fg(0xD28CDB)),
+            (T::Rainbow5, TextStyle::fg(0x5BD4C8)),
+            (T::Rainbow6, TextStyle::fg(0xF2D96B)),
             (T::Keyword, TextStyle::fg(0xCC7832)),
             (T::SoftKeyword, TextStyle::fg(0xCC7832)),
             (T::Builtin, TextStyle::fg(0x8888C6)),
@@ -138,13 +158,39 @@ impl ColorScheme {
             (T::Parameter, TextStyle::fg(0xA9B7C6)),
             (T::TypeAnnotation, TextStyle::fg(0xA9B7C6)),
             (T::LocalVariable, TextStyle::fg(0xA9B7C6)),
-            (T::Error, TextStyle { fg: Some(Rgb::hex(0xBC3F3C)), underline: true, ..Default::default() }),
+            (
+                T::Error,
+                TextStyle {
+                    fg: Some(Rgb::hex(0xBC3F3C)),
+                    underline: true,
+                    ..Default::default()
+                },
+            ),
             (T::Key, TextStyle::fg(0x5CA7A7)),
             (T::Tag, TextStyle::fg(0xE8BF6A)),
             (T::Heading, TextStyle::fg(0xFFC66D).bold()),
-            (T::Link, TextStyle { fg: Some(Rgb::hex(0x287BDE)), underline: true, ..Default::default() }),
-            (T::Emphasis, TextStyle { italic: true, ..Default::default() }),
-            (T::Strong, TextStyle { bold: true, ..Default::default() }),
+            (
+                T::Link,
+                TextStyle {
+                    fg: Some(Rgb::hex(0x287BDE)),
+                    underline: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                T::Emphasis,
+                TextStyle {
+                    italic: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                T::Strong,
+                TextStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+            ),
             (T::Variable, TextStyle::fg(0x9876AA)),
             (T::Unused, TextStyle::fg(0x72737A)),
         ];
@@ -193,7 +239,12 @@ impl ColorScheme {
         use HighlightTag as T;
         let styles = [
             (T::Default, TextStyle::fg(0x080808)),
-            (T::Rainbow1, TextStyle::fg(0x3C8C2E)), (T::Rainbow2, TextStyle::fg(0x1F6FBF)), (T::Rainbow3, TextStyle::fg(0xB0581E)), (T::Rainbow4, TextStyle::fg(0x8A3FA8)), (T::Rainbow5, TextStyle::fg(0x1B8C84)), (T::Rainbow6, TextStyle::fg(0x9A7A00)),
+            (T::Rainbow1, TextStyle::fg(0x3C8C2E)),
+            (T::Rainbow2, TextStyle::fg(0x1F6FBF)),
+            (T::Rainbow3, TextStyle::fg(0xB0581E)),
+            (T::Rainbow4, TextStyle::fg(0x8A3FA8)),
+            (T::Rainbow5, TextStyle::fg(0x1B8C84)),
+            (T::Rainbow6, TextStyle::fg(0x9A7A00)),
             (T::Keyword, TextStyle::fg(0x0033B3)),
             (T::SoftKeyword, TextStyle::fg(0x0033B3)),
             (T::Builtin, TextStyle::fg(0x000080)),
@@ -223,13 +274,39 @@ impl ColorScheme {
             (T::Parameter, TextStyle::fg(0x080808)),
             (T::TypeAnnotation, TextStyle::fg(0x080808)),
             (T::LocalVariable, TextStyle::fg(0x080808)),
-            (T::Error, TextStyle { fg: Some(Rgb::hex(0xFF0000)), underline: true, ..Default::default() }),
+            (
+                T::Error,
+                TextStyle {
+                    fg: Some(Rgb::hex(0xFF0000)),
+                    underline: true,
+                    ..Default::default()
+                },
+            ),
             (T::Key, TextStyle::fg(0x007070)),
             (T::Tag, TextStyle::fg(0x000080)),
             (T::Heading, TextStyle::fg(0x0033B3).bold()),
-            (T::Link, TextStyle { fg: Some(Rgb::hex(0x006DCC)), underline: true, ..Default::default() }),
-            (T::Emphasis, TextStyle { italic: true, ..Default::default() }),
-            (T::Strong, TextStyle { bold: true, ..Default::default() }),
+            (
+                T::Link,
+                TextStyle {
+                    fg: Some(Rgb::hex(0x006DCC)),
+                    underline: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                T::Emphasis,
+                TextStyle {
+                    italic: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                T::Strong,
+                TextStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+            ),
             (T::Variable, TextStyle::fg(0x871094)),
             (T::Unused, TextStyle::fg(0x8C8C8C)),
         ];
@@ -307,10 +384,22 @@ impl ColorScheme {
             (T::Key, TextStyle::fg(0x5FE0E0)),
             (T::Tag, TextStyle::fg(0xFFB454)),
             (T::Heading, TextStyle::fg(0xFFFF00).bold()),
-            (T::Link, TextStyle { fg: Some(Rgb::hex(0x4FC3F7)), underline: true, ..Default::default() }),
+            (
+                T::Link,
+                TextStyle {
+                    fg: Some(Rgb::hex(0x4FC3F7)),
+                    underline: true,
+                    ..Default::default()
+                },
+            ),
             (T::Variable, TextStyle::fg(0xC792EA)),
             (T::Unused, TextStyle::fg(0x9A9A9A)),
-            (T::Rainbow1, TextStyle::fg(0xB4FF7A)), (T::Rainbow2, TextStyle::fg(0x7AC8FF)), (T::Rainbow3, TextStyle::fg(0xFFB37A)), (T::Rainbow4, TextStyle::fg(0xE59AFF)), (T::Rainbow5, TextStyle::fg(0x7AFFF0)), (T::Rainbow6, TextStyle::fg(0xFFF27A)),
+            (T::Rainbow1, TextStyle::fg(0xB4FF7A)),
+            (T::Rainbow2, TextStyle::fg(0x7AC8FF)),
+            (T::Rainbow3, TextStyle::fg(0xFFB37A)),
+            (T::Rainbow4, TextStyle::fg(0xE59AFF)),
+            (T::Rainbow5, TextStyle::fg(0x7AFFF0)),
+            (T::Rainbow6, TextStyle::fg(0xFFF27A)),
         ];
         for (t, s) in overrides {
             scheme.styles.insert(t, s);
@@ -327,12 +416,18 @@ mod tests {
     fn unused_code_is_gray_in_every_scheme() {
         for name in ColorScheme::builtin_names() {
             let s = ColorScheme::by_name(name).unwrap();
-            let fg = s.style(HighlightTag::Unused).fg.unwrap_or_else(|| panic!("{name}"));
+            let fg = s
+                .style(HighlightTag::Unused)
+                .fg
+                .unwrap_or_else(|| panic!("{name}"));
             assert_ne!(fg, s.editor.foreground, "{name}");
         }
         // A custom scheme saved before the tag existed falls back to the comment color.
         let mut s = ColorScheme::darcula();
         s.styles.remove(&HighlightTag::Unused);
-        assert_eq!(s.style(HighlightTag::Unused).fg, s.style(HighlightTag::Comment).fg);
+        assert_eq!(
+            s.style(HighlightTag::Unused).fg,
+            s.style(HighlightTag::Comment).fg
+        );
     }
 }

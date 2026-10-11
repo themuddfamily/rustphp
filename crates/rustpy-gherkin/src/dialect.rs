@@ -51,7 +51,12 @@ pub static DE: Dialect = Dialect {
     native: "Deutsch",
     feature: &["Funktionalität", "Funktion"],
     rule: &["Rule", "Regel"],
-    background: &["Grundlage", "Hintergrund", "Voraussetzungen", "Vorbedingungen"],
+    background: &[
+        "Grundlage",
+        "Hintergrund",
+        "Voraussetzungen",
+        "Vorbedingungen",
+    ],
     scenario: &["Beispiel", "Szenario"],
     scenario_outline: &["Szenariogrundriss", "Szenarien"],
     examples: &["Beispiele"],
@@ -156,7 +161,12 @@ pub static PT: Dialect = Dialect {
     rule: &["Regra"],
     background: &["Contexto", "Cenário de Fundo", "Cenario de Fundo", "Fundo"],
     scenario: &["Exemplo", "Cenário", "Cenario"],
-    scenario_outline: &["Esquema do Cenário", "Esquema do Cenario", "Delineação do Cenário", "Delineacao do Cenario"],
+    scenario_outline: &[
+        "Esquema do Cenário",
+        "Esquema do Cenario",
+        "Delineação do Cenário",
+        "Delineacao do Cenario",
+    ],
     examples: &["Exemplos", "Cenários", "Cenarios"],
     given: &["* ", "Dado ", "Dada ", "Dados ", "Dadas "],
     when: &["* ", "Quando "],
@@ -169,7 +179,13 @@ pub static RU: Dialect = Dialect {
     code: "ru",
     name: "Russian",
     native: "русский",
-    feature: &["Функция", "Функциональность", "Функционал", "Свойство", "Фича"],
+    feature: &[
+        "Функция",
+        "Функциональность",
+        "Функционал",
+        "Свойство",
+        "Фича",
+    ],
     rule: &["Правило"],
     background: &["Предыстория", "Контекст"],
     scenario: &["Пример", "Сценарий"],
@@ -189,10 +205,16 @@ pub static DIALECTS: &[&Dialect] = &[&EN, &DE, &FR, &ES, &IT, &NL, &PT, &RU];
 /// back to `"de"`).
 pub fn dialect(code: &str) -> Option<&'static Dialect> {
     let code = code.trim();
-    let exact = DIALECTS.iter().copied().find(|d| d.code.eq_ignore_ascii_case(code));
+    let exact = DIALECTS
+        .iter()
+        .copied()
+        .find(|d| d.code.eq_ignore_ascii_case(code));
     exact.or_else(|| {
         let base = code.split(['-', '_']).next().unwrap_or(code);
-        DIALECTS.iter().copied().find(|d| d.code.eq_ignore_ascii_case(base))
+        DIALECTS
+            .iter()
+            .copied()
+            .find(|d| d.code.eq_ignore_ascii_case(base))
     })
 }
 
@@ -246,7 +268,13 @@ impl Dialect {
     /// apostrophe keywords), for completion lists.
     pub fn all_step_keywords(&self) -> Vec<(StepKeyword, &'static str)> {
         let mut out: Vec<(StepKeyword, &'static str)> = Vec::new();
-        for kind in [StepKeyword::Given, StepKeyword::When, StepKeyword::Then, StepKeyword::And, StepKeyword::But] {
+        for kind in [
+            StepKeyword::Given,
+            StepKeyword::When,
+            StepKeyword::Then,
+            StepKeyword::And,
+            StepKeyword::But,
+        ] {
             for kw in self.step_keywords(kind) {
                 let k = kw.trim_end();
                 if k == "*" {
@@ -265,11 +293,21 @@ impl Dialect {
     /// must already be left-trimmed). Returns the family, the keyword and the
     /// byte length of `keyword:`.
     pub fn match_block(&self, line: &str) -> Option<(BlockKind, &'static str, usize)> {
-        let kinds = [BlockKind::Feature, BlockKind::Rule, BlockKind::Background, BlockKind::ScenarioOutline, BlockKind::Scenario, BlockKind::Examples];
+        let kinds = [
+            BlockKind::Feature,
+            BlockKind::Rule,
+            BlockKind::Background,
+            BlockKind::ScenarioOutline,
+            BlockKind::Scenario,
+            BlockKind::Examples,
+        ];
         let mut best: Option<(BlockKind, &'static str, usize)> = None;
         for kind in kinds {
             for kw in self.block_keywords(kind) {
-                if line.starts_with(kw) && line[kw.len()..].starts_with(':') && best.is_none_or(|(_, b, _)| kw.len() > b.len()) {
+                if line.starts_with(kw)
+                    && line[kw.len()..].starts_with(':')
+                    && best.is_none_or(|(_, b, _)| kw.len() > b.len())
+                {
                     best = Some((kind, kw, kw.len() + 1));
                 }
             }
@@ -283,9 +321,19 @@ impl Dialect {
     /// appears in `line` (without the separating whitespace).
     pub fn match_step(&self, line: &str) -> Option<(StepKeyword, usize)> {
         let mut candidates: Vec<(StepKeyword, &'static str)> = Vec::new();
-        for kind in [StepKeyword::Given, StepKeyword::When, StepKeyword::Then, StepKeyword::And, StepKeyword::But] {
+        for kind in [
+            StepKeyword::Given,
+            StepKeyword::When,
+            StepKeyword::Then,
+            StepKeyword::And,
+            StepKeyword::But,
+        ] {
             for kw in self.step_keywords(kind) {
-                let family = if kw.trim_end() == "*" { StepKeyword::Star } else { kind };
+                let family = if kw.trim_end() == "*" {
+                    StepKeyword::Star
+                } else {
+                    kind
+                };
                 if !candidates.iter().any(|(_, c)| c == kw) {
                     candidates.push((family, kw));
                 }
@@ -295,7 +343,9 @@ impl Dialect {
         for ignore_case in [false, true] {
             for (family, kw) in &candidates {
                 let base = kw.trim_end();
-                let Some(len) = prefix_len(line, base, ignore_case) else { continue };
+                let Some(len) = prefix_len(line, base, ignore_case) else {
+                    continue;
+                };
                 let rest = &line[len..];
                 // "Given" must be followed by whitespace (or end the line);
                 // apostrophe keywords ("Lorsqu'") glue to the next word.
@@ -325,15 +375,39 @@ mod tests {
 
     #[test]
     fn block_keywords_need_a_colon_and_prefer_the_longest() {
-        assert_eq!(EN.match_block("Scenario Outline: x"), Some((BlockKind::ScenarioOutline, "Scenario Outline", 17)));
-        assert_eq!(EN.match_block("Scenario: x"), Some((BlockKind::Scenario, "Scenario", 9)));
-        assert_eq!(EN.match_block("Scenarios:"), Some((BlockKind::Examples, "Scenarios", 10)));
+        assert_eq!(
+            EN.match_block("Scenario Outline: x"),
+            Some((BlockKind::ScenarioOutline, "Scenario Outline", 17))
+        );
+        assert_eq!(
+            EN.match_block("Scenario: x"),
+            Some((BlockKind::Scenario, "Scenario", 9))
+        );
+        assert_eq!(
+            EN.match_block("Scenarios:"),
+            Some((BlockKind::Examples, "Scenarios", 10))
+        );
         assert_eq!(EN.match_block("Scenario x"), None);
-        assert_eq!(EN.match_block("Business Need: y").map(|b| b.0), Some(BlockKind::Feature));
-        assert_eq!(DE.match_block("Funktionalität: Rechner").map(|b| b.2), Some("Funktionalität:".len()));
-        assert_eq!(ES.match_block("Regla de negocio: r").map(|b| b.1), Some("Regla de negocio"));
-        assert_eq!(RU.match_block("Примеры:").map(|b| b.0), Some(BlockKind::Examples));
-        assert_eq!(RU.match_block("Пример:").map(|b| b.0), Some(BlockKind::Scenario));
+        assert_eq!(
+            EN.match_block("Business Need: y").map(|b| b.0),
+            Some(BlockKind::Feature)
+        );
+        assert_eq!(
+            DE.match_block("Funktionalität: Rechner").map(|b| b.2),
+            Some("Funktionalität:".len())
+        );
+        assert_eq!(
+            ES.match_block("Regla de negocio: r").map(|b| b.1),
+            Some("Regla de negocio")
+        );
+        assert_eq!(
+            RU.match_block("Примеры:").map(|b| b.0),
+            Some(BlockKind::Examples)
+        );
+        assert_eq!(
+            RU.match_block("Пример:").map(|b| b.0),
+            Some(BlockKind::Scenario)
+        );
     }
 
     #[test]
@@ -344,24 +418,60 @@ mod tests {
         assert_eq!(EN.match_step("Given"), Some((StepKeyword::Given, 5)));
         assert_eq!(EN.match_step("Given\tx"), Some((StepKeyword::Given, 5)));
         assert_eq!(EN.match_step("Givenx"), None);
-        assert_eq!(EN.match_step("given lower case"), Some((StepKeyword::Given, 5)));
+        assert_eq!(
+            EN.match_step("given lower case"),
+            Some((StepKeyword::Given, 5))
+        );
         assert_eq!(EN.match_step("Gherkin"), None);
         // Longest keyword wins; apostrophe keywords glue to the next word.
-        assert_eq!(FR.match_step("Etant donné que x"), Some((StepKeyword::Given, "Etant donné que".len())));
-        assert_eq!(FR.match_step("Etant donné x"), Some((StepKeyword::Given, "Etant donné".len())));
-        assert_eq!(FR.match_step("Lorsqu'il pleut"), Some((StepKeyword::When, "Lorsqu'".len())));
-        assert_eq!(FR.match_step("Et qu'il"), Some((StepKeyword::And, "Et qu'".len())));
-        assert_eq!(DE.match_step("Gegeben seien zwei"), Some((StepKeyword::Given, "Gegeben seien".len())));
+        assert_eq!(
+            FR.match_step("Etant donné que x"),
+            Some((StepKeyword::Given, "Etant donné que".len()))
+        );
+        assert_eq!(
+            FR.match_step("Etant donné x"),
+            Some((StepKeyword::Given, "Etant donné".len()))
+        );
+        assert_eq!(
+            FR.match_step("Lorsqu'il pleut"),
+            Some((StepKeyword::When, "Lorsqu'".len()))
+        );
+        assert_eq!(
+            FR.match_step("Et qu'il"),
+            Some((StepKeyword::And, "Et qu'".len()))
+        );
+        assert_eq!(
+            DE.match_step("Gegeben seien zwei"),
+            Some((StepKeyword::Given, "Gegeben seien".len()))
+        );
         assert_eq!(DE.match_step("Und dann"), Some((StepKeyword::And, 3)));
-        assert_eq!(RU.match_step("Допустим я"), Some((StepKeyword::Given, "Допустим".len())));
+        assert_eq!(
+            RU.match_step("Допустим я"),
+            Some((StepKeyword::Given, "Допустим".len()))
+        );
         // Case-insensitive matching of non-ASCII keywords.
-        assert_eq!(FR.match_step("étant donné x"), Some((StepKeyword::Given, "étant donné".len())));
+        assert_eq!(
+            FR.match_step("étant donné x"),
+            Some((StepKeyword::Given, "étant donné".len()))
+        );
     }
 
     #[test]
     fn completion_keywords() {
         let kws = EN.all_step_keywords();
-        assert_eq!(kws, vec![(StepKeyword::Given, "Given"), (StepKeyword::When, "When"), (StepKeyword::Then, "Then"), (StepKeyword::And, "And"), (StepKeyword::But, "But"), (StepKeyword::Star, "*")]);
-        assert!(FR.all_step_keywords().contains(&(StepKeyword::When, "Lorsqu'")));
+        assert_eq!(
+            kws,
+            vec![
+                (StepKeyword::Given, "Given"),
+                (StepKeyword::When, "When"),
+                (StepKeyword::Then, "Then"),
+                (StepKeyword::And, "And"),
+                (StepKeyword::But, "But"),
+                (StepKeyword::Star, "*")
+            ]
+        );
+        assert!(FR
+            .all_step_keywords()
+            .contains(&(StepKeyword::When, "Lorsqu'")));
     }
 }

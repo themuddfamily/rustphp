@@ -17,8 +17,17 @@ impl RuntimeDocs {
     /// Parses a dump `{"format": 1, "version": "3.12.3", "docs": {"builtins.len": "…"}}`
     /// (empty when it is not one).
     pub fn from_json(text: &str) -> Self {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { return Self::default() };
-        let docs = v["docs"].as_object().map(|m| m.iter().filter_map(|(k, d)| Some((k.clone(), d.as_str()?.to_string()))).collect()).unwrap_or_default();
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+            return Self::default();
+        };
+        let docs = v["docs"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, d)| Some((k.clone(), d.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
         Self { docs }
     }
 
@@ -33,7 +42,11 @@ impl RuntimeDocs {
     /// The docstring of `qualname` (`["str", "split"]`; empty for the module
     /// itself) in `module`.
     pub fn get(&self, module: &str, qualname: &[String]) -> Option<&str> {
-        let key = if qualname.is_empty() { module.to_string() } else { format!("{module}.{}", qualname.join(".")) };
+        let key = if qualname.is_empty() {
+            module.to_string()
+        } else {
+            format!("{module}.{}", qualname.join("."))
+        };
         self.docs.get(&key).map(String::as_str)
     }
 }
@@ -44,11 +57,19 @@ mod tests {
 
     #[test]
     fn parses_a_dump() {
-        let d = RuntimeDocs::from_json(r#"{"docs": {"builtins.len": "Return the number of items in a container.", "math": "Mathematical functions.", "bad": 3}, "format": 1}"#);
+        let d = RuntimeDocs::from_json(
+            r#"{"docs": {"builtins.len": "Return the number of items in a container.", "math": "Mathematical functions.", "bad": 3}, "format": 1}"#,
+        );
         assert_eq!(d.len(), 2);
-        assert_eq!(d.get("builtins", &["len".to_string()]), Some("Return the number of items in a container."));
+        assert_eq!(
+            d.get("builtins", &["len".to_string()]),
+            Some("Return the number of items in a container.")
+        );
         assert_eq!(d.get("math", &[]), Some("Mathematical functions."));
-        assert_eq!(d.get("builtins", &["str".to_string(), "split".to_string()]), None);
+        assert_eq!(
+            d.get("builtins", &["str".to_string(), "split".to_string()]),
+            None
+        );
         assert!(RuntimeDocs::from_json("not json").is_empty());
     }
 
@@ -68,15 +89,30 @@ mod tests {
         assert_eq!(doc("sqrt"), None);
         let dump = r#"{"format": 1, "docs": {"builtins.len": "Return the number of items in a container.", "builtins.str.split": "Return a list of the substrings in the string.", "math.sqrt": "Return the square root of x.", "itertools.chain": "Return a chain object.", "math": "Mathematical functions."}}"#;
         db.set_runtime_docs(std::sync::Arc::new(RuntimeDocs::from_json(dump)));
-        assert_eq!(doc("len(").as_deref(), Some("Return the number of items in a container."));
-        assert_eq!(doc("split").as_deref(), Some("Return a list of the substrings in the string."));
+        assert_eq!(
+            doc("len(").as_deref(),
+            Some("Return the number of items in a container.")
+        );
+        assert_eq!(
+            doc("split").as_deref(),
+            Some("Return a list of the substrings in the string.")
+        );
         assert_eq!(doc("sqrt").as_deref(), Some("Return the square root of x."));
         assert_eq!(doc("chain").as_deref(), Some("Return a chain object."));
         assert_eq!(doc("math.sqrt").as_deref(), Some("Mathematical functions."));
         // A module member names its module.
-        assert_eq!(crate::features::hover_at(&db, &f, at("sqrt")).and_then(|h| h.origin).as_deref(), Some("math"));
+        assert_eq!(
+            crate::features::hover_at(&db, &f, at("sqrt"))
+                .and_then(|h| h.origin)
+                .as_deref(),
+            Some("math")
+        );
         // Parameter Info shows the docstring too.
-        let help = crate::features::signature_help(&db, &f, TextSize::new(src.len() as u32 - 1)).expect("parameter info");
-        assert_eq!(help.docstring.as_deref(), Some("Return the number of items in a container."));
+        let help = crate::features::signature_help(&db, &f, TextSize::new(src.len() as u32 - 1))
+            .expect("parameter info");
+        assert_eq!(
+            help.docstring.as_deref(),
+            Some("Return the number of items in a container.")
+        );
     }
 }

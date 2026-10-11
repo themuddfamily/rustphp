@@ -12,9 +12,33 @@ use rustpy_semantic::FileInfo;
 use crate::line_index::{Encoding, LineIndex};
 
 /// Token types, in legend order.
-const TYPES: &[&str] = &["namespace", "class", "function", "method", "parameter", "variable", "property", "decorator", "keyword", "comment", "string", "number", "operator", "selfParameter", "typeParameter"];
+const TYPES: &[&str] = &[
+    "namespace",
+    "class",
+    "function",
+    "method",
+    "parameter",
+    "variable",
+    "property",
+    "decorator",
+    "keyword",
+    "comment",
+    "string",
+    "number",
+    "operator",
+    "selfParameter",
+    "typeParameter",
+];
 /// Token modifiers, in legend order (bit `i` is `MODIFIERS[i]`).
-const MODIFIERS: &[&str] = &["declaration", "definition", "readonly", "documentation", "defaultLibrary", "async", "static"];
+const MODIFIERS: &[&str] = &[
+    "declaration",
+    "definition",
+    "readonly",
+    "documentation",
+    "defaultLibrary",
+    "async",
+    "static",
+];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -42,7 +66,13 @@ pub const DOCUMENTATION: u32 = 1 << 3;
 pub const DEFAULT_LIBRARY: u32 = 1 << 4;
 
 pub fn legend() -> SemanticTokensLegend {
-    SemanticTokensLegend { token_types: TYPES.iter().map(|t| SemanticTokenType::new(t)).collect(), token_modifiers: MODIFIERS.iter().map(|m| SemanticTokenModifier::new(m)).collect() }
+    SemanticTokensLegend {
+        token_types: TYPES.iter().map(|t| SemanticTokenType::new(t)).collect(),
+        token_modifiers: MODIFIERS
+            .iter()
+            .map(|m| SemanticTokenModifier::new(m))
+            .collect(),
+    }
 }
 
 /// A classified range of the file.
@@ -59,31 +89,68 @@ pub fn classify(file: &FileInfo, builtin_classes: &dyn Fn(&str) -> bool) -> Vec<
     let text: &str = &file.text;
     let spans = rustpy_highlight::highlight_python(text);
     let mut out: Vec<Tok> = Vec::with_capacity(spans.len());
-    let followed_by_paren = |end: TextSize| text[usize::from(end).min(text.len())..].trim_start_matches([' ', '\t']).starts_with('(');
-    let after_dot = |start: TextSize| text[..usize::from(start).min(text.len())].trim_end_matches([' ', '\t']).ends_with('.');
+    let followed_by_paren = |end: TextSize| {
+        text[usize::from(end).min(text.len())..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with('(')
+    };
+    let after_dot = |start: TextSize| {
+        text[..usize::from(start).min(text.len())]
+            .trim_end_matches([' ', '\t'])
+            .ends_with('.')
+    };
     for s in &spans {
         let word = &text[s.range];
         let tok = match s.tag {
             HighlightTag::Keyword | HighlightTag::SoftKeyword => Some((TokType::Keyword, 0)),
             HighlightTag::Comment | HighlightTag::TodoComment => Some((TokType::Comment, 0)),
-            HighlightTag::String | HighlightTag::Bytes | HighlightTag::FString => Some((TokType::String, 0)),
+            HighlightTag::String | HighlightTag::Bytes | HighlightTag::FString => {
+                Some((TokType::String, 0))
+            }
             HighlightTag::Docstring => Some((TokType::String, DOCUMENTATION)),
             HighlightTag::Number => Some((TokType::Number, 0)),
             HighlightTag::Operator => Some((TokType::Operator, 0)),
             HighlightTag::Decorator if word != "." => Some((TokType::Decorator, 0)),
             HighlightTag::SelfParameter => Some((TokType::SelfParameter, 0)),
-            HighlightTag::KeywordArgument | HighlightTag::Parameter => Some((TokType::Parameter, 0)),
+            HighlightTag::KeywordArgument | HighlightTag::Parameter => {
+                Some((TokType::Parameter, 0))
+            }
             HighlightTag::FunctionDefinition => Some((TokType::Function, DECLARATION | DEFINITION)),
             HighlightTag::ClassDefinition => Some((TokType::Class, DECLARATION | DEFINITION)),
-            HighlightTag::FunctionCall => Some((if after_dot(s.range.start()) { TokType::Method } else { TokType::Function }, 0)),
-            HighlightTag::Builtin => Some((if builtin_classes(word) { TokType::Class } else { TokType::Function }, DEFAULT_LIBRARY)),
-            HighlightTag::Dunder => Some((if followed_by_paren(s.range.end()) { TokType::Method } else { TokType::Variable }, DEFAULT_LIBRARY)),
+            HighlightTag::FunctionCall => Some((
+                if after_dot(s.range.start()) {
+                    TokType::Method
+                } else {
+                    TokType::Function
+                },
+                0,
+            )),
+            HighlightTag::Builtin => Some((
+                if builtin_classes(word) {
+                    TokType::Class
+                } else {
+                    TokType::Function
+                },
+                DEFAULT_LIBRARY,
+            )),
+            HighlightTag::Dunder => Some((
+                if followed_by_paren(s.range.end()) {
+                    TokType::Method
+                } else {
+                    TokType::Variable
+                },
+                DEFAULT_LIBRARY,
+            )),
             HighlightTag::TypeAnnotation => Some((TokType::Class, 0)),
             HighlightTag::LocalVariable => Some((TokType::Variable, 0)),
             _ => None,
         };
         if let Some((ty, mods)) = tok {
-            out.push(Tok { range: s.range, ty, mods });
+            out.push(Tok {
+                range: s.range,
+                ty,
+                mods,
+            });
         }
     }
     refine_with_scopes(file, &mut out);
@@ -94,13 +161,26 @@ pub fn classify(file: &FileInfo, builtin_classes: &dyn Fn(&str) -> bool) -> Vec<
 
 fn refine_with_scopes(file: &FileInfo, out: &mut Vec<Tok>) {
     let scopes = &file.scopes;
-    let mut by_start: rustc_hash::FxHashMap<TextSize, usize> = out.iter().enumerate().map(|(i, t)| (t.range.start(), i)).collect();
-    let mut set = |range: TextRange, ty: TokType, mods: u32, out: &mut Vec<Tok>| match by_start.get(&range.start()) {
+    let mut by_start: rustc_hash::FxHashMap<TextSize, usize> = out
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.range.start(), i))
+        .collect();
+    let mut set = |range: TextRange, ty: TokType, mods: u32, out: &mut Vec<Tok>| match by_start
+        .get(&range.start())
+    {
         Some(&i) => {
             let t = &mut out[i];
             // The highlighter knows keywords, `self` and decorators best. A
             // builtin's name bound in the file (a parameter `input`) is that binding.
-            if matches!(t.ty, TokType::Keyword | TokType::SelfParameter | TokType::Decorator | TokType::String | TokType::Comment) {
+            if matches!(
+                t.ty,
+                TokType::Keyword
+                    | TokType::SelfParameter
+                    | TokType::Decorator
+                    | TokType::String
+                    | TokType::Comment
+            ) {
                 return;
             }
             t.ty = ty;
@@ -122,11 +202,27 @@ fn refine_with_scopes(file: &FileInfo, out: &mut Vec<Tok>) {
                 }
             }
             BindingKind::Class => (TokType::Class, 0),
-            BindingKind::Function => (if scope.kind == ScopeKind::Class { TokType::Method } else { TokType::Function }, 0),
+            BindingKind::Function => (
+                if scope.kind == ScopeKind::Class {
+                    TokType::Method
+                } else {
+                    TokType::Function
+                },
+                0,
+            ),
             BindingKind::Import(info) if info.name.is_none() => (TokType::Namespace, 0),
             BindingKind::TypeParam => (TokType::TypeParameter, 0),
             BindingKind::Import(_) => return None,
-            BindingKind::Assignment | BindingKind::AugAssignment | BindingKind::Annotation | BindingKind::For | BindingKind::With | BindingKind::Except | BindingKind::Walrus | BindingKind::MatchCapture | BindingKind::CompTarget | BindingKind::TypeAlias => {
+            BindingKind::Assignment
+            | BindingKind::AugAssignment
+            | BindingKind::Annotation
+            | BindingKind::For
+            | BindingKind::With
+            | BindingKind::Except
+            | BindingKind::Walrus
+            | BindingKind::MatchCapture
+            | BindingKind::CompTarget
+            | BindingKind::TypeAlias => {
                 if scope.kind == ScopeKind::Class {
                     (TokType::Property, 0)
                 } else {
@@ -148,7 +244,17 @@ fn refine_with_scopes(file: &FileInfo, out: &mut Vec<Tok>) {
             continue;
         }
         if let Some((ty, mods)) = kind_of(b) {
-            let decl = if matches!(b.kind, BindingKind::Param | BindingKind::StarParam | BindingKind::StarStarParam | BindingKind::TypeParam) { DECLARATION } else { 0 };
+            let decl = if matches!(
+                b.kind,
+                BindingKind::Param
+                    | BindingKind::StarParam
+                    | BindingKind::StarStarParam
+                    | BindingKind::TypeParam
+            ) {
+                DECLARATION
+            } else {
+                0
+            };
             set(b.range, ty, mods | decl, out);
         }
     }
@@ -171,7 +277,9 @@ pub fn encode(toks: &[Tok], index: &LineIndex, enc: Encoding) -> Vec<SemanticTok
         let first = index.line_of(t.range.start());
         let last = index.line_of(t.range.end());
         for line in first..=last {
-            let Some(lr) = index.line_range(line) else { break };
+            let Some(lr) = index.line_range(line) else {
+                break;
+            };
             let start = t.range.start().max(lr.start());
             let end = t.range.end().min(lr.end());
             if start >= end {
@@ -183,8 +291,18 @@ pub fn encode(toks: &[Tok], index: &LineIndex, enc: Encoding) -> Vec<SemanticTok
                 continue;
             }
             let delta_line = pos.line - prev_line;
-            let delta_start = if delta_line == 0 { pos.character - prev_start } else { pos.character };
-            data.push(SemanticToken { delta_line, delta_start, length: len, token_type: t.ty as u32, token_modifiers_bitset: t.mods });
+            let delta_start = if delta_line == 0 {
+                pos.character - prev_start
+            } else {
+                pos.character
+            };
+            data.push(SemanticToken {
+                delta_line,
+                delta_start,
+                length: len,
+                token_type: t.ty as u32,
+                token_modifiers_bitset: t.mods,
+            });
             prev_line = pos.line;
             prev_start = pos.character;
         }
@@ -201,7 +319,10 @@ mod tests {
         let db = rustpy_semantic::Analysis::for_project(Path::new("/proj"));
         db.set_file_text(Path::new("/proj/m.py"), src);
         let f = db.file_for_path(Path::new("/proj/m.py")).unwrap();
-        classify(&f, &|n| n == "int").into_iter().map(|t| (src[t.range].to_string(), t.ty, t.mods)).collect()
+        classify(&f, &|n| n == "int")
+            .into_iter()
+            .map(|t| (src[t.range].to_string(), t.ty, t.mods))
+            .collect()
     }
 
     #[test]
@@ -221,7 +342,10 @@ mod tests {
         assert!(has("y", TokType::Variable));
         assert!(has("len", TokType::Function));
         assert!(has("1", TokType::Number));
-        let x_decl = t.iter().find(|(s, k, _)| s == "x" && *k == TokType::Parameter).unwrap();
+        let x_decl = t
+            .iter()
+            .find(|(s, k, _)| s == "x" && *k == TokType::Parameter)
+            .unwrap();
         assert_eq!(x_decl.2 & DECLARATION, DECLARATION);
         let doc = t.iter().find(|(s, _, _)| s.starts_with("\"\"\"")).unwrap();
         assert_eq!(doc.2 & DOCUMENTATION, DOCUMENTATION);
@@ -236,8 +360,18 @@ mod tests {
         let index = LineIndex::new(src);
         let data = encode(&classify(&f, &|_| false), &index, Encoding::Utf16);
         // x, =, the string's first line, the string's second line.
-        let strings: Vec<&SemanticToken> = data.iter().filter(|d| d.token_type == TokType::String as u32).collect();
+        let strings: Vec<&SemanticToken> = data
+            .iter()
+            .filter(|d| d.token_type == TokType::String as u32)
+            .collect();
         assert_eq!(strings.len(), 2);
-        assert_eq!((strings[1].delta_line, strings[1].delta_start, strings[1].length), (1, 0, 5));
+        assert_eq!(
+            (
+                strings[1].delta_line,
+                strings[1].delta_start,
+                strings[1].length
+            ),
+            (1, 0, 5)
+        );
     }
 }

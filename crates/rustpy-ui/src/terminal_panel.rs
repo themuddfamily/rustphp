@@ -34,8 +34,16 @@ impl TermSelection {
     /// Switching screens or resizing moves the text under the selection; so
     /// does new output once the scrollback is full (its oldest rows are then
     /// dropped and every line number shifts).
-    fn still_valid(&self, alt_screen: bool, size: (u16, u16), history: usize, generation: u64) -> bool {
-        self.alt_screen == alt_screen && self.size == size && (history < SCROLLBACK_LINES || self.generation == generation)
+    fn still_valid(
+        &self,
+        alt_screen: bool,
+        size: (u16, u16),
+        history: usize,
+        generation: u64,
+    ) -> bool {
+        self.alt_screen == alt_screen
+            && self.size == size
+            && (history < SCROLLBACK_LINES || self.generation == generation)
     }
 }
 
@@ -52,7 +60,9 @@ pub enum ClipboardShortcut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutAction {
     /// Copy the selected text; `keep` leaves it selected.
-    CopySelection { keep: bool },
+    CopySelection {
+        keep: bool,
+    },
     /// Send Ctrl+`char` to the program (`^C` interrupts it, `^X` e.g. leaves nano).
     SendCtrl(char),
     Ignore,
@@ -62,9 +72,16 @@ pub enum ShortcutAction {
 /// Ctrl+C interrupts) and otherwise interrupts the running program; Ctrl+X
 /// always goes to the program. Ctrl+Shift+C only copies. On macOS Cmd+C only
 /// copies and Cmd+X does nothing (Ctrl+C arrives there as an ordinary key).
-pub fn copy_or_interrupt(shortcut: ClipboardShortcut, has_selection: bool, shift: bool, macos: bool) -> ShortcutAction {
+pub fn copy_or_interrupt(
+    shortcut: ClipboardShortcut,
+    has_selection: bool,
+    shift: bool,
+    macos: bool,
+) -> ShortcutAction {
     match shortcut {
-        ClipboardShortcut::Copy if has_selection => ShortcutAction::CopySelection { keep: shift || macos },
+        ClipboardShortcut::Copy if has_selection => ShortcutAction::CopySelection {
+            keep: shift || macos,
+        },
         ClipboardShortcut::Copy if shift || macos => ShortcutAction::Ignore,
         ClipboardShortcut::Copy => ShortcutAction::SendCtrl('c'),
         ClipboardShortcut::Cut if shift || macos => ShortcutAction::Ignore,
@@ -89,14 +106,34 @@ impl TerminalTab {
     fn select_all(&mut self) {
         let generation = self.terminal.generation();
         let (cols, rows) = (self.terminal.cols, self.terminal.rows);
-        let (lines, alt_screen) = self.terminal.with_buffer(|s, hist| (hist + usize::from(s.size().0), s.alternate_screen()));
-        let span = (TextPos::new(0, 0), TextPos::new(lines.saturating_sub(1), usize::MAX));
-        self.selection = Some(TermSelection { sel: TextSelection::new(SelectUnit::Char, span), alt_screen, size: (cols, rows), generation });
+        let (lines, alt_screen) = self
+            .terminal
+            .with_buffer(|s, hist| (hist + usize::from(s.size().0), s.alternate_screen()));
+        let span = (
+            TextPos::new(0, 0),
+            TextPos::new(lines.saturating_sub(1), usize::MAX),
+        );
+        self.selection = Some(TermSelection {
+            sel: TextSelection::new(SelectUnit::Char, span),
+            alt_screen,
+            size: (cols, rows),
+            generation,
+        });
     }
 
     /// Applies a clipboard shortcut (see [`copy_or_interrupt`]).
-    fn clipboard_shortcut(&mut self, ctx: &egui::Context, shortcut: ClipboardShortcut, shift: bool) {
-        match copy_or_interrupt(shortcut, self.has_selection(), shift, cfg!(target_os = "macos")) {
+    fn clipboard_shortcut(
+        &mut self,
+        ctx: &egui::Context,
+        shortcut: ClipboardShortcut,
+        shift: bool,
+    ) {
+        match copy_or_interrupt(
+            shortcut,
+            self.has_selection(),
+            shift,
+            cfg!(target_os = "macos"),
+        ) {
             ShortcutAction::CopySelection { keep } => {
                 if let Some(text) = self.selected_text() {
                     ctx.copy_text(text);
@@ -107,7 +144,13 @@ impl TerminalTab {
             }
             ShortcutAction::SendCtrl(c) => {
                 self.selection = None;
-                self.terminal.send_key(Key::Char(c), Mods { ctrl: true, ..Default::default() });
+                self.terminal.send_key(
+                    Key::Char(c),
+                    Mods {
+                        ctrl: true,
+                        ..Default::default()
+                    },
+                );
                 self.terminal.scroll_to_bottom();
             }
             ShortcutAction::Ignore => {}
@@ -137,7 +180,19 @@ pub struct TerminalPanel {
 
 impl Default for TerminalPanel {
     fn default() -> Self {
-        Self { tabs: Vec::new(), active: 0, next_id: 0, focused: false, want_focus: false, auto_shell: true, idle_note: None, shell: None, new_tab_command: None, pending_paste: None, last_modifiers: egui::Modifiers::NONE }
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 0,
+            focused: false,
+            want_focus: false,
+            auto_shell: true,
+            idle_note: None,
+            shell: None,
+            new_tab_command: None,
+            pending_paste: None,
+            last_modifiers: egui::Modifiers::NONE,
+        }
     }
 }
 
@@ -182,14 +237,27 @@ impl TerminalPanel {
 
     /// Opens a new shell tab in `cwd` with extra environment variables.
     pub fn open(&mut self, cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
-        let t = Terminal::spawn(self.shell.as_deref().filter(|s| !s.trim().is_empty()), cwd, env, 120, 30)?;
+        let t = Terminal::spawn(
+            self.shell.as_deref().filter(|s| !s.trim().is_empty()),
+            cwd,
+            env,
+            120,
+            30,
+        )?;
         let title = format!("Local ({})", t.title());
         self.push_tab(t, title);
         Ok(())
     }
 
     /// Opens a tab running `program args` (used for the Python console).
-    pub fn open_command(&mut self, title: &str, program: &str, args: &[String], cwd: &Path, env: &[(String, String)]) -> anyhow::Result<()> {
+    pub fn open_command(
+        &mut self,
+        title: &str,
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        env: &[(String, String)],
+    ) -> anyhow::Result<()> {
         let t = Terminal::spawn_command(program, args, cwd, env, 120, 30)?;
         self.push_tab(t, title.to_string());
         Ok(())
@@ -197,7 +265,13 @@ impl TerminalPanel {
 
     fn push_tab(&mut self, t: Terminal, title: String) {
         self.next_id += 1;
-        self.tabs.push(TerminalTab { terminal: t, title, id: self.next_id, last_generation: 0, selection: None });
+        self.tabs.push(TerminalTab {
+            terminal: t,
+            title,
+            id: self.next_id,
+            last_generation: 0,
+            selection: None,
+        });
         self.active = self.tabs.len() - 1;
         self.want_focus = true;
     }
@@ -248,7 +322,14 @@ impl TerminalPanel {
         changed
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: egui::FontId, cwd: &Path, env: &[(String, String)]) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        mono: egui::FontId,
+        cwd: &Path,
+        env: &[(String, String)],
+    ) {
         // Tabs row.
         let mut close: Option<usize> = None;
         ui.horizontal(|ui| {
@@ -283,13 +364,24 @@ impl TerminalPanel {
                 Some((title, prog, args)) => self.open_command(&title, &prog, &args, cwd, env),
                 None if self.auto_shell => self.open(cwd, env),
                 None => {
-                    let note = self.idle_note.as_deref().unwrap_or("No session. Press + to start one.");
-                    ui.label(egui::RichText::new(note).color(if self.idle_note.is_some() { theme.warning } else { theme.text_dim }));
+                    let note = self
+                        .idle_note
+                        .as_deref()
+                        .unwrap_or("No session. Press + to start one.");
+                    ui.label(
+                        egui::RichText::new(note).color(if self.idle_note.is_some() {
+                            theme.warning
+                        } else {
+                            theme.text_dim
+                        }),
+                    );
                     return;
                 }
             };
             if let Err(e) = r {
-                ui.label(egui::RichText::new(format!("Cannot start session: {e}")).color(theme.error));
+                ui.label(
+                    egui::RichText::new(format!("Cannot start session: {e}")).color(theme.error),
+                );
                 return;
             }
         }
@@ -298,23 +390,38 @@ impl TerminalPanel {
         if let Some(text) = self.pending_paste.clone() {
             let lines = text.trim_end_matches('\n').lines().count();
             let mut done = false;
-            egui::Frame::new().fill(theme.panel_bg_darker).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("Paste {lines} lines? The shell may run each line as a command.")).color(theme.warning));
-                    if ui.button("Paste").clicked() {
-                        self.tabs[idx].terminal.paste(&text);
-                        done = true;
-                    }
-                    if ui.button("Paste as one line").clicked() {
-                        let one = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
-                        self.tabs[idx].terminal.paste(&one);
-                        done = true;
-                    }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        done = true;
-                    }
+            egui::Frame::new()
+                .fill(theme.panel_bg_darker)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Paste {lines} lines? The shell may run each line as a command."
+                            ))
+                            .color(theme.warning),
+                        );
+                        if ui.button("Paste").clicked() {
+                            self.tabs[idx].terminal.paste(&text);
+                            done = true;
+                        }
+                        if ui.button("Paste as one line").clicked() {
+                            let one = text
+                                .lines()
+                                .map(str::trim)
+                                .filter(|l| !l.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            self.tabs[idx].terminal.paste(&one);
+                            done = true;
+                        }
+                        if ui.button("Cancel").clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            done = true;
+                        }
+                    });
                 });
-            });
             if done {
                 self.pending_paste = None;
                 self.want_focus = true;
@@ -322,7 +429,8 @@ impl TerminalPanel {
         }
         let id = ui.id().with(("terminal", self.tabs[idx].id));
         let avail = ui.available_rect_before_wrap();
-        let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&mono, 'M'), f.row_height(&mono) + 1.0));
+        let (char_w, row_h) =
+            ui.fonts_mut(|f| (f.glyph_width(&mono, 'M'), f.row_height(&mono) + 1.0));
         let cols = ((avail.width() - 8.0) / char_w).floor().max(10.0) as u16;
         let rows = ((avail.height() - 4.0) / row_h).floor().max(3.0) as u16;
         let tab = &mut self.tabs[idx];
@@ -332,7 +440,15 @@ impl TerminalPanel {
         ui.allocate_rect(avail, Sense::hover());
         let resp = ui.interact(avail, id, Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(avail);
-        painter.rect_filled(avail, 0.0, if theme.dark { Color32::from_rgb(0x1E, 0x1F, 0x22) } else { Color32::from_rgb(0xFF, 0xFF, 0xFF) });
+        painter.rect_filled(
+            avail,
+            0.0,
+            if theme.dark {
+                Color32::from_rgb(0x1E, 0x1F, 0x22)
+            } else {
+                Color32::from_rgb(0xFF, 0xFF, 0xFF)
+            },
+        );
         if resp.clicked() || resp.drag_started() || self.want_focus {
             ui.memory_mut(|m| m.request_focus(id));
             self.want_focus = false;
@@ -340,13 +456,31 @@ impl TerminalPanel {
         let focused = ui.memory(|m| m.has_focus(id));
         self.focused = focused;
         if focused {
-            ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    id,
+                    EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                )
+            });
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
-        let default_fg = if theme.dark { Color32::from_rgb(0xBB, 0xBB, 0xBB) } else { Color32::from_rgb(0x20, 0x20, 0x20) };
-        let selection_bg = if theme.dark { theme.selection_bg } else { Color32::from_rgb(0xA6, 0xD2, 0xFF) };
+        let default_fg = if theme.dark {
+            Color32::from_rgb(0xBB, 0xBB, 0xBB)
+        } else {
+            Color32::from_rgb(0x20, 0x20, 0x20)
+        };
+        let selection_bg = if theme.dark {
+            theme.selection_bg
+        } else {
+            Color32::from_rgb(0xA6, 0xD2, 0xFF)
+        };
         let origin = Pos2::new(avail.left() + 4.0, avail.top() + 2.0);
         // Selecting past the top or bottom edge scrolls through the scrollback.
         let pointer = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
@@ -366,27 +500,39 @@ impl TerminalPanel {
             }
         }
         let generation = tab.terminal.generation();
-        let (press_origin, shift_held) = ui.input(|i| (i.pointer.press_origin(), i.modifiers.shift));
+        let (press_origin, shift_held) =
+            ui.input(|i| (i.pointer.press_origin(), i.modifiers.shift));
         // Render the screen.
         let (cursor_pos, hide_cursor) = tab.terminal.with_buffer(|screen, hist| {
             let alt_screen = screen.alternate_screen();
             // Buffer line shown on screen row 0.
             let top = hist - screen.scrollback();
-            if tab.selection.is_some_and(|s| !s.still_valid(alt_screen, (cols, rows), hist, generation)) {
+            if tab
+                .selection
+                .is_some_and(|s| !s.still_valid(alt_screen, (cols, rows), hist, generation))
+            {
                 tab.selection = None;
             }
             // Mouse selection: drag selects characters, double click a word,
             // triple click a line, Shift+click extends.
             let hit = |p: Pos2| {
-                let row = ((p.y - origin.y) / row_h).floor().clamp(0.0, f32::from(rows - 1)) as u16;
+                let row = ((p.y - origin.y) / row_h)
+                    .floor()
+                    .clamp(0.0, f32::from(rows - 1)) as u16;
                 let x = (p.x - origin.x) / char_w;
-                (row, x.floor().clamp(0.0, f32::from(cols - 1)) as usize, x.round().clamp(0.0, f32::from(cols)) as usize)
+                (
+                    row,
+                    x.floor().clamp(0.0, f32::from(cols - 1)) as usize,
+                    x.round().clamp(0.0, f32::from(cols)) as usize,
+                )
             };
             let row_chars = |r: u16| {
                 let mut out: Vec<char> = Vec::with_capacity(usize::from(cols));
                 for c in 0..cols {
                     let ch = match screen.cell(r, c) {
-                        Some(cell) if cell.is_wide_continuation() => out.last().copied().unwrap_or(' '),
+                        Some(cell) if cell.is_wide_continuation() => {
+                            out.last().copied().unwrap_or(' ')
+                        }
                         Some(cell) => cell.contents().chars().next().unwrap_or(' '),
                         None => ' ',
                     };
@@ -396,10 +542,23 @@ impl TerminalPanel {
             };
             let span_at = |unit: SelectUnit, p: Pos2| {
                 let (row, cell, caret) = hit(p);
-                let col = if unit == SelectUnit::Char { caret } else { cell };
-                unit_span(unit, TextPos::new(top + usize::from(row), col), &row_chars(row))
+                let col = if unit == SelectUnit::Char {
+                    caret
+                } else {
+                    cell
+                };
+                unit_span(
+                    unit,
+                    TextPos::new(top + usize::from(row), col),
+                    &row_chars(row),
+                )
             };
-            let start = |unit: SelectUnit, p: Pos2| TermSelection { sel: TextSelection::new(unit, span_at(unit, p)), alt_screen, size: (cols, rows), generation };
+            let start = |unit: SelectUnit, p: Pos2| TermSelection {
+                sel: TextSelection::new(unit, span_at(unit, p)),
+                alt_screen,
+                size: (cols, rows),
+                generation,
+            };
             if resp.triple_clicked() {
                 tab.selection = pointer.map(|p| start(SelectUnit::Line, p));
             } else if resp.double_clicked() {
@@ -417,7 +576,9 @@ impl TerminalPanel {
                     s.sel.extend_to(span_at(s.sel.unit, p));
                 }
             }
-            if resp.drag_stopped_by(PointerButton::Primary) && tab.selection.is_some_and(|s| s.sel.is_empty()) {
+            if resp.drag_stopped_by(PointerButton::Primary)
+                && tab.selection.is_some_and(|s| s.sel.is_empty())
+            {
                 tab.selection = None;
             }
             if let Some(s) = tab.selection.as_mut() {
@@ -426,19 +587,38 @@ impl TerminalPanel {
             let selection = tab.selection.map(|s| s.sel);
             for r in 0..rows {
                 let y = origin.y + r as f32 * row_h;
-                let sel_cols = selection.and_then(|s| s.cols_on(top + usize::from(r), usize::from(cols)));
-                let selected = |c: u16| sel_cols.is_some_and(|(a, b)| (a..b).contains(&usize::from(c)));
+                let sel_cols =
+                    selection.and_then(|s| s.cols_on(top + usize::from(r), usize::from(cols)));
+                let selected =
+                    |c: u16| sel_cols.is_some_and(|(a, b)| (a..b).contains(&usize::from(c)));
                 let mut c = 0u16;
                 while c < cols {
                     let Some(cell) = screen.cell(r, c) else { break };
                     // Merge a run of cells with identical attributes.
                     let mut run = String::new();
                     let mut end = c;
-                    let attrs = (cell.fgcolor(), cell.bgcolor(), cell.bold(), cell.italic(), cell.underline(), cell.inverse(), selected(c));
+                    let attrs = (
+                        cell.fgcolor(),
+                        cell.bgcolor(),
+                        cell.bold(),
+                        cell.italic(),
+                        cell.underline(),
+                        cell.inverse(),
+                        selected(c),
+                    );
                     let (fg, bg, bold, italic, underline, inverse, in_selection) = attrs;
                     while end < cols {
                         let Some(cc) = screen.cell(r, end) else { break };
-                        if (cc.fgcolor(), cc.bgcolor(), cc.bold(), cc.italic(), cc.underline(), cc.inverse(), selected(end)) != attrs {
+                        if (
+                            cc.fgcolor(),
+                            cc.bgcolor(),
+                            cc.bold(),
+                            cc.italic(),
+                            cc.underline(),
+                            cc.inverse(),
+                            selected(end),
+                        ) != attrs
+                        {
                             break;
                         }
                         let text = cc.contents();
@@ -459,7 +639,8 @@ impl TerminalPanel {
                     }
                     let width = (end - c) as f32 * char_w;
                     let x = origin.x + c as f32 * char_w;
-                    let (mut fgc, mut bgc) = (color(fg, default_fg), color(bg, Color32::TRANSPARENT));
+                    let (mut fgc, mut bgc) =
+                        (color(fg, default_fg), color(bg, Color32::TRANSPARENT));
                     if inverse {
                         std::mem::swap(&mut fgc, &mut bgc);
                         if bgc == Color32::TRANSPARENT {
@@ -470,21 +651,40 @@ impl TerminalPanel {
                         }
                     }
                     if bold && matches!(fg, vt100::Color::Idx(i) if i < 8) {
-                        fgc = color(vt100::Color::Idx(if let vt100::Color::Idx(i) = fg { i + 8 } else { 7 }), default_fg);
+                        fgc = color(
+                            vt100::Color::Idx(if let vt100::Color::Idx(i) = fg {
+                                i + 8
+                            } else {
+                                7
+                            }),
+                            default_fg,
+                        );
                     }
                     if in_selection {
                         bgc = selection_bg;
                     }
                     if bgc != Color32::TRANSPARENT {
-                        painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, row_h)), 0.0, bgc);
+                        painter.rect_filled(
+                            Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, row_h)),
+                            0.0,
+                            bgc,
+                        );
                     }
                     if !run.trim().is_empty() {
-                        let font = egui::FontId::new(mono.size, crate::theme::mono_family(bold, italic));
-                        let galley = ui.fonts_mut(|f| f.layout_no_wrap(run.trim_end().to_string(), font, fgc));
+                        let font =
+                            egui::FontId::new(mono.size, crate::theme::mono_family(bold, italic));
+                        let galley = ui
+                            .fonts_mut(|f| f.layout_no_wrap(run.trim_end().to_string(), font, fgc));
                         painter.galley(Pos2::new(x, y), galley, fgc);
                     }
                     if underline {
-                        painter.line_segment([Pos2::new(x, y + row_h - 2.0), Pos2::new(x + width, y + row_h - 2.0)], Stroke::new(1.0, fgc));
+                        painter.line_segment(
+                            [
+                                Pos2::new(x, y + row_h - 2.0),
+                                Pos2::new(x + width, y + row_h - 2.0),
+                            ],
+                            Stroke::new(1.0, fgc),
+                        );
                     }
                     c = end.max(c + 1);
                 }
@@ -493,17 +693,35 @@ impl TerminalPanel {
         });
         if !hide_cursor {
             let (cr, cc) = cursor_pos;
-            let rect = Rect::from_min_size(Pos2::new(origin.x + cc as f32 * char_w, origin.y + cr as f32 * row_h), Vec2::new(char_w, row_h));
+            let rect = Rect::from_min_size(
+                Pos2::new(origin.x + cc as f32 * char_w, origin.y + cr as f32 * row_h),
+                Vec2::new(char_w, row_h),
+            );
             if focused {
-                painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0xBB, 0xBB, 0xBB, 200));
+                painter.rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(0xBB, 0xBB, 0xBB, 200),
+                );
             } else {
-                painter.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_gray(150)),
+                    egui::StrokeKind::Inside,
+                );
             }
         }
         // Scrollback indicator.
         let sb = tab.terminal.with_screen(|s| s.scrollback());
         if sb > 0 {
-            painter.text(Pos2::new(avail.right() - 8.0, avail.top() + 4.0), Align2::RIGHT_TOP, format!("⬆ {sb}"), egui::FontId::proportional(11.0), theme.text_dim);
+            painter.text(
+                Pos2::new(avail.right() - 8.0, avail.top() + 4.0),
+                Align2::RIGHT_TOP,
+                format!("⬆ {sb}"),
+                egui::FontId::proportional(11.0),
+                theme.text_dim,
+            );
         }
         // Mouse wheel → scrollback.
         if resp.hovered() {
@@ -515,15 +733,29 @@ impl TerminalPanel {
         // Context menu.
         let mut pending_paste: Option<String> = None;
         resp.context_menu(|ui| {
-            if ui.add_enabled(tab.has_selection(), egui::Button::new("Copy").shortcut_text("Ctrl+Shift+C")).clicked() {
+            if ui
+                .add_enabled(
+                    tab.has_selection(),
+                    egui::Button::new("Copy").shortcut_text("Ctrl+Shift+C"),
+                )
+                .clicked()
+            {
                 if let Some(text) = tab.selected_text() {
                     ui.ctx().copy_text(text);
                 }
                 ui.close();
             }
-            if ui.add(egui::Button::new("Paste").shortcut_text("Ctrl+Shift+V")).clicked() {
+            if ui
+                .add(egui::Button::new("Paste").shortcut_text("Ctrl+Shift+V"))
+                .clicked()
+            {
                 match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-                    Ok(t) if t.trim_end_matches('\n').contains('\n') && !tab.terminal.bracketed_paste_enabled() => pending_paste = Some(t),
+                    Ok(t)
+                        if t.trim_end_matches('\n').contains('\n')
+                            && !tab.terminal.bracketed_paste_enabled() =>
+                    {
+                        pending_paste = Some(t)
+                    }
                     Ok(t) => tab.terminal.paste(&t),
                     Err(e) => log::warn!("cannot read the clipboard: {e}"),
                 }
@@ -539,7 +771,14 @@ impl TerminalPanel {
             let (events, frame_mods) = ui.input(|i| (i.events.clone(), i.modifiers));
             // Modifiers held at each event: replay this frame's changes from the
             // previous frame's state (egui keeps only the state after the frame).
-            let mut mods_now = if events.iter().any(|e| matches!(e, egui::Event::ModifiersChanged(_))) { self.last_modifiers } else { frame_mods };
+            let mut mods_now = if events
+                .iter()
+                .any(|e| matches!(e, egui::Event::ModifiersChanged(_)))
+            {
+                self.last_modifiers
+            } else {
+                frame_mods
+            };
             for ev in events {
                 match ev {
                     egui::Event::ModifiersChanged(m) => mods_now = m,
@@ -549,17 +788,32 @@ impl TerminalPanel {
                         tab.terminal.scroll_to_bottom();
                     }
                     egui::Event::Paste(t) => {
-                        if t.trim_end_matches('\n').contains('\n') && !tab.terminal.bracketed_paste_enabled() {
+                        if t.trim_end_matches('\n').contains('\n')
+                            && !tab.terminal.bracketed_paste_enabled()
+                        {
                             pending_paste = Some(t);
                         } else {
                             tab.terminal.paste(&t);
                         }
                     }
                     // winit delivers Ctrl+C / Ctrl+X as Copy / Cut, never as keys.
-                    egui::Event::Copy => tab.clipboard_shortcut(ui.ctx(), ClipboardShortcut::Copy, mods_now.shift),
-                    egui::Event::Cut => tab.clipboard_shortcut(ui.ctx(), ClipboardShortcut::Cut, mods_now.shift),
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                        let mods = Mods { ctrl: modifiers.ctrl || modifiers.command, alt: modifiers.alt, shift: modifiers.shift };
+                    egui::Event::Copy => {
+                        tab.clipboard_shortcut(ui.ctx(), ClipboardShortcut::Copy, mods_now.shift)
+                    }
+                    egui::Event::Cut => {
+                        tab.clipboard_shortcut(ui.ctx(), ClipboardShortcut::Cut, mods_now.shift)
+                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        let mods = Mods {
+                            ctrl: modifiers.ctrl || modifiers.command,
+                            alt: modifiers.alt,
+                            shift: modifiers.shift,
+                        };
                         // Ctrl+Shift+V / Ctrl+Shift+C are handled by egui as Paste/Copy events.
                         if mods.ctrl && mods.shift {
                             continue;
@@ -594,8 +848,18 @@ impl TerminalPanel {
                             k if mods.ctrl || mods.alt => {
                                 // Letters/digits with Ctrl or Alt are not delivered as Text events.
                                 let name = k.name();
-                                let ch = if name.len() == 1 { name.chars().next() } else { None };
-                                ch.map(|c| Key::Char(if mods.shift { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }))
+                                let ch = if name.len() == 1 {
+                                    name.chars().next()
+                                } else {
+                                    None
+                                };
+                                ch.map(|c| {
+                                    Key::Char(if mods.shift {
+                                        c.to_ascii_uppercase()
+                                    } else {
+                                        c.to_ascii_lowercase()
+                                    })
+                                })
                             }
                             _ => None,
                         };
@@ -611,7 +875,13 @@ impl TerminalPanel {
         }
         self.last_modifiers = ui.input(|i| i.modifiers);
         if !tab.terminal.is_alive() {
-            painter.text(avail.center(), Align2::CENTER_CENTER, "[Process exited — press + for a new session]", egui::FontId::proportional(13.0), theme.text_dim);
+            painter.text(
+                avail.center(),
+                Align2::CENTER_CENTER,
+                "[Process exited — press + for a new session]",
+                egui::FontId::proportional(13.0),
+                theme.text_dim,
+            );
         }
         if pending_paste.is_some() {
             self.pending_paste = pending_paste;
@@ -621,7 +891,8 @@ impl TerminalPanel {
     /// Smoke tests: simulate a paste into the active session.
     pub fn simulate_paste(&mut self, text: &str) {
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            if text.trim_end_matches('\n').contains('\n') && !tab.terminal.bracketed_paste_enabled() {
+            if text.trim_end_matches('\n').contains('\n') && !tab.terminal.bracketed_paste_enabled()
+            {
                 self.pending_paste = Some(text.to_string());
             } else {
                 tab.terminal.paste(text);
@@ -632,8 +903,15 @@ impl TerminalPanel {
 
 /// Environment for new terminal tabs: the interpreter's virtualenv is
 /// activated only while Settings → Tools → Terminal → "Activate virtualenv" is on.
-pub fn terminal_env(activate_virtualenv: bool, interpreter: Option<&rustpy_project::Interpreter>) -> Vec<(String, String)> {
-    rustpy_project::env::terminal_env(activate_virtualenv, interpreter, &std::env::var("PATH").unwrap_or_default())
+pub fn terminal_env(
+    activate_virtualenv: bool,
+    interpreter: Option<&rustpy_project::Interpreter>,
+) -> Vec<(String, String)> {
+    rustpy_project::env::terminal_env(
+        activate_virtualenv,
+        interpreter,
+        &std::env::var("PATH").unwrap_or_default(),
+    )
 }
 
 /// Environment that activates the selected interpreter's virtualenv in new shells.
@@ -651,28 +929,75 @@ mod tests {
     #[test]
     fn ctrl_c_interrupts_unless_text_is_selected() {
         use ClipboardShortcut::{Copy, Cut};
-        assert_eq!(copy_or_interrupt(Copy, false, false, false), ShortcutAction::SendCtrl('c'));
-        assert_eq!(copy_or_interrupt(Copy, true, false, false), ShortcutAction::CopySelection { keep: false });
-        assert_eq!(copy_or_interrupt(Copy, true, true, false), ShortcutAction::CopySelection { keep: true }, "Ctrl+Shift+C keeps the selection");
-        assert_eq!(copy_or_interrupt(Copy, false, true, false), ShortcutAction::Ignore, "Ctrl+Shift+C never interrupts");
-        assert_eq!(copy_or_interrupt(Cut, false, false, false), ShortcutAction::SendCtrl('x'));
-        assert_eq!(copy_or_interrupt(Cut, true, false, false), ShortcutAction::SendCtrl('x'), "terminal text cannot be cut");
-        assert_eq!(copy_or_interrupt(Cut, false, true, false), ShortcutAction::Ignore);
+        assert_eq!(
+            copy_or_interrupt(Copy, false, false, false),
+            ShortcutAction::SendCtrl('c')
+        );
+        assert_eq!(
+            copy_or_interrupt(Copy, true, false, false),
+            ShortcutAction::CopySelection { keep: false }
+        );
+        assert_eq!(
+            copy_or_interrupt(Copy, true, true, false),
+            ShortcutAction::CopySelection { keep: true },
+            "Ctrl+Shift+C keeps the selection"
+        );
+        assert_eq!(
+            copy_or_interrupt(Copy, false, true, false),
+            ShortcutAction::Ignore,
+            "Ctrl+Shift+C never interrupts"
+        );
+        assert_eq!(
+            copy_or_interrupt(Cut, false, false, false),
+            ShortcutAction::SendCtrl('x')
+        );
+        assert_eq!(
+            copy_or_interrupt(Cut, true, false, false),
+            ShortcutAction::SendCtrl('x'),
+            "terminal text cannot be cut"
+        );
+        assert_eq!(
+            copy_or_interrupt(Cut, false, true, false),
+            ShortcutAction::Ignore
+        );
         // macOS: Cmd+C / Cmd+X are clipboard shortcuts only.
-        assert_eq!(copy_or_interrupt(Copy, false, false, true), ShortcutAction::Ignore);
-        assert_eq!(copy_or_interrupt(Copy, true, false, true), ShortcutAction::CopySelection { keep: true });
-        assert_eq!(copy_or_interrupt(Cut, true, false, true), ShortcutAction::Ignore);
+        assert_eq!(
+            copy_or_interrupt(Copy, false, false, true),
+            ShortcutAction::Ignore
+        );
+        assert_eq!(
+            copy_or_interrupt(Copy, true, false, true),
+            ShortcutAction::CopySelection { keep: true }
+        );
+        assert_eq!(
+            copy_or_interrupt(Cut, true, false, true),
+            ShortcutAction::Ignore
+        );
         // What `SendCtrl` puts on the wire.
-        let ctrl = Mods { ctrl: true, ..Default::default() };
+        let ctrl = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
         assert_eq!(key_to_bytes(Key::Char('c'), ctrl, false), Some(vec![0x03]));
         assert_eq!(key_to_bytes(Key::Char('x'), ctrl, false), Some(vec![0x18]));
     }
 
     #[test]
     fn selection_survives_new_output_but_not_screen_changes() {
-        let sel = TermSelection { sel: TextSelection::new(SelectUnit::Char, (TextPos::new(3, 0), TextPos::new(4, 2))), alt_screen: false, size: (80, 24), generation: 7 };
-        assert!(sel.still_valid(false, (80, 24), 100, 9), "output appended below keeps line numbers");
-        assert!(!sel.still_valid(false, (80, 24), SCROLLBACK_LINES, 9), "a full scrollback drops rows above the selection");
+        let sel = TermSelection {
+            sel: TextSelection::new(SelectUnit::Char, (TextPos::new(3, 0), TextPos::new(4, 2))),
+            alt_screen: false,
+            size: (80, 24),
+            generation: 7,
+        };
+        assert!(
+            sel.still_valid(false, (80, 24), 100, 9),
+            "output appended below keeps line numbers"
+        );
+        assert!(
+            !sel.still_valid(false, (80, 24), SCROLLBACK_LINES, 9),
+            "a full scrollback drops rows above the selection"
+        );
         assert!(sel.still_valid(false, (80, 24), SCROLLBACK_LINES, 7));
         assert!(!sel.still_valid(true, (80, 24), 0, 7), "alternate screen");
         assert!(!sel.still_valid(false, (100, 24), 100, 7), "resize");
@@ -680,12 +1005,30 @@ mod tests {
 
     #[test]
     fn terminal_env_honours_activate_virtualenv() {
-        let venv = rustpy_project::Interpreter { path: PathBuf::from("/p/.venv/bin/python"), version: "3.12.1".into(), prefix: PathBuf::from("/p/.venv"), sys_path: Vec::new(), is_venv: true, platform: "linux".into(), kind: "venv".into() };
+        let venv = rustpy_project::Interpreter {
+            path: PathBuf::from("/p/.venv/bin/python"),
+            version: "3.12.1".into(),
+            prefix: PathBuf::from("/p/.venv"),
+            sys_path: Vec::new(),
+            is_venv: true,
+            platform: "linux".into(),
+            kind: "venv".into(),
+        };
         let env = terminal_env(true, Some(&venv));
-        assert!(env.contains(&("VIRTUAL_ENV".to_string(), "/p/.venv".to_string())), "{env:?}");
-        assert!(env.iter().any(|(k, v)| k == "PATH" && v.starts_with("/p/.venv/bin")), "{env:?}");
+        assert!(
+            env.contains(&("VIRTUAL_ENV".to_string(), "/p/.venv".to_string())),
+            "{env:?}"
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "PATH" && v.starts_with("/p/.venv/bin")),
+            "{env:?}"
+        );
         assert!(terminal_env(false, Some(&venv)).is_empty());
-        let system = rustpy_project::Interpreter { is_venv: false, ..venv };
+        let system = rustpy_project::Interpreter {
+            is_venv: false,
+            ..venv
+        };
         assert!(terminal_env(true, Some(&system)).is_empty());
         assert!(terminal_env(true, None).is_empty());
     }
@@ -695,7 +1038,11 @@ mod tests {
         while !tab.terminal.contents().contains(needle) && start.elapsed().as_secs() < 10 {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        assert!(tab.terminal.contents().contains(needle), "waiting for {needle:?}, screen:\n{}", tab.terminal.contents());
+        assert!(
+            tab.terminal.contents().contains(needle),
+            "waiting for {needle:?}, screen:\n{}",
+            tab.terminal.contents()
+        );
     }
 
     #[test]
@@ -704,17 +1051,33 @@ mod tests {
             return;
         }
         let mut panel = TerminalPanel::default();
-        let script = "trap 'echo GOT_SIGINT; exit 0' INT; echo READY now; while :; do sleep 0.05; done";
-        panel.open_command("t", "/bin/sh", &["-c".to_string(), script.to_string()], Path::new("/"), &[]).expect("spawn");
+        let script =
+            "trap 'echo GOT_SIGINT; exit 0' INT; echo READY now; while :; do sleep 0.05; done";
+        panel
+            .open_command(
+                "t",
+                "/bin/sh",
+                &["-c".to_string(), script.to_string()],
+                Path::new("/"),
+                &[],
+            )
+            .expect("spawn");
         let tab = &mut panel.tabs[0];
         wait_for_screen(tab, "READY now");
         let span = (TextPos::new(0, 0), TextPos::new(0, 5));
-        tab.selection = Some(TermSelection { sel: TextSelection::new(SelectUnit::Word, span), alt_screen: false, size: (tab.terminal.cols, tab.terminal.rows), generation: 0 });
+        tab.selection = Some(TermSelection {
+            sel: TextSelection::new(SelectUnit::Word, span),
+            alt_screen: false,
+            size: (tab.terminal.cols, tab.terminal.rows),
+            generation: 0,
+        });
         assert_eq!(tab.selected_text().as_deref(), Some("READY"));
         let ctx = egui::Context::default();
         // Ctrl+C with a selection copies it (and clears it) ...
         tab.clipboard_shortcut(&ctx, ClipboardShortcut::Copy, false);
-        assert!(ctx.output(|o| o.commands.contains(&egui::OutputCommand::CopyText("READY".into()))));
+        assert!(ctx.output(|o| o
+            .commands
+            .contains(&egui::OutputCommand::CopyText("READY".into()))));
         assert!(tab.selection.is_none());
         assert!(!tab.terminal.contents().contains("GOT_SIGINT"));
         // ... and without one it interrupts the program.
@@ -722,6 +1085,9 @@ mod tests {
         wait_for_screen(tab, "GOT_SIGINT");
         tab.select_all();
         let all = tab.selected_text().unwrap_or_default();
-        assert!(all.starts_with("READY now\n") && all.contains("GOT_SIGINT"), "{all:?}");
+        assert!(
+            all.starts_with("READY now\n") && all.contains("GOT_SIGINT"),
+            "{all:?}"
+        );
     }
 }

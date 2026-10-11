@@ -10,17 +10,27 @@ use crate::project_tree::speed_search_matches;
 
 impl ChoicePopup {
     pub(super) fn new(kind: ChoiceKind, title: String, items: Vec<(String, String)>) -> Self {
-        Self { kind, title, items, selected: 0, filter: String::new() }
+        Self {
+            kind,
+            title,
+            items,
+            selected: 0,
+            filter: String::new(),
+        }
     }
 
     /// Indices of the rows the speed search shows, in order.
     pub(super) fn shown(&self) -> Vec<usize> {
-        (0..self.items.len()).filter(|&i| choice_matches(&self.items[i].0, &self.items[i].1, &self.filter)).collect()
+        (0..self.items.len())
+            .filter(|&i| choice_matches(&self.items[i].0, &self.items[i].1, &self.filter))
+            .collect()
     }
 
     /// The selected row, if the speed search shows it.
     pub(super) fn current(&self) -> Option<usize> {
-        self.shown().contains(&self.selected).then_some(self.selected)
+        self.shown()
+            .contains(&self.selected)
+            .then_some(self.selected)
     }
 
     /// Typed text grows the speed search; the first matching row is selected.
@@ -45,7 +55,10 @@ impl ChoicePopup {
     fn refilter(&mut self) {
         let shown = self.shown();
         let filter = self.filter.trim().to_lowercase();
-        let closest = shown.iter().copied().find(|&i| !filter.is_empty() && self.items[i].0.to_lowercase().starts_with(&filter));
+        let closest = shown
+            .iter()
+            .copied()
+            .find(|&i| !filter.is_empty() && self.items[i].0.to_lowercase().starts_with(&filter));
         match closest {
             Some(i) => self.selected = i,
             None if shown.contains(&self.selected) => {}
@@ -75,15 +88,32 @@ pub(super) fn choice_matches(key: &str, desc: &str, filter: &str) -> bool {
     speed_search_matches(key, filter) || speed_search_matches(desc, filter)
 }
 
-const DIGITS: [egui::Key; 9] = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9];
+const DIGITS: [egui::Key; 9] = [
+    egui::Key::Num1,
+    egui::Key::Num2,
+    egui::Key::Num3,
+    egui::Key::Num4,
+    egui::Key::Num5,
+    egui::Key::Num6,
+    egui::Key::Num7,
+    egui::Key::Num8,
+    egui::Key::Num9,
+];
 
 impl IdeApp {
     /// Keys for the open list popup (before global shortcuts see them): arrows
     /// and Page Up/Down select, Enter applies, Esc closes, Backspace and typed
     /// text edit the speed search, and with nothing typed 1-9 pick a row.
     pub(super) fn choice_popup_keys(&mut self, ui: &mut egui::Ui) {
-        let consume = |ui: &mut egui::Ui, key: egui::Key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        for (key, delta) in [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, -1), (egui::Key::PageDown, 8), (egui::Key::PageUp, -8)] {
+        let consume = |ui: &mut egui::Ui, key: egui::Key| {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+        };
+        for (key, delta) in [
+            (egui::Key::ArrowDown, 1),
+            (egui::Key::ArrowUp, -1),
+            (egui::Key::PageDown, 8),
+            (egui::Key::PageUp, -8),
+        ] {
             if consume(ui, key) {
                 if let Some(c) = &mut self.choice {
                     c.move_selection(delta);
@@ -98,14 +128,19 @@ impl IdeApp {
             return;
         }
         if consume(ui, egui::Key::Escape) {
-            if matches!(self.choice.as_ref().map(|c| c.kind), Some(ChoiceKind::ExtractOccurrences(..))) {
+            if matches!(
+                self.choice.as_ref().map(|c| c.kind),
+                Some(ChoiceKind::ExtractOccurrences(..))
+            ) {
                 self.clear_sticky_highlights();
             }
             self.choice = None;
             self.focus_editor = true;
             return;
         }
-        let Some(choice) = &mut self.choice else { return };
+        let Some(choice) = &mut self.choice else {
+            return;
+        };
         if choice.filter.is_empty() {
             let shown = choice.shown();
             for (n, key) in DIGITS.into_iter().enumerate() {
@@ -139,10 +174,17 @@ impl IdeApp {
     /// Draws the open list popup below the caret of the active text editor,
     /// or centred (the centred kinds, images, notebooks, no editor).
     pub(super) fn draw_choice_popup(&mut self, ctx: &egui::Context) {
-        let Some(choice) = self.choice.clone() else { return };
+        let Some(choice) = self.choice.clone() else {
+            return;
+        };
         let theme = self.theme.clone();
-        let caret = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.image.is_none() && t.notebook.is_none()).and_then(|t| t.view.caret_screen_rect);
-        let mut area = egui::Area::new(egui::Id::new("choice_popup")).order(egui::Order::Foreground);
+        let caret = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .filter(|t| t.image.is_none() && t.notebook.is_none())
+            .and_then(|t| t.view.caret_screen_rect);
+        let mut area =
+            egui::Area::new(egui::Id::new("choice_popup")).order(egui::Order::Foreground);
         area = match caret.filter(|_| !choice.kind.centered()) {
             Some(rect) => area.fixed_pos(Pos2::new(rect.left(), rect.bottom() + 2.0)),
             None => area.anchor(Align2::CENTER_TOP, Vec2::new(0.0, 120.0)),
@@ -151,44 +193,88 @@ impl IdeApp {
         let numbered = choice.filter.is_empty();
         let mut clicked: Option<usize> = None;
         area.show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(theme.panel_bg).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
-                ui.set_min_width(if choice.kind.centered() { 560.0 } else { 300.0 });
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(&choice.title).color(theme.text_dim).small());
-                    if !choice.filter.is_empty() {
-                        let color = if shown.is_empty() { theme.error } else { theme.text };
-                        ui.label(egui::RichText::new(format!("🔍 {}", choice.filter)).color(color).small());
-                    }
+            egui::Frame::popup(ui.style())
+                .fill(theme.panel_bg)
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    ui.set_min_width(if choice.kind.centered() { 560.0 } else { 300.0 });
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(&choice.title)
+                                .color(theme.text_dim)
+                                .small(),
+                        );
+                        if !choice.filter.is_empty() {
+                            let color = if shown.is_empty() {
+                                theme.error
+                            } else {
+                                theme.text
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("🔍 {}", choice.filter))
+                                    .color(color)
+                                    .small(),
+                            );
+                        }
+                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            for (row, &i) in shown.iter().enumerate() {
+                                let (key, desc) = &choice.items[i];
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width().max(300.0), 22.0),
+                                    Sense::click(),
+                                );
+                                let selected = i == choice.selected;
+                                if selected {
+                                    ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
+                                }
+                                let fg = if selected { Color32::WHITE } else { theme.text };
+                                if numbered && row < 9 {
+                                    ui.painter().text(
+                                        Pos2::new(rect.left() + 6.0, rect.center().y),
+                                        Align2::LEFT_CENTER,
+                                        format!("{}.", row + 1),
+                                        egui::FontId::proportional(12.0),
+                                        theme.text_dim,
+                                    );
+                                }
+                                let key_w = if choice.kind.centered() { 180.0 } else { 92.0 };
+                                let key_galley = ui.fonts_mut(|f| {
+                                    f.layout_no_wrap(key.clone(), egui::FontId::monospace(13.0), fg)
+                                });
+                                let key_x = rect.left() + 28.0;
+                                ui.painter().galley(
+                                    Pos2::new(key_x, rect.center().y - key_galley.size().y / 2.0),
+                                    key_galley.clone(),
+                                    fg,
+                                );
+                                let desc_x = key_x + key_galley.size().x.max(key_w - 10.0) + 10.0;
+                                ui.painter().text(
+                                    Pos2::new(desc_x, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    desc,
+                                    egui::FontId::proportional(12.0),
+                                    if selected {
+                                        Color32::WHITE
+                                    } else {
+                                        theme.text_dim
+                                    },
+                                );
+                                if resp.clicked() {
+                                    clicked = Some(i);
+                                }
+                            }
+                            if shown.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("Nothing matches").color(theme.text_dim),
+                                );
+                            }
+                        });
                 });
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    for (row, &i) in shown.iter().enumerate() {
-                        let (key, desc) = &choice.items[i];
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(300.0), 22.0), Sense::click());
-                        let selected = i == choice.selected;
-                        if selected {
-                            ui.painter().rect_filled(rect, 3.0, theme.selection_bg);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, 3.0, theme.hover_bg);
-                        }
-                        let fg = if selected { Color32::WHITE } else { theme.text };
-                        if numbered && row < 9 {
-                            ui.painter().text(Pos2::new(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, format!("{}.", row + 1), egui::FontId::proportional(12.0), theme.text_dim);
-                        }
-                        let key_w = if choice.kind.centered() { 180.0 } else { 92.0 };
-                        let key_galley = ui.fonts_mut(|f| f.layout_no_wrap(key.clone(), egui::FontId::monospace(13.0), fg));
-                        let key_x = rect.left() + 28.0;
-                        ui.painter().galley(Pos2::new(key_x, rect.center().y - key_galley.size().y / 2.0), key_galley.clone(), fg);
-                        let desc_x = key_x + key_galley.size().x.max(key_w - 10.0) + 10.0;
-                        ui.painter().text(Pos2::new(desc_x, rect.center().y), Align2::LEFT_CENTER, desc, egui::FontId::proportional(12.0), if selected { Color32::WHITE } else { theme.text_dim });
-                        if resp.clicked() {
-                            clicked = Some(i);
-                        }
-                    }
-                    if shown.is_empty() {
-                        ui.label(egui::RichText::new("Nothing matches").color(theme.text_dim));
-                    }
-                });
-            });
         });
         if let Some(i) = clicked {
             self.apply_choice(i);
@@ -201,12 +287,26 @@ mod tests {
     use super::*;
 
     fn surround() -> ChoicePopup {
-        let items = ["if", "if / else", "while", "for", "try / except", "with", "<editor-fold...> Comments"].iter().map(|k| (k.to_string(), format!("Surround with {k}"))).collect();
+        let items = [
+            "if",
+            "if / else",
+            "while",
+            "for",
+            "try / except",
+            "with",
+            "<editor-fold...> Comments",
+        ]
+        .iter()
+        .map(|k| (k.to_string(), format!("Surround with {k}")))
+        .collect();
         ChoicePopup::new(ChoiceKind::Surround, "Surround With".into(), items)
     }
 
     fn keys(c: &ChoicePopup) -> Vec<&str> {
-        c.shown().into_iter().map(|i| c.items[i].0.as_str()).collect()
+        c.shown()
+            .into_iter()
+            .map(|i| c.items[i].0.as_str())
+            .collect()
     }
 
     #[test]
@@ -215,20 +315,36 @@ mod tests {
         assert_eq!(c.shown().len(), 7);
         c.type_text("t");
         c.type_text("r");
-        assert_eq!(keys(&c), ["try / except"], "a word start or a substring, not any subsequence");
+        assert_eq!(
+            keys(&c),
+            ["try / except"],
+            "a word start or a substring, not any subsequence"
+        );
         assert_eq!(c.current(), Some(4));
         c.backspace();
         c.backspace();
         assert_eq!(c.filter, "");
         assert_eq!(c.shown().len(), 7);
-        assert_eq!(c.current(), Some(4), "clearing the search keeps the selection");
+        assert_eq!(
+            c.current(),
+            Some(4),
+            "clearing the search keeps the selection"
+        );
         // Matching ignores case and also looks at the description.
         c.type_text("WITH");
         assert_eq!(c.shown().len(), 7, "every description says 'Surround with'");
-        assert_eq!(c.current(), Some(5), "the row whose key starts with the search");
+        assert_eq!(
+            c.current(),
+            Some(5),
+            "the row whose key starts with the search"
+        );
         c.type_text(" w");
         assert_eq!(keys(&c), ["while", "with"]);
-        assert_eq!(c.current(), Some(5), "a selection that is still shown stays");
+        assert_eq!(
+            c.current(),
+            Some(5),
+            "a selection that is still shown stays"
+        );
         // The selection filtered out and no key starting with the search: the first shown row.
         let mut c = surround();
         c.move_selection(3);
@@ -271,7 +387,10 @@ mod tests {
 
     #[test]
     fn bookmark_rows_match_their_file_and_line() {
-        let items = vec![("1".to_string(), "main.py:3  ".to_string()), ("•".to_string(), "pkg/shapes.py:12  area".to_string())];
+        let items = vec![
+            ("1".to_string(), "main.py:3  ".to_string()),
+            ("•".to_string(), "pkg/shapes.py:12  area".to_string()),
+        ];
         let mut c = ChoicePopup::new(ChoiceKind::Bookmarks, "Bookmarks".into(), items);
         c.type_text("shap");
         assert_eq!(c.shown(), [1]);

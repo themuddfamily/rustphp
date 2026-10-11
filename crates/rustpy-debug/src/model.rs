@@ -32,7 +32,16 @@ pub struct Breakpoint {
 impl Breakpoint {
     /// An enabled, suspending, unconditional breakpoint at `line` (1-based).
     pub fn new(line: usize) -> Breakpoint {
-        Breakpoint { line, condition: None, log_message: None, hit_condition: None, enabled: true, suspend: true, temporary: false, verified: true }
+        Breakpoint {
+            line,
+            condition: None,
+            log_message: None,
+            hit_condition: None,
+            enabled: true,
+            suspend: true,
+            temporary: false,
+            verified: true,
+        }
     }
 
     /// The log message when it is not blank.
@@ -54,7 +63,11 @@ fn non_blank(s: &Option<String>) -> Option<&str> {
 ///   session logs the message itself when the program stops there;
 /// * `run_to` (Run to Cursor) adds an unconditional breakpoint at that line,
 ///   replacing a conditional one there, even while muted.
-pub fn dap_breakpoints(list: &[Breakpoint], muted: bool, run_to: Option<usize>) -> (Vec<Value>, Vec<usize>) {
+pub fn dap_breakpoints(
+    list: &[Breakpoint],
+    muted: bool,
+    run_to: Option<usize>,
+) -> (Vec<Value>, Vec<usize>) {
     let mut out: Vec<(usize, Value)> = Vec::new();
     if !muted {
         for b in list.iter().filter(|b| b.enabled) {
@@ -112,7 +125,12 @@ pub struct ExceptionBreakpoints {
 
 impl Default for ExceptionBreakpoints {
     fn default() -> Self {
-        ExceptionBreakpoints { on_raise: false, on_terminate: true, user_unhandled: false, classes: Vec::new() }
+        ExceptionBreakpoints {
+            on_raise: false,
+            on_terminate: true,
+            user_unhandled: false,
+            classes: Vec::new(),
+        }
     }
 }
 
@@ -124,14 +142,26 @@ impl ExceptionBreakpoints {
         if muted {
             return json!({ "filters": [] });
         }
-        let modes = [(self.on_raise, "raised", "always"), (self.on_terminate, "uncaught", "unhandled"), (self.user_unhandled, "userUnhandled", "userUnhandled")];
+        let modes = [
+            (self.on_raise, "raised", "always"),
+            (self.on_terminate, "uncaught", "unhandled"),
+            (self.user_unhandled, "userUnhandled", "userUnhandled"),
+        ];
         let filters: Vec<&str> = modes.iter().filter(|m| m.0).map(|m| m.1).collect();
-        let classes: Vec<&ExceptionClassBreakpoint> = self.classes.iter().filter(|c| c.enabled && !c.name.trim().is_empty() && (c.on_raise || c.on_terminate)).collect();
+        let classes: Vec<&ExceptionClassBreakpoint> = self
+            .classes
+            .iter()
+            .filter(|c| c.enabled && !c.name.trim().is_empty() && (c.on_raise || c.on_terminate))
+            .collect();
         if classes.is_empty() {
             return json!({ "filters": filters });
         }
         let root = json!({ "names": ["Python Exceptions"] });
-        let mut options: Vec<Value> = modes.iter().filter(|m| m.0).map(|m| json!({ "path": [root.clone()], "breakMode": m.2 })).collect();
+        let mut options: Vec<Value> = modes
+            .iter()
+            .filter(|m| m.0)
+            .map(|m| json!({ "path": [root.clone()], "breakMode": m.2 }))
+            .collect();
         for c in classes {
             let path = json!([root.clone(), { "names": [c.name.trim()] }]);
             if c.on_raise {
@@ -160,7 +190,11 @@ pub struct DebugOptions {
 
 impl Default for DebugOptions {
     fn default() -> Self {
-        DebugOptions { just_my_code: true, show_return_value: true, gevent: false }
+        DebugOptions {
+            just_my_code: true,
+            show_return_value: true,
+            gevent: false,
+        }
     }
 }
 
@@ -172,7 +206,10 @@ impl DebugOptions {
     pub fn attach_args(&self, breakpoint_files: &[PathBuf]) -> Value {
         let mut args = json!({ "justMyCode": self.just_my_code, "redirectOutput": false, "showReturnValue": self.show_return_value, "subProcess": false });
         if self.just_my_code && !breakpoint_files.is_empty() {
-            args["rules"] = breakpoint_files.iter().map(|p| json!({ "path": p.to_string_lossy(), "include": true })).collect();
+            args["rules"] = breakpoint_files
+                .iter()
+                .map(|p| json!({ "path": p.to_string_lossy(), "include": true }))
+                .collect();
         }
         args
     }
@@ -190,7 +227,14 @@ pub fn breakpoint_rejection(bp: &Value) -> Option<String> {
     if message.starts_with("Waiting for code to be loaded") {
         return None;
     }
-    Some(message.lines().next().filter(|l| !l.trim().is_empty()).unwrap_or("Breakpoint not accepted by the debugger").to_string())
+    Some(
+        message
+            .lines()
+            .next()
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or("Breakpoint not accepted by the debugger")
+            .to_string(),
+    )
 }
 
 /// A process to spawn: program, arguments, working directory and environment.
@@ -202,10 +246,23 @@ pub type CommandLine = (PathBuf, Vec<String>, PathBuf, BTreeMap<String, String>)
 /// Interpreter options (`-X dev`, `-O`, `-u`, `-W error`) must come before
 /// `-m debugpy`: debugpy's own command line rejects switches it does not know.
 /// Shell script configurations cannot be debugged.
-pub fn debug_command(cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path, port: u16, options: &DebugOptions) -> anyhow::Result<CommandLine> {
+pub fn debug_command(
+    cfg: &RunConfig,
+    interpreter: Option<&Interpreter>,
+    project_root: &Path,
+    port: u16,
+    options: &DebugOptions,
+) -> anyhow::Result<CommandLine> {
     let cmd = PythonCommand::for_config(cfg, interpreter, project_root, "Debugging")?;
     let mut args = cmd.interpreter_options.clone();
-    args.extend(["-Xfrozen_modules=off".to_string(), "-m".into(), "debugpy".into(), "--listen".into(), format!("127.0.0.1:{port}"), "--wait-for-client".into()]);
+    args.extend([
+        "-Xfrozen_modules=off".to_string(),
+        "-m".into(),
+        "debugpy".into(),
+        "--listen".into(),
+        format!("127.0.0.1:{port}"),
+        "--wait-for-client".into(),
+    ]);
     args.extend(cmd.target.iter().cloned());
     let mut env = cmd.env.clone();
     if options.gevent {
@@ -351,7 +408,13 @@ pub fn completion_position(text: &str, cursor: usize) -> (usize, usize) {
 /// Start (byte offset) of the identifier that ends at `cursor`.
 pub fn identifier_start(text: &str, cursor: usize) -> usize {
     let cursor = floor_boundary(text, cursor);
-    text[..cursor].char_indices().rev().take_while(|(_, c)| c.is_alphanumeric() || *c == '_').last().map(|(i, _)| i).unwrap_or(cursor)
+    text[..cursor]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+        .last()
+        .map(|(i, _)| i)
+        .unwrap_or(cursor)
 }
 
 /// Inserts `label` for the identifier before `cursor`; returns the new text and cursor.
@@ -379,11 +442,19 @@ impl Completions {
         if text.get(..k)? != &self.text[..k] || text.get(cursor..)? != &self.text[k..] {
             return None;
         }
-        if !text[k..cursor].chars().all(|c| c.is_alphanumeric() || c == '_') {
+        if !text[k..cursor]
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_')
+        {
             return None;
         }
         let prefix = text[identifier_start(text, cursor)..cursor].to_lowercase();
-        let items: Vec<CompletionItem> = self.items.iter().filter(|i| i.label.to_lowercase().starts_with(&prefix)).cloned().collect();
+        let items: Vec<CompletionItem> = self
+            .items
+            .iter()
+            .filter(|i| i.label.to_lowercase().starts_with(&prefix))
+            .cloned()
+            .collect();
         (!items.is_empty()).then_some(items)
     }
 }
@@ -417,9 +488,16 @@ mod tests {
         let list = vec![cond, disabled, logpoint, silent, log_and_stop];
         let (bps, lines) = dap_breakpoints(&list, false, None);
         assert_eq!(lines, vec![3, 5, 7]);
-        assert_eq!(bps[0], json!({ "line": 3, "condition": "i == 3", "hitCondition": ">= 2" }));
+        assert_eq!(
+            bps[0],
+            json!({ "line": 3, "condition": "i == 3", "hitCondition": ">= 2" })
+        );
         assert_eq!(bps[1], json!({ "line": 5, "logMessage": "i is {i}" }));
-        assert_eq!(bps[2], json!({ "line": 7 }), "a suspending breakpoint is not sent as a logpoint (debugpy would not stop)");
+        assert_eq!(
+            bps[2],
+            json!({ "line": 7 }),
+            "a suspending breakpoint is not sent as a logpoint (debugpy would not stop)"
+        );
         let (bps, lines) = dap_breakpoints(&list, true, None);
         assert!(bps.is_empty() && lines.is_empty(), "muted");
         // Run to Cursor: an unconditional breakpoint, even while muted, replacing a conditional one.
@@ -435,19 +513,54 @@ mod tests {
         let ex = ExceptionBreakpoints::default();
         assert_eq!(ex.to_dap(false), json!({ "filters": ["uncaught"] }));
         assert_eq!(ex.to_dap(true), json!({ "filters": [] }));
-        let mut ex = ExceptionBreakpoints { on_raise: false, on_terminate: true, user_unhandled: true, classes: vec![] };
-        ex.classes.push(ExceptionClassBreakpoint { name: "ValueError".into(), enabled: true, on_raise: true, on_terminate: false });
-        ex.classes.push(ExceptionClassBreakpoint { name: "KeyError".into(), enabled: false, on_raise: true, on_terminate: true });
-        ex.classes.push(ExceptionClassBreakpoint { name: "OSError".into(), enabled: true, on_raise: true, on_terminate: true });
+        let mut ex = ExceptionBreakpoints {
+            on_raise: false,
+            on_terminate: true,
+            user_unhandled: true,
+            classes: vec![],
+        };
+        ex.classes.push(ExceptionClassBreakpoint {
+            name: "ValueError".into(),
+            enabled: true,
+            on_raise: true,
+            on_terminate: false,
+        });
+        ex.classes.push(ExceptionClassBreakpoint {
+            name: "KeyError".into(),
+            enabled: false,
+            on_raise: true,
+            on_terminate: true,
+        });
+        ex.classes.push(ExceptionClassBreakpoint {
+            name: "OSError".into(),
+            enabled: true,
+            on_raise: true,
+            on_terminate: true,
+        });
         let v = ex.to_dap(false);
         assert_eq!(v["filters"], json!(["uncaught", "userUnhandled"]));
         let opts = v["exceptionOptions"].as_array().unwrap();
         let root = json!({ "names": ["Python Exceptions"] });
-        assert_eq!(opts[0], json!({ "path": [root.clone()], "breakMode": "unhandled" }));
-        assert_eq!(opts[1], json!({ "path": [root.clone()], "breakMode": "userUnhandled" }));
-        assert_eq!(opts[2], json!({ "path": [root.clone(), { "names": ["ValueError"] }], "breakMode": "always" }));
-        assert_eq!(opts[3], json!({ "path": [root.clone(), { "names": ["OSError"] }], "breakMode": "always" }));
-        assert_eq!(opts[4], json!({ "path": [root, { "names": ["OSError"] }], "breakMode": "unhandled" }));
+        assert_eq!(
+            opts[0],
+            json!({ "path": [root.clone()], "breakMode": "unhandled" })
+        );
+        assert_eq!(
+            opts[1],
+            json!({ "path": [root.clone()], "breakMode": "userUnhandled" })
+        );
+        assert_eq!(
+            opts[2],
+            json!({ "path": [root.clone(), { "names": ["ValueError"] }], "breakMode": "always" })
+        );
+        assert_eq!(
+            opts[3],
+            json!({ "path": [root.clone(), { "names": ["OSError"] }], "breakMode": "always" })
+        );
+        assert_eq!(
+            opts[4],
+            json!({ "path": [root, { "names": ["OSError"] }], "breakMode": "unhandled" })
+        );
         assert_eq!(opts.len(), 5, "disabled classes are left out");
     }
 
@@ -458,21 +571,65 @@ mod tests {
         cfg.interpreter = Some(PathBuf::from("/usr/bin/python3"));
         cfg.interpreter_options = "-X dev -W error".into();
         cfg.parameters = "--flag value".into();
-        let (program, args, _, env) = debug_command(&cfg, None, &dir, 5678, &DebugOptions::default()).unwrap();
+        let (program, args, _, env) =
+            debug_command(&cfg, None, &dir, 5678, &DebugOptions::default()).unwrap();
         assert_eq!(program, PathBuf::from("/usr/bin/python3"));
         let script = dir.join("prog.py").to_string_lossy().into_owned();
-        let expected: Vec<String> = ["-X", "dev", "-W", "error", "-Xfrozen_modules=off", "-m", "debugpy", "--listen", "127.0.0.1:5678", "--wait-for-client", &script, "--flag", "value"].iter().map(|s| s.to_string()).collect();
+        let expected: Vec<String> = [
+            "-X",
+            "dev",
+            "-W",
+            "error",
+            "-Xfrozen_modules=off",
+            "-m",
+            "debugpy",
+            "--listen",
+            "127.0.0.1:5678",
+            "--wait-for-client",
+            &script,
+            "--flag",
+            "value",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         assert_eq!(args, expected);
         assert!(!env.contains_key("GEVENT_SUPPORT"));
         // Modules keep `-m module` after debugpy's switches.
-        cfg.kind = rustpy_project::RunConfigKind::PythonModule { module: "pkg.main".into() };
-        let (_, args, _, env) = debug_command(&cfg, None, &dir, 1, &DebugOptions { gevent: true, ..Default::default() }).unwrap();
-        let tail: Vec<&str> = args.iter().map(String::as_str).skip_while(|a| *a != "--wait-for-client").collect();
-        assert_eq!(tail, vec!["--wait-for-client", "-m", "pkg.main", "--flag", "value"]);
+        cfg.kind = rustpy_project::RunConfigKind::PythonModule {
+            module: "pkg.main".into(),
+        };
+        let (_, args, _, env) = debug_command(
+            &cfg,
+            None,
+            &dir,
+            1,
+            &DebugOptions {
+                gevent: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tail: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .skip_while(|a| *a != "--wait-for-client")
+            .collect();
+        assert_eq!(
+            tail,
+            vec!["--wait-for-client", "-m", "pkg.main", "--flag", "value"]
+        );
         assert_eq!(env.get("GEVENT_SUPPORT").map(String::as_str), Some("True"));
-        cfg.kind = rustpy_project::RunConfigKind::ShellScript { script: dir.join("run.sh") };
-        let err = debug_command(&cfg, None, &dir, 1, &DebugOptions::default()).unwrap_err().to_string();
-        assert!(err.contains("Debugging is only available for Python run configurations"), "{err}");
+        cfg.kind = rustpy_project::RunConfigKind::ShellScript {
+            script: dir.join("run.sh"),
+        };
+        let err = debug_command(&cfg, None, &dir, 1, &DebugOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Debugging is only available for Python run configurations"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -483,26 +640,65 @@ mod tests {
         assert!(v.get("rules").is_none());
         let lib = PathBuf::from("/venv/lib/python3.12/site-packages/pkg/mod.py");
         let v = DebugOptions::default().attach_args(std::slice::from_ref(&lib));
-        assert_eq!(v["rules"], json!([{ "path": lib.to_string_lossy(), "include": true }]), "files with breakpoints count as the user's code");
-        let v = DebugOptions { just_my_code: false, show_return_value: false, gevent: false }.attach_args(&[lib]);
-        assert_eq!((v["justMyCode"].clone(), v["showReturnValue"].clone()), (json!(false), json!(false)));
-        assert!(v.get("rules").is_none(), "everything is traced without justMyCode");
+        assert_eq!(
+            v["rules"],
+            json!([{ "path": lib.to_string_lossy(), "include": true }]),
+            "files with breakpoints count as the user's code"
+        );
+        let v = DebugOptions {
+            just_my_code: false,
+            show_return_value: false,
+            gevent: false,
+        }
+        .attach_args(&[lib]);
+        assert_eq!(
+            (v["justMyCode"].clone(), v["showReturnValue"].clone()),
+            (json!(false), json!(false))
+        );
+        assert!(
+            v.get("rules").is_none(),
+            "everything is traced without justMyCode"
+        );
     }
 
     #[test]
     fn rejected_breakpoints() {
-        assert_eq!(breakpoint_rejection(&json!({ "verified": true, "line": 3 })), None);
-        assert_eq!(breakpoint_rejection(&json!({ "verified": false, "message": "Waiting for code to be loaded to verify breakpoint." })), None, "lazily verified");
-        assert_eq!(breakpoint_rejection(&json!({ "verified": false, "message": "Breakpoint added to invalid line." })).as_deref(), Some("Breakpoint added to invalid line."));
+        assert_eq!(
+            breakpoint_rejection(&json!({ "verified": true, "line": 3 })),
+            None
+        );
+        assert_eq!(
+            breakpoint_rejection(
+                &json!({ "verified": false, "message": "Waiting for code to be loaded to verify breakpoint." })
+            ),
+            None,
+            "lazily verified"
+        );
+        assert_eq!(
+            breakpoint_rejection(
+                &json!({ "verified": false, "message": "Breakpoint added to invalid line." })
+            )
+            .as_deref(),
+            Some("Breakpoint added to invalid line.")
+        );
         assert_eq!(breakpoint_rejection(&json!({ "verified": false, "message": "Breakpoint in file excluded by filters.\nNote: may be excluded because of \"justMyCode\"" })).as_deref(), Some("Breakpoint in file excluded by filters."));
-        assert_eq!(breakpoint_rejection(&json!({ "verified": false })).as_deref(), Some("Breakpoint not accepted by the debugger"));
+        assert_eq!(
+            breakpoint_rejection(&json!({ "verified": false })).as_deref(),
+            Some("Breakpoint not accepted by the debugger")
+        );
     }
 
     #[test]
     fn log_templates_become_python_expressions() {
         assert_eq!(log_expression("x is {x}"), "''.join(['x is ', str(x)])");
-        assert_eq!(log_expression("{a}+{b['k']}!"), "''.join([str(a), '+', str(b['k']), '!'])");
-        assert_eq!(log_expression("set {{1: 2}[1]} it's"), "''.join(['set ', str({1: 2}[1]), ' it\\'s'])");
+        assert_eq!(
+            log_expression("{a}+{b['k']}!"),
+            "''.join([str(a), '+', str(b['k']), '!'])"
+        );
+        assert_eq!(
+            log_expression("set {{1: 2}[1]} it's"),
+            "''.join(['set ', str({1: 2}[1]), ' it\\'s'])"
+        );
         assert_eq!(log_expression("plain 100%"), "''.join(['plain 100%'])");
         assert_eq!(log_expression("bad {x"), "'Unbalanced braces in: bad {x'");
         assert_eq!(log_expression(""), "''");
@@ -510,9 +706,18 @@ mod tests {
 
     #[test]
     fn completions_replace_the_identifier_before_the_cursor() {
-        assert_eq!(apply_completion("items.app", 9, "append"), ("items.append".to_string(), 12));
-        assert_eq!(apply_completion("x = it + 1", 6, "items"), ("x = items + 1".to_string(), 9));
-        assert_eq!(apply_completion("len(", 4, "items"), ("len(items".to_string(), 9));
+        assert_eq!(
+            apply_completion("items.app", 9, "append"),
+            ("items.append".to_string(), 12)
+        );
+        assert_eq!(
+            apply_completion("x = it + 1", 6, "items"),
+            ("x = items + 1".to_string(), 9)
+        );
+        assert_eq!(
+            apply_completion("len(", 4, "items"),
+            ("len(items".to_string(), 9)
+        );
         assert_eq!(identifier_start("é_x", "é_x".len()), 0);
         // Offsets inside a character are rounded down instead of panicking.
         assert_eq!(apply_completion("é", 1, "x"), ("xé".to_string(), 1));
@@ -520,18 +725,47 @@ mod tests {
 
     #[test]
     fn completions_follow_further_typing() {
-        let item = |l: &str| CompletionItem { label: l.into(), kind: "function".into() };
-        let c = Completions { id: 1, text: "items.".into(), cursor: 6, items: vec![item("append"), item("clear"), item("Count")] };
-        let labels = |v: Option<Vec<CompletionItem>>| v.map(|v| v.into_iter().map(|i| i.label).collect::<Vec<_>>());
-        assert_eq!(labels(c.visible_for("items.", 6)), Some(vec!["append".to_string(), "clear".into(), "Count".into()]));
-        assert_eq!(labels(c.visible_for("items.c", 7)), Some(vec!["clear".to_string(), "Count".into()]), "case-insensitive prefix");
-        assert_eq!(labels(c.visible_for("items.cl", 8)), Some(vec!["clear".to_string()]));
+        let item = |l: &str| CompletionItem {
+            label: l.into(),
+            kind: "function".into(),
+        };
+        let c = Completions {
+            id: 1,
+            text: "items.".into(),
+            cursor: 6,
+            items: vec![item("append"), item("clear"), item("Count")],
+        };
+        let labels = |v: Option<Vec<CompletionItem>>| {
+            v.map(|v| v.into_iter().map(|i| i.label).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            labels(c.visible_for("items.", 6)),
+            Some(vec!["append".to_string(), "clear".into(), "Count".into()])
+        );
+        assert_eq!(
+            labels(c.visible_for("items.c", 7)),
+            Some(vec!["clear".to_string(), "Count".into()]),
+            "case-insensitive prefix"
+        );
+        assert_eq!(
+            labels(c.visible_for("items.cl", 8)),
+            Some(vec!["clear".to_string()])
+        );
         assert_eq!(c.visible_for("items.x", 7), None, "nothing matches");
         assert_eq!(c.visible_for("items.c(", 8), None, "not a name any more");
-        assert_eq!(c.visible_for("items", 5), None, "deleted before the request");
+        assert_eq!(
+            c.visible_for("items", 5),
+            None,
+            "deleted before the request"
+        );
         assert_eq!(c.visible_for("other.c", 7), None);
         // Text after the cursor must stay as it was.
-        let c = Completions { id: 2, text: "f(it)".into(), cursor: 4, items: vec![item("items")] };
+        let c = Completions {
+            id: 2,
+            text: "f(it)".into(),
+            cursor: 4,
+            items: vec![item("items")],
+        };
         assert!(c.visible_for("f(ite)", 5).is_some());
         assert_eq!(c.visible_for("f(ite]", 5), None);
     }
@@ -541,21 +775,46 @@ mod tests {
         let line = "a😀e\u{301}z\r\nnext";
         let content = "a😀e\u{301}z";
         for encoding in [ColumnEncoding::Utf16, ColumnEncoding::DebugpyScalar] {
-            for byte in content.char_indices().map(|(byte, _)| byte).chain([content.len()]) {
-                assert_eq!(encoding.byte_offset(line, encoding.column(line, byte)), byte);
+            for byte in content
+                .char_indices()
+                .map(|(byte, _)| byte)
+                .chain([content.len()])
+            {
+                assert_eq!(
+                    encoding.byte_offset(line, encoding.column(line, byte)),
+                    byte
+                );
             }
-            assert_eq!(encoding.column(line, 3), 2, "inside astral UTF-8 bytes rounds down");
+            assert_eq!(
+                encoding.column(line, 3),
+                2,
+                "inside astral UTF-8 bytes rounds down"
+            );
             assert_eq!(encoding.byte_offset(line, 0), 0);
             assert_eq!(encoding.byte_offset(line, usize::MAX), content.len());
-            assert_eq!(encoding.column(line, usize::MAX), encoding.column(content, content.len()));
+            assert_eq!(
+                encoding.column(line, usize::MAX),
+                encoding.column(content, content.len())
+            );
             assert_eq!(encoding.position("😀\nabc", usize::MAX), (2, 4));
-            assert_eq!(encoding.position("😀\r\nabc", "😀\r".len()), (1, encoding.column("😀", 4)));
+            assert_eq!(
+                encoding.position("😀\r\nabc", "😀\r".len()),
+                (1, encoding.column("😀", 4))
+            );
         }
         assert_eq!(ColumnEncoding::default(), ColumnEncoding::Utf16);
-        assert_eq!(ColumnEncoding::Utf16.byte_offset(line, 3), 1, "surrogate interior rounds down");
+        assert_eq!(
+            ColumnEncoding::Utf16.byte_offset(line, 3),
+            1,
+            "surrogate interior rounds down"
+        );
         assert_eq!(ColumnEncoding::Utf16.column(line, 5), 4);
         assert_eq!(ColumnEncoding::DebugpyScalar.column(line, 5), 3);
-        assert_eq!(ColumnEncoding::Utf16.column("e\u{301}", 3), 3, "combining mark is a separate code unit");
+        assert_eq!(
+            ColumnEncoding::Utf16.column("e\u{301}", 3),
+            3,
+            "combining mark is a separate code unit"
+        );
         assert_eq!(ColumnEncoding::Utf16.position("", usize::MAX), (1, 1));
     }
 
@@ -570,16 +829,32 @@ mod tests {
                 if separator == "\r\n" {
                     assert_eq!(encoding.position(&text, content.len() + 1), (1, end_column));
                 }
-                assert_eq!(encoding.position(&text, content.len() + separator.len()), (2, 1));
+                assert_eq!(
+                    encoding.position(&text, content.len() + separator.len()),
+                    (2, 1)
+                );
                 assert_eq!(encoding.position(&text, usize::MAX), (2, 2));
                 assert_eq!(encoding.column(&text, usize::MAX), end_column);
                 assert_eq!(encoding.byte_offset(&text, usize::MAX), content.len());
                 assert_eq!(encoding.position(&text, 3), (1, 1));
-                assert_eq!(encoding.position(&text, 6), (1, encoding.column(content, 5)));
-                for byte in content.char_indices().map(|(byte, _)| byte).chain([content.len()]) {
-                    assert_eq!(encoding.byte_offset(&text, encoding.column(&text, byte)), byte);
+                assert_eq!(
+                    encoding.position(&text, 6),
+                    (1, encoding.column(content, 5))
+                );
+                for byte in content
+                    .char_indices()
+                    .map(|(byte, _)| byte)
+                    .chain([content.len()])
+                {
+                    assert_eq!(
+                        encoding.byte_offset(&text, encoding.column(&text, byte)),
+                        byte
+                    );
                 }
-                assert_eq!(encoding.position(&format!("{content}{separator}"), usize::MAX), (2, 1));
+                assert_eq!(
+                    encoding.position(&format!("{content}{separator}"), usize::MAX),
+                    (2, 1)
+                );
             }
             assert_eq!(encoding.position("a\rb\r\nc\nd", usize::MAX), (4, 2));
             assert_eq!(encoding.position("\r\n\r\n", 3), (2, 1));
@@ -592,19 +867,30 @@ mod tests {
             let text = format!("😀{separator}e\u{301}😀.app");
             let start = "😀".len() + separator.len();
             let cursor = text.len();
-            assert_eq!(ColumnEncoding::DebugpyScalar.position(&text, cursor), (2, 8));
+            assert_eq!(
+                ColumnEncoding::DebugpyScalar.position(&text, cursor),
+                (2, 8)
+            );
             assert_eq!(ColumnEncoding::Utf16.position(&text, cursor), (2, 9));
             assert_eq!(completion_position(&text, cursor), (2, 8));
             let line = &text[start..];
             assert_eq!(ColumnEncoding::DebugpyScalar.byte_offset(line, 4), 7);
-            assert_eq!(ColumnEncoding::Utf16.byte_offset(line, 4), 3, "surrogate interior floors");
+            assert_eq!(
+                ColumnEncoding::Utf16.byte_offset(line, 4),
+                3,
+                "surrogate interior floors"
+            );
             assert_eq!(ColumnEncoding::Utf16.byte_offset(line, 5), 7);
             assert_eq!(ColumnEncoding::DebugpyScalar.column(line, 7), 4);
             assert_eq!(ColumnEncoding::Utf16.column(line, 7), 5);
             for encoding in [ColumnEncoding::DebugpyScalar, ColumnEncoding::Utf16] {
                 assert_eq!(encoding.byte_offset(line, 0), 0);
                 assert_eq!(encoding.position(&text, start), (2, 1));
-                assert_eq!(encoding.position(&text, start + 5), (2, 3), "astral UTF-8 interior floors");
+                assert_eq!(
+                    encoding.position(&text, start + 5),
+                    (2, 3),
+                    "astral UTF-8 interior floors"
+                );
             }
         }
     }

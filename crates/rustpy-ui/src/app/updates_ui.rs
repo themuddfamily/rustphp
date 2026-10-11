@@ -42,8 +42,13 @@ struct RunningCheck {
 
 enum UpdateWindow {
     Checking,
-    UpToDate { newest: Option<String> },
-    Available { release: Box<Release>, download: Download },
+    UpToDate {
+        newest: Option<String>,
+    },
+    Available {
+        release: Box<Release>,
+        download: Download,
+    },
     /// The check could not complete: a calm explanation.
     Unavailable(String),
 }
@@ -70,7 +75,10 @@ enum UpdateAction {
 }
 
 fn unix_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// "Last checked:" text in PyCharm's style: `Today 10:14`, `Yesterday 18:02`, `Oct 3, 2026 09:30`.
@@ -93,9 +101,17 @@ where
 /// repository, GitHub's rate limit or being offline are expected situations).
 fn calm_message(e: &FetchError) -> String {
     let mut m = e.message();
-    if let FetchError::Refused { rate_limited: true, reset_at: Some(reset), .. } = e {
+    if let FetchError::Refused {
+        rate_limited: true,
+        reset_at: Some(reset),
+        ..
+    } = e
+    {
         if let Some(t) = chrono::DateTime::from_timestamp(*reset, 0) {
-            m.push_str(&format!(" You can try again after {}.", t.with_timezone(&chrono::Local).format("%H:%M")));
+            m.push_str(&format!(
+                " You can try again after {}.",
+                t.with_timezone(&chrono::Local).format("%H:%M")
+            ));
         }
     }
     m
@@ -114,7 +130,19 @@ fn whats_new_markdown(changelog: &str, version: &str, releases_page: &str) -> St
 /// time of the last check does not count).
 pub(super) fn page_modified(old: &Settings, new: &Settings) -> bool {
     let (a, b) = (&old.updates, &new.updates);
-    (a.check_automatically, &a.channel, a.repository.trim(), a.show_whats_new, &a.ignored_versions) != (b.check_automatically, &b.channel, b.repository.trim(), b.show_whats_new, &b.ignored_versions)
+    (
+        a.check_automatically,
+        &a.channel,
+        a.repository.trim(),
+        a.show_whats_new,
+        &a.ignored_versions,
+    ) != (
+        b.check_automatically,
+        &b.channel,
+        b.repository.trim(),
+        b.show_whats_new,
+        &b.ignored_versions,
+    )
 }
 
 /// Starts `url` in the browser of Settings › Tools › Web Browsers, else the system default.
@@ -131,7 +159,12 @@ fn open_in_browser(browser: &str, url: &str) -> std::io::Result<()> {
     } else {
         std::process::Command::new("xdg-open")
     };
-    let mut child = cmd.arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()?;
+    let mut child = cmd
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -152,8 +185,14 @@ impl IdeApp {
             self.whats_new_after_update();
         }
         let now = unix_now();
-        let automatic = self.settings.updates.check_automatically && !self.updates_headless() && std::env::var_os("RUSTPY_NO_UPDATE_CHECK").is_none();
-        if self.updates.scheduler.should_start(automatic, self.settings.updates.last_check, now) {
+        let automatic = self.settings.updates.check_automatically
+            && !self.updates_headless()
+            && std::env::var_os("RUSTPY_NO_UPDATE_CHECK").is_none();
+        if self
+            .updates
+            .scheduler
+            .should_start(automatic, self.settings.updates.last_check, now)
+        {
             self.start_update_check(false);
         }
         self.poll_update_check(now);
@@ -180,7 +219,10 @@ impl IdeApp {
     pub(super) fn show_whats_new(&mut self) {
         let page = rustpy_updates::releases_page_url(&self.settings.updates.repository);
         let version = rustpy_updates::CURRENT_VERSION.to_string();
-        self.updates.whats_new = Some(WhatsNew { markdown: whats_new_markdown(CHANGELOG, &version, &page), version });
+        self.updates.whats_new = Some(WhatsNew {
+            markdown: whats_new_markdown(CHANGELOG, &version, &page),
+            version,
+        });
     }
 
     /// First frame: What's New when this version is newer than the one that ran last.
@@ -191,7 +233,8 @@ impl IdeApp {
             return;
         }
         // An empty value is the first start: nothing to announce.
-        let upgraded = matches!((Version::parse(&last), Version::parse(current)), (Some(l), Some(c)) if c > l);
+        let upgraded =
+            matches!((Version::parse(&last), Version::parse(current)), (Some(l), Some(c)) if c > l);
         if upgraded && self.settings.updates.show_whats_new {
             log::info!("updated from {last} to {current}: showing What's New");
             self.show_whats_new();
@@ -215,31 +258,47 @@ impl IdeApp {
     fn start_update_check(&mut self, manual: bool) {
         let repository = rustpy_updates::releases_api_url(&self.settings.updates.repository);
         let worker_repository = repository.clone();
-        let feed = if self.updates_headless() { std::env::var("RUSTPY_UPDATE_FEED").ok().filter(|f| !f.trim().is_empty()) } else { None };
+        let feed = if self.updates_headless() {
+            std::env::var("RUSTPY_UPDATE_FEED")
+                .ok()
+                .filter(|f| !f.trim().is_empty())
+        } else {
+            None
+        };
         let (tx, rx) = crossbeam_channel::bounded(1);
-        let spawned = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-            let result = match feed {
-                Some(spec) => rustpy_updates::fetch_from_test_feed(&spec),
-                None => worker_repository.and_then(|url| rustpy_updates::fetch_releases(&url)),
-            };
-            let _ = tx.send(result);
-        });
+        let spawned = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let result = match feed {
+                    Some(spec) => rustpy_updates::fetch_from_test_feed(&spec),
+                    None => worker_repository.and_then(|url| rustpy_updates::fetch_releases(&url)),
+                };
+                let _ = tx.send(result);
+            });
         match spawned {
             Ok(_) => {
                 self.updates.scheduler.started();
-                self.updates.check = Some(RunningCheck { rx, repository, manual });
+                self.updates.check = Some(RunningCheck {
+                    rx,
+                    repository,
+                    manual,
+                });
             }
             Err(e) => {
                 log::warn!("cannot start the update check: {e}");
                 if manual {
-                    self.updates.window = Some(UpdateWindow::Unavailable("RustPy could not start the update check. Please try again.".into()));
+                    self.updates.window = Some(UpdateWindow::Unavailable(
+                        "RustPy could not start the update check. Please try again.".into(),
+                    ));
                 }
             }
         }
     }
 
     fn poll_update_check(&mut self, now: i64) {
-        let Some(check) = &self.updates.check else { return };
+        let Some(check) = &self.updates.check else {
+            return;
+        };
         if check.repository != rustpy_updates::releases_api_url(&self.settings.updates.repository) {
             // The old worker may still be on the network. Dropping its receiver
             // prevents its result or timestamp from being attributed to the new
@@ -249,20 +308,26 @@ impl IdeApp {
             self.updates.scheduler = rustpy_updates::Scheduler::default();
             self.updates.last_outcome = None;
             self.updates.notification = None;
-            if retry { self.start_update_check(true); }
+            if retry {
+                self.start_update_check(true);
+            }
             return;
         }
         let result = match check.rx.try_recv() {
             Ok(r) => r,
             Err(crossbeam_channel::TryRecvError::Empty) => return,
-            Err(crossbeam_channel::TryRecvError::Disconnected) => Err(FetchError::Offline("the update check stopped".into())),
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                Err(FetchError::Offline("the update check stopped".into()))
+            }
         };
         // Show the result only when it was asked for and its window is still open
         // (a cancelled manual check shows nothing at all).
         let manual = check.manual;
         let show = manual && matches!(self.updates.window, Some(UpdateWindow::Checking));
         self.updates.check = None;
-        let reached = result.as_ref().map_or_else(FetchError::reached_server, |_| true);
+        let reached = result
+            .as_ref()
+            .map_or_else(FetchError::reached_server, |_| true);
         self.updates.scheduler.finished(reached, now);
         if reached {
             self.record_update_state(|u| u.last_check = now);
@@ -282,11 +347,20 @@ impl IdeApp {
         let current = rustpy_updates::current_version();
         let channel = Channel::from_setting(&self.settings.updates.channel);
         // A check the user asked for also shows an ignored update.
-        let ignored: &[String] = if show { &[] } else { &self.settings.updates.ignored_versions };
+        let ignored: &[String] = if show {
+            &[]
+        } else {
+            &self.settings.updates.ignored_versions
+        };
         match rustpy_updates::update_for(&current, &releases, channel, ignored).cloned() {
             Some(release) => {
-                log::info!("update check: RustPy {} is available ({})", release.version, channel.label());
-                self.updates.last_outcome = Some(format!("RustPy {} is available.", release.version));
+                log::info!(
+                    "update check: RustPy {} is available ({})",
+                    release.version,
+                    channel.label()
+                );
+                self.updates.last_outcome =
+                    Some(format!("RustPy {} is available.", release.version));
                 if show {
                     self.show_update(Box::new(release));
                 } else if !manual && self.updates.window.is_none() {
@@ -294,8 +368,12 @@ impl IdeApp {
                 }
             }
             None => {
-                let newest = rustpy_updates::newest(&releases, channel).map(|r| r.version.to_string());
-                log::info!("update check: up to date ({current}; newest on {}: {newest:?})", channel.label());
+                let newest =
+                    rustpy_updates::newest(&releases, channel).map(|r| r.version.to_string());
+                log::info!(
+                    "update check: up to date ({current}; newest on {}: {newest:?})",
+                    channel.label()
+                );
                 self.updates.last_outcome = Some("You already have the latest version.".into());
                 if show {
                     self.updates.window = Some(UpdateWindow::UpToDate { newest });
@@ -307,8 +385,14 @@ impl IdeApp {
     fn show_update(&mut self, release: Box<Release>) {
         let platform = rustpy_updates::Platform::current();
         let download = match rustpy_updates::asset_for(&release, &platform) {
-            Some(a) => Download { url: a.url.clone(), file: Some(a.name.clone()) },
-            None => Download { url: release.page_url.clone(), file: None },
+            Some(a) => Download {
+                url: a.url.clone(),
+                file: Some(a.name.clone()),
+            },
+            None => Download {
+                url: release.page_url.clone(),
+                file: None,
+            },
         };
         self.updates.notification = None;
         self.updates.window = Some(UpdateWindow::Available { release, download });
@@ -353,7 +437,9 @@ impl IdeApp {
     }
 
     fn update_window(&mut self, ctx: &egui::Context) {
-        let Some(window) = self.updates.window.take() else { return };
+        let Some(window) = self.updates.window.take() else {
+            return;
+        };
         let theme = self.theme.clone();
         let current = rustpy_updates::CURRENT_VERSION;
         let channel = Channel::from_setting(&self.settings.updates.channel);
@@ -361,11 +447,18 @@ impl IdeApp {
         let mut action: Option<UpdateAction> = None;
         let title = match &window {
             UpdateWindow::Checking => "Check for Updates".to_string(),
-            UpdateWindow::Available { release, .. } => format!("RustPy {} Available", release.version),
+            UpdateWindow::Available { release, .. } => {
+                format!("RustPy {} Available", release.version)
+            }
             _ => "Update Info".to_string(),
         };
         let resizable = matches!(window, UpdateWindow::Available { .. });
-        let mut win = egui::Window::new(title).id(egui::Id::new("rustpy_update_window")).collapsible(false).resizable(resizable).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open);
+        let mut win = egui::Window::new(title)
+            .id(egui::Id::new("rustpy_update_window"))
+            .collapsible(false)
+            .resizable(resizable)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open);
         if resizable {
             win = win.default_size([620.0, 480.0]);
         } else {
@@ -480,27 +573,41 @@ impl IdeApp {
     /// The automatic check found an update: a small notification in the bottom right
     /// corner (PyCharm's "IDE Update" balloon) until it is opened or dismissed.
     fn update_notification(&mut self, ctx: &egui::Context) {
-        let Some(release) = self.updates.notification.take() else { return };
+        let Some(release) = self.updates.notification.take() else {
+            return;
+        };
         let theme = self.theme.clone();
         let mut open = true;
         let mut action: Option<UpdateAction> = None;
-        egui::Window::new("IDE Update").id(egui::Id::new("rustpy_update_notification")).collapsible(false).resizable(false).anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -40.0)).open(&mut open).show(ctx, |ui| {
-            ui.label(egui::RichText::new(format!("RustPy {} available", release.version)).strong());
-            if release.is_early_access() {
-                ui.label(egui::RichText::new("Early Access Program").color(theme.text_dim).small());
-            }
-            ui.horizontal(|ui| {
-                if ui.link("Update…").clicked() {
-                    action = Some(UpdateAction::ShowUpdate);
+        egui::Window::new("IDE Update")
+            .id(egui::Id::new("rustpy_update_notification"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -40.0))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("RustPy {} available", release.version)).strong(),
+                );
+                if release.is_early_access() {
+                    ui.label(
+                        egui::RichText::new("Early Access Program")
+                            .color(theme.text_dim)
+                            .small(),
+                    );
                 }
-                if !release.page_url.is_empty() && ui.link("Release Notes").clicked() {
-                    action = Some(UpdateAction::Open(release.page_url.clone()));
-                }
-                if ui.link("Ignore This Update").clicked() {
-                    action = Some(UpdateAction::Ignore(release.version.to_string()));
-                }
+                ui.horizontal(|ui| {
+                    if ui.link("Update…").clicked() {
+                        action = Some(UpdateAction::ShowUpdate);
+                    }
+                    if !release.page_url.is_empty() && ui.link("Release Notes").clicked() {
+                        action = Some(UpdateAction::Open(release.page_url.clone()));
+                    }
+                    if ui.link("Ignore This Update").clicked() {
+                        action = Some(UpdateAction::Ignore(release.version.to_string()));
+                    }
+                });
             });
-        });
         match action {
             Some(UpdateAction::ShowUpdate) => self.show_update(release),
             Some(a) => self.run_update_action(a),
@@ -510,29 +617,46 @@ impl IdeApp {
     }
 
     fn whats_new_window(&mut self, ctx: &egui::Context) {
-        let Some(wn) = self.updates.whats_new.take() else { return };
+        let Some(wn) = self.updates.whats_new.take() else {
+            return;
+        };
         let theme = self.theme.clone();
         let mut open = true;
         let mut close = false;
         let mut releases = false;
-        egui::Window::new(format!("What's New in RustPy {}", wn.version)).id(egui::Id::new("rustpy_whats_new")).collapsible(false).resizable(true).default_size([720.0, 520.0]).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            egui::Panel::bottom("rustpy_whats_new_buttons").show_separator_line(true).show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.link("All releases").clicked() {
-                        releases = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            close = true;
-                        }
+        egui::Window::new(format!("What's New in RustPy {}", wn.version))
+            .id(egui::Id::new("rustpy_whats_new"))
+            .collapsible(false)
+            .resizable(true)
+            .default_size([720.0, 520.0])
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                egui::Panel::bottom("rustpy_whats_new_buttons")
+                    .show_separator_line(true)
+                    .show(ui, |ui| {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.link("All releases").clicked() {
+                                releases = true;
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Close").clicked() {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
                     });
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt("rustpy_whats_new_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        crate::markdown_view::render_markdown(ui, &theme, &wn.markdown, 14.0);
+                    });
             });
-            egui::ScrollArea::vertical().id_salt("rustpy_whats_new_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                crate::markdown_view::render_markdown(ui, &theme, &wn.markdown, 14.0);
-            });
-        });
         if releases {
             let page = rustpy_updates::releases_page_url(&self.settings.updates.repository);
             self.open_update_link(&page);
@@ -549,40 +673,61 @@ impl IdeApp {
         let mut check = false;
         ui.heading("Updates");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.settings.updates.check_automatically, "Check IDE updates for:");
+            ui.checkbox(
+                &mut self.settings.updates.check_automatically,
+                "Check IDE updates for:",
+            );
             let current = Channel::from_setting(&self.settings.updates.channel);
             ui.add_enabled_ui(self.settings.updates.check_automatically, |ui| {
-                egui::ComboBox::from_id_salt("updates_channel").selected_text(current.label()).show_ui(ui, |ui| {
-                    for c in Channel::ALL {
-                        if ui.selectable_label(c == current, c.label()).clicked() {
-                            self.settings.updates.channel = c.setting().to_string();
+                egui::ComboBox::from_id_salt("updates_channel")
+                    .selected_text(current.label())
+                    .show_ui(ui, |ui| {
+                        for c in Channel::ALL {
+                            if ui.selectable_label(c == current, c.label()).clicked() {
+                                self.settings.updates.channel = c.setting().to_string();
+                            }
                         }
-                    }
-                });
+                    });
             });
         });
         ui.label(egui::RichText::new("RustPy looks for a newer release on startup and then once a day. Early Access Program builds are previews of the next release.").color(theme.text_dim).small());
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(!checking, egui::Button::new("Check for Updates")).clicked() {
+            if ui
+                .add_enabled(!checking, egui::Button::new("Check for Updates"))
+                .clicked()
+            {
                 check = true;
             }
             if checking {
                 ui.spinner();
             }
-            ui.label(format!("Last checked: {}", describe_last_check(self.settings.updates.last_check, &chrono::Local::now())));
+            ui.label(format!(
+                "Last checked: {}",
+                describe_last_check(self.settings.updates.last_check, &chrono::Local::now())
+            ));
         });
         if let Some(outcome) = &self.updates.last_outcome {
             ui.label(egui::RichText::new(outcome).color(theme.text_dim));
         }
-        ui.label(format!("Current version: RustPy {}", rustpy_updates::CURRENT_VERSION));
+        ui.label(format!(
+            "Current version: RustPy {}",
+            rustpy_updates::CURRENT_VERSION
+        ));
         ui.add_space(6.0);
-        ui.checkbox(&mut self.settings.updates.show_whats_new, "Show What's New after an IDE update");
+        ui.checkbox(
+            &mut self.settings.updates.show_whats_new,
+            "Show What's New after an IDE update",
+        );
         ui.add_space(10.0);
         ui.label(egui::RichText::new("Release repository").strong());
         ui.horizontal(|ui| {
             ui.label("GitHub repository:");
-            ui.add(egui::TextEdit::singleline(&mut self.settings.updates.repository).hint_text(rustpy_updates::DEFAULT_REPOSITORY).desired_width(340.0));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.settings.updates.repository)
+                    .hint_text(rustpy_updates::DEFAULT_REPOSITORY)
+                    .desired_width(340.0),
+            );
         });
         match rustpy_updates::releases_api_url(&self.settings.updates.repository) {
             Ok(url) => ui.label(egui::RichText::new(format!("owner/name, a repository URL or a GitHub Enterprise releases API URL. Releases are read from {url}")).color(theme.text_dim).small()),
@@ -591,8 +736,15 @@ impl IdeApp {
         if !self.settings.updates.ignored_versions.is_empty() {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(format!("Ignored updates: {}", self.settings.updates.ignored_versions.join(", ")));
-                if ui.small_button("Clear").on_hover_text("Offer these versions again").clicked() {
+                ui.label(format!(
+                    "Ignored updates: {}",
+                    self.settings.updates.ignored_versions.join(", ")
+                ));
+                if ui
+                    .small_button("Clear")
+                    .on_hover_text("Offer these versions again")
+                    .clicked()
+                {
                     self.settings.updates.ignored_versions.clear();
                 }
             });
@@ -614,26 +766,45 @@ mod tests {
         let now = tz.with_ymd_and_hms(2026, 10, 10, 15, 30, 0).unwrap();
         let at = |y, mo, d, h, mi| tz.with_ymd_and_hms(y, mo, d, h, mi, 0).unwrap().timestamp();
         assert_eq!(describe_last_check(0, &now), "Never");
-        assert_eq!(describe_last_check(at(2026, 10, 10, 9, 5), &now), "Today 09:05");
-        assert_eq!(describe_last_check(at(2026, 10, 9, 23, 59), &now), "Yesterday 23:59");
-        assert_eq!(describe_last_check(at(2026, 10, 3, 8, 0), &now), "Oct 3, 2026 08:00");
+        assert_eq!(
+            describe_last_check(at(2026, 10, 10, 9, 5), &now),
+            "Today 09:05"
+        );
+        assert_eq!(
+            describe_last_check(at(2026, 10, 9, 23, 59), &now),
+            "Yesterday 23:59"
+        );
+        assert_eq!(
+            describe_last_check(at(2026, 10, 3, 8, 0), &now),
+            "Oct 3, 2026 08:00"
+        );
     }
 
     #[test]
     fn whats_new_uses_the_changelog_section() {
-        let log = "# Changelog\n\n## [Unreleased]\n\n- Next\n\n## [0.2.0] - 2026-10-01\n\n- Updates\n";
+        let log =
+            "# Changelog\n\n## [Unreleased]\n\n- Next\n\n## [0.2.0] - 2026-10-01\n\n- Updates\n";
         assert_eq!(whats_new_markdown(log, "0.2.0", "https://r"), "- Updates");
         assert!(whats_new_markdown(log, "0.3.0", "https://r").ends_with("\n\n- Next"));
         assert!(whats_new_markdown("# Changelog\n", "0.3.0", "https://r").contains("https://r"));
         // The CHANGELOG.md embedded in this build has notes for this version.
-        assert!(rustpy_updates::changelog::notes_for(CHANGELOG, rustpy_updates::CURRENT_VERSION).is_some());
+        assert!(
+            rustpy_updates::changelog::notes_for(CHANGELOG, rustpy_updates::CURRENT_VERSION)
+                .is_some()
+        );
     }
 
     #[test]
     fn calm_messages_mention_the_rate_limit_reset() {
-        let m = calm_message(&FetchError::Refused { status: 403, rate_limited: true, reset_at: Some(1_791_623_831) });
+        let m = calm_message(&FetchError::Refused {
+            status: 403,
+            rate_limited: true,
+            reset_at: Some(1_791_623_831),
+        });
         assert!(m.contains("try again after"), "{m}");
-        assert!(!calm_message(&FetchError::NotFound).to_lowercase().contains("error"));
+        assert!(!calm_message(&FetchError::NotFound)
+            .to_lowercase()
+            .contains("error"));
     }
 
     #[test]
@@ -649,13 +820,26 @@ mod tests {
 
     #[test]
     fn repository_changes_discard_old_results_without_recording_a_check() {
-        let mut app = IdeApp::new(Settings { reopen_last_project: false, ..Settings::default() }, None);
+        let mut app = IdeApp::new(
+            Settings {
+                reopen_last_project: false,
+                ..Settings::default()
+            },
+            None,
+        );
         app.settings.updates.repository = "new/repository".into();
         app.settings.updates.last_check = 42;
         let (tx, rx) = crossbeam_channel::bounded(1);
-        let release = rustpy_updates::parse_releases(r#"[{"tag_name":"v999.0.0","html_url":"https://old.example/release"}]"#).unwrap();
+        let release = rustpy_updates::parse_releases(
+            r#"[{"tag_name":"v999.0.0","html_url":"https://old.example/release"}]"#,
+        )
+        .unwrap();
         tx.send(Ok(release.clone())).unwrap();
-        app.updates.check = Some(RunningCheck { rx, repository: rustpy_updates::releases_api_url("old/repository"), manual: false });
+        app.updates.check = Some(RunningCheck {
+            rx,
+            repository: rustpy_updates::releases_api_url("old/repository"),
+            manual: false,
+        });
         app.updates.scheduler.started();
         app.updates.last_outcome = Some("old repository result".into());
         app.updates.notification = Some(Box::new(release[0].clone()));
@@ -671,11 +855,18 @@ mod tests {
         // stale automatic request. An invalid setting avoids network in tests.
         app.settings.updates.repository = "invalid".into();
         let (_tx, rx) = crossbeam_channel::bounded(1);
-        app.updates.check = Some(RunningCheck { rx, repository: rustpy_updates::releases_api_url("old/repository"), manual: true });
+        app.updates.check = Some(RunningCheck {
+            rx,
+            repository: rustpy_updates::releases_api_url("old/repository"),
+            manual: true,
+        });
         app.updates.window = Some(UpdateWindow::Checking);
         app.poll_update_check(101);
         let current = app.updates.check.as_ref().unwrap();
-        assert_eq!(current.repository, rustpy_updates::releases_api_url("invalid"));
+        assert_eq!(
+            current.repository,
+            rustpy_updates::releases_api_url("invalid")
+        );
         assert!(current.manual);
         assert!(matches!(app.updates.window, Some(UpdateWindow::Checking)));
         assert_eq!(app.settings.updates.last_check, 42);

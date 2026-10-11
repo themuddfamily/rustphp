@@ -17,7 +17,11 @@ pub fn highlight_ini(src: &str) -> Vec<Span> {
             continue;
         }
         if b == b'[' {
-            let close = bytes[i..end].iter().position(|c| *c == b']').map(|p| i + p + 1).unwrap_or(end);
+            let close = bytes[i..end]
+                .iter()
+                .position(|c| *c == b']')
+                .map(|p| i + p + 1)
+                .unwrap_or(end);
             sink.push(i, close, HighlightTag::Heading);
             if close < end {
                 let c = skip_blank(bytes, close);
@@ -32,7 +36,10 @@ pub fn highlight_ini(src: &str) -> Vec<Span> {
             continue;
         }
         // key = value / key : value
-        let sep = bytes[i..end].iter().position(|c| *c == b'=' || *c == b':').map(|p| i + p);
+        let sep = bytes[i..end]
+            .iter()
+            .position(|c| *c == b'=' || *c == b':')
+            .map(|p| i + p);
         match sep {
             Some(s) => {
                 let mut key_end = s;
@@ -46,11 +53,20 @@ pub fn highlight_ini(src: &str) -> Vec<Span> {
                     let val = src[v..end].trim_end();
                     let ve = v + val.len();
                     let lower = val.to_ascii_lowercase();
-                    if matches!(lower.as_str(), "true" | "false" | "yes" | "no" | "on" | "off" | "none" | "null") {
+                    if matches!(
+                        lower.as_str(),
+                        "true" | "false" | "yes" | "no" | "on" | "off" | "none" | "null"
+                    ) {
                         sink.push(v, ve, HighlightTag::Keyword);
-                    } else if val.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') && val.chars().any(|c| c.is_ascii_digit()) {
+                    } else if val
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+                        && val.chars().any(|c| c.is_ascii_digit())
+                    {
                         sink.push(v, ve, HighlightTag::Number);
-                    } else if (val.starts_with('"') && val.ends_with('"') && val.len() > 1) || (val.starts_with('\'') && val.ends_with('\'') && val.len() > 1) {
+                    } else if (val.starts_with('"') && val.ends_with('"') && val.len() > 1)
+                        || (val.starts_with('\'') && val.ends_with('\'') && val.len() > 1)
+                    {
                         sink.push(v, ve, HighlightTag::String);
                     } else if let Some(p) = val.find(" ;").or_else(|| val.find(" #")) {
                         sink.push(v + p + 1, ve, comment_tag(&val[p + 1..]));

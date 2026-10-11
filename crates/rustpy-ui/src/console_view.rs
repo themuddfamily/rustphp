@@ -90,7 +90,10 @@ pub struct RowIndex {
 impl RowIndex {
     pub fn sync(&mut self, buf: &ConsoleBuffer, wrap: Option<usize>) {
         if wrap != self.wrap || self.synced_end > buf.end_line() {
-            *self = RowIndex { wrap, ..Default::default() };
+            *self = RowIndex {
+                wrap,
+                ..Default::default()
+            };
         }
         if self.synced_revision == Some(buf.revision()) {
             return;
@@ -98,7 +101,11 @@ impl RowIndex {
         while self.rows.front().is_some_and(|r| r.line < buf.first_line()) {
             self.rows.pop_front();
         }
-        let from = self.synced_end.saturating_sub(1).min(self.synced_open.unwrap_or(usize::MAX)).max(buf.first_line());
+        let from = self
+            .synced_end
+            .saturating_sub(1)
+            .min(self.synced_open.unwrap_or(usize::MAX))
+            .max(buf.first_line());
         while self.rows.back().is_some_and(|r| r.line >= from) {
             self.rows.pop_back();
         }
@@ -106,7 +113,12 @@ impl RowIndex {
             let len = line.char_len();
             self.max_chars = self.max_chars.max(len.min(MAX_ROW_CHARS));
             if let Some(cols) = wrap {
-                self.rows.extend(wrap_spans(len, cols).map(|(start, end)| VisualRow { line: n, start, end }));
+                self.rows
+                    .extend(wrap_spans(len, cols).map(|(start, end)| VisualRow {
+                        line: n,
+                        start,
+                        end,
+                    }));
             }
         }
         self.synced_end = buf.end_line();
@@ -127,7 +139,11 @@ impl RowIndex {
             Some(_) => self.rows.get(i).copied(),
             None => {
                 let line = buf.first_line() + i;
-                buf.line(line).map(|l| VisualRow { line, start: 0, end: l.char_len().min(MAX_ROW_CHARS) })
+                buf.line(line).map(|l| VisualRow {
+                    line,
+                    start: 0,
+                    end: l.char_len().min(MAX_ROW_CHARS),
+                })
             }
         }
     }
@@ -136,10 +152,14 @@ impl RowIndex {
     pub fn row_of(&self, buf: &ConsoleBuffer, line: usize, col: usize) -> Option<usize> {
         match self.wrap {
             Some(_) => {
-                let i = self.rows.partition_point(|r| (r.line, r.start) <= (line, col));
+                let i = self
+                    .rows
+                    .partition_point(|r| (r.line, r.start) <= (line, col));
                 (i > 0 && self.rows[i - 1].line == line).then(|| i - 1)
             }
-            None => line.checked_sub(buf.first_line()).filter(|&i| i < buf.len()),
+            None => line
+                .checked_sub(buf.first_line())
+                .filter(|&i| i < buf.len()),
         }
     }
 }
@@ -158,7 +178,13 @@ pub fn find_in_line(text: &str, needle: &str, case_sensitive: bool) -> Vec<(usiz
         return Vec::new();
     }
     // One-to-one case folding keeps character indices aligned with `text`.
-    let fold = |c: char| if case_sensitive { c } else { c.to_lowercase().next().unwrap_or(c) };
+    let fold = |c: char| {
+        if case_sensitive {
+            c
+        } else {
+            c.to_lowercase().next().unwrap_or(c)
+        }
+    };
     let needle: Vec<char> = needle.chars().map(fold).collect();
     let hay: Vec<char> = text.chars().map(fold).collect();
     let mut out = Vec::new();
@@ -196,7 +222,10 @@ impl FindState {
     /// Updates the hits for the buffer's current text; returns true when the
     /// query or its options changed since the last call.
     pub fn sync(&mut self, buf: &ConsoleBuffer) -> bool {
-        let query_changed = self.synced.as_ref().is_none_or(|(q, c, _)| *q != self.query || *c != self.case_sensitive);
+        let query_changed = self
+            .synced
+            .as_ref()
+            .is_none_or(|(q, c, _)| *q != self.query || *c != self.case_sensitive);
         if !query_changed && self.synced.as_ref().is_some_and(|s| s.2 == buf.revision()) {
             return false;
         }
@@ -205,10 +234,18 @@ impl FindState {
             self.matches.clear();
             buf.first_line()
         } else {
-            while self.matches.front().is_some_and(|m| m.line < buf.first_line()) {
+            while self
+                .matches
+                .front()
+                .is_some_and(|m| m.line < buf.first_line())
+            {
                 self.matches.pop_front();
             }
-            let from = self.synced_end.saturating_sub(1).min(self.synced_open.unwrap_or(usize::MAX)).max(buf.first_line());
+            let from = self
+                .synced_end
+                .saturating_sub(1)
+                .min(self.synced_open.unwrap_or(usize::MAX))
+                .max(buf.first_line());
             while self.matches.back().is_some_and(|m| m.line >= from) {
                 self.matches.pop_back();
             }
@@ -216,14 +253,26 @@ impl FindState {
         };
         if !self.query.is_empty() {
             for (n, line) in buf.lines_from(from) {
-                self.matches.extend(find_in_line(&line.text, &self.query, self.case_sensitive).into_iter().map(|(start, end)| Match { line: n, start, end }));
+                self.matches.extend(
+                    find_in_line(&line.text, &self.query, self.case_sensitive)
+                        .into_iter()
+                        .map(|(start, end)| Match {
+                            line: n,
+                            start,
+                            end,
+                        }),
+                );
             }
         }
         self.synced = Some((self.query.clone(), self.case_sensitive, buf.revision()));
         self.synced_end = buf.end_line();
         self.synced_open = buf.oldest_open_line();
         // Keep the current hit on the same text while it exists.
-        self.current = current.and_then(|m| self.matches.binary_search_by(|x| (x.line, x.start).cmp(&(m.line, m.start))).ok());
+        self.current = current.and_then(|m| {
+            self.matches
+                .binary_search_by(|x| (x.line, x.start).cmp(&(m.line, m.start)))
+                .ok()
+        });
         query_changed
     }
 
@@ -242,7 +291,15 @@ impl FindState {
 
     /// Makes the first hit on or after `line` current (else the last hit).
     pub fn select_from(&mut self, line: usize) {
-        self.current = if self.matches.is_empty() { None } else { Some(self.matches.partition_point(|m| m.line < line).min(self.matches.len() - 1)) };
+        self.current = if self.matches.is_empty() {
+            None
+        } else {
+            Some(
+                self.matches
+                    .partition_point(|m| m.line < line)
+                    .min(self.matches.len() - 1),
+            )
+        };
     }
 
     /// Moves to the next or previous hit, wrapping around.
@@ -251,7 +308,11 @@ impl FindState {
         self.current = match (n, self.current) {
             (0, _) => None,
             (_, None) => Some(if forward { 0 } else { n - 1 }),
-            (_, Some(i)) => Some(if forward { (i + 1) % n } else { (i + n - 1) % n }),
+            (_, Some(i)) => Some(if forward {
+                (i + 1) % n
+            } else {
+                (i + n - 1) % n
+            }),
         };
     }
 
@@ -259,7 +320,11 @@ impl FindState {
     pub fn on_line(&self, line: usize) -> impl Iterator<Item = (Match, bool)> + '_ {
         let i = self.matches.partition_point(|m| m.line < line);
         let current = self.current;
-        self.matches.range(i..).take_while(move |m| m.line == line).enumerate().map(move |(k, m)| (*m, current == Some(i + k)))
+        self.matches
+            .range(i..)
+            .take_while(move |m| m.line == line)
+            .enumerate()
+            .map(move |(k, m)| (*m, current == Some(i + k)))
     }
 }
 
@@ -271,7 +336,11 @@ pub fn text_between(buf: &ConsoleBuffer, start: TextPos, end: TextPos) -> String
             break;
         }
         let len = line.char_len();
-        let a = if n == start.line { start.col.min(len) } else { 0 };
+        let a = if n == start.line {
+            start.col.min(len)
+        } else {
+            0
+        };
         let b = if n == end.line { end.col.min(len) } else { len };
         out.extend(line.text.chars().skip(a).take(b.saturating_sub(a)));
         if n < end.line {
@@ -297,18 +366,43 @@ pub struct RowStyle {
 impl RowStyle {
     pub fn new(theme: &UiTheme, font: FontId) -> Self {
         let (hit, current_hit, selection) = if theme.dark {
-            (Color32::from_rgb(0x3D, 0x5A, 0x3E), Color32::from_rgb(0x8C, 0x6A, 0x14), theme.selection_bg)
+            (
+                Color32::from_rgb(0x3D, 0x5A, 0x3E),
+                Color32::from_rgb(0x8C, 0x6A, 0x14),
+                theme.selection_bg,
+            )
         } else {
-            (Color32::from_rgb(0xF5, 0xE8, 0xA0), Color32::from_rgb(0xFF, 0xB8, 0x4D), Color32::from_rgb(0xA6, 0xD2, 0xFF))
+            (
+                Color32::from_rgb(0xF5, 0xE8, 0xA0),
+                Color32::from_rgb(0xFF, 0xB8, 0x4D),
+                Color32::from_rgb(0xA6, 0xD2, 0xFF),
+            )
         };
-        Self { font, dark: theme.dark, text: theme.text, stderr: theme.error, system: theme.text_dim, link: theme.accent, selection, hit, current_hit }
+        Self {
+            font,
+            dark: theme.dark,
+            text: theme.text,
+            stderr: theme.error,
+            system: theme.text_dim,
+            link: theme.accent,
+            selection,
+            hit,
+            current_hit,
+        }
     }
 }
 
 /// Layout of the characters of `row` with styles, links (`links`: character
 /// ranges), search hits (`hits`: ranges and whether current) and the selected
 /// columns.
-pub fn row_job(line: &ConsoleLine, row: VisualRow, links: &[(usize, usize)], hits: &[(usize, usize, bool)], selected: Option<(usize, usize)>, st: &RowStyle) -> LayoutJob {
+pub fn row_job(
+    line: &ConsoleLine,
+    row: VisualRow,
+    links: &[(usize, usize)],
+    hits: &[(usize, usize, bool)],
+    selected: Option<(usize, usize)>,
+    st: &RowStyle,
+) -> LayoutJob {
     let mut cuts = vec![row.start, row.end];
     cuts.extend(line.runs.iter().map(|r| r.start));
     cuts.extend(links.iter().flat_map(|&(a, b)| [a, b]));
@@ -318,23 +412,42 @@ pub fn row_job(line: &ConsoleLine, row: VisualRow, links: &[(usize, usize)], hit
     cuts.sort_unstable();
     cuts.dedup();
     let ascii = line.text.is_ascii();
-    let byte = |c: usize| if ascii { c.min(line.text.len()) } else { line.text.char_indices().nth(c).map_or(line.text.len(), |(b, _)| b) };
+    let byte = |c: usize| {
+        if ascii {
+            c.min(line.text.len())
+        } else {
+            line.text
+                .char_indices()
+                .nth(c)
+                .map_or(line.text.len(), |(b, _)| b)
+        }
+    };
     let inside = |c: usize, (a, b): (usize, usize)| c >= a && c < b;
     let mut job = LayoutJob::default();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let (style, kind) = line.runs.iter().rev().find(|r| r.start <= a).map_or((SgrState::default(), line.kind), |r| (r.style, r.kind));
+        let (style, kind) = line
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r.start <= a)
+            .map_or((SgrState::default(), line.kind), |r| (r.style, r.kind));
         let base = match kind {
             OutputKind::Stdout => st.text,
             OutputKind::Stderr => st.stderr,
             OutputKind::System => st.system,
         };
-        let mut color = style.fg.map_or(base, |c| ansi_color(if style.bold && c < 8 { c + 8 } else { c }, st.dark));
+        let mut color = style.fg.map_or(base, |c| {
+            ansi_color(if style.bold && c < 8 { c + 8 } else { c }, st.dark)
+        });
         let link = links.iter().any(|&r| inside(a, r));
         if link {
             color = st.link;
         }
-        let hit = hits.iter().find(|&&(s, e, _)| inside(a, (s, e))).map(|&(_, _, current)| current);
+        let hit = hits
+            .iter()
+            .find(|&&(s, e, _)| inside(a, (s, e)))
+            .map(|&(_, _, current)| current);
         let background = if selected.is_some_and(|r| inside(a, r)) {
             st.selection
         } else if let Some(current) = hit {
@@ -344,11 +457,30 @@ pub fn row_job(line: &ConsoleLine, row: VisualRow, links: &[(usize, usize)], hit
                 st.hit
             }
         } else {
-            style.bg.map_or(Color32::TRANSPARENT, |c| ansi_color(c, st.dark))
+            style
+                .bg
+                .map_or(Color32::TRANSPARENT, |c| ansi_color(c, st.dark))
         };
-        let underline = if link || style.underline { Stroke::new(1.0, color) } else { Stroke::NONE };
-        let font_id = FontId::new(st.font.size, crate::theme::mono_family(style.bold, style.italic));
-        job.append(&line.text[byte(a)..byte(b)], 0.0, TextFormat { font_id, color, background, underline, ..Default::default() });
+        let underline = if link || style.underline {
+            Stroke::new(1.0, color)
+        } else {
+            Stroke::NONE
+        };
+        let font_id = FontId::new(
+            st.font.size,
+            crate::theme::mono_family(style.bold, style.italic),
+        );
+        job.append(
+            &line.text[byte(a)..byte(b)],
+            0.0,
+            TextFormat {
+                font_id,
+                color,
+                background,
+                underline,
+                ..Default::default()
+            },
+        );
     }
     job
 }
@@ -371,18 +503,43 @@ struct ShownRow {
 /// The caret position nearest to `p` and the character under it.
 fn hit_test(shown: &[ShownRow], p: Pos2) -> Option<(TextPos, TextPos)> {
     let (first, last) = (shown.first()?, shown.last()?);
-    let r = if p.y < first.rect.top() { first } else { shown.iter().find(|r| p.y < r.rect.bottom()).unwrap_or(last) };
+    let r = if p.y < first.rect.top() {
+        first
+    } else {
+        shown.iter().find(|r| p.y < r.rect.bottom()).unwrap_or(last)
+    };
     let rel = p - r.origin;
-    let caret = r.galley.cursor_from_pos(rel).index.0.min(r.row.end - r.row.start);
+    let caret = r
+        .galley
+        .cursor_from_pos(rel)
+        .index
+        .0
+        .min(r.row.end - r.row.start);
     let caret_x = r.galley.pos_from_cursor(CCursor::new(caret)).min.x;
-    let cell = if rel.x < caret_x && caret > 0 { caret - 1 } else { caret };
-    Some((TextPos::new(r.row.line, r.row.start + caret), TextPos::new(r.row.line, r.row.start + cell)))
+    let cell = if rel.x < caret_x && caret > 0 {
+        caret - 1
+    } else {
+        caret
+    };
+    Some((
+        TextPos::new(r.row.line, r.row.start + caret),
+        TextPos::new(r.row.line, r.row.start + cell),
+    ))
 }
 
 /// File links on a line as `(character range, path, line number)`.
 fn links_of(line: &ConsoleLine) -> Vec<((usize, usize), PathBuf, usize)> {
-    let to_char = |b: usize| if line.text.is_ascii() { b } else { line.text[..b].chars().count() };
-    file_links(&line.text).into_iter().map(|(r, path, n)| ((to_char(r.start), to_char(r.end)), path, n)).collect()
+    let to_char = |b: usize| {
+        if line.text.is_ascii() {
+            b
+        } else {
+            line.text[..b].chars().count()
+        }
+    };
+    file_links(&line.text)
+        .into_iter()
+        .map(|(r, path, n)| ((to_char(r.start), to_char(r.end)), path, n))
+        .collect()
 }
 
 /// The console of one run session at a time (the Run window's active tab).
@@ -421,21 +578,52 @@ impl ConsoleView {
     }
 
     fn select_all(&mut self, buf: &ConsoleBuffer) {
-        self.selection = (!buf.is_empty()).then(|| TextSelection::new(SelectUnit::Char, (TextPos::new(buf.first_line(), 0), TextPos::new(buf.end_line() - 1, usize::MAX))));
+        self.selection = (!buf.is_empty()).then(|| {
+            TextSelection::new(
+                SelectUnit::Char,
+                (
+                    TextPos::new(buf.first_line(), 0),
+                    TextPos::new(buf.end_line() - 1, usize::MAX),
+                ),
+            )
+        });
     }
 
     /// Shows the console of session `session`, leaving `reserve_below` points
     /// of height for what follows. `keys` says whether the Run window has
     /// keyboard focus (Ctrl+F, F3 and Shift+F3 then go to the console).
     #[allow(clippy::too_many_arguments)]
-    pub fn ui(&mut self, ui: &mut egui::Ui, theme: &UiTheme, mono: FontId, session: u64, buf: &ConsoleBuffer, soft_wrap: bool, stick_to_end: bool, reserve_below: f32, keys: bool) -> Vec<ConsoleAction> {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        theme: &UiTheme,
+        mono: FontId,
+        session: u64,
+        buf: &ConsoleBuffer,
+        soft_wrap: bool,
+        stick_to_end: bool,
+        reserve_below: f32,
+        keys: bool,
+    ) -> Vec<ConsoleAction> {
         let mut actions = Vec::new();
         if self.session != Some(session) {
             let find = std::mem::take(&mut self.find);
-            *self = ConsoleView { session: Some(session), find: FindState { open: find.open, query: find.query, case_sensitive: find.case_sensitive, ..Default::default() }, ..Default::default() };
+            *self = ConsoleView {
+                session: Some(session),
+                find: FindState {
+                    open: find.open,
+                    query: find.query,
+                    case_sensitive: find.case_sensitive,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
         }
         // Lines cleared or dropped by the cycle buffer take the selection with them.
-        if self.selection.is_some_and(|s| s.range().1.line < buf.first_line()) {
+        if self
+            .selection
+            .is_some_and(|s| s.range().1.line < buf.first_line())
+        {
             self.selection = None;
         }
         let area_id = egui::Id::new(("run_console_area", session));
@@ -443,10 +631,15 @@ impl ConsoleView {
         // Keyboard shortcuts (`consume_key` ignores extra Shift/Alt, so Ctrl+Shift+F
         // and Ctrl+Shift+A stay with their own actions).
         let plain_command = |i: &egui::InputState| !i.modifiers.shift && !i.modifiers.alt;
-        if keys && ui.input_mut(|i| plain_command(i) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        if keys
+            && ui.input_mut(|i| {
+                plain_command(i) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+            })
+        {
             self.open_find(buf);
         }
-        let step = if keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F3)) {
+        let step = if keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F3))
+        {
             Some(false)
         } else if keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F3)) {
             Some(true)
@@ -454,7 +647,9 @@ impl ConsoleView {
             None
         };
         if self.area_focused {
-            if ui.input_mut(|i| plain_command(i) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+            if ui.input_mut(|i| {
+                plain_command(i) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)
+            }) {
                 self.select_all(buf);
             }
             if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
@@ -473,12 +668,23 @@ impl ConsoleView {
         if self.find.open {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Find:").color(theme.text_dim));
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.find.query).id(query_id).desired_width(260.0).hint_text("Search console output"));
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.find.query)
+                        .id(query_id)
+                        .desired_width(260.0)
+                        .hint_text("Search console output"),
+                );
                 if std::mem::take(&mut self.find.focus_query) {
                     resp.request_focus();
                 }
                 if resp.lost_focus() {
-                    let (enter, shift, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::Escape)));
+                    let (enter, shift, escape) = ui.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Enter),
+                            i.modifiers.shift,
+                            i.key_pressed(egui::Key::Escape),
+                        )
+                    });
                     if enter {
                         step = Some(!shift);
                         resp.request_focus();
@@ -488,11 +694,20 @@ impl ConsoleView {
                     }
                 }
                 query_focused = resp.has_focus();
-                ui.toggle_value(&mut self.find.case_sensitive, "Aa").on_hover_text("Match case");
-                if ui.button("⬆").on_hover_text("Previous occurrence (Shift+Enter, Shift+F3)").clicked() {
+                ui.toggle_value(&mut self.find.case_sensitive, "Aa")
+                    .on_hover_text("Match case");
+                if ui
+                    .button("⬆")
+                    .on_hover_text("Previous occurrence (Shift+Enter, Shift+F3)")
+                    .clicked()
+                {
                     step = Some(false);
                 }
-                if ui.button("⬇").on_hover_text("Next occurrence (Enter, F3)").clicked() {
+                if ui
+                    .button("⬇")
+                    .on_hover_text("Next occurrence (Enter, F3)")
+                    .clicked()
+                {
                     step = Some(true);
                 }
                 let count = self.find.count();
@@ -512,14 +727,20 @@ impl ConsoleView {
         // Rows and search hits for the current text.
         let char_w = ui.fonts_mut(|f| f.glyph_width(&mono, 'M')).max(1.0);
         let row_h = ui.fonts_mut(|f| f.row_height(&mono)) + 2.0;
-        let wrap = soft_wrap.then(|| (((ui.available_width() - 24.0) / char_w).floor() as usize).max(10));
+        let wrap =
+            soft_wrap.then(|| (((ui.available_width() - 24.0) / char_w).floor() as usize).max(10));
         self.rows.sync(buf, wrap);
         let mut first_visible = buf.first_line();
         if self.find.open {
             if self.find.sync(buf) {
                 // A new query: start from what is on screen.
-                let top_row = ui.data(|d| d.get_temp::<usize>(area_id.with("top_row"))).unwrap_or(0);
-                first_visible = self.rows.row(buf, top_row).map_or(first_visible, |r| r.line);
+                let top_row = ui
+                    .data(|d| d.get_temp::<usize>(area_id.with("top_row")))
+                    .unwrap_or(0);
+                first_visible = self
+                    .rows
+                    .row(buf, top_row)
+                    .map_or(first_visible, |r| r.line);
                 self.find.select_from(first_visible);
                 self.reveal = self.find.current();
             }
@@ -528,15 +749,27 @@ impl ConsoleView {
                 self.reveal = self.find.current();
             }
         }
-        let reveal_row = self.reveal.take().and_then(|m| self.rows.row_of(buf, m.line, m.start).map(|r| (r, m)));
+        let reveal_row = self
+            .reveal
+            .take()
+            .and_then(|m| self.rows.row_of(buf, m.line, m.start).map(|r| (r, m)));
         // The console.
         let height = (ui.available_height() - reserve_below).max(40.0);
         let n_rows = self.rows.len(buf);
-        let content_w = if soft_wrap { 0.0 } else { self.rows.max_chars as f32 * char_w + 16.0 };
+        let content_w = if soft_wrap {
+            0.0
+        } else {
+            self.rows.max_chars as f32 * char_w + 16.0
+        };
         let dragging = ui.ctx().is_being_dragged(area_id);
-        let mut area = egui::ScrollArea::new([!soft_wrap, true]).id_salt(("run_console", session)).auto_shrink([false, false]).max_height(height).stick_to_bottom(stick_to_end && reveal_row.is_none() && !dragging);
+        let mut area = egui::ScrollArea::new([!soft_wrap, true])
+            .id_salt(("run_console", session))
+            .auto_shrink([false, false])
+            .max_height(height)
+            .stick_to_bottom(stick_to_end && reveal_row.is_none() && !dragging);
         if let Some((row, m)) = reveal_row {
-            area = area.vertical_scroll_offset((row as f32 * row_h - (height - row_h) / 2.0).max(0.0));
+            area =
+                area.vertical_scroll_offset((row as f32 * row_h - (height - row_h) / 2.0).max(0.0));
             if !soft_wrap {
                 area = area.horizontal_scroll_offset((m.start as f32 * char_w - 80.0).max(0.0));
             }
@@ -556,30 +789,67 @@ impl ConsoleView {
                     let mut links: (Option<usize>, Vec<(usize, usize)>) = (None, Vec::new());
                     for i in range {
                         let Some(row) = rows.row(buf, i) else { break };
-                        let Some(line) = buf.line(row.line) else { break };
+                        let Some(line) = buf.line(row.line) else {
+                            break;
+                        };
                         if links.0 != Some(row.line) {
-                            links = (Some(row.line), links_of(line).into_iter().map(|(r, ..)| r).collect());
+                            links = (
+                                Some(row.line),
+                                links_of(line).into_iter().map(|(r, ..)| r).collect(),
+                            );
                         }
                         let links = &links.1;
-                        let hits: Vec<(usize, usize, bool)> = if find_open { find.on_line(row.line).map(|(m, cur)| (m.start, m.end, cur)).collect() } else { Vec::new() };
+                        let hits: Vec<(usize, usize, bool)> = if find_open {
+                            find.on_line(row.line)
+                                .map(|(m, cur)| (m.start, m.end, cur))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let sel = selection.and_then(|s| s.cols_on(row.line, line.char_len()));
-                        let galley = ui.fonts_mut(|f| f.layout_job(row_job(line, row, links, &hits, sel, &style)));
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
-                        let origin = Pos2::new(rect.left() + 4.0, rect.top() + (row_h - galley.size().y) / 2.0);
+                        let galley = ui.fonts_mut(|f| {
+                            f.layout_job(row_job(line, row, links, &hits, sel, &style))
+                        });
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+                        let origin = Pos2::new(
+                            rect.left() + 4.0,
+                            rect.top() + (row_h - galley.size().y) / 2.0,
+                        );
                         // A selection that continues on the next line shows its line break.
-                        if row.end == line.char_len() && selection.is_some_and(|s| s.includes_break_after(row.line)) {
+                        if row.end == line.char_len()
+                            && selection.is_some_and(|s| s.includes_break_after(row.line))
+                        {
                             let x = origin.x + galley.size().x;
-                            ui.painter().rect_filled(Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(char_w * 0.5, row_h)), 0.0, style.selection);
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(x, rect.top()),
+                                    Vec2::new(char_w * 0.5, row_h),
+                                ),
+                                0.0,
+                                style.selection,
+                            );
                         }
                         ui.painter().galley(origin, galley.clone(), style.text);
-                        shown.push(ShownRow { row, rect, origin, galley });
+                        shown.push(ShownRow {
+                            row,
+                            rect,
+                            origin,
+                            galley,
+                        });
                     }
                     let resp = ui.interact(ui.clip_rect(), area_id, Sense::click_and_drag());
                     // Selecting past the top or bottom edge scrolls.
                     if resp.dragged_by(PointerButton::Primary) {
                         if let Some(p) = resp.interact_pointer_pos() {
                             let view = ui.clip_rect();
-                            let dy = if p.y < view.top() { row_h } else if p.y > view.bottom() { -row_h } else { 0.0 };
+                            let dy = if p.y < view.top() {
+                                row_h
+                            } else if p.y > view.bottom() {
+                                -row_h
+                            } else {
+                                0.0
+                            };
                             if dy != 0.0 {
                                 ui.scroll_with_delta(Vec2::new(0.0, dy));
                                 ui.ctx().request_repaint();
@@ -599,25 +869,44 @@ impl ConsoleView {
         }
         let pointer = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
         let (press, shift) = ui.input(|i| (i.pointer.press_origin(), i.modifiers.shift));
-        let chars_of = |line: usize| -> Vec<char> { buf.line(line).map(|l| l.text.chars().collect()).unwrap_or_default() };
+        let chars_of = |line: usize| -> Vec<char> {
+            buf.line(line)
+                .map(|l| l.text.chars().collect())
+                .unwrap_or_default()
+        };
         let span_at = |unit: SelectUnit, p: Pos2| {
             let (caret, cell) = hit_test(&shown, p)?;
-            let pos = if unit == SelectUnit::Char { caret } else { cell };
+            let pos = if unit == SelectUnit::Char {
+                caret
+            } else {
+                cell
+            };
             Some(unit_span(unit, pos, &chars_of(pos.line)))
         };
         let link_at = |p: Pos2| {
             let (_, cell) = hit_test(&shown, p)?;
             let line = buf.line(cell.line)?;
-            links_of(line).into_iter().find(|((a, b), ..)| cell.col >= *a && cell.col < *b).map(|(_, path, n)| (path, n))
+            links_of(line)
+                .into_iter()
+                .find(|((a, b), ..)| cell.col >= *a && cell.col < *b)
+                .map(|(_, path, n)| (path, n))
         };
         if let Some(p) = resp.hover_pos() {
-            let icon = if link_at(p).is_some() { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Text };
+            let icon = if link_at(p).is_some() {
+                egui::CursorIcon::PointingHand
+            } else {
+                egui::CursorIcon::Text
+            };
             ui.ctx().set_cursor_icon(icon);
         }
         if resp.triple_clicked() {
-            self.selection = pointer.and_then(|p| span_at(SelectUnit::Line, p)).map(|s| TextSelection::new(SelectUnit::Line, s));
+            self.selection = pointer
+                .and_then(|p| span_at(SelectUnit::Line, p))
+                .map(|s| TextSelection::new(SelectUnit::Line, s));
         } else if resp.double_clicked() {
-            self.selection = pointer.and_then(|p| span_at(SelectUnit::Word, p)).map(|s| TextSelection::new(SelectUnit::Word, s));
+            self.selection = pointer
+                .and_then(|p| span_at(SelectUnit::Word, p))
+                .map(|s| TextSelection::new(SelectUnit::Word, s));
         } else if resp.clicked() {
             match (self.selection.as_mut(), pointer) {
                 (Some(sel), Some(p)) if shift => {
@@ -633,7 +922,9 @@ impl ConsoleView {
                 }
             }
         } else if resp.drag_started_by(PointerButton::Primary) {
-            self.selection = press.and_then(|p| span_at(SelectUnit::Char, p)).map(|s| TextSelection::new(SelectUnit::Char, s));
+            self.selection = press
+                .and_then(|p| span_at(SelectUnit::Char, p))
+                .map(|s| TextSelection::new(SelectUnit::Char, s));
         }
         if resp.dragged_by(PointerButton::Primary) {
             if let (Some(sel), Some(p)) = (self.selection.as_mut(), pointer) {
@@ -648,7 +939,13 @@ impl ConsoleView {
         // Context menu.
         resp.context_menu(|ui| {
             let has_selection = self.selection.is_some_and(|s| !s.is_empty());
-            if ui.add_enabled(has_selection, egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+            if ui
+                .add_enabled(
+                    has_selection,
+                    egui::Button::new("Copy").shortcut_text("Ctrl+C"),
+                )
+                .clicked()
+            {
                 if let Some(text) = self.selected_text(buf) {
                     ui.ctx().copy_text(text);
                 }
@@ -658,12 +955,18 @@ impl ConsoleView {
                 ui.ctx().copy_text(buf.text());
                 ui.close();
             }
-            if ui.add(egui::Button::new("Select All").shortcut_text("Ctrl+A")).clicked() {
+            if ui
+                .add(egui::Button::new("Select All").shortcut_text("Ctrl+A"))
+                .clicked()
+            {
                 self.select_all(buf);
                 ui.close();
             }
             ui.separator();
-            if ui.add(egui::Button::new("Find…").shortcut_text("Ctrl+F")).clicked() {
+            if ui
+                .add(egui::Button::new("Find…").shortcut_text("Ctrl+F"))
+                .clicked()
+            {
                 self.open_find(buf);
                 ui.close();
             }
@@ -694,7 +997,10 @@ mod tests {
     fn wraps_lines_into_rows_of_the_given_width() {
         assert_eq!(wrap_spans(0, 4).collect::<Vec<_>>(), [(0, 0)]);
         assert_eq!(wrap_spans(4, 4).collect::<Vec<_>>(), [(0, 4)]);
-        assert_eq!(wrap_spans(9, 4).collect::<Vec<_>>(), [(0, 4), (4, 8), (8, 9)]);
+        assert_eq!(
+            wrap_spans(9, 4).collect::<Vec<_>>(),
+            [(0, 4), (4, 8), (8, 9)]
+        );
     }
 
     #[test]
@@ -703,12 +1009,30 @@ mod tests {
         b.push(Stdout, "abcdefghij\nxy");
         let mut idx = RowIndex::default();
         idx.sync(&b, Some(4));
-        let rows = |idx: &RowIndex, b: &ConsoleBuffer| (0..idx.len(b)).map(|i| idx.row(b, i).map(|r| (r.line, r.start, r.end))).collect::<Option<Vec<_>>>().unwrap();
-        assert_eq!(rows(&idx, &b), [(0, 0, 4), (0, 4, 8), (0, 8, 10), (1, 0, 2)]);
+        let rows = |idx: &RowIndex, b: &ConsoleBuffer| {
+            (0..idx.len(b))
+                .map(|i| idx.row(b, i).map(|r| (r.line, r.start, r.end)))
+                .collect::<Option<Vec<_>>>()
+                .unwrap()
+        };
+        assert_eq!(
+            rows(&idx, &b),
+            [(0, 0, 4), (0, 4, 8), (0, 8, 10), (1, 0, 2)]
+        );
         // The open last line grows: only it is wrapped again.
         b.push(Stdout, "zzzz\n\n");
         idx.sync(&b, Some(4));
-        assert_eq!(rows(&idx, &b), [(0, 0, 4), (0, 4, 8), (0, 8, 10), (1, 0, 4), (1, 4, 6), (2, 0, 0)]);
+        assert_eq!(
+            rows(&idx, &b),
+            [
+                (0, 0, 4),
+                (0, 4, 8),
+                (0, 8, 10),
+                (1, 0, 4),
+                (1, 4, 6),
+                (2, 0, 0)
+            ]
+        );
         assert_eq!(idx.row_of(&b, 1, 5), Some(4));
         // The cycle buffer drops line 0, and a new width re-wraps everything.
         b.push(Stdout, "end");
@@ -716,7 +1040,14 @@ mod tests {
         assert_eq!(rows(&idx, &b)[0], (1, 0, 4));
         idx.sync(&b, None);
         assert_eq!(idx.len(&b), 3);
-        assert_eq!(idx.row(&b, 0), Some(VisualRow { line: 1, start: 0, end: 6 }));
+        assert_eq!(
+            idx.row(&b, 0),
+            Some(VisualRow {
+                line: 1,
+                start: 0,
+                end: 6
+            })
+        );
         assert_eq!(idx.row_of(&b, 3, 0), Some(2));
         assert_eq!(idx.row_of(&b, 0, 0), None, "dropped line");
         assert_eq!(idx.max_chars, 6, "rebuilt from the lines still kept");
@@ -732,38 +1063,85 @@ mod tests {
         b.push(Stderr, "\r100% done");
         idx.sync(&b, Some(4));
         assert_eq!(rows(&idx, &b), [(0, 0, 4), (0, 4, 8), (0, 8, 9), (1, 0, 3)]);
-        let mut f = FindState { open: true, query: "done".into(), ..Default::default() };
+        let mut f = FindState {
+            open: true,
+            query: "done".into(),
+            ..Default::default()
+        };
         b.push(Stderr, "\r50%");
         f.sync(&b);
         assert_eq!(f.count(), 0);
         b.push(Stderr, "\rall done\n");
         f.sync(&b);
-        assert_eq!(f.count(), 1, "hits on the older line are found once it changes");
+        assert_eq!(
+            f.count(),
+            1,
+            "hits on the older line are found once it changes"
+        );
     }
 
     #[test]
     fn find_tracks_new_output_and_steps_around() {
-        assert_eq!(find_in_line("Error: error ERROR", "error", false), [(0, 5), (7, 12), (13, 18)]);
+        assert_eq!(
+            find_in_line("Error: error ERROR", "error", false),
+            [(0, 5), (7, 12), (13, 18)]
+        );
         assert_eq!(find_in_line("Error: error ERROR", "error", true), [(7, 12)]);
-        assert_eq!(find_in_line("ééé", "éé", true), [(0, 2)], "non-overlapping, character offsets");
+        assert_eq!(
+            find_in_line("ééé", "éé", true),
+            [(0, 2)],
+            "non-overlapping, character offsets"
+        );
         let mut b = buffer("one error\ntwo\nthree err");
-        let mut f = FindState { open: true, query: "err".into(), ..Default::default() };
+        let mut f = FindState {
+            open: true,
+            query: "err".into(),
+            ..Default::default()
+        };
         assert!(f.sync(&b), "first sync counts as a new query");
         assert_eq!(f.count(), 2);
         f.select_from(1);
-        assert_eq!(f.current(), Some(Match { line: 2, start: 6, end: 9 }));
+        assert_eq!(
+            f.current(),
+            Some(Match {
+                line: 2,
+                start: 6,
+                end: 9
+            })
+        );
         // More output: the open last line is searched again, the rest stays.
         b.push(Stdout, "or err\n");
         assert!(!f.sync(&b));
         assert_eq!(f.count(), 3);
-        assert_eq!(f.current(), Some(Match { line: 2, start: 6, end: 9 }), "current hit kept");
+        assert_eq!(
+            f.current(),
+            Some(Match {
+                line: 2,
+                start: 6,
+                end: 9
+            }),
+            "current hit kept"
+        );
         f.step(true);
-        assert_eq!(f.current().map(|m| (m.line, m.start)), Some((2, 12)), "in `three error err`");
+        assert_eq!(
+            f.current().map(|m| (m.line, m.start)),
+            Some((2, 12)),
+            "in `three error err`"
+        );
         f.step(true);
-        assert_eq!(f.current().map(|m| (m.line, m.start)), Some((0, 4)), "wraps around");
+        assert_eq!(
+            f.current().map(|m| (m.line, m.start)),
+            Some((0, 4)),
+            "wraps around"
+        );
         f.step(false);
         assert_eq!(f.current_index(), Some(2));
-        assert_eq!(f.on_line(2).map(|(m, cur)| (m.start, cur)).collect::<Vec<_>>(), [(6, false), (12, true)]);
+        assert_eq!(
+            f.on_line(2)
+                .map(|(m, cur)| (m.start, cur))
+                .collect::<Vec<_>>(),
+            [(6, false), (12, true)]
+        );
         f.case_sensitive = true;
         f.query = "ERR".into();
         assert!(f.sync(&b));
@@ -774,16 +1152,31 @@ mod tests {
     #[test]
     fn selected_text_spans_lines_and_ignores_soft_wraps() {
         let b = buffer("first line\nsecond\nthird line\n");
-        assert_eq!(text_between(&b, TextPos::new(0, 6), TextPos::new(2, 5)), "line\nsecond\nthird");
-        assert_eq!(text_between(&b, TextPos::new(1, 0), TextPos::new(1, usize::MAX)), "second");
+        assert_eq!(
+            text_between(&b, TextPos::new(0, 6), TextPos::new(2, 5)),
+            "line\nsecond\nthird"
+        );
+        assert_eq!(
+            text_between(&b, TextPos::new(1, 0), TextPos::new(1, usize::MAX)),
+            "second"
+        );
         assert_eq!(text_between(&b, TextPos::new(2, 3), TextPos::new(2, 3)), "");
         let mut view = ConsoleView::default();
         view.select_all(&b);
-        assert_eq!(view.selected_text(&b).as_deref(), Some("first line\nsecond\nthird line"));
-        view.selection = Some(TextSelection::new(SelectUnit::Char, (TextPos::new(2, 0), TextPos::new(2, 5))));
+        assert_eq!(
+            view.selected_text(&b).as_deref(),
+            Some("first line\nsecond\nthird line")
+        );
+        view.selection = Some(TextSelection::new(
+            SelectUnit::Char,
+            (TextPos::new(2, 0), TextPos::new(2, 5)),
+        ));
         view.open_find(&b);
         assert!(view.find.open);
-        assert_eq!(view.find.query, "third", "a one-line selection seeds the search");
+        assert_eq!(
+            view.find.query, "third",
+            "a one-line selection seeds the search"
+        );
     }
 
     #[test]
@@ -794,19 +1187,43 @@ mod tests {
         let links: Vec<(usize, usize)> = links_of(line).into_iter().map(|(r, ..)| r).collect();
         assert_eq!(links, [(2, 26)]);
         let st = RowStyle::new(&UiTheme::dark(), FontId::monospace(13.0));
-        let row = VisualRow { line: 0, start: 0, end: line.char_len() };
+        let row = VisualRow {
+            line: 0,
+            start: 0,
+            end: line.char_len(),
+        };
         let job = row_job(line, row, &links, &[(28, 30, true)], Some((0, 4)), &st);
         assert_eq!(job.text, line.text);
-        let section = |byte: usize| job.sections.iter().find(|s| s.byte_range.contains(&egui::text::ByteIndex(byte))).unwrap();
+        let section = |byte: usize| {
+            job.sections
+                .iter()
+                .find(|s| s.byte_range.contains(&egui::text::ByteIndex(byte)))
+                .unwrap()
+        };
         assert_eq!(section(0).format.background, st.selection);
-        assert_eq!(section(3).format.background, st.selection, "the selection wins over the link");
+        assert_eq!(
+            section(3).format.background,
+            st.selection,
+            "the selection wins over the link"
+        );
         assert_eq!(section(10).format.color, st.link);
         assert!(section(10).format.underline.width > 0.0);
         assert_eq!(section(28).format.background, st.current_hit);
         assert_eq!(section(35).format.color, st.stderr);
         assert_eq!(section(35).format.background, Color32::TRANSPARENT);
         // A wrapped row lays out only its own characters.
-        let job = row_job(line, VisualRow { line: 0, start: 7, end: 17 }, &links, &[], None, &st);
+        let job = row_job(
+            line,
+            VisualRow {
+                line: 0,
+                start: 7,
+                end: 17,
+            },
+            &links,
+            &[],
+            None,
+            &st,
+        );
         assert_eq!(job.text, "\"/tmp/a.py");
     }
 }

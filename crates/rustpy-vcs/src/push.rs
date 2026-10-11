@@ -69,15 +69,29 @@ fn push_refspec_dest(spec: &str, branch: &str) -> Option<String> {
         return None;
     }
     let local = format!("refs/heads/{branch}");
-    let full = |s: &str| if s.starts_with("refs/") { s.to_string() } else { format!("refs/heads/{s}") };
+    let full = |s: &str| {
+        if s.starts_with("refs/") {
+            s.to_string()
+        } else {
+            format!("refs/heads/{s}")
+        }
+    };
     let (src, dst) = spec.split_once(':').unwrap_or((spec, ""));
     if src.is_empty() {
         // `:` pushes the branches both sides have under the same name;
         // `:dst` deletes `dst`.
         return dst.is_empty().then_some(local);
     }
-    let src = if matches!(src, "HEAD" | "@") { local.clone() } else { full(src) };
-    let dst = if dst.is_empty() { src.clone() } else { full(dst) };
+    let src = if matches!(src, "HEAD" | "@") {
+        local.clone()
+    } else {
+        full(src)
+    };
+    let dst = if dst.is_empty() {
+        src.clone()
+    } else {
+        full(dst)
+    };
     match (src.split_once('*'), dst.split_once('*')) {
         (Some((src_pre, src_post)), Some((dst_pre, dst_post))) => {
             let middle = local.strip_prefix(src_pre)?.strip_suffix(src_post)?;
@@ -98,13 +112,33 @@ fn push_refspec_dest(spec: &str, branch: &str) -> Option<String> {
 /// push, or the push would go to another name, `confirm` says why.
 fn resolve_push_target(local: &str, cfg: &PushConfig) -> PushTarget {
     let is_remote = |r: &str| cfg.remotes.iter().any(|x| x == r);
-    let upstream = cfg.upstream.as_ref().filter(|(r, _)| is_remote(r)).and_then(|(r, merge)| merge.strip_prefix("refs/heads/").map(|b| (r.clone(), b.to_string())));
-    let fallback = upstream.as_ref().map(|(r, _)| r.clone()).or_else(|| match cfg.remotes.as_slice() {
-        [only] => Some(only.clone()),
-        all => all.iter().find(|r| *r == "origin").or(all.first()).cloned(),
-    });
+    let upstream = cfg
+        .upstream
+        .as_ref()
+        .filter(|(r, _)| is_remote(r))
+        .and_then(|(r, merge)| {
+            merge
+                .strip_prefix("refs/heads/")
+                .map(|b| (r.clone(), b.to_string()))
+        });
+    let fallback =
+        upstream
+            .as_ref()
+            .map(|(r, _)| r.clone())
+            .or_else(|| match cfg.remotes.as_slice() {
+                [only] => Some(only.clone()),
+                all => all.iter().find(|r| *r == "origin").or(all.first()).cloned(),
+            });
     let mut confirm: Option<String> = None;
-    let configured = cfg.branch_push_remote.as_ref().map(|r| (format!("branch.{local}.pushRemote"), r)).or_else(|| cfg.push_default_remote.as_ref().map(|r| ("remote.pushDefault".to_string(), r)));
+    let configured = cfg
+        .branch_push_remote
+        .as_ref()
+        .map(|r| (format!("branch.{local}.pushRemote"), r))
+        .or_else(|| {
+            cfg.push_default_remote
+                .as_ref()
+                .map(|r| ("remote.pushDefault".to_string(), r))
+        });
     let remote = match configured {
         Some((_, r)) if is_remote(r) => Some(r.clone()),
         Some((key, r)) => {
@@ -113,16 +147,29 @@ fn resolve_push_target(local: &str, cfg: &PushConfig) -> PushTarget {
         }
         // Several remotes, none of them origin: git has no push destination,
         // so the first one is only proposed.
-        None if upstream.is_none() && cfg.remotes.len() > 1 && !cfg.remotes.iter().any(|r| r == "origin") => {
+        None if upstream.is_none()
+            && cfg.remotes.len() > 1
+            && !cfg.remotes.iter().any(|r| r == "origin") =>
+        {
             confirm = Some(format!("{local} has no upstream and no remote is the default: choose the remote to push to"));
             fallback
         }
         None => fallback,
     };
     let Some(remote) = remote else {
-        return PushTarget { local_branch: local.to_string(), remote: None, remote_branch: local.to_string(), upstream, confirm };
+        return PushTarget {
+            local_branch: local.to_string(),
+            remote: None,
+            remote_branch: local.to_string(),
+            upstream,
+            confirm,
+        };
     };
-    let specs = cfg.push_refspecs.iter().find(|(r, specs)| *r == remote && !specs.is_empty()).map(|(_, specs)| specs);
+    let specs = cfg
+        .push_refspecs
+        .iter()
+        .find(|(r, specs)| *r == remote && !specs.is_empty())
+        .map(|(_, specs)| specs);
     let (remote_branch, why) = match specs {
         Some(specs) => match specs.iter().find_map(|s| push_refspec_dest(s, local)) {
             Some(dest) => match dest.strip_prefix("refs/heads/") {
@@ -147,8 +194,18 @@ fn resolve_push_target(local: &str, cfg: &PushConfig) -> PushTarget {
             },
         },
     };
-    let confirm = confirm.or(why).or_else(|| (remote_branch != local).then(|| format!("{local} is pushed to {remote}/{remote_branch}, a branch with another name")));
-    PushTarget { local_branch: local.to_string(), remote: Some(remote), remote_branch, upstream, confirm }
+    let confirm = confirm.or(why).or_else(|| {
+        (remote_branch != local).then(|| {
+            format!("{local} is pushed to {remote}/{remote_branch}, a branch with another name")
+        })
+    });
+    PushTarget {
+        local_branch: local.to_string(),
+        remote: Some(remote),
+        remote_branch,
+        upstream,
+        confirm,
+    }
 }
 
 /// "Push tags" in the Push dialog.
@@ -187,13 +244,24 @@ pub struct PushRequest {
 impl PushRequest {
     /// The default push of `target` (`None` without a remote).
     pub fn from_target(target: &PushTarget) -> Option<PushRequest> {
-        Some(PushRequest { local_branch: target.local_branch.clone(), remote: target.remote.clone()?, remote_branch: target.remote_branch.clone(), set_upstream: !target.has_upstream(), force_with_lease: false, tags: PushTags::None })
+        Some(PushRequest {
+            local_branch: target.local_branch.clone(),
+            remote: target.remote.clone()?,
+            remote_branch: target.remote_branch.clone(),
+            set_upstream: !target.has_upstream(),
+            force_with_lease: false,
+            tags: PushTags::None,
+        })
     }
 
     /// `git push` arguments. The refspec names both branches, so the push
     /// works without an upstream and whatever `push.default` says.
     pub fn args(&self) -> Vec<String> {
-        let mut a = vec!["push".to_string(), "--porcelain".into(), "--progress".into()];
+        let mut a = vec![
+            "push".to_string(),
+            "--porcelain".into(),
+            "--progress".into(),
+        ];
         if self.set_upstream {
             a.push("--set-upstream".into());
         }
@@ -206,7 +274,10 @@ impl PushRequest {
             PushTags::All => a.push("--tags".into()),
         }
         a.push(self.remote.clone());
-        a.push(format!("refs/heads/{}:refs/heads/{}", self.local_branch, self.remote_branch));
+        a.push(format!(
+            "refs/heads/{}:refs/heads/{}",
+            self.local_branch, self.remote_branch
+        ));
         a
     }
 
@@ -263,23 +334,37 @@ pub fn parse_push_porcelain(output: &str) -> Vec<PushedRef> {
     let mut out = Vec::new();
     for line in output.lines() {
         let mut chars = line.chars();
-        let (Some(flag), Some('\t')) = (chars.next(), chars.next()) else { continue };
+        let (Some(flag), Some('\t')) = (chars.next(), chars.next()) else {
+            continue;
+        };
         if !" +-*!=".contains(flag) {
             continue;
         }
         let rest = &line[2..];
         let (refs, summary) = rest.split_once('\t').unwrap_or((rest, ""));
         let (from, to) = refs.split_once(':').unwrap_or(("", refs));
-        out.push(PushedRef { flag, from: from.to_string(), to: to.to_string(), summary: summary.trim().to_string() });
+        out.push(PushedRef {
+            flag,
+            from: from.to_string(),
+            to: to.to_string(),
+            summary: summary.trim().to_string(),
+        });
     }
     out
 }
 
 /// One-line result of a push for the status bar.
-pub fn push_result_message(req: &PushRequest, success: bool, output: &str, commits: Option<usize>) -> String {
+pub fn push_result_message(
+    req: &PushRequest,
+    success: bool,
+    output: &str,
+    commits: Option<usize>,
+) -> String {
     let refs = parse_push_porcelain(output);
     let target = req.target_label();
-    let mine = refs.iter().find(|r| r.to == format!("refs/heads/{}", req.remote_branch));
+    let mine = refs
+        .iter()
+        .find(|r| r.to == format!("refs/heads/{}", req.remote_branch));
     if let Some(r) = mine.filter(|r| r.rejected()) {
         let hint = if r.summary.contains("fetch first") || r.summary.contains("non-fast-forward") {
             ": the remote has commits you do not have. Update the project, then push again"
@@ -288,17 +373,47 @@ pub fn push_result_message(req: &PushRequest, success: bool, output: &str, commi
         } else {
             ""
         };
-        return format!("Push to {target} rejected ({}){hint}", rejection_reason(&r.summary));
+        return format!(
+            "Push to {target} rejected ({}){hint}",
+            rejection_reason(&r.summary)
+        );
     }
     if !success {
         // `fatal:` explains more than the closing "error: failed to push some refs".
-        let last = |prefix: &str| output.lines().rev().map(str::trim).find(|l| l.starts_with(prefix));
-        let line = last("fatal:").or_else(|| last("ERROR:")).or_else(|| last("error:")).or_else(|| output.lines().rev().map(str::trim).find(|l| !l.is_empty() && *l != "Done")).unwrap_or("git push failed");
-        return format!("Push to {target} failed: {}", crate::job::describe_failure(line));
+        let last = |prefix: &str| {
+            output
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| l.starts_with(prefix))
+        };
+        let line = last("fatal:")
+            .or_else(|| last("ERROR:"))
+            .or_else(|| last("error:"))
+            .or_else(|| {
+                output
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && *l != "Done")
+            })
+            .unwrap_or("git push failed");
+        return format!(
+            "Push to {target} failed: {}",
+            crate::job::describe_failure(line)
+        );
     }
     match mine.map(|r| r.flag) {
         Some('=') => format!("Everything up to date on {target}"),
-        Some('*') => format!("Pushed {} to new branch {target}{}", commit_count(commits), if req.set_upstream { " (now tracked)" } else { "" }),
+        Some('*') => format!(
+            "Pushed {} to new branch {target}{}",
+            commit_count(commits),
+            if req.set_upstream {
+                " (now tracked)"
+            } else {
+                ""
+            }
+        ),
         Some('+') => format!("Force-pushed {} to {target}", commit_count(commits)),
         _ => format!("Pushed {} to {target}", commit_count(commits)),
     }
@@ -331,20 +446,47 @@ impl GitRepo {
             return None;
         }
         let local_branch = head.shorthand().ok()?.to_string();
-        Some(resolve_push_target(&local_branch, &self.push_config(&local_branch)))
+        Some(resolve_push_target(
+            &local_branch,
+            &self.push_config(&local_branch),
+        ))
     }
 
     fn push_config(&self, branch: &str) -> PushConfig {
         let refname = format!("refs/heads/{branch}");
-        let upstream_remote = self.repo.branch_upstream_remote(&refname).ok().and_then(|b| b.as_str().ok().map(str::to_owned));
-        let upstream_merge = self.repo.branch_upstream_merge(&refname).ok().and_then(|b| b.as_str().ok().map(str::to_owned));
+        let upstream_remote = self
+            .repo
+            .branch_upstream_remote(&refname)
+            .ok()
+            .and_then(|b| b.as_str().ok().map(str::to_owned));
+        let upstream_merge = self
+            .repo
+            .branch_upstream_merge(&refname)
+            .ok()
+            .and_then(|b| b.as_str().ok().map(str::to_owned));
         let config = self.repo.config().ok();
-        let get = |key: &str| config.as_ref().and_then(|c| c.get_string(key).ok()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let get = |key: &str| {
+            config
+                .as_ref()
+                .and_then(|c| c.get_string(key).ok())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
         let remotes = self.remotes();
         let push_refspecs = remotes
             .iter()
             .filter_map(|r| {
-                let specs: Vec<String> = self.repo.find_remote(r).ok()?.push_refspecs().ok()?.iter().flatten().flatten().map(str::to_owned).collect();
+                let specs: Vec<String> = self
+                    .repo
+                    .find_remote(r)
+                    .ok()?
+                    .push_refspecs()
+                    .ok()?
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .map(str::to_owned)
+                    .collect();
                 (!specs.is_empty()).then(|| (r.clone(), specs))
             })
             .collect();
@@ -360,19 +502,38 @@ impl GitRepo {
 
     /// Whether `remote` has `branch` (as far as the last fetch knows).
     pub fn remote_branch_exists(&self, remote: &str, branch: &str) -> bool {
-        self.repo.find_branch(&format!("{remote}/{branch}"), BranchType::Remote).is_ok()
+        self.repo
+            .find_branch(&format!("{remote}/{branch}"), BranchType::Remote)
+            .is_ok()
     }
 
     /// Commits a push of `local_branch` to `remote`/`remote_branch` sends:
     /// those not on the remote-tracking branch, or, for a new branch, not on
     /// any branch of that remote. Newest first, at most `limit`; the flag
     /// says whether more were left out.
-    pub fn outgoing_commits(&self, local_branch: &str, remote: &str, remote_branch: &str, limit: usize) -> anyhow::Result<(Vec<CommitInfo>, bool)> {
-        let tip = self.repo.find_branch(local_branch, BranchType::Local).map_err(|_| anyhow!("no local branch '{local_branch}'"))?.get().peel_to_commit()?.id();
+    pub fn outgoing_commits(
+        &self,
+        local_branch: &str,
+        remote: &str,
+        remote_branch: &str,
+        limit: usize,
+    ) -> anyhow::Result<(Vec<CommitInfo>, bool)> {
+        let tip = self
+            .repo
+            .find_branch(local_branch, BranchType::Local)
+            .map_err(|_| anyhow!("no local branch '{local_branch}'"))?
+            .get()
+            .peel_to_commit()?
+            .id();
         let mut walk = self.repo.revwalk()?;
         walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
         walk.push(tip)?;
-        match self.repo.find_branch(&format!("{remote}/{remote_branch}"), BranchType::Remote).ok().and_then(|b| b.get().target()) {
+        match self
+            .repo
+            .find_branch(&format!("{remote}/{remote_branch}"), BranchType::Remote)
+            .ok()
+            .and_then(|b| b.get().target())
+        {
             Some(oid) => walk.hide(oid)?,
             None => {
                 let prefix = format!("refs/remotes/{remote}/");
@@ -416,14 +577,22 @@ impl GitRepo {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git set remote url")?;
         let url = url.trim();
         check_remote_url(url)?;
-        self.repo.find_remote(name).map_err(|_| anyhow!("no remote '{name}'"))?;
+        self.repo
+            .find_remote(name)
+            .map_err(|_| anyhow!("no remote '{name}'"))?;
         self.repo.remote_set_url(name, url)?;
         Ok(())
     }
 
     /// The separate push URL of a remote (`remote.<name>.pushurl`), if any.
     pub fn remote_push_url(&self, name: &str) -> Option<String> {
-        self.repo.find_remote(name).ok()?.pushurl().ok().flatten().map(str::to_owned)
+        self.repo
+            .find_remote(name)
+            .ok()?
+            .pushurl()
+            .ok()
+            .flatten()
+            .map(str::to_owned)
     }
 
     /// Manage Remotes › Edit › Save: renames the remote `original` to `name`
@@ -432,7 +601,13 @@ impl GitRepo {
     pub fn update_remote(&self, original: &str, name: &str, url: &str) -> anyhow::Result<bool> {
         let _operation = crate::RepositoryOperation::enter(&self.root, "Git update remote")?;
         let (name, url) = (name.trim(), url.trim());
-        let current = self.repo.find_remote(original).map_err(|_| anyhow!("no remote '{original}'"))?.url().ok().map(str::to_owned);
+        let current = self
+            .repo
+            .find_remote(original)
+            .map_err(|_| anyhow!("no remote '{original}'"))?
+            .url()
+            .ok()
+            .map(str::to_owned);
         // Checked before the rename, so a bad URL changes nothing.
         check_remote_url(url)?;
         let renamed = name != original;
@@ -487,13 +662,29 @@ mod tests {
     use std::path::Path;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").args(args).current_dir(dir).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@e").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@e").env("GIT_TERMINAL_PROMPT", "0").output().expect("git runs");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@e")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@e")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     fn has_git() -> bool {
-        std::process::Command::new("git").arg("--version").output().is_ok()
+        std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok()
     }
 
     /// A work tree with one commit on `main` and an empty bare `origin`.
@@ -525,12 +716,21 @@ mod tests {
     /// Where a plain `git push` would send the current branch: `(remote
     /// URL, destination ref)`, or `None` when git refuses to push.
     fn git_would_push(work: &Path) -> Option<(String, String)> {
-        let out = std::process::Command::new("git").args(["push", "--dry-run", "--porcelain"]).current_dir(work).env("GIT_TERMINAL_PROMPT", "0").output().expect("git runs");
+        let out = std::process::Command::new("git")
+            .args(["push", "--dry-run", "--porcelain"])
+            .current_dir(work)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .expect("git runs");
         if !out.status.success() {
             return None;
         }
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let url = text.lines().find_map(|l| l.strip_prefix("To "))?.trim().to_string();
+        let url = text
+            .lines()
+            .find_map(|l| l.strip_prefix("To "))?
+            .trim()
+            .to_string();
         Some((url, parse_push_porcelain(&text).into_iter().next()?.to))
     }
 
@@ -545,19 +745,33 @@ mod tests {
         git(&work, &["config", "push.default", "simple"]);
         git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
         git(&work, &["push", "-q", "-u", "origin", "main"]);
-        git(&work, &["checkout", "-q", "-b", "feature", "--track", "origin/main"]);
+        git(
+            &work,
+            &["checkout", "-q", "-b", "feature", "--track", "origin/main"],
+        );
         commit(&work, "f.txt", "feature work");
         let target = || GitRepo::discover(&work).unwrap().push_target().unwrap();
         let t = target();
         assert_eq!(t.upstream, Some(("origin".to_string(), "main".to_string())));
         // Not straight to main: the dialog confirms, proposing the local name.
         assert!(!t.is_direct(), "{t:?}");
-        assert!(t.confirm.as_deref().is_some_and(|c| c.starts_with("feature tracks origin/main, which has another name")), "{t:?}");
-        assert_eq!((t.remote.as_deref(), t.remote_branch.as_str()), (Some("origin"), "feature"));
+        assert!(
+            t.confirm.as_deref().is_some_and(
+                |c| c.starts_with("feature tracks origin/main, which has another name")
+            ),
+            "{t:?}"
+        );
+        assert_eq!(
+            (t.remote.as_deref(), t.remote_branch.as_str()),
+            (Some("origin"), "feature")
+        );
         assert_eq!(git_would_push(&work), None, "plain git push refuses it too");
         // Pushing the proposed target creates origin/feature; main is untouched.
         let req = PushRequest::from_target(&t).unwrap();
-        assert_eq!(req.args().last().map(String::as_str), Some("refs/heads/feature:refs/heads/feature"));
+        assert_eq!(
+            req.args().last().map(String::as_str),
+            Some("refs/heads/feature:refs/heads/feature")
+        );
         let (ok, output) = run(&work, &req);
         assert!(ok, "{output}");
         assert!(!git(&bare, &["log", "--format=%s", "main"]).contains("feature work"));
@@ -568,7 +782,10 @@ mod tests {
         let t = target();
         assert_eq!(t.remote_branch, "main");
         assert!(!t.is_direct(), "{t:?}");
-        assert_eq!(git_would_push(&work).map(|(_, to)| to).as_deref(), Some("refs/heads/main"));
+        assert_eq!(
+            git_would_push(&work).map(|(_, to)| to).as_deref(),
+            Some("refs/heads/main")
+        );
         // A branch tracking its own name is pushed at once.
         git(&work, &["config", "push.default", "simple"]);
         git(&work, &["checkout", "-q", "main"]);
@@ -595,9 +812,16 @@ mod tests {
         // remote.pushDefault: pushes go to the fork, the upstream stays origin/main.
         git(&work, &["config", "remote.pushDefault", "fork"]);
         let t = target();
-        assert_eq!((t.remote.as_deref(), t.remote_branch.as_str(), t.is_direct()), (Some("fork"), "main", true), "{t:?}");
+        assert_eq!(
+            (t.remote.as_deref(), t.remote_branch.as_str(), t.is_direct()),
+            (Some("fork"), "main", true),
+            "{t:?}"
+        );
         assert_eq!(t.upstream, Some(("origin".to_string(), "main".to_string())));
-        assert_eq!(git_would_push(&work), Some((fork.display().to_string(), "refs/heads/main".to_string())));
+        assert_eq!(
+            git_would_push(&work),
+            Some((fork.display().to_string(), "refs/heads/main".to_string()))
+        );
         let req = PushRequest::from_target(&t).unwrap();
         assert!(!req.set_upstream);
         let (ok, output) = run(&work, &req);
@@ -607,13 +831,30 @@ mod tests {
         // branch.<name>.pushRemote wins over remote.pushDefault.
         git(&work, &["config", "branch.main.pushRemote", "origin"]);
         assert_eq!(target().remote.as_deref(), Some("origin"));
-        assert_eq!(git_would_push(&work).map(|(url, _)| url), Some(bare.display().to_string()));
+        assert_eq!(
+            git_would_push(&work).map(|(url, _)| url),
+            Some(bare.display().to_string())
+        );
         git(&work, &["config", "--unset", "branch.main.pushRemote"]);
         // remote.<name>.push maps the branch (to another name: confirmed).
-        git(&work, &["config", "remote.fork.push", "refs/heads/*:refs/heads/mirror/*"]);
+        git(
+            &work,
+            &[
+                "config",
+                "remote.fork.push",
+                "refs/heads/*:refs/heads/mirror/*",
+            ],
+        );
         let t = target();
-        assert_eq!((t.remote.as_deref(), t.remote_branch.as_str(), t.is_direct()), (Some("fork"), "mirror/main", false), "{t:?}");
-        assert_eq!(git_would_push(&work).map(|(_, to)| to).as_deref(), Some("refs/heads/mirror/main"));
+        assert_eq!(
+            (t.remote.as_deref(), t.remote_branch.as_str(), t.is_direct()),
+            (Some("fork"), "mirror/main", false),
+            "{t:?}"
+        );
+        assert_eq!(
+            git_would_push(&work).map(|(_, to)| to).as_deref(),
+            Some("refs/heads/mirror/main")
+        );
         git(&work, &["config", "--unset", "remote.fork.push"]);
         // push.default = nothing: git pushes nothing without a refspec.
         git(&work, &["config", "push.default", "nothing"]);
@@ -623,21 +864,55 @@ mod tests {
         git(&work, &["config", "push.default", "simple"]);
         git(&work, &["config", "remote.pushDefault", "gone"]);
         let t = target();
-        assert!(!t.is_direct() && t.confirm.as_deref().is_some_and(|c| c.contains("remote.pushDefault names 'gone'")), "{t:?}");
+        assert!(
+            !t.is_direct()
+                && t.confirm
+                    .as_deref()
+                    .is_some_and(|c| c.contains("remote.pushDefault names 'gone'")),
+            "{t:?}"
+        );
     }
 
     #[test]
     fn push_refspecs_map_the_local_branch() {
-        assert_eq!(push_refspec_dest("refs/heads/*:refs/heads/me/*", "f").as_deref(), Some("refs/heads/me/f"));
-        assert_eq!(push_refspec_dest("+refs/heads/main:refs/heads/trunk", "main").as_deref(), Some("refs/heads/trunk"));
-        assert_eq!(push_refspec_dest("refs/heads/main:refs/heads/trunk", "dev"), None);
-        assert_eq!(push_refspec_dest("HEAD:refs/for/main", "dev").as_deref(), Some("refs/for/main"));
-        assert_eq!(push_refspec_dest("dev", "dev").as_deref(), Some("refs/heads/dev"));
-        assert_eq!(push_refspec_dest("HEAD", "dev").as_deref(), Some("refs/heads/dev"));
-        assert_eq!(push_refspec_dest("dev:review", "dev").as_deref(), Some("refs/heads/review"));
-        assert_eq!(push_refspec_dest(":", "dev").as_deref(), Some("refs/heads/dev"));
+        assert_eq!(
+            push_refspec_dest("refs/heads/*:refs/heads/me/*", "f").as_deref(),
+            Some("refs/heads/me/f")
+        );
+        assert_eq!(
+            push_refspec_dest("+refs/heads/main:refs/heads/trunk", "main").as_deref(),
+            Some("refs/heads/trunk")
+        );
+        assert_eq!(
+            push_refspec_dest("refs/heads/main:refs/heads/trunk", "dev"),
+            None
+        );
+        assert_eq!(
+            push_refspec_dest("HEAD:refs/for/main", "dev").as_deref(),
+            Some("refs/for/main")
+        );
+        assert_eq!(
+            push_refspec_dest("dev", "dev").as_deref(),
+            Some("refs/heads/dev")
+        );
+        assert_eq!(
+            push_refspec_dest("HEAD", "dev").as_deref(),
+            Some("refs/heads/dev")
+        );
+        assert_eq!(
+            push_refspec_dest("dev:review", "dev").as_deref(),
+            Some("refs/heads/review")
+        );
+        assert_eq!(
+            push_refspec_dest(":", "dev").as_deref(),
+            Some("refs/heads/dev")
+        );
         assert_eq!(push_refspec_dest(":gone", "dev"), None, "a deletion");
-        assert_eq!(push_refspec_dest("^refs/heads/dev", "dev"), None, "a negative refspec");
+        assert_eq!(
+            push_refspec_dest("^refs/heads/dev", "dev"),
+            None,
+            "a negative refspec"
+        );
     }
 
     #[test]
@@ -648,34 +923,132 @@ mod tests {
         let t = resolve_push_target("main", &PushConfig::default());
         assert!(t.remote.is_none() && !t.is_direct());
         // Without an upstream: the only remote, else origin, under the local name.
-        let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["upstream"]), ..Default::default() });
-        assert_eq!((t.remote.as_deref(), t.remote_branch.as_str(), t.is_direct()), (Some("upstream"), "dev", true));
-        let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["fork", "origin"]), ..Default::default() });
+        let t = resolve_push_target(
+            "dev",
+            &PushConfig {
+                remotes: remotes(&["upstream"]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (t.remote.as_deref(), t.remote_branch.as_str(), t.is_direct()),
+            (Some("upstream"), "dev", true)
+        );
+        let t = resolve_push_target(
+            "dev",
+            &PushConfig {
+                remotes: remotes(&["fork", "origin"]),
+                ..Default::default()
+            },
+        );
         assert_eq!((t.remote.as_deref(), t.is_direct()), (Some("origin"), true));
         // Several remotes, none of them origin: git has no push destination,
         // so the first one is only proposed in the dialog.
-        let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["fork", "upstream"]), ..Default::default() });
+        let t = resolve_push_target(
+            "dev",
+            &PushConfig {
+                remotes: remotes(&["fork", "upstream"]),
+                ..Default::default()
+            },
+        );
         assert_eq!(t.remote.as_deref(), Some("fork"));
-        assert!(!t.is_direct() && t.confirm.as_deref().unwrap().contains("no remote is the default"), "{t:?}");
-        let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["fork", "upstream"]), push_default_remote: Some("upstream".into()), ..Default::default() });
-        assert_eq!((t.remote.as_deref(), t.is_direct()), (Some("upstream"), true));
+        assert!(
+            !t.is_direct()
+                && t.confirm
+                    .as_deref()
+                    .unwrap()
+                    .contains("no remote is the default"),
+            "{t:?}"
+        );
+        let t = resolve_push_target(
+            "dev",
+            &PushConfig {
+                remotes: remotes(&["fork", "upstream"]),
+                push_default_remote: Some("upstream".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (t.remote.as_deref(), t.is_direct()),
+            (Some("upstream"), true)
+        );
         // An upstream on a removed remote is no upstream.
-        let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["origin"]), upstream: up("old", "dev"), ..Default::default() });
+        let t = resolve_push_target(
+            "dev",
+            &PushConfig {
+                remotes: remotes(&["origin"]),
+                upstream: up("old", "dev"),
+                ..Default::default()
+            },
+        );
         assert_eq!((t.upstream, t.remote.as_deref()), (None, Some("origin")));
         // current / matching: the local name, whatever the upstream is called.
         for mode in ["current", "matching", "Current"] {
-            let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["origin"]), upstream: up("origin", "main"), push_default: Some(mode.into()), ..Default::default() });
-            assert_eq!((t.remote_branch.as_str(), t.is_direct()), ("dev", true), "{mode}");
+            let t = resolve_push_target(
+                "dev",
+                &PushConfig {
+                    remotes: remotes(&["origin"]),
+                    upstream: up("origin", "main"),
+                    push_default: Some(mode.into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                (t.remote_branch.as_str(), t.is_direct()),
+                ("dev", true),
+                "{mode}"
+            );
         }
         // simple, triangular (pushing to another remote than the upstream's): the local name.
-        let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["origin", "fork"]), upstream: up("origin", "main"), push_default_remote: Some("fork".into()), ..Default::default() });
-        assert_eq!((t.remote.as_deref(), t.remote_branch.as_str(), t.is_direct()), (Some("fork"), "dev", true));
+        let t = resolve_push_target(
+            "dev",
+            &PushConfig {
+                remotes: remotes(&["origin", "fork"]),
+                upstream: up("origin", "main"),
+                push_default_remote: Some("fork".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (t.remote.as_deref(), t.remote_branch.as_str(), t.is_direct()),
+            (Some("fork"), "dev", true)
+        );
         // upstream, triangular: git refuses.
-        let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["origin", "fork"]), upstream: up("origin", "main"), push_default_remote: Some("fork".into()), push_default: Some("upstream".into()), ..Default::default() });
-        assert!(!t.is_direct() && t.confirm.as_deref().unwrap().contains("not a branch of fork"), "{t:?}");
+        let t = resolve_push_target(
+            "dev",
+            &PushConfig {
+                remotes: remotes(&["origin", "fork"]),
+                upstream: up("origin", "main"),
+                push_default_remote: Some("fork".into()),
+                push_default: Some("upstream".into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            !t.is_direct()
+                && t.confirm
+                    .as_deref()
+                    .unwrap()
+                    .contains("not a branch of fork"),
+            "{t:?}"
+        );
         // A push refspec to something that is not a branch (Gerrit).
-        let t = resolve_push_target("dev", &PushConfig { remotes: remotes(&["origin"]), push_refspecs: vec![("origin".into(), vec!["HEAD:refs/for/main".into()])], ..Default::default() });
-        assert!(!t.is_direct() && t.confirm.as_deref().unwrap().contains("refs/for/main, which is not a branch"), "{t:?}");
+        let t = resolve_push_target(
+            "dev",
+            &PushConfig {
+                remotes: remotes(&["origin"]),
+                push_refspecs: vec![("origin".into(), vec!["HEAD:refs/for/main".into()])],
+                ..Default::default()
+            },
+        );
+        assert!(
+            !t.is_direct()
+                && t.confirm
+                    .as_deref()
+                    .unwrap()
+                    .contains("refs/for/main, which is not a branch"),
+            "{t:?}"
+        );
     }
 
     /// Review: Manage Remotes › Edit › Save overwrote a separate push URL
@@ -684,21 +1057,51 @@ mod tests {
     fn saving_a_remote_keeps_a_separate_push_url() {
         let dir = tempfile::tempdir().unwrap();
         let repo = GitRepo::init(dir.path()).unwrap();
-        repo.add_remote_checked("origin", "https://github.com/me/repo.git").unwrap();
-        repo.repo.remote_set_pushurl("origin", Some("git@github.com:me/repo.git")).unwrap();
-        let fetch_url = |name: &str| repo.remotes_with_urls().unwrap().into_iter().find(|(n, _)| n == name).map(|(_, u)| u);
+        repo.add_remote_checked("origin", "https://github.com/me/repo.git")
+            .unwrap();
+        repo.repo
+            .remote_set_pushurl("origin", Some("git@github.com:me/repo.git"))
+            .unwrap();
+        let fetch_url = |name: &str| {
+            repo.remotes_with_urls()
+                .unwrap()
+                .into_iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, u)| u)
+        };
         // Saved unchanged: nothing is written.
-        assert!(!repo.update_remote("origin", "origin", "https://github.com/me/repo.git").unwrap());
-        assert_eq!(repo.remote_push_url("origin").as_deref(), Some("git@github.com:me/repo.git"));
+        assert!(!repo
+            .update_remote("origin", "origin", "https://github.com/me/repo.git")
+            .unwrap());
+        assert_eq!(
+            repo.remote_push_url("origin").as_deref(),
+            Some("git@github.com:me/repo.git")
+        );
         // Only the name changed: both URLs are kept.
-        assert!(repo.update_remote("origin", "upstream", " https://github.com/me/repo.git ").unwrap());
+        assert!(repo
+            .update_remote("origin", "upstream", " https://github.com/me/repo.git ")
+            .unwrap());
         assert_eq!(repo.remotes(), vec!["upstream".to_string()]);
-        assert_eq!(fetch_url("upstream").as_deref(), Some("https://github.com/me/repo.git"));
-        assert_eq!(repo.remote_push_url("upstream").as_deref(), Some("git@github.com:me/repo.git"));
+        assert_eq!(
+            fetch_url("upstream").as_deref(),
+            Some("https://github.com/me/repo.git")
+        );
+        assert_eq!(
+            repo.remote_push_url("upstream").as_deref(),
+            Some("git@github.com:me/repo.git")
+        );
         // A new URL is the fetch URL, as `git remote set-url` sets it.
-        assert!(repo.update_remote("upstream", "upstream", "https://example.com/repo.git").unwrap());
-        assert_eq!(fetch_url("upstream").as_deref(), Some("https://example.com/repo.git"));
-        assert_eq!(repo.remote_push_url("upstream").as_deref(), Some("git@github.com:me/repo.git"));
+        assert!(repo
+            .update_remote("upstream", "upstream", "https://example.com/repo.git")
+            .unwrap());
+        assert_eq!(
+            fetch_url("upstream").as_deref(),
+            Some("https://example.com/repo.git")
+        );
+        assert_eq!(
+            repo.remote_push_url("upstream").as_deref(),
+            Some("git@github.com:me/repo.git")
+        );
         // A bad URL changes nothing, not even the name.
         assert!(repo.update_remote("upstream", "origin", "a b").is_err());
         assert_eq!(repo.remotes(), vec!["upstream".to_string()]);
@@ -715,35 +1118,70 @@ mod tests {
         let t = repo.push_target().unwrap();
         assert_eq!(t.remote, None);
         assert!(PushRequest::from_target(&t).is_none());
-        repo.add_remote_checked("origin", bare.to_str().unwrap()).unwrap();
+        repo.add_remote_checked("origin", bare.to_str().unwrap())
+            .unwrap();
         let t = repo.push_target().unwrap();
-        assert_eq!(t, PushTarget { local_branch: "main".into(), remote: Some("origin".into()), remote_branch: "main".into(), upstream: None, confirm: None });
+        assert_eq!(
+            t,
+            PushTarget {
+                local_branch: "main".into(),
+                remote: Some("origin".into()),
+                remote_branch: "main".into(),
+                upstream: None,
+                confirm: None
+            }
+        );
         assert!(t.is_direct());
         commit(&work, "b.txt", "second");
-        let (out, more) = repo.outgoing_commits("main", "origin", "main", 100).unwrap();
-        assert_eq!(out.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), vec!["second", "first"]);
+        let (out, more) = repo
+            .outgoing_commits("main", "origin", "main", 100)
+            .unwrap();
+        assert_eq!(
+            out.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(),
+            vec!["second", "first"]
+        );
         assert!(!more);
         let (out, more) = repo.outgoing_commits("main", "origin", "main", 1).unwrap();
         assert_eq!((out.len(), more), (1, true));
         assert!(!repo.remote_branch_exists("origin", "main"));
         let req = PushRequest::from_target(&t).unwrap();
         assert!(req.set_upstream);
-        assert_eq!(req.args(), vec!["push", "--porcelain", "--progress", "--set-upstream", "origin", "refs/heads/main:refs/heads/main"]);
+        assert_eq!(
+            req.args(),
+            vec![
+                "push",
+                "--porcelain",
+                "--progress",
+                "--set-upstream",
+                "origin",
+                "refs/heads/main:refs/heads/main"
+            ]
+        );
         let (ok, output) = run(&work, &req);
         assert!(ok, "{output}");
-        assert_eq!(push_result_message(&req, ok, &output, Some(2)), "Pushed 2 commits to new branch origin/main (now tracked)");
+        assert_eq!(
+            push_result_message(&req, ok, &output, Some(2)),
+            "Pushed 2 commits to new branch origin/main (now tracked)"
+        );
         let repo = GitRepo::discover(&work).unwrap();
         assert_eq!(repo.upstream_of_current().as_deref(), Some("origin/main"));
         let t = repo.push_target().unwrap();
         assert!(t.has_upstream() && t.is_direct());
         assert!(repo.remote_branch_exists("origin", "main"));
-        assert!(repo.outgoing_commits("main", "origin", "main", 100).unwrap().0.is_empty());
+        assert!(repo
+            .outgoing_commits("main", "origin", "main", 100)
+            .unwrap()
+            .0
+            .is_empty());
         // Pushing again changes nothing.
         let req = PushRequest::from_target(&t).unwrap();
         assert!(!req.set_upstream);
         let (ok, output) = run(&work, &req);
         assert!(ok);
-        assert_eq!(push_result_message(&req, ok, &output, Some(0)), "Everything up to date on origin/main");
+        assert_eq!(
+            push_result_message(&req, ok, &output, Some(0)),
+            "Everything up to date on origin/main"
+        );
     }
 
     #[test]
@@ -759,19 +1197,38 @@ mod tests {
         commit(&work, "f.txt", "feature work");
         let repo = GitRepo::discover(&work).unwrap();
         let t = repo.push_target().unwrap();
-        assert_eq!((t.local_branch.as_str(), t.has_upstream()), ("feature", false));
+        assert_eq!(
+            (t.local_branch.as_str(), t.has_upstream()),
+            ("feature", false)
+        );
         // A new branch: only the commit that no remote branch has is outgoing.
-        let (out, _) = repo.outgoing_commits("feature", "origin", "feature", 100).unwrap();
+        let (out, _) = repo
+            .outgoing_commits("feature", "origin", "feature", 100)
+            .unwrap();
         assert_eq!(out.len(), 1);
         let mut req = PushRequest::from_target(&t).unwrap();
         req.remote_branch = "review/feature".into();
         let (ok, output) = run(&work, &req);
         assert!(ok, "{output}");
         assert!(git(&bare, &["branch", "--list"]).contains("review/feature"));
-        assert_eq!(GitRepo::discover(&work).unwrap().upstream_of_current().as_deref(), Some("origin/review/feature"));
+        assert_eq!(
+            GitRepo::discover(&work)
+                .unwrap()
+                .upstream_of_current()
+                .as_deref(),
+            Some("origin/review/feature")
+        );
         // Someone else pushes to main; our main diverges: rejected.
         let other = dir.path().join("other");
-        git(dir.path(), &["clone", "-q", bare.to_str().unwrap(), other.to_str().unwrap()]);
+        git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                bare.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
         commit(&other, "o.txt", "theirs");
         git(&other, &["push", "-q", "origin", "main"]);
         git(&work, &["checkout", "-q", "main"]);
@@ -781,7 +1238,10 @@ mod tests {
         let (ok, output) = run(&work, &req);
         assert!(!ok);
         let msg = push_result_message(&req, ok, &output, Some(1));
-        assert!(msg.starts_with("Push to origin/main rejected (fetch first): "), "{msg}\n{output}");
+        assert!(
+            msg.starts_with("Push to origin/main rejected (fetch first): "),
+            "{msg}\n{output}"
+        );
         // --force-with-lease against a stale tracking ref is refused too.
         let mut forced = req.clone();
         forced.force_with_lease = true;
@@ -795,7 +1255,15 @@ mod tests {
         let out = "To /tmp/origin.git\n*\trefs/heads/main:refs/heads/main\t[new branch]\n!\trefs/heads/x:refs/heads/x\t[rejected] (fetch first)\nDone\n";
         let refs = parse_push_porcelain(out);
         assert_eq!(refs.len(), 2);
-        assert_eq!(refs[0], PushedRef { flag: '*', from: "refs/heads/main".into(), to: "refs/heads/main".into(), summary: "[new branch]".into() });
+        assert_eq!(
+            refs[0],
+            PushedRef {
+                flag: '*',
+                from: "refs/heads/main".into(),
+                to: "refs/heads/main".into(),
+                summary: "[new branch]".into()
+            }
+        );
         assert!(refs[1].rejected());
         assert_eq!(refs[1].summary, "[rejected] (fetch first)");
     }
@@ -806,15 +1274,36 @@ mod tests {
         let repo = GitRepo::init(dir.path()).unwrap();
         assert!(repo.add_remote_checked("bad name", "x").is_err());
         assert!(repo.add_remote_checked("origin", "  ").is_err());
-        assert!(repo.add_remote_checked("origin", "git@github.com:me/repo.git").is_ok());
-        assert!(repo.add_remote_checked("origin", "x").unwrap_err().to_string().contains("already exists"));
-        repo.set_remote_url("origin", "https://github.com/me/repo.git").unwrap();
-        assert_eq!(repo.remotes_with_urls().unwrap(), vec![("origin".to_string(), "https://github.com/me/repo.git".to_string())]);
+        assert!(repo
+            .add_remote_checked("origin", "git@github.com:me/repo.git")
+            .is_ok());
+        assert!(repo
+            .add_remote_checked("origin", "x")
+            .unwrap_err()
+            .to_string()
+            .contains("already exists"));
+        repo.set_remote_url("origin", "https://github.com/me/repo.git")
+            .unwrap();
+        assert_eq!(
+            repo.remotes_with_urls().unwrap(),
+            vec![(
+                "origin".to_string(),
+                "https://github.com/me/repo.git".to_string()
+            )]
+        );
         assert!(repo.set_remote_url("nope", "x").is_err());
         repo.rename_remote("origin", "upstream").unwrap();
         assert_eq!(repo.remotes(), vec!["upstream".to_string()]);
         assert!(repo.rename_remote("upstream", "a b").is_err());
-        assert!(is_valid_branch_name("feature/x") && !is_valid_branch_name("a..b") && !is_valid_branch_name(""));
-        assert!(is_protected_branch("main") && is_protected_branch("master") && !is_protected_branch("dev"));
+        assert!(
+            is_valid_branch_name("feature/x")
+                && !is_valid_branch_name("a..b")
+                && !is_valid_branch_name("")
+        );
+        assert!(
+            is_protected_branch("main")
+                && is_protected_branch("master")
+                && !is_protected_branch("dev")
+        );
     }
 }

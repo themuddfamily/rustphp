@@ -46,13 +46,25 @@ impl IdeApp {
             Ok(model) => {
                 let files = self.project_files();
                 let calls = change_signature::call_site_counts(&analysis, &file, &model, &files);
-                self.dialog = Dialog::ChangeSignature(Box::new(ChangeSignatureState { path: file.path.clone(), model, calls, new_name: String::new(), new_default: String::new(), new_value: String::new(), error: None }));
+                self.dialog = Dialog::ChangeSignature(Box::new(ChangeSignatureState {
+                    path: file.path.clone(),
+                    model,
+                    calls,
+                    new_name: String::new(),
+                    new_default: String::new(),
+                    new_value: String::new(),
+                    error: None,
+                }));
             }
             Err(e) => self.set_status(format!("Cannot change the signature: {e}")),
         }
     }
 
-    pub(super) fn draw_change_signature(&mut self, ctx: &egui::Context, mut st: Box<ChangeSignatureState>) {
+    pub(super) fn draw_change_signature(
+        &mut self,
+        ctx: &egui::Context,
+        mut st: Box<ChangeSignatureState>,
+    ) {
         let theme = self.theme.clone();
         let (mut open, mut refactor, mut cancel) = (true, false, false);
         let mut row_op: Option<RowOp> = None;
@@ -148,8 +160,14 @@ impl IdeApp {
             let p = SigParam::added(&st.new_name, Some(&st.new_default), Some(&st.new_value));
             // A required parameter goes before the first defaulted one, a
             // defaulted one at the end of the positional parameters.
-            let positional = |q: &SigParam| matches!(q.kind, ParamKind::PositionalOnly | ParamKind::Normal);
-            let at = st.model.params.iter().position(|q| !positional(q) || (p.default.is_none() && q.default.is_some())).unwrap_or(st.model.params.len());
+            let positional =
+                |q: &SigParam| matches!(q.kind, ParamKind::PositionalOnly | ParamKind::Normal);
+            let at = st
+                .model
+                .params
+                .iter()
+                .position(|q| !positional(q) || (p.default.is_none() && q.default.is_some()))
+                .unwrap_or(st.model.params.len());
             st.model.params.insert(at, p);
             st.new_name.clear();
             st.new_default.clear();
@@ -173,18 +191,38 @@ impl IdeApp {
     }
 
     fn apply_change_signature(&mut self, st: &ChangeSignatureState) -> Result<(), String> {
-        let i = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(st.path.as_path())).ok_or_else(|| format!("{} is no longer open", st.path.display()))?;
+        let i = self
+            .tabs
+            .iter()
+            .position(|t| t.state.path.as_deref() == Some(st.path.as_path()))
+            .ok_or_else(|| format!("{} is no longer open", st.path.display()))?;
         self.sync_open_tabs_now();
         let (analysis, file) = self.analysis_file(i).ok_or("No analysis")?;
         let files = self.project_files();
-        let (multi, summary) = change_signature::change_signature(&analysis, &file, &st.model, &files)?;
+        let (multi, summary) =
+            change_signature::change_signature(&analysis, &file, &st.model, &files)?;
         self.apply_multi(Ok(multi));
         if !summary.skipped.is_empty() {
-            self.usages_title = format!("Calls of '{}' to check by hand ({})", st.model.func_name, summary.skipped.len());
-            self.usages = summary.skipped.iter().map(|(u, reason)| Usage { line_text: format!("{}    ← {reason}", u.line_text.trim()), ..u.clone() }).collect();
+            self.usages_title = format!(
+                "Calls of '{}' to check by hand ({})",
+                st.model.func_name,
+                summary.skipped.len()
+            );
+            self.usages = summary
+                .skipped
+                .iter()
+                .map(|(u, reason)| Usage {
+                    line_text: format!("{}    ← {reason}", u.line_text.trim()),
+                    ..u.clone()
+                })
+                .collect();
             self.bottom = Some(BottomTool::Find);
         }
-        self.set_status(format!("Change signature of '{}': {}", st.model.func_name, summary.describe()));
+        self.set_status(format!(
+            "Change signature of '{}': {}",
+            st.model.func_name,
+            summary.describe()
+        ));
         Ok(())
     }
 }

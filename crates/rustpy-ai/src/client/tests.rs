@@ -73,7 +73,10 @@ const INVALID_KEY: &str = r#"{"type":"error","error":{"type":"authentication_err
 fn refusal_fallback_only_on_the_first_party_api_for_supported_models() {
     // Off unless the user opts in.
     assert!(!Options::for_config(&AiConfig::default()).refusal_fallback);
-    let on = AiConfig { refusal_fallback: true, ..AiConfig::default() };
+    let on = AiConfig {
+        refusal_fallback: true,
+        ..AiConfig::default()
+    };
     let opus = on.clone();
     assert!(Options::for_config(&opus).refusal_fallback);
     let sonnet = AiConfig {
@@ -115,7 +118,13 @@ fn chunked_stream_cut_after_the_stop_reason_still_finishes() {
         // Close without the terminating 0-size chunk (and without message_stop).
         let _ = sock.shutdown(std::net::Shutdown::Both);
     });
-    let cfg = AiConfig { api_key: Some("k".into()), model: "claude-opus-5-5".into(), max_tokens: 64, base_url: format!("http://{addr}"), refusal_fallback: false };
+    let cfg = AiConfig {
+        api_key: Some("k".into()),
+        model: "claude-opus-5-5".into(),
+        max_tokens: 64,
+        base_url: format!("http://{addr}"),
+        refusal_fallback: false,
+    };
     let handle = start_stream(&cfg, request());
     let mut events = Vec::new();
     let deadline = std::time::Instant::now() + WAIT;
@@ -127,7 +136,10 @@ fn chunked_stream_cut_after_the_stop_reason_still_finishes() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(events.contains(&AiEvent::Delta("Hi".into())), "{events:?}");
-    assert!(matches!(events.last(), Some(AiEvent::Done { stop_reason: Some(r), .. }) if r == "end_turn"), "{events:?}");
+    assert!(
+        matches!(events.last(), Some(AiEvent::Done { stop_reason: Some(r), .. }) if r == "end_turn"),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -261,7 +273,10 @@ fn requests_go_through_the_configured_proxy() {
     rustpy_net::configure(rustpy_net::NetConfig::default());
     assert_eq!(result.unwrap(), "via proxy");
     let sent = proxy.next_request();
-    assert_eq!(sent.path, "http://llm-gateway.proxied.test/v1/messages", "absolute-form request to the proxy");
+    assert_eq!(
+        sent.path, "http://llm-gateway.proxied.test/v1/messages",
+        "absolute-form request to the proxy"
+    );
     assert_eq!(sent.header("x-api-key"), Some("test-key"));
 }
 

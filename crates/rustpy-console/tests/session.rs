@@ -10,7 +10,10 @@ fn python() -> Option<PathBuf> {
 }
 
 /// Polls until the result for `id` arrives, collecting stdout/stderr on the way.
-fn wait_result(s: &mut ConsoleSession, id: u64) -> (Option<String>, Option<String>, bool, String, String) {
+fn wait_result(
+    s: &mut ConsoleSession,
+    id: u64,
+) -> (Option<String>, Option<String>, bool, String, String) {
     let deadline = Instant::now() + Duration::from_secs(20);
     let (mut out, mut err) = (String::new(), String::new());
     while Instant::now() < deadline {
@@ -18,9 +21,16 @@ fn wait_result(s: &mut ConsoleSession, id: u64) -> (Option<String>, Option<Strin
             match ev {
                 ConsoleEvent::Stdout(t) => out.push_str(&t),
                 ConsoleEvent::Stderr(t) => err.push_str(&t),
-                ConsoleEvent::Result { id: rid, value, error, more } if rid == id => return (value, error, more, out, err),
+                ConsoleEvent::Result {
+                    id: rid,
+                    value,
+                    error,
+                    more,
+                } if rid == id => return (value, error, more, out, err),
                 ConsoleEvent::Failed(e) => panic!("console failed: {e}"),
-                ConsoleEvent::Exited(c) => panic!("console exited early with {c}; stdout={out:?} stderr={err:?}"),
+                ConsoleEvent::Exited(c) => {
+                    panic!("console exited early with {c}; stdout={out:?} stderr={err:?}")
+                }
                 _ => {}
             }
         }
@@ -29,7 +39,10 @@ fn wait_result(s: &mut ConsoleSession, id: u64) -> (Option<String>, Option<Strin
     panic!("timed out waiting for result {id}; stdout={out:?} stderr={err:?}");
 }
 
-fn wait_event<F: FnMut(&ConsoleEvent) -> bool>(s: &mut ConsoleSession, mut pred: F) -> ConsoleEvent {
+fn wait_event<F: FnMut(&ConsoleEvent) -> bool>(
+    s: &mut ConsoleSession,
+    mut pred: F,
+) -> ConsoleEvent {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         for ev in s.poll() {
@@ -52,7 +65,13 @@ fn exec_complete_vars_inspect_roundtrip() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let mut s = ConsoleSession::start(&py, dir.path(), &[("RUSTPY_TEST_VAR".into(), "1".into())], "import os\nSTARTUP_OK = os.environ.get('RUSTPY_TEST_VAR')").unwrap();
+    let mut s = ConsoleSession::start(
+        &py,
+        dir.path(),
+        &[("RUSTPY_TEST_VAR".into(), "1".into())],
+        "import os\nSTARTUP_OK = os.environ.get('RUSTPY_TEST_VAR')",
+    )
+    .unwrap();
     assert!(s.is_running());
     wait_event(&mut s, |e| matches!(e, ConsoleEvent::Ready { .. }));
 
@@ -110,19 +129,39 @@ fn exec_complete_vars_inspect_roundtrip() {
 
     // Completions.
     let id = s.complete("str.jo", 6);
-    let ev = wait_event(&mut s, |e| matches!(e, ConsoleEvent::Completions { id: rid, .. } if *rid == id));
-    let ConsoleEvent::Completions { items, prefix, .. } = ev else { unreachable!() };
+    let ev = wait_event(
+        &mut s,
+        |e| matches!(e, ConsoleEvent::Completions { id: rid, .. } if *rid == id),
+    );
+    let ConsoleEvent::Completions { items, prefix, .. } = ev else {
+        unreachable!()
+    };
     assert_eq!(prefix, "jo");
-    assert!(items.iter().any(|c| c.name == "join" && c.kind == "method"), "items: {items:?}");
+    assert!(
+        items.iter().any(|c| c.name == "join" && c.kind == "method"),
+        "items: {items:?}"
+    );
     let id = s.complete("pri", 3);
-    let ev = wait_event(&mut s, |e| matches!(e, ConsoleEvent::Completions { id: rid, .. } if *rid == id));
-    let ConsoleEvent::Completions { items, .. } = ev else { unreachable!() };
-    assert!(items.iter().any(|c| c.name == "print" && c.kind == "function"));
+    let ev = wait_event(
+        &mut s,
+        |e| matches!(e, ConsoleEvent::Completions { id: rid, .. } if *rid == id),
+    );
+    let ConsoleEvent::Completions { items, .. } = ev else {
+        unreachable!()
+    };
+    assert!(items
+        .iter()
+        .any(|c| c.name == "print" && c.kind == "function"));
 
     // Variables snapshot (modules such as `os` are hidden).
     let id = s.request_vars();
-    let ev = wait_event(&mut s, |e| matches!(e, ConsoleEvent::Vars { id: rid, .. } if *rid == id));
-    let ConsoleEvent::Vars { items, .. } = ev else { unreachable!() };
+    let ev = wait_event(
+        &mut s,
+        |e| matches!(e, ConsoleEvent::Vars { id: rid, .. } if *rid == id),
+    );
+    let ConsoleEvent::Vars { items, .. } = ev else {
+        unreachable!()
+    };
     let x = items.iter().find(|v| v.name == "x").expect("x in vars");
     assert_eq!(x.type_name, "int");
     assert_eq!(x.value, "1");
@@ -133,8 +172,16 @@ fn exec_complete_vars_inspect_roundtrip() {
 
     // Inspecting a dict yields its items with evaluable child expressions.
     let id = s.inspect("b");
-    let ev = wait_event(&mut s, |e| matches!(e, ConsoleEvent::Children { id: rid, .. } if *rid == id));
-    let ConsoleEvent::Children { name, items, error, .. } = ev else { unreachable!() };
+    let ev = wait_event(
+        &mut s,
+        |e| matches!(e, ConsoleEvent::Children { id: rid, .. } if *rid == id),
+    );
+    let ConsoleEvent::Children {
+        name, items, error, ..
+    } = ev
+    else {
+        unreachable!()
+    };
     assert_eq!(name, "b");
     assert!(error.is_none());
     let k = items.iter().find(|v| v.name == "'k'").expect("key k");
@@ -142,8 +189,13 @@ fn exec_complete_vars_inspect_roundtrip() {
     assert_eq!(k.expr, "b['k']");
     assert!(k.has_children);
     let id = s.inspect(&k.expr);
-    let ev = wait_event(&mut s, |e| matches!(e, ConsoleEvent::Children { id: rid, .. } if *rid == id));
-    let ConsoleEvent::Children { items, .. } = ev else { unreachable!() };
+    let ev = wait_event(
+        &mut s,
+        |e| matches!(e, ConsoleEvent::Children { id: rid, .. } if *rid == id),
+    );
+    let ConsoleEvent::Children { items, .. } = ev else {
+        unreachable!()
+    };
     assert_eq!(items.len(), 2);
     assert_eq!(items[1].value, "2");
 
@@ -169,7 +221,10 @@ fn interrupt_and_restart() {
     std::thread::sleep(Duration::from_millis(400));
     s.interrupt();
     let (_, error, _, _, err) = wait_result(&mut s, id);
-    assert!(error.as_deref() == Some("KeyboardInterrupt"), "error: {error:?} stderr: {err:?}");
+    assert!(
+        error.as_deref() == Some("KeyboardInterrupt"),
+        "error: {error:?} stderr: {err:?}"
+    );
     assert!(s.is_running());
 
     let id = s.exec("y = 5");
@@ -185,7 +240,13 @@ fn interrupt_and_restart() {
 #[test]
 fn bad_interpreter_fails_to_start() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(ConsoleSession::start(&PathBuf::from("/nonexistent/python-xyz"), dir.path(), &[], "").is_err());
+    assert!(ConsoleSession::start(
+        &PathBuf::from("/nonexistent/python-xyz"),
+        dir.path(),
+        &[],
+        ""
+    )
+    .is_err());
 }
 
 #[test]
@@ -201,7 +262,10 @@ fn editor_fragments_run_as_a_whole() {
     // Typed input keeps the REPL rule: an open block waits for more...
     let id = s.exec("def f():\n  return 1");
     let (_, error, more, _, _) = wait_result(&mut s, id);
-    assert!(more && error.is_none(), "typed block should wait for more input");
+    assert!(
+        more && error.is_none(),
+        "typed block should wait for more input"
+    );
     // ...while the same code sent from the editor runs at once.
     let id = s.exec_fragment("def f():\n  return 1");
     let (value, error, more, _, _) = wait_result(&mut s, id);
@@ -224,8 +288,14 @@ fn editor_fragments_run_as_a_whole() {
     let (_, error, more, _, err) = wait_result(&mut s, id);
     assert!(!more);
     let error = error.expect("incomplete fragment is an error");
-    assert!(error.contains("IndentationError") || error.contains("SyntaxError"), "{error}");
-    assert!(!err.contains("Traceback") && !err.contains("ast.py") && !err.contains("codeop"), "compiler frames leaked: {err:?}");
+    assert!(
+        error.contains("IndentationError") || error.contains("SyntaxError"),
+        "{error}"
+    );
+    assert!(
+        !err.contains("Traceback") && !err.contains("ast.py") && !err.contains("codeop"),
+        "compiler frames leaked: {err:?}"
+    );
 
     // Pasted at the prompt: a compound statement followed by more code runs (exec-mode retry).
     let id = s.exec("for i in range(2):\n    pass\nz = 3");
@@ -237,13 +307,19 @@ fn editor_fragments_run_as_a_whole() {
     // A bad single line at the prompt is still a plain syntax error.
     let id = s.exec("x = = 1");
     let (_, error, _, _, err) = wait_result(&mut s, id);
-    assert!(error.is_some() && err.starts_with("  File \"<console>\""), "stderr: {err:?}");
+    assert!(
+        error.is_some() && err.starts_with("  File \"<console>\""),
+        "stderr: {err:?}"
+    );
 
     // Runtime tracebacks keep the user frames but none of the helper's.
     let id = s.exec_fragment("def boom():\n    raise ValueError('bad')\nboom()");
     let (_, error, _, _, err) = wait_result(&mut s, id);
     assert!(error.unwrap_or_default().contains("ValueError: bad"));
-    assert!(err.contains("in boom") && !err.contains("rustpy_console_helper"), "stderr: {err:?}");
+    assert!(
+        err.contains("in boom") && !err.contains("rustpy_console_helper"),
+        "stderr: {err:?}"
+    );
     s.stop();
 }
 
@@ -263,26 +339,48 @@ fn runfile_runs_scripts_in_the_console_namespace() {
         "import os, sys, pickle\nfrom dataclasses import dataclass\nimport helper_mod\n\n@dataclass\nclass Point:\n    x: int\n\nresult = helper_mod.VALUE + 1\npoint = Point(3)\nroundtrip = pickle.loads(pickle.dumps(point)) == point\nprint('argv', sys.argv[1:], os.path.basename(__file__), os.path.basename(os.getcwd()), os.environ.get('JOB_ENV'))\nif __name__ == '__main__':\n    print('main block')\n",
     )
     .unwrap();
-    std::fs::write(sub.join("broken.py"), "def inner():\n    raise KeyError('missing')\n\ninner()\n").unwrap();
+    std::fs::write(
+        sub.join("broken.py"),
+        "def inner():\n    raise KeyError('missing')\n\ninner()\n",
+    )
+    .unwrap();
     let mut s = ConsoleSession::start(&py, dir.path(), &[], "").unwrap();
     wait_event(&mut s, |e| matches!(e, ConsoleEvent::Ready { .. }));
 
-    let id = s.run_file(&script, &["one".into(), "two words".into()], Some(&sub), &[("JOB_ENV".into(), "set".into())]);
+    let id = s.run_file(
+        &script,
+        &["one".into(), "two words".into()],
+        Some(&sub),
+        &[("JOB_ENV".into(), "set".into())],
+    );
     let (value, error, more, out, err) = wait_result(&mut s, id);
     assert_eq!((value, error, more), (None, None, false), "stderr: {err:?}");
-    assert_eq!(out, "argv ['one', 'two words'] job.py pkg set\nmain block\n");
+    assert_eq!(
+        out,
+        "argv ['one', 'two words'] job.py pkg set\nmain block\n"
+    );
     // The script's variables stay in the console (pickle finds its classes in
     // __main__); __file__ and sys.argv are restored afterwards.
     let id = s.exec("(result, roundtrip, '__file__' in dir(), __import__('sys').argv)");
     let (value, error, _, _, _) = wait_result(&mut s, id);
-    assert_eq!(value.as_deref(), Some("(42, True, False, ['<console>'])"), "error: {error:?}");
+    assert_eq!(
+        value.as_deref(),
+        Some("(42, True, False, ['<console>'])"),
+        "error: {error:?}"
+    );
 
     // A failing script reports a traceback with its own frames only.
     let id = s.run_file(&sub.join("broken.py"), &[], None, &[]);
     let (_, error, _, _, err) = wait_result(&mut s, id);
     assert!(error.unwrap_or_default().contains("KeyError: 'missing'"));
-    assert!(err.contains("broken.py\", line 4") && err.contains("in inner"), "stderr: {err:?}");
-    assert!(!err.contains("rustpy_console_helper"), "helper frames leaked: {err:?}");
+    assert!(
+        err.contains("broken.py\", line 4") && err.contains("in inner"),
+        "stderr: {err:?}"
+    );
+    assert!(
+        !err.contains("rustpy_console_helper"),
+        "helper frames leaked: {err:?}"
+    );
 
     // `runfile()` is also available at the prompt (the command the IDE echoes);
     // the working directory is still `pkg` from the first run.

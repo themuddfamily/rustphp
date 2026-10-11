@@ -1,9 +1,9 @@
 //! Python source refactorings (roadmap §2.9).
 
-pub mod rename;
+pub mod change_signature;
 pub mod refactor;
 pub mod refactor2;
-pub mod change_signature;
+pub mod rename;
 
 #[cfg(test)]
 mod refactor_tests;

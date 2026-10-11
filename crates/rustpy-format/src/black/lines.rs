@@ -67,7 +67,9 @@ pub fn leaves_is_def(tree: &Tree, leaves: &[Id]) -> bool {
     let second = leaves.get(1).copied();
     (tree.ty(first) == NAME && tree.value(first) == "def")
         || (tree.ty(first) == ASYNC
-            && second.map(|s| tree.ty(s) == NAME && tree.value(s) == "def").unwrap_or(false))
+            && second
+                .map(|s| tree.ty(s) == NAME && tree.value(s) == "def")
+                .unwrap_or(false))
 }
 
 pub fn leaves_is_stub_def(tree: &Tree, leaves: &[Id]) -> bool {
@@ -159,7 +161,14 @@ impl Line {
         !self.leaves.is_empty() || !self.comments.is_empty()
     }
 
-    pub fn append(&mut self, tree: &mut Tree, mode: &Mode, leaf: Id, preformatted: bool, track_bracket: bool) {
+    pub fn append(
+        &mut self,
+        tree: &mut Tree,
+        mode: &Mode,
+        leaf: Id,
+        preformatted: bool,
+        track_bracket: bool,
+    ) {
         if !has_value(tree, leaf) {
             return;
         }
@@ -179,7 +188,10 @@ impl Line {
                     self.magic_trailing_comma = Some(leaf);
                 }
             } else if self.has_magic_trailing_comma(tree, leaf)
-                && !tree.parent(leaf).map(|p| is_one_tuple(tree, p)).unwrap_or(false)
+                && !tree
+                    .parent(leaf)
+                    .map(|p| is_one_tuple(tree, p))
+                    .unwrap_or(false)
             {
                 self.remove_trailing_comma();
             }
@@ -190,7 +202,13 @@ impl Line {
     }
 
     /// Like `append` but refuses invalid standalone comment structure.
-    pub fn append_safe(&mut self, tree: &mut Tree, mode: &Mode, leaf: Id, preformatted: bool) -> Result<(), ()> {
+    pub fn append_safe(
+        &mut self,
+        tree: &mut Tree,
+        mode: &Mode,
+        leaf: Id,
+        preformatted: bool,
+    ) -> Result<(), ()> {
         if self.bt.depth == 0 || self.bt.any_open_for_or_lambda() {
             if self.is_comment(tree) {
                 return Err(());
@@ -236,7 +254,9 @@ impl Line {
     }
 
     pub fn contains_standalone_comments(&self, tree: &Tree) -> bool {
-        self.leaves.iter().any(|l| tree.ty(*l) == STANDALONE_COMMENT)
+        self.leaves
+            .iter()
+            .any(|l| tree.ty(*l) == STANDALONE_COMMENT)
     }
 
     pub fn contains_implicit_multiline_string_with_comments(&self, tree: &Tree) -> bool {
@@ -267,7 +287,9 @@ impl Line {
         }
         let mut last_leaf = self.leaves[n - 1];
         ignored_ids.push(last_leaf);
-        if tree.ty(last_leaf) == COMMA || (tree.ty(last_leaf) == RPAR && tree.value(last_leaf).is_empty()) {
+        if tree.ty(last_leaf) == COMMA
+            || (tree.ty(last_leaf) == RPAR && tree.value(last_leaf).is_empty())
+        {
             if n < 2 {
                 return false;
             }
@@ -278,7 +300,9 @@ impl Line {
         for (leaf_id, comments) in &self.comments {
             for &comment in comments {
                 if is_type_comment(tree, comment)
-                    && (comment_seen || (!is_type_ignore_comment(tree, comment) && !ignored_ids.contains(leaf_id)))
+                    && (comment_seen
+                        || (!is_type_ignore_comment(tree, comment)
+                            && !ignored_ids.contains(leaf_id)))
                 {
                     return true;
                 }
@@ -310,8 +334,19 @@ impl Line {
         if self.leaves.is_empty() {
             return false;
         }
-        let first_line = self.leaves.iter().map(|l| tree.n(*l).lineno).find(|n| *n != 0).unwrap_or(0);
-        let last_line = self.leaves.iter().rev().map(|l| tree.n(*l).lineno).find(|n| *n != 0).unwrap_or(0);
+        let first_line = self
+            .leaves
+            .iter()
+            .map(|l| tree.n(*l).lineno)
+            .find(|n| *n != 0)
+            .unwrap_or(0);
+        let last_line = self
+            .leaves
+            .iter()
+            .rev()
+            .map(|l| tree.n(*l).lineno)
+            .find(|n| *n != 0)
+            .unwrap_or(0);
         if first_line == last_line && first_line != 0 {
             let start = self.leaves.len().saturating_sub(2);
             for &node in &self.leaves[start..] {
@@ -331,7 +366,13 @@ impl Line {
 
     pub fn has_magic_trailing_comma(&self, tree: &Tree, closing: Id) -> bool {
         let ct = tree.ty(closing);
-        if !(is_closing(ct) && self.leaves.last().map(|l| tree.ty(*l) == COMMA).unwrap_or(false)) {
+        if !(is_closing(ct)
+            && self
+                .leaves
+                .last()
+                .map(|l| tree.ty(*l) == COMMA)
+                .unwrap_or(false))
+        {
             return false;
         }
         if ct == RBRACE {
@@ -341,7 +382,13 @@ impl Line {
         if ct == RSQB {
             if tree.parent_ty(closing) == Some(TRAILER)
                 && opening.is_some()
-                && is_one_sequence_between(tree, opening.unwrap(), closing, &self.leaves, (LSQB, RSQB))
+                && is_one_sequence_between(
+                    tree,
+                    opening.unwrap(),
+                    closing,
+                    &self.leaves,
+                    (LSQB, RSQB),
+                )
             {
                 return false;
             }
@@ -386,7 +433,10 @@ impl Line {
         let mut last_leaf = *self.leaves.last().unwrap();
         if tree.ty(last_leaf) == RPAR
             && tree.value(last_leaf).is_empty()
-            && tree.parent(last_leaf).map(|p| tree.leaves(p).len() <= 3).unwrap_or(false)
+            && tree
+                .parent(last_leaf)
+                .map(|p| tree.leaves(p).len() <= 3)
+                .unwrap_or(false)
             && !is_type_comment(tree, comment)
             && !self.contains_standalone_comments(tree)
             && self.leaves.len() >= 2
@@ -406,7 +456,10 @@ impl Line {
     }
 
     pub fn comments_get(&self, leaf: Id) -> Option<&Vec<Id>> {
-        self.comments.iter().find(|(k, _)| *k == leaf).map(|(_, v)| v)
+        self.comments
+            .iter()
+            .find(|(k, _)| *k == leaf)
+            .map(|(_, v)| v)
     }
 
     pub fn remove_trailing_comma(&mut self) {
@@ -440,7 +493,10 @@ impl Line {
         if let Some(c) = self.subscript_cache.get(&start) {
             return *c;
         }
-        let v = tree.pre_order(start).iter().any(|n| is_test_descendant(tree.ty(*n)));
+        let v = tree
+            .pre_order(start)
+            .iter()
+            .any(|n| is_test_descendant(tree.ty(*n)));
         self.subscript_cache.insert(start, v);
         v
     }
@@ -534,7 +590,14 @@ impl Line {
 }
 
 /// `append_leaves`: copies `leaves` into `new_line`, replacing them in the tree.
-pub fn append_leaves(tree: &mut Tree, mode: &Mode, new_line: &mut Line, old_line: &Line, leaves: &[Id], preformatted: bool) {
+pub fn append_leaves(
+    tree: &mut Tree,
+    mode: &Mode,
+    new_line: &mut Line,
+    old_line: &Line,
+    leaves: &[Id],
+    preformatted: bool,
+) {
     for &old in leaves {
         let ty = tree.ty(old);
         let value = tree.value(old).to_string();
@@ -646,7 +709,8 @@ pub fn is_line_short_enough(tree: &Tree, mode: &Mode, line: &Line, line_str: Opt
             loop {
                 let fl = tree.first_leaf(ctx);
                 let ll = tree.last_leaf(ctx);
-                let inside = fl.map(|f| leaf_ids.contains(&f)).unwrap_or(false) && ll.map(|l| leaf_ids.contains(&l)).unwrap_or(false);
+                let inside = fl.map(|f| leaf_ids.contains(&f)).unwrap_or(false)
+                    && ll.map(|l| leaf_ids.contains(&l)).unwrap_or(false);
                 if !inside {
                     break;
                 }
@@ -705,7 +769,12 @@ pub struct RhsResult {
     pub closing_bracket: Id,
 }
 
-pub fn can_omit_invisible_parens(tree: &Tree, mode: &Mode, rhs: &RhsResult, line_length: usize) -> bool {
+pub fn can_omit_invisible_parens(
+    tree: &Tree,
+    mode: &Mode,
+    rhs: &RhsResult,
+    line_length: usize,
+) -> bool {
     let line = &rhs.body;
     if line.contains_multiple_type_ignores_at_current_depth(tree)
         && line.bt.delimiters.is_empty()
@@ -715,15 +784,23 @@ pub fn can_omit_invisible_parens(tree: &Tree, mode: &Mode, rhs: &RhsResult, line
     }
     if tree.ty(rhs.opening_bracket) == LPAR
         && tree.value(rhs.opening_bracket).is_empty()
-        && rhs.head.comments_get(rhs.opening_bracket).map(|v| !v.is_empty()).unwrap_or(false)
+        && rhs
+            .head
+            .comments_get(rhs.opening_bracket)
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
     {
         return false;
     }
     if let Some(&ob) = rhs.head.leaves.last() {
         let head_comments = rhs.head.comments_after(ob);
         if !head_comments.is_empty() {
-            let ti_head = head_comments.iter().any(|c| is_type_ignore_comment(tree, *c));
-            let other_head = head_comments.iter().any(|c| !is_type_ignore_comment(tree, *c));
+            let ti_head = head_comments
+                .iter()
+                .any(|c| is_type_ignore_comment(tree, *c));
+            let other_head = head_comments
+                .iter()
+                .any(|c| !is_type_ignore_comment(tree, *c));
             let mut ti_body = false;
             let mut other_body = false;
             for &leaf in &rhs.body.leaves {
@@ -768,7 +845,10 @@ pub fn can_omit_invisible_parens(tree: &Tree, mode: &Mode, rhs: &RhsResult, line
     if delimiter_count > 1 {
         return false;
     }
-    if delimiter_count == 1 && max_priority == COMMA_PRIORITY && rhs.head.is_with_or_async_with_stmt(tree) {
+    if delimiter_count == 1
+        && max_priority == COMMA_PRIORITY
+        && rhs.head.is_with_or_async_with_stmt(tree)
+    {
         return false;
     }
     if max_priority == DOT_PRIORITY {
@@ -779,13 +859,19 @@ pub fn can_omit_invisible_parens(tree: &Tree, mode: &Mode, rhs: &RhsResult, line
     }
     let first = line.leaves[0];
     let second = line.leaves[1];
-    if is_opening(tree.ty(first)) && !is_closing(tree.ty(second)) && can_omit_opening_paren(tree, mode, line, first, line_length) {
+    if is_opening(tree.ty(first))
+        && !is_closing(tree.ty(second))
+        && can_omit_opening_paren(tree, mode, line, first, line_length)
+    {
         return true;
     }
     let penultimate = line.leaves[line.leaves.len() - 2];
     let last = line.leaves[line.leaves.len() - 1];
     let lt = tree.ty(last);
-    if lt == RPAR || lt == RBRACE || (lt == RSQB && tree.parent(last).is_some() && tree.parent_ty(last) != Some(TRAILER)) {
+    if lt == RPAR
+        || lt == RBRACE
+        || (lt == RSQB && tree.parent(last).is_some() && tree.parent_ty(last) != Some(TRAILER))
+    {
         if is_opening(tree.ty(penultimate)) {
             return false;
         }
@@ -799,7 +885,13 @@ pub fn can_omit_invisible_parens(tree: &Tree, mode: &Mode, rhs: &RhsResult, line
     false
 }
 
-fn can_omit_opening_paren(tree: &Tree, mode: &Mode, line: &Line, first: Id, line_length: usize) -> bool {
+fn can_omit_opening_paren(
+    tree: &Tree,
+    mode: &Mode,
+    line: &Line,
+    first: Id,
+    line_length: usize,
+) -> bool {
     let mut remainder = false;
     let mut length = mode.indent * line.depth;
     let mut index: isize = -1;
@@ -824,7 +916,13 @@ fn can_omit_opening_paren(tree: &Tree, mode: &Mode, line: &Line, first: Id, line
     line.leaves.len() as isize == index + 1
 }
 
-fn can_omit_closing_paren(tree: &Tree, mode: &Mode, line: &Line, last: Id, line_length: usize) -> bool {
+fn can_omit_closing_paren(
+    tree: &Tree,
+    mode: &Mode,
+    line: &Line,
+    last: Id,
+    line_length: usize,
+) -> bool {
     let mut length = mode.indent * line.depth;
     let mut seen_other_brackets = false;
     let target = tree.n(last).opening_bracket;
@@ -879,8 +977,15 @@ pub struct EmptyLineTracker {
 }
 
 impl EmptyLineTracker {
-    pub fn maybe_empty_lines(&mut self, tree: &mut Tree, blocks: &mut Vec<LinesBlock>, line: &Line) -> usize {
-        let form_feed = line.depth == 0 && !line.leaves.is_empty() && tree.n(line.leaves[0]).prefix.contains("\x0c\n");
+    pub fn maybe_empty_lines(
+        &mut self,
+        tree: &mut Tree,
+        blocks: &mut Vec<LinesBlock>,
+        line: &Line,
+    ) -> usize {
+        let form_feed = line.depth == 0
+            && !line.leaves.is_empty()
+            && tree.n(line.leaves[0]).prefix.contains("\x0c\n");
         let (before, after) = self.inner(tree, blocks, line);
         let previous_after = self.previous_block.map(|b| blocks[b].after).unwrap_or(0);
         let mut before = (before - previous_after).max(0);
@@ -921,7 +1026,12 @@ impl EmptyLineTracker {
             return false;
         };
         let o = &blocks[pb].original;
-        if o.leaves.len() != 1 || !o.is_docstring(tree) || o.depth != 0 || line.is_class(tree) || line.is_def(tree) {
+        if o.leaves.len() != 1
+            || !o.is_docstring(tree)
+            || o.depth != 0
+            || line.is_class(tree)
+            || line.is_def(tree)
+        {
             return false;
         }
         while let Some(p) = blocks[pb].previous_block {
@@ -941,7 +1051,11 @@ impl EmptyLineTracker {
             // Blank lines ending a `# fmt: off` region are part of what was opted out.
             let fmt_on_after_off = tree.ty(first) == STANDALONE_COMMENT
                 && contains_directive(tree.value(first), FMT_ON)
-                && self.previous_line.as_ref().map(|p| leaves_fmt_converted_first_leaf(tree, &p.leaves).is_some()).unwrap_or(false);
+                && self
+                    .previous_line
+                    .as_ref()
+                    .map(|p| leaves_fmt_converted_first_leaf(tree, &p.leaves).is_some())
+                    .unwrap_or(false);
             if !converted && !fmt_on_after_off {
                 b = b.min(max_allowed);
             }
@@ -953,7 +1067,12 @@ impl EmptyLineTracker {
         let user_had_newline = before > 0;
         let depth = line.depth;
         let mut previous_def: Option<LineSnap> = None;
-        while self.previous_defs.last().map(|d| d.depth >= depth).unwrap_or(false) {
+        while self
+            .previous_defs
+            .last()
+            .map(|d| d.depth >= depth)
+            .unwrap_or(false)
+        {
             previous_def = self.previous_defs.pop();
         }
         if line.is_def(tree) || line.is_class(tree) {
@@ -974,8 +1093,15 @@ impl EmptyLineTracker {
             // A dependent clause (`else:`, `except:` …) after an indented def is
             // not really top-level: one blank line, like inside blocks.
             let dependent_clause = pd.depth > 0
-                && line.leaves.last().map(|l| tree.ty(*l) == COLON).unwrap_or(false)
-                && !matches!(tree.value(line.leaves[0]), "with" | "try" | "for" | "while" | "if" | "match");
+                && line
+                    .leaves
+                    .last()
+                    .map(|l| tree.ty(*l) == COLON)
+                    .unwrap_or(false)
+                && !matches!(
+                    tree.value(line.leaves[0]),
+                    "with" | "try" | "for" | "while" | "if" | "match"
+                );
             before = if depth > 0 || dependent_clause { 1 } else { 2 };
         }
         if line.is_decorator(tree) || line.is_def(tree) || line.is_class(tree) {
@@ -984,10 +1110,16 @@ impl EmptyLineTracker {
         let converted_import = leaves_fmt_converted_first_leaf(tree, &line.leaves)
             .map(|l| is_import(tree, l))
             .unwrap_or(false);
-        if prev.is_import(tree) && prev.depth == 0 && line.depth == 0 && !line.is_import(tree) && !converted_import {
+        if prev.is_import(tree)
+            && prev.depth == 0
+            && line.depth == 0
+            && !line.is_import(tree)
+            && !converted_import
+        {
             return (1, 0);
         }
-        if prev.is_import(tree) && !line.is_import(tree) && !converted_import && depth == prev.depth {
+        if prev.is_import(tree) && !line.is_import(tree) && !converted_import && depth == prev.depth
+        {
             return (if before > 0 { before } else { 1 }, 0);
         }
         (before, 0)

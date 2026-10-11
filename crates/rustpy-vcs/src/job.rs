@@ -18,7 +18,11 @@ static GIT_PROGRAM: RwLock<String> = RwLock::new(String::new());
 /// Git › "Path to Git executable"); empty means `git` on the PATH.
 pub fn set_git_program(path: &str) {
     let path = path.trim();
-    if GIT_PROGRAM.read().map(|p| p.as_str() == path).unwrap_or(true) {
+    if GIT_PROGRAM
+        .read()
+        .map(|p| p.as_str() == path)
+        .unwrap_or(true)
+    {
         return;
     }
     if let Ok(mut p) = GIT_PROGRAM.write() {
@@ -28,7 +32,12 @@ pub fn set_git_program(path: &str) {
 
 /// The git executable to run.
 pub fn git_program() -> String {
-    GIT_PROGRAM.read().ok().map(|p| p.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| "git".to_string())
+    GIT_PROGRAM
+        .read()
+        .ok()
+        .map(|p| p.clone())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "git".to_string())
 }
 
 /// Extra environment for a git process (the ask-pass variables).
@@ -127,7 +136,9 @@ fn kill_hard(child: &mut Child) {
 /// own), or to the child alone if it has no group of its own.
 #[cfg(unix)]
 fn signal_group(child: &Child, sig: i32) {
-    let Ok(pid) = i32::try_from(child.id()) else { return };
+    let Ok(pid) = i32::try_from(child.id()) else {
+        return;
+    };
     // SAFETY: plain libc calls with a valid pid and signal number.
     unsafe {
         if kill(-pid, sig) != 0 {
@@ -142,7 +153,13 @@ fn signal_group(child: &Child, sig: i32) {
 fn kill_tree(child: &Child) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = Command::new("taskkill").args(["/PID", &child.id().to_string(), "/T", "/F"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).status();
+    let _ = Command::new("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 }
 
 enum Chunk {
@@ -161,7 +178,12 @@ fn pump(mut stream: impl Read, tx: Sender<Chunk>) {
         if text.trim().is_empty() {
             return true;
         }
-        tx.send(if progress { Chunk::Progress(text) } else { Chunk::Line(text) }).is_ok()
+        tx.send(if progress {
+            Chunk::Progress(text)
+        } else {
+            Chunk::Line(text)
+        })
+        .is_ok()
     };
     loop {
         let n = match stream.read(&mut bytes) {
@@ -224,11 +246,16 @@ pub struct GitJob {
 impl GitJob {
     /// Starts `git <args>` in `cwd`.
     pub fn spawn(cwd: &Path, args: &[String], env: &GitEnv) -> anyhow::Result<GitJob> {
-        let command_line = std::iter::once("git".to_string()).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ");
+        let command_line = std::iter::once("git".to_string())
+            .chain(args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ");
         let reservation = crate::RepositoryReservation::try_acquire(cwd, &command_line)?;
         let mut cmd = git_command(cwd, args, env);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().with_context(|| format!("cannot start {} ({})", command_line, git_program()))?;
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("cannot start {} ({})", command_line, git_program()))?;
         let (tx, rx) = channel();
         if let Some(out) = child.stdout.take() {
             let tx = tx.clone();
@@ -239,7 +266,21 @@ impl GitJob {
             std::thread::spawn(move || pump(err, tx));
         }
         drop(tx);
-        Ok(GitJob { command_line, started: Instant::now(), lines: Vec::new(), progress: None, child: Some(child), rx, readers_done: false, ended: None, exit: None, stopped_at: None, killed_hard: false, stop_grace: STOP_GRACE, reservation: Some(reservation) })
+        Ok(GitJob {
+            command_line,
+            started: Instant::now(),
+            lines: Vec::new(),
+            progress: None,
+            child: Some(child),
+            rx,
+            readers_done: false,
+            ended: None,
+            exit: None,
+            stopped_at: None,
+            killed_hard: false,
+            stop_grace: STOP_GRACE,
+            reservation: Some(reservation),
+        })
     }
 
     /// Collects output and the exit status (non-blocking); returns the new
@@ -271,13 +312,23 @@ impl GitJob {
             // of its process group is killed: helpers that ignore SIGTERM, such
             // as an ssh stuck in a prompt. Git is waited for only afterwards,
             // so until then the group id is still its own.
-            if self.stopped_at.is_some_and(|t| self.readers_done || t.elapsed() >= self.stop_grace) && !self.killed_hard {
+            if self
+                .stopped_at
+                .is_some_and(|t| self.readers_done || t.elapsed() >= self.stop_grace)
+                && !self.killed_hard
+            {
                 kill_hard(child);
                 self.killed_hard = true;
             }
             if self.stopped_at.is_none() || self.killed_hard {
                 let code = match child.try_wait() {
-                    Ok(Some(status)) => Some(status.code().unwrap_or(if self.stopped_at.is_some() { 130 } else { -1 })),
+                    Ok(Some(status)) => {
+                        Some(status.code().unwrap_or(if self.stopped_at.is_some() {
+                            130
+                        } else {
+                            -1
+                        }))
+                    }
                     Ok(None) => None,
                     Err(_) => Some(-1),
                 };
@@ -327,10 +378,22 @@ impl GitJob {
     /// The most telling output line: the last error (`fatal:`/`error:`) or
     /// rejection, else the last line.
     pub fn summary_line(&self) -> String {
-        let pick = |pred: &dyn Fn(&str) -> bool| self.lines.iter().rev().find(|l| pred(l.trim())).map(|l| l.trim().to_string());
-        pick(&|l: &str| l.starts_with("fatal:") || l.starts_with("error:") || l.starts_with("ERROR:") || l.contains("[rejected]") || l.contains("Permission denied"))
-            .or_else(|| pick(&|l: &str| !l.is_empty()))
-            .unwrap_or_default()
+        let pick = |pred: &dyn Fn(&str) -> bool| {
+            self.lines
+                .iter()
+                .rev()
+                .find(|l| pred(l.trim()))
+                .map(|l| l.trim().to_string())
+        };
+        pick(&|l: &str| {
+            l.starts_with("fatal:")
+                || l.starts_with("error:")
+                || l.starts_with("ERROR:")
+                || l.contains("[rejected]")
+                || l.contains("Permission denied")
+        })
+        .or_else(|| pick(&|l: &str| !l.is_empty()))
+        .unwrap_or_default()
     }
 
     /// Ends the process with the ssh and helper processes it started. On
@@ -406,7 +469,10 @@ impl Drop for GitJob {
 /// IDE runs git without a terminal) said in words.
 pub fn describe_failure(line: &str) -> String {
     let s = line.trim();
-    let s = s.strip_prefix("fatal: ").or_else(|| s.strip_prefix("error: ")).unwrap_or(s);
+    let s = s
+        .strip_prefix("fatal: ")
+        .or_else(|| s.strip_prefix("error: "))
+        .unwrap_or(s);
     match s.split_once(": terminal prompts disabled") {
         Some((what, _)) => format!("{what}: no answer was given"),
         None => s.to_string(),
@@ -415,7 +481,19 @@ pub fn describe_failure(line: &str) -> String {
 
 /// Did the git output say that authentication failed?
 pub fn is_auth_failure(output: &str) -> bool {
-    ["could not read Username", "could not read Password", "Authentication failed", "Permission denied (publickey", "Permission denied, please try again", "terminal prompts disabled", "Host key verification failed", "incorrect passphrase", "bad passphrase"].iter().any(|m| output.contains(m))
+    [
+        "could not read Username",
+        "could not read Password",
+        "Authentication failed",
+        "Permission denied (publickey",
+        "Permission denied, please try again",
+        "terminal prompts disabled",
+        "Host key verification failed",
+        "incorrect passphrase",
+        "bad passphrase",
+    ]
+    .iter()
+    .any(|m| output.contains(m))
 }
 
 #[cfg(test)]
@@ -425,16 +503,28 @@ mod tests {
     fn chunks(input: &[u8]) -> Vec<String> {
         let (tx, rx) = channel();
         pump(input, tx);
-        rx.into_iter().map(|c| match c {
-            Chunk::Line(l) => format!("L:{l}"),
-            Chunk::Progress(p) => format!("P:{p}"),
-        }).collect()
+        rx.into_iter()
+            .map(|c| match c {
+                Chunk::Line(l) => format!("L:{l}"),
+                Chunk::Progress(p) => format!("P:{p}"),
+            })
+            .collect()
     }
 
     #[test]
     fn lines_and_progress_are_split() {
-        assert_eq!(chunks(b"one\ntwo\r\nthree"), vec!["L:one", "L:two", "L:three"]);
-        assert_eq!(chunks(b"Receiving objects:  10% (1/10)\rReceiving objects: 100% (10/10), done.\nok\n"), vec!["P:Receiving objects:  10% (1/10)", "L:Receiving objects: 100% (10/10), done.", "L:ok"]);
+        assert_eq!(
+            chunks(b"one\ntwo\r\nthree"),
+            vec!["L:one", "L:two", "L:three"]
+        );
+        assert_eq!(
+            chunks(b"Receiving objects:  10% (1/10)\rReceiving objects: 100% (10/10), done.\nok\n"),
+            vec![
+                "P:Receiving objects:  10% (1/10)",
+                "L:Receiving objects: 100% (10/10), done.",
+                "L:ok"
+            ]
+        );
         assert_eq!(chunks(b"\n\n  \nx\r"), vec!["L:x"]);
     }
 
@@ -444,14 +534,19 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let mut job = GitJob::spawn(dir.path(), &["--version".to_string()], &GitEnv::default()).unwrap();
+        let mut job =
+            GitJob::spawn(dir.path(), &["--version".to_string()], &GitEnv::default()).unwrap();
         assert!(job.wait(Duration::from_secs(20)));
         assert!(job.succeeded(), "{:?}", job.lines);
         assert!(job.output().starts_with("git version"));
         let mut job = GitJob::spawn(dir.path(), &["log".to_string()], &GitEnv::default()).unwrap();
         assert!(job.wait(Duration::from_secs(20)));
         assert!(!job.succeeded());
-        assert!(job.summary_line().starts_with("fatal:"), "{}", job.summary_line());
+        assert!(
+            job.summary_line().starts_with("fatal:"),
+            "{}",
+            job.summary_line()
+        );
     }
 
     #[test]
@@ -467,16 +562,33 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir.path().join("slow-ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(
+                dir.path().join("slow-ssh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
         }
-        let env = GitEnv { vars: vec![("GIT_SSH".into(), dir.path().join("slow-ssh").display().to_string())] };
-        let mut job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        let env = GitEnv {
+            vars: vec![(
+                "GIT_SSH".into(),
+                dir.path().join("slow-ssh").display().to_string(),
+            )],
+        };
+        let mut job = GitJob::spawn(
+            dir.path(),
+            &["ls-remote".into(), "ssh://example.invalid/repo.git".into()],
+            &env,
+        )
+        .unwrap();
         std::thread::sleep(Duration::from_millis(300));
         job.poll();
         assert!(job.is_running());
         let start = Instant::now();
         job.stop();
-        assert!(job.wait(Duration::from_secs(10)), "the process group was killed");
+        assert!(
+            job.wait(Duration::from_secs(10)),
+            "the process group was killed"
+        );
         assert!(start.elapsed() < Duration::from_secs(10));
         assert!(job.was_stopped() && !job.succeeded());
     }
@@ -507,19 +619,39 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let env = GitEnv { vars: vec![("GIT_SSH".into(), script(dir.path(), "slow-ssh", "#!/bin/sh\nsleep 30\n"))] };
+        let env = GitEnv {
+            vars: vec![(
+                "GIT_SSH".into(),
+                script(dir.path(), "slow-ssh", "#!/bin/sh\nsleep 30\n"),
+            )],
+        };
         let target = dir.path().join("clone");
-        let mut job = GitJob::spawn(dir.path(), &["clone".into(), "ssh://example.invalid/repo.git".into(), target.display().to_string()], &env).unwrap();
+        let mut job = GitJob::spawn(
+            dir.path(),
+            &[
+                "clone".into(),
+                "ssh://example.invalid/repo.git".into(),
+                target.display().to_string(),
+            ],
+            &env,
+        )
+        .unwrap();
         let start = Instant::now();
         while !target.join(".git").exists() && start.elapsed() < Duration::from_secs(20) {
             job.poll();
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(target.join(".git").exists(), "git created the clone directory before connecting");
+        assert!(
+            target.join(".git").exists(),
+            "git created the clone directory before connecting"
+        );
         let start = Instant::now();
         job.stop();
         assert!(job.wait(Duration::from_secs(20)));
-        assert!(start.elapsed() < STOP_GRACE, "git ended on SIGTERM, before the grace period");
+        assert!(
+            start.elapsed() < STOP_GRACE,
+            "git ended on SIGTERM, before the grace period"
+        );
         assert!(job.was_stopped() && !job.succeeded());
         assert!(!target.exists(), "git removed its partial clone");
     }
@@ -527,13 +659,24 @@ mod tests {
     /// The pids an ssh stand-in made by [`stubborn_ssh`] ran as.
     #[cfg(unix)]
     fn pids(dir: &Path) -> Vec<u32> {
-        std::fs::read_to_string(dir.join("pids")).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect()
+        std::fs::read_to_string(dir.join("pids"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
     }
 
     /// An ssh stand-in that ignores SIGTERM and never answers.
     #[cfg(unix)]
     fn stubborn_ssh(dir: &Path) -> String {
-        script(dir, "stubborn-ssh", &format!("#!/bin/sh\necho $$ >> '{}'\ntrap '' TERM\nexec sleep 30\n", dir.join("pids").display()))
+        script(
+            dir,
+            "stubborn-ssh",
+            &format!(
+                "#!/bin/sh\necho $$ >> '{}'\ntrap '' TERM\nexec sleep 30\n",
+                dir.join("pids").display()
+            ),
+        )
     }
 
     #[cfg(unix)]
@@ -554,8 +697,15 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let env = GitEnv { vars: vec![("GIT_SSH".into(), stubborn_ssh(dir.path()))] };
-        let mut job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        let env = GitEnv {
+            vars: vec![("GIT_SSH".into(), stubborn_ssh(dir.path()))],
+        };
+        let mut job = GitJob::spawn(
+            dir.path(),
+            &["ls-remote".into(), "ssh://example.invalid/repo.git".into()],
+            &env,
+        )
+        .unwrap();
         let start = Instant::now();
         while pids(dir.path()).is_empty() && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(10));
@@ -564,7 +714,10 @@ mod tests {
         job.stop();
         assert!(job.wait(Duration::from_secs(10)));
         assert!(job.was_stopped() && !job.succeeded());
-        assert!(pids(dir.path()).into_iter().all(gone), "the stubborn helper was killed");
+        assert!(
+            pids(dir.path()).into_iter().all(gone),
+            "the stubborn helper was killed"
+        );
     }
 
     /// A helper that ignores SIGTERM and keeps the job's output pipe open is
@@ -577,8 +730,18 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         // GIT_SSH_VARIANT skips the `ssh -G` probe: the stand-in gets git's stderr.
-        let env = GitEnv { vars: vec![("GIT_SSH".into(), stubborn_ssh(dir.path())), ("GIT_SSH_VARIANT".into(), "ssh".into())] };
-        let mut job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        let env = GitEnv {
+            vars: vec![
+                ("GIT_SSH".into(), stubborn_ssh(dir.path())),
+                ("GIT_SSH_VARIANT".into(), "ssh".into()),
+            ],
+        };
+        let mut job = GitJob::spawn(
+            dir.path(),
+            &["ls-remote".into(), "ssh://example.invalid/repo.git".into()],
+            &env,
+        )
+        .unwrap();
         job.stop_grace = Duration::from_millis(500);
         let start = Instant::now();
         while pids(dir.path()).is_empty() && start.elapsed() < Duration::from_secs(10) {
@@ -588,12 +751,27 @@ mod tests {
         job.stop();
         std::thread::sleep(Duration::from_millis(200));
         job.poll();
-        assert!(job.is_running(), "the helper still holds the pipe within the grace period");
-        assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_err(), "cancelled job keeps its reservation through cleanup");
-        assert!(job.wait(Duration::from_secs(10)), "the stubborn helper was killed");
-        assert!(start.elapsed() >= Duration::from_millis(500) && start.elapsed() < Duration::from_secs(10));
+        assert!(
+            job.is_running(),
+            "the helper still holds the pipe within the grace period"
+        );
+        assert!(
+            crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_err(),
+            "cancelled job keeps its reservation through cleanup"
+        );
+        assert!(
+            job.wait(Duration::from_secs(10)),
+            "the stubborn helper was killed"
+        );
+        assert!(
+            start.elapsed() >= Duration::from_millis(500)
+                && start.elapsed() < Duration::from_secs(10)
+        );
         assert!(job.killed_hard && job.was_stopped() && !job.succeeded());
-        assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_ok(), "cleanup releases the repository");
+        assert!(
+            crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_ok(),
+            "cleanup releases the repository"
+        );
         assert!(pids(dir.path()).into_iter().all(gone));
     }
 
@@ -606,8 +784,18 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let env = GitEnv { vars: vec![("GIT_SSH".into(), stubborn_ssh(dir.path())), ("GIT_SSH_VARIANT".into(), "ssh".into())] };
-        let mut job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        let env = GitEnv {
+            vars: vec![
+                ("GIT_SSH".into(), stubborn_ssh(dir.path())),
+                ("GIT_SSH_VARIANT".into(), "ssh".into()),
+            ],
+        };
+        let mut job = GitJob::spawn(
+            dir.path(),
+            &["ls-remote".into(), "ssh://example.invalid/repo.git".into()],
+            &env,
+        )
+        .unwrap();
         job.stop_grace = Duration::from_millis(500);
         let pid = job.child.as_ref().unwrap().id();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -617,8 +805,14 @@ mod tests {
         }
         let start = Instant::now();
         drop(job);
-        assert!(start.elapsed() < Duration::from_secs(1), "drop does not wait");
-        assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_err(), "dropping a job transfers its reservation to the cleanup worker");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "drop does not wait"
+        );
+        assert!(
+            crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_err(),
+            "dropping a job transfers its reservation to the cleanup worker"
+        );
         while exists(pid) && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -633,9 +827,16 @@ mod tests {
     #[test]
     fn auth_failures_are_recognised() {
         assert_eq!(describe_failure("fatal: could not read Username for 'https://github.com': terminal prompts disabled"), "could not read Username for 'https://github.com': no answer was given");
-        assert_eq!(describe_failure("fatal: Authentication failed for 'https://x/'"), "Authentication failed for 'https://x/'");
-        assert!(is_auth_failure("fatal: could not read Username for 'https://github.com': terminal prompts disabled"));
-        assert!(is_auth_failure("git@github.com: Permission denied (publickey)."));
+        assert_eq!(
+            describe_failure("fatal: Authentication failed for 'https://x/'"),
+            "Authentication failed for 'https://x/'"
+        );
+        assert!(is_auth_failure(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        ));
+        assert!(is_auth_failure(
+            "git@github.com: Permission denied (publickey)."
+        ));
         assert!(!is_auth_failure("fatal: repository 'x' not found"));
     }
 }

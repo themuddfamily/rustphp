@@ -114,8 +114,16 @@ pub struct TaskInfo {
 /// Task life-cycle notifications published on [`TaskManager::events`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskEvent {
-    Started { id: TaskId, title: String },
-    Finished { id: TaskId, title: String, outcome: TaskOutcome, elapsed: Duration },
+    Started {
+        id: TaskId,
+        title: String,
+    },
+    Finished {
+        id: TaskId,
+        title: String,
+        outcome: TaskOutcome,
+        elapsed: Duration,
+    },
 }
 
 /// Fraction bits meaning "indeterminate" (a NaN pattern `set_fraction` never stores).
@@ -138,7 +146,17 @@ struct TaskShared {
 
 impl TaskShared {
     fn new(id: TaskId, title: String, token: CancellationToken) -> Self {
-        Self { id, title, token, cancellable: true, hidden: false, key: None, started: Instant::now(), fraction: AtomicU32::new(INDETERMINATE), text: Mutex::new((String::new(), String::new())) }
+        Self {
+            id,
+            title,
+            token,
+            cancellable: true,
+            hidden: false,
+            key: None,
+            started: Instant::now(),
+            fraction: AtomicU32::new(INDETERMINATE),
+            text: Mutex::new((String::new(), String::new())),
+        }
     }
 
     fn fraction(&self) -> Option<f32> {
@@ -148,7 +166,18 @@ impl TaskShared {
 
     fn info(&self, outcome: Option<TaskOutcome>, elapsed: Duration) -> TaskInfo {
         let (text, details) = self.text.lock().clone();
-        TaskInfo { id: self.id, title: self.title.clone(), text, details, fraction: self.fraction(), cancellable: self.cancellable, cancel_requested: self.token.is_cancelled(), hidden: self.hidden, elapsed, outcome }
+        TaskInfo {
+            id: self.id,
+            title: self.title.clone(),
+            text,
+            details,
+            fraction: self.fraction(),
+            cancellable: self.cancellable,
+            cancel_requested: self.token.is_cancelled(),
+            hidden: self.hidden,
+            elapsed,
+            outcome,
+        }
     }
 }
 
@@ -174,7 +203,9 @@ impl ProgressReporter {
 
     /// A detached reporter checking `token`.
     pub fn with_token(token: CancellationToken) -> Self {
-        Self { shared: Arc::new(TaskShared::new(0, String::new(), token)) }
+        Self {
+            shared: Arc::new(TaskShared::new(0, String::new(), token)),
+        }
     }
 
     pub fn token(&self) -> &CancellationToken {
@@ -202,7 +233,11 @@ impl ProgressReporter {
 
     /// Fraction done, clamped to `0.0..=1.0` (NaN means indeterminate).
     pub fn set_fraction(&self, fraction: f64) {
-        let bits = if fraction.is_nan() { INDETERMINATE } else { (fraction.clamp(0.0, 1.0) as f32).to_bits() };
+        let bits = if fraction.is_nan() {
+            INDETERMINATE
+        } else {
+            (fraction.clamp(0.0, 1.0) as f32).to_bits()
+        };
         self.shared.fraction.store(bits, Ordering::Relaxed);
     }
 
@@ -230,7 +265,12 @@ impl ProgressReporter {
 impl std::fmt::Debug for ProgressReporter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (text, details, fraction) = self.progress();
-        f.debug_struct("ProgressReporter").field("text", &text).field("details", &details).field("fraction", &fraction).field("cancelled", &self.is_cancelled()).finish()
+        f.debug_struct("ProgressReporter")
+            .field("text", &text)
+            .field("details", &details)
+            .field("fraction", &fraction)
+            .field("cancelled", &self.is_cancelled())
+            .finish()
     }
 }
 
@@ -266,7 +306,10 @@ impl<T> TaskHandle<T> {
 
     /// The task's current `(text, details, fraction)` (see [`ProgressReporter::progress`]).
     pub fn progress(&self) -> (String, String, Option<f32>) {
-        ProgressReporter { shared: self.shared.clone() }.progress()
+        ProgressReporter {
+            shared: self.shared.clone(),
+        }
+        .progress()
     }
 
     /// Time since the task started.
@@ -284,7 +327,9 @@ impl<T> TaskHandle<T> {
         let result = match self.rx.try_recv() {
             Ok(r) => r,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(TaskError::Failed("the task stopped unexpectedly".into())),
+            Err(TryRecvError::Disconnected) => {
+                Err(TaskError::Failed("the task stopped unexpectedly".into()))
+            }
         };
         self.taken = true;
         Some(result)
@@ -298,7 +343,9 @@ impl<T> TaskHandle<T> {
         let result = match self.rx.recv_timeout(timeout) {
             Ok(r) => r,
             Err(RecvTimeoutError::Timeout) => return None,
-            Err(RecvTimeoutError::Disconnected) => Err(TaskError::Failed("the task stopped unexpectedly".into())),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(TaskError::Failed("the task stopped unexpectedly".into()))
+            }
         };
         self.taken = true;
         Some(result)
@@ -310,13 +357,18 @@ impl<T> TaskHandle<T> {
             return Err(TaskError::Failed("the result was already taken".into()));
         }
         self.taken = true;
-        self.rx.recv().unwrap_or_else(|_| Err(TaskError::Failed("the task stopped unexpectedly".into())))
+        self.rx
+            .recv()
+            .unwrap_or_else(|_| Err(TaskError::Failed("the task stopped unexpectedly".into())))
     }
 }
 
 impl<T> std::fmt::Debug for TaskHandle<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TaskHandle").field("id", &self.shared.id).field("title", &self.shared.title).finish()
+        f.debug_struct("TaskHandle")
+            .field("id", &self.shared.id)
+            .field("title", &self.shared.title)
+            .finish()
     }
 }
 
@@ -344,13 +396,23 @@ impl Default for TaskManager {
 
 impl std::fmt::Debug for TaskManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TaskManager").field("running", &self.inner.running.lock().len()).finish()
+        f.debug_struct("TaskManager")
+            .field("running", &self.inner.running.lock().len())
+            .finish()
     }
 }
 
 impl TaskManager {
     pub fn new() -> Self {
-        Self { inner: Arc::new(Inner { next_id: AtomicU64::new(1), running: Mutex::new(Vec::new()), finished: Mutex::new(VecDeque::new()), events: EventBus::new(), waker: Mutex::new(None) }) }
+        Self {
+            inner: Arc::new(Inner {
+                next_id: AtomicU64::new(1),
+                running: Mutex::new(Vec::new()),
+                finished: Mutex::new(VecDeque::new()),
+                events: EventBus::new(),
+                waker: Mutex::new(None),
+            }),
+        }
     }
 
     /// The application-wide manager whose tasks the status bar shows.
@@ -371,7 +433,14 @@ impl TaskManager {
 
     /// Starts configuring a task titled `title`.
     pub fn task(&self, title: impl Into<String>) -> TaskBuilder<'_> {
-        TaskBuilder { manager: self, title: title.into(), cancellable: true, hidden: false, key: None, parent: None }
+        TaskBuilder {
+            manager: self,
+            title: title.into(),
+            cancellable: true,
+            hidden: false,
+            key: None,
+            parent: None,
+        }
     }
 
     /// Spawns a visible, cancellable task.
@@ -394,8 +463,19 @@ impl TaskManager {
     }
 
     fn snapshot(&self, include_hidden: bool) -> Vec<TaskInfo> {
-        let running: Vec<Arc<TaskShared>> = self.inner.running.lock().iter().filter(|t| include_hidden || !t.hidden).cloned().collect();
-        running.iter().rev().map(|t| t.info(None, t.started.elapsed())).collect()
+        let running: Vec<Arc<TaskShared>> = self
+            .inner
+            .running
+            .lock()
+            .iter()
+            .filter(|t| include_hidden || !t.hidden)
+            .cloned()
+            .collect();
+        running
+            .iter()
+            .rev()
+            .map(|t| t.info(None, t.started.elapsed()))
+            .collect()
     }
 
     /// Recently finished visible tasks, newest first.
@@ -413,13 +493,23 @@ impl TaskManager {
 
     /// Whether a task spawned with [`TaskBuilder::exclusive`]`(key)` runs.
     pub fn is_key_running(&self, key: &str) -> bool {
-        self.inner.running.lock().iter().any(|t| t.key.as_deref() == Some(key))
+        self.inner
+            .running
+            .lock()
+            .iter()
+            .any(|t| t.key.as_deref() == Some(key))
     }
 
     /// Requests cancellation of task `id`; false when it is not running or
     /// cannot be cancelled.
     pub fn cancel(&self, id: TaskId) -> bool {
-        let task = self.inner.running.lock().iter().find(|t| t.id == id).cloned();
+        let task = self
+            .inner
+            .running
+            .lock()
+            .iter()
+            .find(|t| t.id == id)
+            .cloned();
         match task {
             Some(t) if t.cancellable => {
                 t.token.cancel();
@@ -431,7 +521,14 @@ impl TaskManager {
 
     /// Cancels the running tasks spawned with `key`; returns how many.
     pub fn cancel_key(&self, key: &str) -> usize {
-        let tasks: Vec<Arc<TaskShared>> = self.inner.running.lock().iter().filter(|t| t.key.as_deref() == Some(key)).cloned().collect();
+        let tasks: Vec<Arc<TaskShared>> = self
+            .inner
+            .running
+            .lock()
+            .iter()
+            .filter(|t| t.key.as_deref() == Some(key))
+            .cloned()
+            .collect();
         for t in &tasks {
             t.token.cancel();
         }
@@ -455,44 +552,82 @@ impl TaskManager {
             self.cancel_key(key);
         }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        let token = b.parent.as_ref().map(CancellationToken::child).unwrap_or_default();
+        let token = b
+            .parent
+            .as_ref()
+            .map(CancellationToken::child)
+            .unwrap_or_default();
         let mut shared = TaskShared::new(id, b.title, token);
         shared.cancellable = b.cancellable;
         shared.hidden = b.hidden;
         shared.key = b.key;
         let shared = Arc::new(shared);
         self.inner.running.lock().push(shared.clone());
-        self.inner.events.publish(TaskEvent::Started { id, title: shared.title.clone() });
+        self.inner.events.publish(TaskEvent::Started {
+            id,
+            title: shared.title.clone(),
+        });
         let (tx, rx) = crossbeam_channel::bounded(1);
         let manager = self.clone();
         let worker = shared.clone();
-        let spawned = std::thread::Builder::new().name(format!("task-{id}")).spawn(move || {
-            let reporter = ProgressReporter { shared: worker.clone() };
-            let result = catch_unwind(AssertUnwindSafe(|| f(&reporter))).unwrap_or_else(|payload| Err(TaskError::Failed(format!("internal error: {}", panic_message(payload.as_ref())))));
-            let outcome = TaskOutcome::of(&result);
-            // The result first: whoever is woken up by `finish` finds it.
-            let _ = tx.send(result);
-            manager.finish(&worker, outcome);
-        });
+        let spawned = std::thread::Builder::new()
+            .name(format!("task-{id}"))
+            .spawn(move || {
+                let reporter = ProgressReporter {
+                    shared: worker.clone(),
+                };
+                let result =
+                    catch_unwind(AssertUnwindSafe(|| f(&reporter))).unwrap_or_else(|payload| {
+                        Err(TaskError::Failed(format!(
+                            "internal error: {}",
+                            panic_message(payload.as_ref())
+                        )))
+                    });
+                let outcome = TaskOutcome::of(&result);
+                // The result first: whoever is woken up by `finish` finds it.
+                let _ = tx.send(result);
+                manager.finish(&worker, outcome);
+            });
         if let Err(e) = spawned {
-            self.finish(&shared, TaskOutcome::Failed(format!("cannot start a thread: {e}")));
+            self.finish(
+                &shared,
+                TaskOutcome::Failed(format!("cannot start a thread: {e}")),
+            );
         }
-        TaskHandle { shared, rx, taken: false }
+        TaskHandle {
+            shared,
+            rx,
+            taken: false,
+        }
     }
 
     fn finish(&self, task: &Arc<TaskShared>, outcome: TaskOutcome) {
         let elapsed = task.started.elapsed();
         self.inner.running.lock().retain(|t| !Arc::ptr_eq(t, task));
         match &outcome {
-            TaskOutcome::Failed(m) => log::warn!("background task '{}' failed after {} ms: {m}", task.title, elapsed.as_millis()),
-            _ => log::debug!("background task '{}' {:?} after {} ms", task.title, outcome, elapsed.as_millis()),
+            TaskOutcome::Failed(m) => log::warn!(
+                "background task '{}' failed after {} ms: {m}",
+                task.title,
+                elapsed.as_millis()
+            ),
+            _ => log::debug!(
+                "background task '{}' {:?} after {} ms",
+                task.title,
+                outcome,
+                elapsed.as_millis()
+            ),
         }
         if !task.hidden {
             let mut finished = self.inner.finished.lock();
             finished.push_front(task.info(Some(outcome.clone()), elapsed));
             finished.truncate(MAX_FINISHED);
         }
-        self.inner.events.publish(TaskEvent::Finished { id: task.id, title: task.title.clone(), outcome, elapsed });
+        self.inner.events.publish(TaskEvent::Finished {
+            id: task.id,
+            title: task.title.clone(),
+            outcome,
+            elapsed,
+        });
         let waker = self.inner.waker.lock().clone();
         if let Some(w) = waker {
             w();
@@ -550,7 +685,11 @@ impl TaskBuilder<'_> {
 }
 
 fn panic_message(payload: &(dyn Any + Send)) -> String {
-    payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panic".into())
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into())
 }
 
 #[cfg(test)]
@@ -571,12 +710,25 @@ mod tests {
         let id = h.id();
         assert_eq!(h.wait(), Ok(4));
         // `finish` runs right after the result is sent.
-        let finished = events.recv_timeout(LONG).and_then(|_| events.recv_timeout(LONG)).unwrap();
-        assert!(matches!(finished, TaskEvent::Finished { id: i, outcome: TaskOutcome::Finished, .. } if i == id), "{finished:?}");
+        let finished = events
+            .recv_timeout(LONG)
+            .and_then(|_| events.recv_timeout(LONG))
+            .unwrap();
+        assert!(
+            matches!(finished, TaskEvent::Finished { id: i, outcome: TaskOutcome::Finished, .. } if i == id),
+            "{finished:?}"
+        );
         assert!(!tm.is_running(id));
         let hist = tm.finished();
         assert_eq!(hist.len(), 1);
-        assert_eq!((hist[0].title.as_str(), hist[0].text.as_str(), hist[0].outcome.clone()), ("Adding", "adding", Some(TaskOutcome::Finished)));
+        assert_eq!(
+            (
+                hist[0].title.as_str(),
+                hist[0].text.as_str(),
+                hist[0].outcome.clone()
+            ),
+            ("Adding", "adding", Some(TaskOutcome::Finished))
+        );
     }
 
     #[test]
@@ -593,11 +745,27 @@ mod tests {
             Ok(())
         });
         ready_rx.recv_timeout(LONG).unwrap();
-        assert_eq!(h.progress(), ("Indexing project".to_string(), "a.py".to_string(), Some(0.25)), "the handle sees the progress too");
+        assert_eq!(
+            h.progress(),
+            (
+                "Indexing project".to_string(),
+                "a.py".to_string(),
+                Some(0.25)
+            ),
+            "the handle sees the progress too"
+        );
         let running = tm.running();
         assert_eq!(running.len(), 1);
         let t = &running[0];
-        assert_eq!((t.title.as_str(), t.text.as_str(), t.details.as_str(), t.fraction), ("Indexing", "Indexing project", "a.py", Some(0.25)));
+        assert_eq!(
+            (
+                t.title.as_str(),
+                t.text.as_str(),
+                t.details.as_str(),
+                t.fraction
+            ),
+            ("Indexing", "Indexing project", "a.py", Some(0.25))
+        );
         assert!(t.cancellable && !t.cancel_requested && t.outcome.is_none());
         go_tx.send(()).unwrap();
         assert_eq!(h.wait(), Ok(()));
@@ -656,7 +824,10 @@ mod tests {
         assert_eq!(first.wait(), Err(TaskError::Cancelled));
         assert_eq!(second.wait(), Ok(2));
         // Other keys are unaffected.
-        let other = tm.task("Other").exclusive("other").spawn(|p| Ok(p.is_cancelled()));
+        let other = tm
+            .task("Other")
+            .exclusive("other")
+            .spawn(|p| Ok(p.is_cancelled()));
         assert_eq!(other.wait(), Ok(false));
     }
 
@@ -665,7 +836,10 @@ mod tests {
         let tm = TaskManager::new();
         let events = tm.events().subscribe::<TaskEvent>();
         let h = tm.spawn("Boom", |_| -> TaskResult<()> { panic!("kaboom") });
-        assert_eq!(h.wait(), Err(TaskError::Failed("internal error: kaboom".into())));
+        assert_eq!(
+            h.wait(),
+            Err(TaskError::Failed("internal error: kaboom".into()))
+        );
         let h = tm.spawn("Err", |_| -> TaskResult<()> { Err("disk full".into()) });
         assert_eq!(h.wait(), Err(TaskError::Failed("disk full".into())));
         let mut outcomes = Vec::new();
@@ -674,7 +848,13 @@ mod tests {
                 outcomes.push(outcome);
             }
         }
-        assert_eq!(outcomes, vec![TaskOutcome::Failed("internal error: kaboom".into()), TaskOutcome::Failed("disk full".into())]);
+        assert_eq!(
+            outcomes,
+            vec![
+                TaskOutcome::Failed("internal error: kaboom".into()),
+                TaskOutcome::Failed("disk full".into())
+            ]
+        );
     }
 
     #[test]
@@ -736,7 +916,13 @@ mod tests {
             Ok(())
         });
         ready_rx.recv_timeout(LONG).unwrap();
-        assert_eq!(tm.running().iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["B", "A"]);
+        assert_eq!(
+            tm.running()
+                .iter()
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["B", "A"]
+        );
         tm.cancel_all();
         assert!(tm.running().iter().all(|t| t.cancel_requested));
         go_tx.send(()).unwrap();

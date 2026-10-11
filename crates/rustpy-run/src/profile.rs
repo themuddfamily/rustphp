@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::streamed::{PythonCommand, Streamed};
 use rustpy_project::config::RunConfig;
 use rustpy_project::interpreter::Interpreter;
-use crate::streamed::{PythonCommand, Streamed};
 
 /// The embedded runner (`python profile_runner.py [-m] target args…`).
 pub const RUNNER_SOURCE: &str = include_str!("profile_runner.py");
@@ -54,7 +54,10 @@ impl FunctionStats {
         if self.is_builtin() {
             self.name.clone()
         } else {
-            let file = Path::new(&self.file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.file.clone());
+            let file = Path::new(&self.file)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.file.clone());
             format!("{}  ({file}:{})", self.name, self.line)
         }
     }
@@ -97,39 +100,64 @@ impl ProfileReport {
     /// Function indices sorted by own time, largest first.
     pub fn sorted_by_tottime(&self) -> Vec<usize> {
         let mut idx: Vec<usize> = (0..self.functions.len()).collect();
-        idx.sort_by(|a, b| self.functions[*b].tottime.partial_cmp(&self.functions[*a].tottime).unwrap_or(std::cmp::Ordering::Equal));
+        idx.sort_by(|a, b| {
+            self.functions[*b]
+                .tottime
+                .partial_cmp(&self.functions[*a].tottime)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         idx
     }
 
     /// Function indices sorted by cumulative time, largest first.
     pub fn sorted_by_cumtime(&self) -> Vec<usize> {
         let mut idx: Vec<usize> = (0..self.functions.len()).collect();
-        idx.sort_by(|a, b| self.functions[*b].cumtime.partial_cmp(&self.functions[*a].cumtime).unwrap_or(std::cmp::Ordering::Equal));
+        idx.sort_by(|a, b| {
+            self.functions[*b]
+                .cumtime
+                .partial_cmp(&self.functions[*a].cumtime)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         idx
     }
 
     /// Index of the function with this cProfile key.
     pub fn find(&self, file: &str, line: usize, name: &str) -> Option<usize> {
-        self.functions.iter().position(|f| f.key() == (file, line, name))
+        self.functions
+            .iter()
+            .position(|f| f.key() == (file, line, name))
     }
 
     /// `(caller index, calls)` for the function at `index`, most calls first.
     pub fn callers_of(&self, index: usize) -> Vec<(usize, u64)> {
-        let Some(f) = self.functions.get(index) else { return Vec::new() };
-        let mut out: Vec<(usize, u64)> = f.callers.iter().filter_map(|c| self.find(&c.file, c.line, &c.name).map(|i| (i, c.ncalls))).collect();
+        let Some(f) = self.functions.get(index) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(usize, u64)> = f
+            .callers
+            .iter()
+            .filter_map(|c| self.find(&c.file, c.line, &c.name).map(|i| (i, c.ncalls)))
+            .collect();
         out.sort_by_key(|a| std::cmp::Reverse(a.1));
         out
     }
 
     /// `(callee index, calls)` for the function at `index` (derived from the callers table).
     pub fn callees_of(&self, index: usize) -> Vec<(usize, u64)> {
-        let Some(f) = self.functions.get(index) else { return Vec::new() };
+        let Some(f) = self.functions.get(index) else {
+            return Vec::new();
+        };
         let key = f.key();
         let mut out: Vec<(usize, u64)> = self
             .functions
             .iter()
             .enumerate()
-            .filter_map(|(i, g)| g.callers.iter().find(|c| (c.file.as_str(), c.line, c.name.as_str()) == key).map(|c| (i, c.ncalls)))
+            .filter_map(|(i, g)| {
+                g.callers
+                    .iter()
+                    .find(|c| (c.file.as_str(), c.line, c.name.as_str()) == key)
+                    .map(|c| (i, c.ncalls))
+            })
             .collect();
         out.sort_by_key(|a| std::cmp::Reverse(a.1));
         out
@@ -137,7 +165,10 @@ impl ProfileReport {
 
     /// Indices of functions defined under `root` (project code), by own time.
     pub fn project_functions(&self, root: &Path) -> Vec<usize> {
-        self.sorted_by_tottime().into_iter().filter(|i| Path::new(&self.functions[*i].file).starts_with(root)).collect()
+        self.sorted_by_tottime()
+            .into_iter()
+            .filter(|i| Path::new(&self.functions[*i].file).starts_with(root))
+            .collect()
     }
 }
 
@@ -147,7 +178,9 @@ pub fn load_json_lines(text: &str) -> anyhow::Result<ProfileReport> {
     let mut seen: HashMap<(String, usize, String), usize> = HashMap::new();
     let mut saw_summary = false;
     for line in text.lines() {
-        let Some(json) = line.trim_start().strip_prefix(PROFILE_PREFIX.trim_end()) else { continue };
+        let Some(json) = line.trim_start().strip_prefix(PROFILE_PREFIX.trim_end()) else {
+            continue;
+        };
         let v: serde_json::Value = serde_json::from_str(json.trim())?;
         if v.get("event").and_then(|e| e.as_str()) == Some("summary") {
             report.total_time = v["total_time"].as_f64().unwrap_or(0.0);
@@ -216,10 +249,20 @@ pub struct ProfileRun {
 }
 
 /// Starts `python <runner> [-m] <target> args…` for the configuration.
-pub fn run_with_profiler(id: u64, cfg: &RunConfig, interpreter: Option<&Interpreter>, project_root: &Path) -> anyhow::Result<ProfileRun> {
+pub fn run_with_profiler(
+    id: u64,
+    cfg: &RunConfig,
+    interpreter: Option<&Interpreter>,
+    project_root: &Path,
+) -> anyhow::Result<ProfileRun> {
     let cmd = PythonCommand::for_config(cfg, interpreter, project_root, "Profile")?;
-    let runner_file = std::env::temp_dir().join(format!("rustpy-profile-runner-{}-{}.py", std::process::id(), id));
-    std::fs::write(&runner_file, RUNNER_SOURCE).map_err(|e| anyhow::anyhow!("Cannot write the profiler runner: {e}"))?;
+    let runner_file = std::env::temp_dir().join(format!(
+        "rustpy-profile-runner-{}-{}.py",
+        std::process::id(),
+        id
+    ));
+    std::fs::write(&runner_file, RUNNER_SOURCE)
+        .map_err(|e| anyhow::anyhow!("Cannot write the profiler runner: {e}"))?;
     let inserted = vec![runner_file.to_string_lossy().into_owned()];
     let mut args = cmd.interpreter_options.clone();
     args.extend(inserted.iter().cloned());
@@ -232,7 +275,18 @@ pub fn run_with_profiler(id: u64, cfg: &RunConfig, interpreter: Option<&Interpre
             return Err(e);
         }
     };
-    Ok(ProfileRun { id, name: cfg.name.clone(), command_line, process, runner_file, profile_lines: String::new(), report: None, error: None, exit_code: None, finished: false })
+    Ok(ProfileRun {
+        id,
+        name: cfg.name.clone(),
+        command_line,
+        process,
+        runner_file,
+        profile_lines: String::new(),
+        report: None,
+        error: None,
+        exit_code: None,
+        finished: false,
+    })
 }
 
 impl ProfileRun {
@@ -254,11 +308,23 @@ impl ProfileRun {
                 let _ = std::fs::remove_file(&self.runner_file);
                 match load_json_lines(&self.profile_lines) {
                     Ok(r) => {
-                        out.push((format!("Profile: {} function(s), {} call(s), {:.3}s total", r.functions.len(), r.total_calls, r.total_time), false));
+                        out.push((
+                            format!(
+                                "Profile: {} function(s), {} call(s), {:.3}s total",
+                                r.functions.len(),
+                                r.total_calls,
+                                r.total_time
+                            ),
+                            false,
+                        ));
                         self.report = Some(r);
                     }
                     Err(e) => {
-                        let msg = if exit.code().is_none() { "Process was stopped before profile data could be collected".to_string() } else { format!("No profile data: {e}") };
+                        let msg = if exit.code().is_none() {
+                            "Process was stopped before profile data could be collected".to_string()
+                        } else {
+                            format!("No profile data: {e}")
+                        };
                         out.push((msg.clone(), true));
                         self.error = Some(msg);
                     }

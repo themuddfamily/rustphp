@@ -29,13 +29,19 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
 /// that may differ from the text the edits were computed on (files on disk).
 pub fn try_apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
     let mut sorted = edits.to_vec();
-    sorted.sort_by(|(a, ta), (b, tb)| (a.start(), a.end()).cmp(&(b.start(), b.end())).then_with(|| ta.cmp(tb)));
+    sorted.sort_by(|(a, ta), (b, tb)| {
+        (a.start(), a.end())
+            .cmp(&(b.start(), b.end()))
+            .then_with(|| ta.cmp(tb))
+    });
     sorted.dedup();
     let mut prev_end = 0usize;
     for (r, _) in &sorted {
         let (s, e) = (usize::from(r.start()), usize::from(r.end()));
         if e > text.len() || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
-            return Err(format!("the edit at {s}..{e} does not fit the current text"));
+            return Err(format!(
+                "the edit at {s}..{e} does not fit the current text"
+            ));
         }
         if s < prev_end {
             return Err(format!("overlapping edits at offset {s}"));
@@ -58,13 +64,19 @@ pub fn rng(s: usize, e: usize) -> TextRange {
 }
 
 pub fn line_start(text: &str, off: usize) -> usize {
-    text[..off.min(text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0)
+    text[..off.min(text.len())]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0)
 }
 
 /// Offset of the `\n` ending the line containing `off` (or the text length).
 pub fn line_end(text: &str, off: usize) -> usize {
     let off = off.min(text.len());
-    text[off..].find('\n').map(|i| off + i).unwrap_or(text.len())
+    text[off..]
+        .find('\n')
+        .map(|i| off + i)
+        .unwrap_or(text.len())
 }
 
 pub fn next_line_start(text: &str, off: usize) -> usize {
@@ -74,7 +86,10 @@ pub fn next_line_start(text: &str, off: usize) -> usize {
 
 pub fn indent_at(text: &str, off: usize) -> String {
     let ls = line_start(text, off);
-    text[ls..].chars().take_while(|c| *c == ' ' || *c == '\t').collect()
+    text[ls..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
 }
 
 /// Whole lines of a statement (including the trailing newline). Compound
@@ -96,7 +111,10 @@ pub fn deletion_range(text: &str, range: TextRange) -> TextRange {
     let lines = stmt_lines(text, range);
     let start: usize = lines.start().into();
     let mut end: usize = lines.end().into();
-    let preceded_by_blank = start == 0 || (start >= 2 && text.as_bytes()[start - 1] == b'\n' && text.as_bytes()[start - 2] == b'\n');
+    let preceded_by_blank = start == 0
+        || (start >= 2
+            && text.as_bytes()[start - 1] == b'\n'
+            && text.as_bytes()[start - 2] == b'\n');
     if preceded_by_blank {
         while end < text.len() && text.as_bytes()[end] == b'\n' {
             end += 1;
@@ -115,8 +133,13 @@ pub fn statement_removals(text: &str, stmts: &[SyntaxNode]) -> Vec<Edit> {
     let mut out: Vec<Edit> = Vec::new();
     let mut emptied: Vec<SyntaxNode> = Vec::new();
     for stmt in stmts {
-        let Some(parent) = stmt.parent() else { continue };
-        let siblings: Vec<SyntaxNode> = parent.children().filter(|c| ast::Stmt::can_cast(c.kind())).collect();
+        let Some(parent) = stmt.parent() else {
+            continue;
+        };
+        let siblings: Vec<SyntaxNode> = parent
+            .children()
+            .filter(|c| ast::Stmt::can_cast(c.kind()))
+            .collect();
         if parent.kind() == SyntaxKind::BLOCK && siblings.iter().all(|s| stmts.contains(s)) {
             if emptied.contains(&parent) {
                 continue;
@@ -126,10 +149,19 @@ pub fn statement_removals(text: &str, stmts: &[SyntaxNode]) -> Vec<Edit> {
             let start: usize = first.text_range().start().into();
             if text[line_start(text, start)..start].trim().is_empty() {
                 let ind = indent_at(text, start);
-                out.push((rng(line_start(text, start), stmt_lines(text, last.text_range()).end().into()), format!("{ind}pass\n")));
+                out.push((
+                    rng(
+                        line_start(text, start),
+                        stmt_lines(text, last.text_range()).end().into(),
+                    ),
+                    format!("{ind}pass\n"),
+                ));
             } else {
                 // `if x: import os`: the body is on the header's line.
-                out.push((TextRange::new(first.text_range().start(), last.text_range().end()), "pass".into()));
+                out.push((
+                    TextRange::new(first.text_range().start(), last.text_range().end()),
+                    "pass".into(),
+                ));
             }
             continue;
         }
@@ -140,7 +172,9 @@ pub fn statement_removals(text: &str, stmts: &[SyntaxNode]) -> Vec<Edit> {
     let mut merged: Vec<Edit> = Vec::new();
     for (r, t) in out {
         match merged.last_mut() {
-            Some((last, lt)) if last.end() >= r.start() && lt.is_empty() && t.is_empty() => *last = last.cover(r),
+            Some((last, lt)) if last.end() >= r.start() && lt.is_empty() && t.is_empty() => {
+                *last = last.cover(r)
+            }
             _ => merged.push((r, t)),
         }
     }
@@ -148,7 +182,11 @@ pub fn statement_removals(text: &str, stmts: &[SyntaxNode]) -> Vec<Edit> {
     for (r, t) in &mut merged {
         let (s, e): (usize, usize) = (r.start().into(), r.end().into());
         let ends_line = e > 0 && text.as_bytes()[e - 1] == b'\n';
-        if t.is_empty() && !ends_line && text[line_start(text, s)..s].trim().is_empty() && text[e..line_end(text, e)].trim().is_empty() {
+        if t.is_empty()
+            && !ends_line
+            && text[line_start(text, s)..s].trim().is_empty()
+            && text[e..line_end(text, e)].trim().is_empty()
+        {
             *r = deletion_range(text, *r);
         }
     }
@@ -159,10 +197,20 @@ pub fn statement_removals(text: &str, stmts: &[SyntaxNode]) -> Vec<Edit> {
 /// shared with a statement on the same line goes with it (preferably the
 /// one towards a statement that stays), otherwise its whole lines.
 fn single_statement_removal(text: &str, stmt: &SyntaxNode, removed: &[SyntaxNode]) -> TextRange {
-    let (s, e): (usize, usize) = (stmt.text_range().start().into(), stmt.text_range().end().into());
-    let same_line = |a: usize, b: usize| text.get(a..b).is_some_and(|between| !between.contains('\n') && between.contains(';'));
-    let next = stmt.next_sibling().filter(|n| ast::Stmt::can_cast(n.kind()) && same_line(e, n.text_range().start().into()));
-    let prev = stmt.prev_sibling().filter(|p| ast::Stmt::can_cast(p.kind()) && same_line(p.text_range().end().into(), s));
+    let (s, e): (usize, usize) = (
+        stmt.text_range().start().into(),
+        stmt.text_range().end().into(),
+    );
+    let same_line = |a: usize, b: usize| {
+        text.get(a..b)
+            .is_some_and(|between| !between.contains('\n') && between.contains(';'))
+    };
+    let next = stmt
+        .next_sibling()
+        .filter(|n| ast::Stmt::can_cast(n.kind()) && same_line(e, n.text_range().start().into()));
+    let prev = stmt
+        .prev_sibling()
+        .filter(|p| ast::Stmt::can_cast(p.kind()) && same_line(p.text_range().end().into(), s));
     match (next, prev) {
         // `stmt; kept`: drop `stmt; `.
         (Some(n), _) if !removed.contains(&n) => rng(s, n.text_range().start().into()),
@@ -206,7 +254,9 @@ pub fn reindent(body: &str, from: &str, to: &str) -> String {
             }
             continue;
         }
-        let stripped = content.strip_prefix(from).unwrap_or_else(|| content.trim_start_matches([' ', '\t']));
+        let stripped = content
+            .strip_prefix(from)
+            .unwrap_or_else(|| content.trim_start_matches([' ', '\t']));
         out.push_str(to);
         out.push_str(stripped);
         if line.ends_with('\n') {
@@ -218,7 +268,9 @@ pub fn reindent(body: &str, from: &str, to: &str) -> String {
 
 pub fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if rustpy_core::is_ident_start(c)) && chars.all(rustpy_core::is_ident_continue) && !crate::features::PYTHON_KEYWORDS.contains(&name)
+    matches!(chars.next(), Some(c) if rustpy_core::is_ident_start(c))
+        && chars.all(rustpy_core::is_ident_continue)
+        && !crate::features::PYTHON_KEYWORDS.contains(&name)
 }
 
 pub fn to_snake(s: &str) -> String {
@@ -292,23 +344,47 @@ pub fn enclosing_func(node: &SyntaxNode) -> Option<ast::FuncDef> {
 /// Whether `node` is written to by its parent (assignment target, loop
 /// variable, `del` target, walrus target, ...).
 pub fn is_assignment_target(node: &SyntaxNode) -> bool {
-    let Some(parent) = node.parent() else { return false };
+    let Some(parent) = node.parent() else {
+        return false;
+    };
     let first = parent.children().next();
     let is_first = first.as_ref() == Some(node);
     match parent.kind() {
         SyntaxKind::ASSIGN_STMT => parent.children().last().as_ref() != Some(node),
-        SyntaxKind::AUG_ASSIGN_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::FOR_STMT | SyntaxKind::COMP_FOR | SyntaxKind::NAMED_EXPR => is_first,
+        SyntaxKind::AUG_ASSIGN_STMT
+        | SyntaxKind::ANN_ASSIGN_STMT
+        | SyntaxKind::FOR_STMT
+        | SyntaxKind::COMP_FOR
+        | SyntaxKind::NAMED_EXPR => is_first,
         SyntaxKind::WITH_ITEM => !is_first,
         SyntaxKind::DEL_STMT => true,
-        SyntaxKind::TUPLE_EXPR | SyntaxKind::LIST_EXPR | SyntaxKind::STAR_EXPR | SyntaxKind::PAREN_EXPR => is_assignment_target(&parent),
+        SyntaxKind::TUPLE_EXPR
+        | SyntaxKind::LIST_EXPR
+        | SyntaxKind::STAR_EXPR
+        | SyntaxKind::PAREN_EXPR => is_assignment_target(&parent),
         _ => false,
     }
 }
 
 /// Whether an expression can be substituted into any context without parentheses.
 pub fn is_atom(expr: &ast::Expr) -> bool {
-    matches!(expr, ast::Expr::Name(_) | ast::Expr::Literal(_) | ast::Expr::String(_) | ast::Expr::FString(_) | ast::Expr::Paren(_) | ast::Expr::List(_) | ast::Expr::Set(_) | ast::Expr::Dict(_) | ast::Expr::ListComp(_) | ast::Expr::SetComp(_) | ast::Expr::DictComp(_) | ast::Expr::Attribute(_) | ast::Expr::Subscript(_) | ast::Expr::Call(_))
-        || matches!(expr, ast::Expr::Tuple(t) if t.syntax().first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN))
+    matches!(
+        expr,
+        ast::Expr::Name(_)
+            | ast::Expr::Literal(_)
+            | ast::Expr::String(_)
+            | ast::Expr::FString(_)
+            | ast::Expr::Paren(_)
+            | ast::Expr::List(_)
+            | ast::Expr::Set(_)
+            | ast::Expr::Dict(_)
+            | ast::Expr::ListComp(_)
+            | ast::Expr::SetComp(_)
+            | ast::Expr::DictComp(_)
+            | ast::Expr::Attribute(_)
+            | ast::Expr::Subscript(_)
+            | ast::Expr::Call(_)
+    ) || matches!(expr, ast::Expr::Tuple(t) if t.syntax().first_token().is_some_and(|t| t.kind() == SyntaxKind::L_PAREN))
 }
 
 /// Text of `value` substituted for `at`, parenthesized when the context requires it.
@@ -319,7 +395,16 @@ pub fn substitution_text(text: &str, value: &ast::Expr, at: &SyntaxNode) -> Stri
     }
     let parent_kind = at.parent().map(|p| p.kind());
     let bare_tuple = matches!(value, ast::Expr::Tuple(_));
-    let top_level = matches!(parent_kind, Some(SyntaxKind::ASSIGN_STMT | SyntaxKind::RETURN_STMT | SyntaxKind::EXPR_STMT | SyntaxKind::ANN_ASSIGN_STMT | SyntaxKind::AUG_ASSIGN_STMT));
+    let top_level = matches!(
+        parent_kind,
+        Some(
+            SyntaxKind::ASSIGN_STMT
+                | SyntaxKind::RETURN_STMT
+                | SyntaxKind::EXPR_STMT
+                | SyntaxKind::ANN_ASSIGN_STMT
+                | SyntaxKind::AUG_ASSIGN_STMT
+        )
+    );
     if top_level && !is_assignment_target(at) {
         return src;
     }
@@ -328,11 +413,34 @@ pub fn substitution_text(text: &str, value: &ast::Expr, at: &SyntaxNode) -> Stri
     }
     let simple_ctx = matches!(
         parent_kind,
-        Some(SyntaxKind::ARG | SyntaxKind::KEYWORD_ARG | SyntaxKind::DICT_ITEM | SyntaxKind::LIST_EXPR | SyntaxKind::SET_EXPR | SyntaxKind::IF_STMT | SyntaxKind::ELIF_CLAUSE | SyntaxKind::WHILE_STMT | SyntaxKind::ASSERT_STMT | SyntaxKind::WITH_ITEM | SyntaxKind::PAREN_EXPR | SyntaxKind::YIELD_EXPR | SyntaxKind::DEFAULT_VALUE | SyntaxKind::ANNOTATION | SyntaxKind::RETURN_ANNOTATION | SyntaxKind::DICT_UNPACK)
+        Some(
+            SyntaxKind::ARG
+                | SyntaxKind::KEYWORD_ARG
+                | SyntaxKind::DICT_ITEM
+                | SyntaxKind::LIST_EXPR
+                | SyntaxKind::SET_EXPR
+                | SyntaxKind::IF_STMT
+                | SyntaxKind::ELIF_CLAUSE
+                | SyntaxKind::WHILE_STMT
+                | SyntaxKind::ASSERT_STMT
+                | SyntaxKind::WITH_ITEM
+                | SyntaxKind::PAREN_EXPR
+                | SyntaxKind::YIELD_EXPR
+                | SyntaxKind::DEFAULT_VALUE
+                | SyntaxKind::ANNOTATION
+                | SyntaxKind::RETURN_ANNOTATION
+                | SyntaxKind::DICT_UNPACK
+        )
     ) || (parent_kind == Some(SyntaxKind::FOR_STMT) && !is_assignment_target(at))
         || (parent_kind == Some(SyntaxKind::COMP_FOR) && !is_assignment_target(at))
-        || (parent_kind == Some(SyntaxKind::SUBSCRIPT_EXPR) && at.parent().and_then(|p| p.children().next()).as_ref() != Some(at));
-    if simple_ctx && !matches!(value, ast::Expr::Named(_) | ast::Expr::Yield(_) | ast::Expr::YieldFrom(_)) {
+        || (parent_kind == Some(SyntaxKind::SUBSCRIPT_EXPR)
+            && at.parent().and_then(|p| p.children().next()).as_ref() != Some(at));
+    if simple_ctx
+        && !matches!(
+            value,
+            ast::Expr::Named(_) | ast::Expr::Yield(_) | ast::Expr::YieldFrom(_)
+        )
+    {
         return src;
     }
     format!("({src})")
@@ -344,19 +452,27 @@ pub fn element_with_comma(text: &str, node: &SyntaxNode) -> TextRange {
     let mut e: usize = node.text_range().end().into();
     // Following comma?
     let mut cursor = e;
-    while cursor < text.len() && (text.as_bytes()[cursor] == b' ' || text.as_bytes()[cursor] == b'\t') {
+    while cursor < text.len()
+        && (text.as_bytes()[cursor] == b' ' || text.as_bytes()[cursor] == b'\t')
+    {
         cursor += 1;
     }
     if cursor < text.len() && text.as_bytes()[cursor] == b',' {
         cursor += 1;
-        while cursor < text.len() && (text.as_bytes()[cursor] == b' ' || text.as_bytes()[cursor] == b'\t') {
+        while cursor < text.len()
+            && (text.as_bytes()[cursor] == b' ' || text.as_bytes()[cursor] == b'\t')
+        {
             cursor += 1;
         }
         e = cursor;
     } else {
         // Preceding comma.
         let mut back = s;
-        while back > 0 && (text.as_bytes()[back - 1] == b' ' || text.as_bytes()[back - 1] == b'\t' || text.as_bytes()[back - 1] == b'\n') {
+        while back > 0
+            && (text.as_bytes()[back - 1] == b' '
+                || text.as_bytes()[back - 1] == b'\t'
+                || text.as_bytes()[back - 1] == b'\n')
+        {
             back -= 1;
         }
         if back > 0 && text.as_bytes()[back - 1] == b',' {
@@ -365,4 +481,3 @@ pub fn element_with_comma(text: &str, node: &SyntaxNode) -> TextRange {
     }
     rng(s, e)
 }
-

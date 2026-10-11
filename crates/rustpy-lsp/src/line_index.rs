@@ -34,7 +34,9 @@ impl Encoding {
     /// first): UTF-8 when offered (no conversion needed), then UTF-32, and
     /// UTF-16 otherwise.
     pub fn negotiate(offered: Option<&[lsp_types::PositionEncodingKind]>) -> Encoding {
-        let Some(offered) = offered else { return Encoding::Utf16 };
+        let Some(offered) = offered else {
+            return Encoding::Utf16;
+        };
         if offered.iter().any(|k| k.as_str() == "utf-8") {
             Encoding::Utf8
         } else if offered.iter().any(|k| k.as_str() == "utf-32") {
@@ -66,7 +68,9 @@ pub struct LineIndex {
 
 impl LineIndex {
     pub fn new(text: impl Into<Arc<str>>) -> Self {
-        Self { index: TextIndex::new(text) }
+        Self {
+            index: TextIndex::new(text),
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -88,7 +92,12 @@ impl LineIndex {
 
     /// Byte range of line `line` without its line break.
     pub fn line_range(&self, line: usize) -> Option<TextRange> {
-        self.index.line_range(line).map(|range| TextRange::new(TextSize::new(range.start as u32), TextSize::new(range.end as u32)))
+        self.index.line_range(line).map(|range| {
+            TextRange::new(
+                TextSize::new(range.start as u32),
+                TextSize::new(range.end as u32),
+            )
+        })
     }
 
     /// Zero-based line containing byte `offset`.
@@ -104,14 +113,23 @@ impl LineIndex {
     }
 
     pub fn range(&self, range: TextRange, enc: Encoding) -> Range {
-        Range::new(self.position(range.start(), enc), self.position(range.end(), enc))
+        Range::new(
+            self.position(range.start(), enc),
+            self.position(range.end(), enc),
+        )
     }
 
     /// The byte offset of an LSP position. Lines past the end map to the end
     /// of the text and characters past the end of a line to its end (before
     /// the line break); an offset inside a character snaps to its start.
     pub fn offset(&self, pos: Position, enc: Encoding) -> TextSize {
-        TextSize::new(self.index.offset(TextPosition { line: pos.line as usize, column: pos.character as usize }, enc.units()) as u32)
+        TextSize::new(self.index.offset(
+            TextPosition {
+                line: pos.line as usize,
+                column: pos.character as usize,
+            },
+            enc.units(),
+        ) as u32)
     }
 
     pub fn text_range(&self, range: Range, enc: Encoding) -> TextRange {
@@ -139,7 +157,11 @@ mod tests {
                 let off = TextSize::new(off as u32);
                 let pos = idx.position(off, enc);
                 let content_end = idx.line_range(idx.line_of(off)).unwrap().end();
-                assert_eq!(idx.offset(pos, enc), off.min(content_end), "{enc:?} {pos:?}");
+                assert_eq!(
+                    idx.offset(pos, enc),
+                    off.min(content_end),
+                    "{enc:?} {pos:?}"
+                );
             }
         }
         // `c` starts after the lone `\r`.
@@ -150,36 +172,72 @@ mod tests {
     #[test]
     fn out_of_range_positions_clamp() {
         let idx = LineIndex::new("ab\ncd");
-        assert_eq!(idx.offset(Position::new(0, 99), Encoding::Utf16), TextSize::new(2));
-        assert_eq!(idx.offset(Position::new(9, 0), Encoding::Utf16), TextSize::new(5));
-        assert_eq!(idx.position(TextSize::new(99), Encoding::Utf16), Position::new(1, 2));
+        assert_eq!(
+            idx.offset(Position::new(0, 99), Encoding::Utf16),
+            TextSize::new(2)
+        );
+        assert_eq!(
+            idx.offset(Position::new(9, 0), Encoding::Utf16),
+            TextSize::new(5)
+        );
+        assert_eq!(
+            idx.position(TextSize::new(99), Encoding::Utf16),
+            Position::new(1, 2)
+        );
         // The middle of a surrogate pair snaps to the character's start.
         let idx = LineIndex::new("😀x");
-        assert_eq!(idx.offset(Position::new(0, 1), Encoding::Utf16), TextSize::new(0));
-        assert_eq!(idx.offset(Position::new(0, 2), Encoding::Utf16), TextSize::new(4));
+        assert_eq!(
+            idx.offset(Position::new(0, 1), Encoding::Utf16),
+            TextSize::new(0)
+        );
+        assert_eq!(
+            idx.offset(Position::new(0, 2), Encoding::Utf16),
+            TextSize::new(4)
+        );
     }
 
     #[test]
     fn crlf_offsets_and_ranges_stop_before_the_line_break() {
         let text = "é😀\r\n\r\nx\r\ny\rz\n";
         let idx = LineIndex::new(text);
-        for (enc, first_line_units) in [(Encoding::Utf8, 6), (Encoding::Utf16, 3), (Encoding::Utf32, 2)] {
+        for (enc, first_line_units) in [
+            (Encoding::Utf8, 6),
+            (Encoding::Utf16, 3),
+            (Encoding::Utf32, 2),
+        ] {
             // Both positions within CRLF identify the same end-of-content cursor.
             for off in [6, 7] {
-                assert_eq!(idx.position(TextSize::new(off), enc), Position::new(0, first_line_units));
+                assert_eq!(
+                    idx.position(TextSize::new(off), enc),
+                    Position::new(0, first_line_units)
+                );
             }
             assert_eq!(idx.position(TextSize::new(8), enc), Position::new(1, 0));
             assert_eq!(idx.position(TextSize::new(9), enc), Position::new(1, 0));
             assert_eq!(idx.position(TextSize::new(10), enc), Position::new(2, 0));
             assert_eq!(idx.position(idx.len(), enc), Position::new(5, 0));
             // A range including CRLF must end at the start of the next line.
-            assert_eq!(idx.range(TextRange::new(TextSize::new(0), TextSize::new(8)), enc), Range::new(Position::new(0, 0), Position::new(1, 0)));
-            assert_eq!(idx.range(TextRange::new(TextSize::new(6), TextSize::new(7)), enc), Range::new(Position::new(0, first_line_units), Position::new(0, first_line_units)));
+            assert_eq!(
+                idx.range(TextRange::new(TextSize::new(0), TextSize::new(8)), enc),
+                Range::new(Position::new(0, 0), Position::new(1, 0))
+            );
+            assert_eq!(
+                idx.range(TextRange::new(TextSize::new(6), TextSize::new(7)), enc),
+                Range::new(
+                    Position::new(0, first_line_units),
+                    Position::new(0, first_line_units)
+                )
+            );
             for off in 0..=text.len() + 1 {
                 let boundary = rustpy_core::floor_char_boundary(text, off);
                 let line = idx.line_of(TextSize::new(boundary as u32));
-                let expected = TextSize::new(boundary as u32).min(idx.line_range(line).unwrap().end());
-                assert_eq!(idx.offset(idx.position(TextSize::new(off as u32), enc), enc), expected, "{enc:?} byte {off}");
+                let expected =
+                    TextSize::new(boundary as u32).min(idx.line_range(line).unwrap().end());
+                assert_eq!(
+                    idx.offset(idx.position(TextSize::new(off as u32), enc), enc),
+                    expected,
+                    "{enc:?} byte {off}"
+                );
             }
         }
     }
@@ -192,23 +250,47 @@ mod tests {
             assert_eq!(idx.offset(Position::new(1, 99), enc), TextSize::new(9));
             assert_eq!(idx.offset(Position::new(99, 99), enc), idx.len());
         }
-        assert_eq!(idx.offset(Position::new(0, 1), Encoding::Utf8), TextSize::new(0));
+        assert_eq!(
+            idx.offset(Position::new(0, 1), Encoding::Utf8),
+            TextSize::new(0)
+        );
         for column in 3..6 {
-            assert_eq!(idx.offset(Position::new(0, column), Encoding::Utf8), TextSize::new(2));
+            assert_eq!(
+                idx.offset(Position::new(0, column), Encoding::Utf8),
+                TextSize::new(2)
+            );
         }
-        assert_eq!(idx.offset(Position::new(0, 2), Encoding::Utf16), TextSize::new(2));
-        assert_eq!(idx.offset(Position::new(0, 3), Encoding::Utf16), TextSize::new(6));
-        assert_eq!(idx.offset(Position::new(0, 1), Encoding::Utf32), TextSize::new(2));
-        assert_eq!(idx.offset(Position::new(0, 2), Encoding::Utf32), TextSize::new(6));
+        assert_eq!(
+            idx.offset(Position::new(0, 2), Encoding::Utf16),
+            TextSize::new(2)
+        );
+        assert_eq!(
+            idx.offset(Position::new(0, 3), Encoding::Utf16),
+            TextSize::new(6)
+        );
+        assert_eq!(
+            idx.offset(Position::new(0, 1), Encoding::Utf32),
+            TextSize::new(2)
+        );
+        assert_eq!(
+            idx.offset(Position::new(0, 2), Encoding::Utf32),
+            TextSize::new(6)
+        );
     }
 
     #[test]
     fn negotiation_prefers_utf8() {
         use lsp_types::PositionEncodingKind as K;
         assert_eq!(Encoding::negotiate(None), Encoding::Utf16);
-        assert_eq!(Encoding::negotiate(Some(&[K::UTF16, K::UTF8])), Encoding::Utf8);
+        assert_eq!(
+            Encoding::negotiate(Some(&[K::UTF16, K::UTF8])),
+            Encoding::Utf8
+        );
         assert_eq!(Encoding::negotiate(Some(&[K::UTF16])), Encoding::Utf16);
-        assert_eq!(Encoding::negotiate(Some(&[K::UTF32, K::UTF16])), Encoding::Utf32);
+        assert_eq!(
+            Encoding::negotiate(Some(&[K::UTF32, K::UTF16])),
+            Encoding::Utf32
+        );
     }
     #[test]
     fn shared_index_keeps_raw_snapshot_identity_through_document_edits() {
@@ -218,18 +300,47 @@ mod tests {
         let index = LineIndex::new(original.clone());
         assert!(Arc::ptr_eq(&original, &index.text_arc()));
         assert_eq!(index.text(), "é😀\r\nx\rz\n");
-        for (encoding, start, end) in [(Encoding::Utf8, 2, 6), (Encoding::Utf16, 1, 3), (Encoding::Utf32, 1, 2)] {
-            let mut doc = Doc::new(lsp_types::Uri::from_str("file:///owned/m.py").unwrap(), "/owned/m.py".into(), 1, "python", original.to_string());
+        for (encoding, start, end) in [
+            (Encoding::Utf8, 2, 6),
+            (Encoding::Utf16, 1, 3),
+            (Encoding::Utf32, 1, 2),
+        ] {
+            let mut doc = Doc::new(
+                lsp_types::Uri::from_str("file:///owned/m.py").unwrap(),
+                "/owned/m.py".into(),
+                1,
+                "python",
+                original.to_string(),
+            );
             let snapshot = doc.index.clone();
-            doc.apply_changes(2, vec![
-                lsp_types::TextDocumentContentChangeEvent { range: Some(Range::new(Position::new(0, start), Position::new(0, end))), range_length: None, text: "Q".into() },
-                lsp_types::TextDocumentContentChangeEvent { range: Some(Range::new(Position::new(1, 0), Position::new(1, 1))), range_length: None, text: "long".into() },
-            ], encoding);
+            doc.apply_changes(
+                2,
+                vec![
+                    lsp_types::TextDocumentContentChangeEvent {
+                        range: Some(Range::new(Position::new(0, start), Position::new(0, end))),
+                        range_length: None,
+                        text: "Q".into(),
+                    },
+                    lsp_types::TextDocumentContentChangeEvent {
+                        range: Some(Range::new(Position::new(1, 0), Position::new(1, 1))),
+                        range_length: None,
+                        text: "long".into(),
+                    },
+                ],
+                encoding,
+            );
             assert_eq!(doc.version, 2);
             assert_eq!(doc.text(), "éQ\r\nlong\rz\n");
-            assert_eq!(snapshot.text(), &*original, "old request snapshot stays immutable");
-            assert_eq!(doc.index.position(doc.index.line_range(2).unwrap().start(), encoding), Position::new(2, 0));
+            assert_eq!(
+                snapshot.text(),
+                &*original,
+                "old request snapshot stays immutable"
+            );
+            assert_eq!(
+                doc.index
+                    .position(doc.index.line_range(2).unwrap().start(), encoding),
+                Position::new(2, 0)
+            );
         }
     }
-
 }

@@ -7,7 +7,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Languages offered by New Scratch File: (display name, file extension).
-pub const LANGUAGES: &[(&str, &str)] = &[("Python", "py"), ("Plain text", "txt"), ("Markdown", "md"), ("JSON", "json"), ("SQL", "sql"), ("HTTP Request", "http"), ("Shell Script", "sh"), ("YAML", "yaml"), ("TOML", "toml"), ("HTML", "html")];
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("Python", "py"),
+    ("Plain text", "txt"),
+    ("Markdown", "md"),
+    ("JSON", "json"),
+    ("SQL", "sql"),
+    ("HTTP Request", "http"),
+    ("Shell Script", "sh"),
+    ("YAML", "yaml"),
+    ("TOML", "toml"),
+    ("HTML", "html"),
+];
 
 /// The IDE-wide scratches folder (`<config>/scratches`, see `RUSTPY_CONFIG_DIR`).
 pub fn scratch_dir() -> PathBuf {
@@ -23,14 +34,21 @@ pub fn is_scratch(path: &Path) -> bool {
 /// The first free name of `stem.ext`, `stem_1.ext`, `stem_2.ext`, … in `dir`.
 fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let file = |n: usize| {
-        let base = if n == 0 { stem.to_string() } else { format!("{stem}_{n}") };
+        let base = if n == 0 {
+            stem.to_string()
+        } else {
+            format!("{stem}_{n}")
+        };
         if ext.is_empty() {
             base
         } else {
             format!("{base}.{ext}")
         }
     };
-    (0..).map(|n| dir.join(file(n))).find(|p| !p.exists()).expect("a free scratch name")
+    (0..)
+        .map(|n| dir.join(file(n)))
+        .find(|p| !p.exists())
+        .expect("a free scratch name")
 }
 
 /// Creates an empty scratch file with extension `ext` in `dir` (created if
@@ -39,7 +57,11 @@ pub fn create(dir: &Path, ext: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     loop {
         let path = free_name(dir, "scratch", ext);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(_) => return Ok(path),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -49,7 +71,14 @@ pub fn create(dir: &Path, ext: &str) -> io::Result<PathBuf> {
 
 /// Scratch files in `dir`, sorted by name (missing folder: none).
 pub fn list(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file()).collect()).unwrap_or_default();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect()
+        })
+        .unwrap_or_default();
     files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
     files
 }
@@ -60,8 +89,13 @@ pub fn change_language(path: &Path, ext: &str) -> io::Result<PathBuf> {
     if path.extension().and_then(|e| e.to_str()) == Some(ext) {
         return Ok(path.to_path_buf());
     }
-    let dir = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "scratch".into());
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "scratch".into());
     let target = free_name(dir, &stem, ext);
     std::fs::rename(path, &target)?;
     Ok(target)
@@ -70,7 +104,11 @@ pub fn change_language(path: &Path, ext: &str) -> io::Result<PathBuf> {
 /// The language name of a scratch file's extension (for menus).
 pub fn language_of(path: &Path) -> &'static str {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    LANGUAGES.iter().find(|(_, e)| *e == ext).map(|(name, _)| *name).unwrap_or("Text")
+    LANGUAGES
+        .iter()
+        .find(|(_, e)| *e == ext)
+        .map(|(name, _)| *name)
+        .unwrap_or("Text")
 }
 
 #[cfg(test)]
@@ -78,7 +116,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustpy-scratches-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rustpy-scratches-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -93,8 +132,15 @@ mod tests {
         assert_eq!(b.file_name().unwrap(), "scratch_1.py");
         assert_eq!(c.file_name().unwrap(), "scratch.md");
         std::fs::remove_file(&a).unwrap();
-        assert_eq!(create(&dir, "py").unwrap().file_name().unwrap(), "scratch.py", "freed names are reused");
-        let names: Vec<String> = list(&dir).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            create(&dir, "py").unwrap().file_name().unwrap(),
+            "scratch.py",
+            "freed names are reused"
+        );
+        let names: Vec<String> = list(&dir)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, ["scratch.md", "scratch.py", "scratch_1.py"]);
         assert!(list(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -115,7 +161,11 @@ mod tests {
         assert_eq!(other.file_name().unwrap(), "scratch.py");
         let again = change_language(&sql, "py").unwrap();
         assert_eq!(again.file_name().unwrap(), "scratch_1.py");
-        assert_eq!(change_language(&again, "py").unwrap(), again, "same language: unchanged");
+        assert_eq!(
+            change_language(&again, "py").unwrap(),
+            again,
+            "same language: unchanged"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

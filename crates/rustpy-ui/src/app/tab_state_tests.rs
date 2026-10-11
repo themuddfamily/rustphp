@@ -25,7 +25,13 @@ fn closing_unsynced_notebook_prompts_and_retains_pending_model() {
     let text = app.tabs[0].state.doc.text();
     let version = app.tabs[0].state.doc.version();
     app.request_close_tab(0);
-    assert!(matches!(app.dialog, Dialog::ConfirmClose { tab: 0, then_exit: false }));
+    assert!(matches!(
+        app.dialog,
+        Dialog::ConfirmClose {
+            tab: 0,
+            then_exit: false
+        }
+    ));
     assert_eq!(app.tabs.len(), 1);
     assert_eq!(app.tabs[0].state.doc.text(), text);
     assert_eq!(app.tabs[0].state.doc.version(), version);
