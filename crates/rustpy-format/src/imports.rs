@@ -64,8 +64,7 @@ fn line_directive(comment: &str) -> bool {
 
 type AliasRecord = (String, Vec<String>, Vec<String>);
 
-fn sort_alias_records(records: &mut Vec<AliasRecord>, header: &[String]) {
-    let mut disabled = [false; 2];
+fn sort_alias_records(records: &mut Vec<AliasRecord>, header: &[String], mut disabled: [bool; 2]) {
     for note in header { apply_sort_directive(note, &mut disabled); }
     let mut pending: Vec<AliasRecord> = Vec::new();
     let mut sorted = Vec::new();
@@ -89,7 +88,8 @@ fn sort_alias_records(records: &mut Vec<AliasRecord>, header: &[String]) {
     *records = sorted;
 }
 
-fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collections::HashSet<TextRange>) -> RenderedImport {
+fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collections::HashSet<TextRange>, disabled: [bool; 2]) -> RenderedImport {
+    let sort_enabled = !disabled.iter().any(|off| *off);
     let start = usize::from(stmt.text_range().start());
     let notes = comments(text, start, end);
     let (module, aliases, star) = match stmt {
@@ -113,7 +113,7 @@ fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collect
     }
     if notes.is_empty() {
         let mut names: Vec<_> = kept.iter().map(|a| alias_text(a)).collect();
-        names.sort();
+        if sort_enabled { names.sort(); }
         names.dedup();
         let line = format!("from {module} import {}", names.join(", "));
         let line = if line.len() > 100 { format!("from {module} import (\n    {},\n)", names.join(",\n    ")) } else { line };
@@ -122,7 +122,7 @@ fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collect
     let raw = &text[start..end];
     if !raw.contains('\n') {
         let mut names: Vec<_> = kept.iter().map(|a| alias_text(a)).collect();
-        names.sort();
+        if sort_enabled { names.sort(); }
         names.dedup();
         let suffix = notes.iter().map(|(_, c)| format!("  {c}")).collect::<String>();
         return RenderedImport { lines: vec![format!("from {module} import {}{suffix}", names.join(", "))], module, orphans: Vec::new() };
@@ -179,7 +179,7 @@ fn render_import(text: &str, stmt: &ast::Stmt, end: usize, unused: &std::collect
             names.push(record);
         }
     }
-    sort_alias_records(&mut names, &header);
+    sort_alias_records(&mut names, &header, disabled);
     let mut line = format!("from {module} import (");
     for c in header { line.push_str(&format!("  {c}")); }
     line.push('\n');
@@ -321,7 +321,7 @@ pub fn optimize_imports(file: &FileInfo, removable_ranges: &[TextRange]) -> Vec<
             let segment = render_groups(&mut groups, &mut unsorted, sort_enabled);
             if !segment.is_empty() { segments.push(segment); }
         }
-        let rendered = render_import(text, stmt, end, &unused);
+        let rendered = render_import(text, stmt, end, &unused, disabled);
         let RenderedImport { module, mut lines, mut orphans } = rendered;
         if stmt.text_range().start() == first_start { first_survives = !lines.is_empty(); }
         if !inline_controls.is_empty() { orphans.retain(|note| !scope_directive(note)); }
@@ -556,6 +556,26 @@ mod tests {
         let removed = expected.replace("    Zeta,  # pylint: disable=unused-import", "    # pylint: disable=unused-import");
         assert_eq!(optimize(src, &["Zeta"]), removed);
         assert_eq!(optimize(&removed, &[]), removed);
+    }
+
+    #[test]
+    fn outer_sort_regions_preserve_from_alias_order_and_still_remove_unused() {
+        for directive in ["# isort: off", "# fmt: off"] {
+            let src = format!("{directive}\nfrom pkg import Zeta, Gone, Alpha\nx = 1\n");
+            assert_eq!(optimize(&src, &[]), src);
+            let expected = src.replace("Zeta, Gone, Alpha", "Zeta, Alpha");
+            assert_eq!(optimize(&src, &["Gone"]), expected);
+            assert_eq!(optimize(&expected, &[]), expected);
+            let src = format!("{directive}\nfrom pkg import (\n    Zeta,  # zeta explanation\n    Gone,\n    Alpha,  # alpha explanation\n)\nx = 1\n");
+            assert_eq!(optimize(&src, &[]), src);
+            let expected = src.replace("    Gone,\n", "");
+            assert_eq!(optimize(&src, &["Gone"]), expected);
+            assert_eq!(optimize(&expected, &[]), expected);
+        }
+        let src = "# fmt: off\nfrom pkg import (  # isort: on\n    Zeta,  # zeta explanation\n    Alpha,  # alpha explanation\n)\n# fmt: on\nfrom other import Zeta, Alpha\nx = 1\n";
+        let expected = src.replace("from other import Zeta, Alpha", "from other import Alpha, Zeta");
+        assert_eq!(optimize(src, &[]), expected, "isort on does not cancel an outer fmt off");
+        assert_eq!(optimize(&expected, &[]), expected);
     }
 
     #[test]
