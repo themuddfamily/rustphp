@@ -249,7 +249,7 @@ impl IdeApp {
                 // "All" is preselected unless merging the occurrences may change behaviour.
                 let all_by_default = refactor::replace_all_by_default(&file, range);
                 let n = occurrences.len();
-                self.sticky_highlights = occurrences;
+                self.set_sticky_highlights(i, occurrences);
                 let items = vec![("This one".to_string(), "Replace this occurrence only".to_string()), (format!("All {n}"), format!("Replace all {n} occurrences"))];
                 self.choice = Some(ChoicePopup { selected: usize::from(all_by_default), ..ChoicePopup::new(ChoiceKind::ExtractOccurrences(kind, range), format!("{n} occurrences found"), items) });
                 return;

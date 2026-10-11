@@ -756,7 +756,7 @@ impl EditorState {
     /// with soft wraps on, `delta` visual rows (the rows of a wrapped line count
     /// one by one, as in PyCharm).
     pub fn move_vertical(&mut self, delta: i64, select: bool) {
-        let hidden = if self.folded.is_empty() { Vec::new() } else { self.hidden_line_ranges() };
+        let hidden = self.hidden_line_ranges();
         let line_count = self.doc.line_count();
         let last_hidden = hidden.last().is_some_and(|(_, b)| *b + 1 >= line_count);
         let moved: Vec<Caret> = self
@@ -1177,7 +1177,7 @@ impl EditorState {
         let (off, goal) = match self.soft_wrap {
             // Soft wraps: the next visual row, as PyCharm clones carets.
             Some(wrap) => {
-                let hidden = if self.folded.is_empty() { Vec::new() } else { self.hidden_line_ranges() };
+                let hidden = self.hidden_line_ranges();
                 match self.visual_row_target(reference.head(), reference.goal_column, if below { 1 } else { -1 }, wrap, &hidden) {
                     (Some(off), goal) => (off, goal),
                     (None, _) => return,

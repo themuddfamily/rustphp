@@ -2,16 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
 use rustpy_core::{Diagnostic, Position, TextRange, TextSize};
 use rustpy_highlight::{HighlightTag, Span};
 use rustpy_syntax::Parse;
-use rustpy_text::{Document, Edit, EditGroup, Selection};
+use rustpy_text::{Affinity, Document, DocumentId, Edit, EditGroup, MarkerId, MarkerPosition, PointDeletion, Selection};
 
-use super::syntax_support::{self, FoldRegion, StructureItem};
+use super::syntax_support::{self, FoldKind, FoldRegion, StructureItem};
 use super::textmate::{TextMateHighlight, FRAME_BUDGET, LOOKAHEAD_LINES};
 
 /// Lines Copy as Rich Text may tokenize beyond what the view already has.
@@ -255,10 +255,10 @@ pub struct EditorState {
     highlight: Option<(u64, Vec<Span>)>,
     /// Syntax tree cache: (document version, parse, fold regions).
     syntax: Option<(u64, Parse, Vec<FoldRegion>)>,
-    /// Folded regions, identified by their start offset (`FoldRegion::range.start()`)
-    /// so folds follow edits; valid for document version `folds_version`.
-    pub folded: HashSet<TextSize>,
-    folds_version: u64,
+    /// Current syntax projection; persistent fold intent lives in document markers.
+    folded: HashSet<TextSize>,
+    fold_markers: HashMap<MarkerId, FoldKind>,
+    fold_document: DocumentId,
     /// Whether the "collapse imports/docstrings by default" settings were applied.
     pub default_folds_applied: bool,
     /// Offsets of closing brackets/quotes inserted by auto-pairing (Tab jumps past them).
@@ -313,7 +313,8 @@ impl EditorState {
 
     pub fn new(doc: Document, path: Option<PathBuf>) -> Self {
         let language = path.as_deref().map(Language::from_path).unwrap_or(Language::PlainText);
-        let mut s = Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, read_only_refused: false, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), folds_version: 0, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, soft_wrap: None, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None, detected_indent: None, indent_override: None, doc_render: Default::default() };
+        let fold_document = doc.identity();
+        let mut s = Self { doc, path, language, carets: vec![Caret::at(TextSize::new(0))], overwrite_mode: false, column_mode: false, semantic_highlighting: false, rainbow_brackets: false, scroll_to_caret: true, read_only_refused: false, last_op: LastOp::None, highlight: None, syntax: None, folded: HashSet::new(), fold_markers: HashMap::new(), fold_document, default_folds_applied: false, auto_closers: Vec::new(), pending_scroll_lines: 0, soft_wrap: None, extra_diagnostics: Vec::new(), inlay_hints: Vec::new(), quick_fixes: Vec::new(), usage_highlights: Vec::new(), usage_highlight_caret: None, semantic_version: None, synced_version: None, selection_history: Vec::new(), selection_extended: None, occurrences: None, block: None, last_edit_offset: None, textmate: None, detected_indent: None, indent_override: None, doc_render: Default::default() };
         s.redetect_indent();
         s
     }
@@ -740,7 +741,9 @@ impl EditorState {
         self.language = language;
         self.highlight = None;
         self.syntax = None;
-        self.folded.clear();
+        self.expand_all_folds();
+        // Language changes are editor metadata, not part of a text transaction.
+        self.fold_markers.clear();
         self.semantic_version = None;
         self.synced_version = None;
         self.extra_diagnostics.clear();
@@ -783,6 +786,13 @@ impl EditorState {
     }
 
     fn ensure_syntax(&mut self) {
+        if self.fold_document != self.doc.identity() {
+            self.fold_document = self.doc.identity();
+            self.fold_markers.clear();
+            self.folded.clear();
+            self.syntax = None;
+            self.default_folds_applied = false;
+        }
         let version = self.doc.version();
         let stale = self.syntax.as_ref().map(|(v, _, _)| *v != version).unwrap_or(true);
         if stale {
@@ -807,34 +817,71 @@ impl EditorState {
             } else {
                 super::text_folding::fold_regions(self.language, &doc.text(), &|off| doc.line_of(off))
             };
-            // Folds follow the edits made since they were set; drop the ones that no longer exist.
-            self.remap_folds();
-            let starts: HashSet<TextSize> = folds.iter().map(|f| f.range.start()).collect();
-            self.folded.retain(|s| starts.contains(s));
             self.syntax = Some((version, parse, folds));
+        }
+        self.sync_fold_markers();
+    }
+
+    /// Refresh even without a text change: rollback can restore marker membership.
+    fn sync_fold_markers(&mut self) {
+        let regions = &self.syntax.as_ref().unwrap().2;
+        let pending = self.doc.transaction_depth() != 0;
+        self.folded.clear();
+        self.fold_markers.retain(|id, kind| {
+            let projected = match self.doc.marker(*id) {
+                Ok(Some(MarkerPosition::Point(anchor))) => regions.iter().find(|region| Self::fold_anchor_matches(*kind, anchor, region)),
+                _ => None,
+            };
+            if let Some(region) = projected {
+                self.folded.insert(region.range.start());
+                true
+            } else if pending {
+                true
+            } else {
+                let _ = self.doc.remove_marker(*id);
+                false
+            }
+        });
+    }
+
+    fn fold_anchor_matches(kind: FoldKind, anchor: TextSize, region: &FoldRegion) -> bool {
+        kind == region.kind && (anchor == region.range.start()
+            || (matches!(kind, FoldKind::Imports | FoldKind::Docstring) && region.range.contains(anchor)))
+    }
+
+    /// Fresh folded starts for rendering clients, including metadata-only rollback.
+    pub fn folded_starts(&mut self) -> HashSet<TextSize> {
+        self.ensure_syntax();
+        self.folded.clone()
+    }
+
+    fn add_fold_start(&mut self, start: TextSize) {
+        let Some(region) = self.syntax.as_ref().unwrap().2.iter().find(|region| region.range.start() == start) else { return };
+        if self.is_folded(region) { return; }
+        let kind = region.kind;
+        // Token starts follow a prefix; colon/opening-token ends remain before
+        // trailing header text. Import anchors can project into an enlarged group.
+        let affinity = if matches!(kind, FoldKind::Imports | FoldKind::Docstring | FoldKind::Region) { Affinity::After } else { Affinity::Before };
+        if let Ok(id) = self.doc.point_marker(start, affinity, PointDeletion::InvalidateInterior) {
+            self.fold_markers.insert(id, kind);
+            self.folded.insert(start);
         }
     }
 
-    /// Moves the fold anchors through the document changes made since they were valid.
-    fn remap_folds(&mut self) {
-        let version = self.doc.version();
-        if self.folds_version == version {
-            return;
+    /// Expand a header through its document-owned anchor. Removed IDs remain known
+    /// during a transaction so rollback can restore the pre-scope fold membership.
+    pub fn unfold_start(&mut self, start: TextSize) {
+        self.ensure_syntax();
+        let regions = &self.syntax.as_ref().unwrap().2;
+        let ids: Vec<_> = self.fold_markers.iter().filter_map(|(id, kind)| {
+            let Ok(Some(MarkerPosition::Point(anchor))) = self.doc.marker(*id) else { return None };
+            regions.iter().any(|region| region.range.start() == start && Self::fold_anchor_matches(*kind, anchor, region)).then_some(*id)
+        }).collect();
+        for id in ids {
+            let _ = self.doc.remove_marker(id);
+            if self.doc.transaction_depth() == 0 { self.fold_markers.remove(&id); }
         }
-        if !self.folded.is_empty() {
-            match self.doc.changes_since(self.folds_version) {
-                Some(changes) => {
-                    let mut anchors: Vec<TextSize> = self.folded.drain().collect();
-                    for edits in changes {
-                        anchors = anchors.into_iter().filter(|&a| !edits.iter().any(|e| e.range.start() < a && a < e.range.end())).map(|a| map_offset(edits, a, false)).collect();
-                    }
-                    self.folded = anchors.into_iter().collect();
-                }
-                // The change log no longer reaches back that far.
-                None => self.folded.clear(),
-            }
-        }
-        self.folds_version = version;
+        self.folded.remove(&start);
     }
 
     pub fn fold_regions(&mut self) -> &[FoldRegion] {
@@ -865,7 +912,7 @@ impl EditorState {
 
     /// Whether `region` is currently folded.
     pub fn is_folded(&self, region: &FoldRegion) -> bool {
-        self.folded.contains(&region.range.start())
+        self.fold_markers.iter().any(|(id, kind)| matches!(self.doc.marker(*id), Ok(Some(MarkerPosition::Point(anchor))) if Self::fold_anchor_matches(*kind, anchor, region)))
     }
 
     /// Toggles the fold marker of `line`: unfolds the regions starting there
@@ -876,7 +923,7 @@ impl EditorState {
         let Some(outermost) = on_line.first().cloned() else { return };
         if on_line.iter().any(|f| self.is_folded(f)) {
             for f in &on_line {
-                self.folded.remove(&f.range.start());
+                self.unfold_start(f.range.start());
             }
         } else {
             self.fold(&outermost);
@@ -913,14 +960,14 @@ impl EditorState {
         self.ensure_syntax();
         let target = self.syntax.as_ref().unwrap().2.iter().find(|f| f.first_line == line && self.folded.contains(&f.range.start())).map(|f| f.range.start());
         if let Some(start) = target {
-            self.folded.remove(&start);
+            self.unfold_start(start);
         }
     }
 
     /// Folds `region`; carets inside it move to the end of its header line so
     /// the fold is not undone by revealing the caret.
     fn fold(&mut self, region: &FoldRegion) {
-        self.folded.insert(region.range.start());
+        self.add_fold_start(region.range.start());
         self.move_carets_out_of_folds();
     }
 
@@ -950,19 +997,22 @@ impl EditorState {
     }
 
     pub fn expand_all_folds(&mut self) {
+        for id in self.fold_markers.keys() { let _ = self.doc.remove_marker(*id); }
+        if self.doc.transaction_depth() == 0 { self.fold_markers.clear(); }
         self.folded.clear();
     }
 
     pub fn collapse_all_folds(&mut self) {
         self.ensure_syntax();
         let starts: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.kind != super::syntax_support::FoldKind::Brackets).map(|f| f.range.start()).collect();
-        self.folded.extend(starts);
+        for start in starts { self.add_fold_start(start); }
         self.move_carets_out_of_folds();
     }
 
     /// Applies Settings › Code Folding "collapse imports/docstrings by default"
     /// once per opened file.
     pub fn apply_default_folds(&mut self, imports: bool, docstrings: bool) {
+        self.ensure_syntax();
         if self.default_folds_applied {
             return;
         }
@@ -970,11 +1020,10 @@ impl EditorState {
         if !imports && !docstrings {
             return;
         }
-        self.ensure_syntax();
         use super::syntax_support::FoldKind;
         let starts: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| (imports && f.kind == FoldKind::Imports) || (docstrings && f.kind == FoldKind::Docstring)).map(|f| f.range.start()).collect();
         if !starts.is_empty() {
-            self.folded.extend(starts);
+            for start in starts { self.add_fold_start(start); }
             self.move_carets_out_of_folds();
         }
     }
@@ -985,7 +1034,7 @@ impl EditorState {
         self.ensure_syntax();
         let to_unfold: Vec<TextSize> = self.syntax.as_ref().unwrap().2.iter().filter(|f| f.first_line < line && line <= f.last_line && self.folded.contains(&f.range.start())).map(|f| f.range.start()).collect();
         for s in to_unfold {
-            self.folded.remove(&s);
+            self.unfold_start(s);
         }
     }
 
@@ -1319,3 +1368,7 @@ mod overlay_tests {
         assert_eq!(brackets, vec![(1, HighlightTag::Rainbow1), (3, HighlightTag::Rainbow2), (5, HighlightTag::Rainbow2), (11, HighlightTag::Rainbow1)]);
     }
 }
+
+#[cfg(test)]
+#[path = "fold_marker_tests.rs"]
+mod fold_marker_tests;

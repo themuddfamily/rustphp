@@ -21,6 +21,7 @@ mod analysis_jobs;
 mod background;
 mod file_sync;
 mod diagnostics;
+mod document_markers;
 mod a11y_ui;
 mod console_exec;
 mod code_insight;
@@ -469,8 +470,8 @@ pub struct IdeApp {
     /// `(path, offset)` of the last text change.
     last_edit_location: Option<(PathBuf, TextSize)>,
     last_seen_version: u64,
-    /// Ctrl+Shift+F7 sticky highlights.
-    sticky_highlights: Vec<TextRange>,
+    /// Per-document anchors for breakpoints, bookmarks and sticky highlights.
+    document_markers: document_markers::MarkerState,
     /// Alt+/ hippie completion: (prefix start, candidates, next index, doc version).
     hippie: Option<(TextSize, Vec<String>, usize, u64)>,
     context_info: Option<(String, f64)>,
@@ -596,7 +597,7 @@ impl IdeApp {
         let theme = UiTheme::for_name(&settings.appearance.theme);
         let scheme = settings_ui::scheme_by_name(&settings.editor.color_scheme).unwrap_or_else(ColorScheme::darcula);
         let keymap = Keymap::preset(&settings.keymap);
-        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, exec_point_column: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, sticky_highlights: Vec::new(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, startup_terminal_session: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
+        let mut app = Self { settings, theme, scheme, keymap, project: None, tabs: Vec::new(), active: None, closed_tabs: Vec::new(), zoom: 0.0, find: FindBar::default(), dialog: Dialog::None, bottom: None, left_tool: LeftTool::Project, completion: CompletionPopup::default(), import_completion: None, hover: HoverState::default(), quick_doc: None, run_panel: RunPanel::default(), terminal_panel: TerminalPanel::default(), git_panel: GitPanel::default(), py_console: crate::console_panel::PythonConsole::default(), find_in_files: FindInFiles::default(), everywhere: SearchEverywhere::default(), last_shift_press: -10.0, intentions: None, intentions_at: None, param_info: None, param_info_at: None, quick_doc_at: None, usages: Vec::new(), usages_title: String::new(), breakpoints: Default::default(), debug: None, debug_panel: DebugPanel::default(), test_panel: TestPanel::default(), packages_panel: PackagesPanel::default(), hierarchy_panel: HierarchyPanel::default(), services_panel: ServicesPanel::default(), coverage_panel: CoveragePanel::default(), profiler_panel: ProfilerPanel::default(), http_panel: HttpPanel::default(), db_panel: DbPanel::default(), diagram_panel: DiagramPanel::default(), split: None, group_active: [None, None], settings_ui: settings_ui::SettingsUi::default(), shortcuts_applied: false, exec_point: None, exec_point_column: None, debug_was_stopped: false, templates: load_templates(), template_session: None, choice: None, clipboard_history: Vec::new(), pending_copy: None, recent_files: Vec::new(), bookmarks: Vec::new(), last_edit_location: None, last_seen_version: 0, document_markers: Default::default(), hippie: None, context_info: None, extract_candidates: Vec::new(), location_choices: Vec::new(), pending_dialog: None, fs_watcher: None, fs_events: None, fs_dirty_since: None, external_changes: Vec::new(), disk_revisions: Default::default(), observed_revisions: Default::default(), vfs: Arc::new(rustpy_core::vfs::Vfs::new()), fs_overflow: Default::default(), file_session: 0, external_watches: Default::default(), macro_recording: None, macro_playing: false, window_title: String::new(), copy_source: None, detached: None, safe_mode: false, floating_bottom: false, last_line_counts: std::collections::HashMap::new(), bottom_maximized: false, pending_tool: None, startup_tasks_done: false, input_player: None, deploy: Default::default(), ai_panel: Default::default(), endpoints_panel: Default::default(), background_status: Vec::new(), step_defs_cache: None, notebook_synced: 0.0, inplace_rename: None, completion_stats: load_completion_stats(), rt_checked: -10.0, rt_mtime: None, rt_analysis: 0, learn: Default::default(), learn_seen_version: None, tasks: None, task_choice_ids: Vec::new(), task_time_acc: 0.0, last_task_tick: 0.0, last_user_input: 0.0, blame: None, annotate_enabled: false, pending_action: None, pending_venv: None, markdown_mode: MarkdownMode::default(), todo_items: Vec::new(), todo_refreshed: -100.0, line_changes: None, next_session_id: 1, last_edit_time: 0.0, status: None, focus_editor: true, next_tab_id: 1, exit_requested: false, screenshot_path: None, run_on_start: false, terminal_on_start: None, startup_terminal_session: None, tool_on_start: None, goto_on_start: None, actions_on_start: Vec::new(), start_time: None, last_smoke_action: 0.0, screenshot_requested: false, frame_count: 0, nav: Default::default(), symbol_indexes: Default::default(), updates: Default::default(), docs: Default::default(), bg: Default::default(), diagnostic_export: Default::default(), notifications: Default::default(), layout: Default::default(), project_index: Default::default() };
         match open {
             Some(p) if p.is_dir() => app.open_project(&p),
             Some(p) if p.is_file() => {
@@ -981,7 +982,9 @@ impl IdeApp {
     }
 
     fn toggle_breakpoint(&mut self, path: &Path, line0: usize) {
+        self.reconcile_document_markers();
         self.breakpoints.toggle(path, line0 + 1);
+        self.reconcile_document_markers();
         self.sync_breakpoints(path);
         self.save_workspace();
     }
@@ -2194,6 +2197,7 @@ impl IdeApp {
 
     /// Detached editor tab rendered in its own OS window.
     fn detached_window(&mut self, ctx: &egui::Context) {
+        self.reconcile_document_markers();
         let Some(i) = self.detached else { return };
         if i >= self.tabs.len() {
             self.detached = None;
@@ -2208,6 +2212,7 @@ impl IdeApp {
         let bp_lines = self.breakpoint_lines(tab_path.as_deref());
         let bm_lines = self.bookmark_lines(tab_path.as_deref());
         let run_lines = self.run_lines(i);
+        let search_highlights = self.sticky_highlights_for(i);
         let mut reattach = false;
         let vp_id = egui::ViewportId::from_hash_of(("detached", i));
         ctx.show_viewport_immediate(vp_id, egui::ViewportBuilder::default().with_title(title).with_inner_size([900.0, 600.0]), |ctx, _class| {
@@ -2225,10 +2230,11 @@ impl IdeApp {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &[], breakpoints: &bp_lines, exec_line: None, inline_values: &[], bookmarks: &bm_lines, annotations: None, coverage: &[], keyboard };
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus: false, run_lines: &run_lines, line_changes: &[], breakpoints: &bp_lines, exec_line: None, inline_values: &[], bookmarks: &bm_lines, annotations: None, coverage: &[], keyboard };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
             });
         });
+        self.reconcile_document_markers();
         if reattach {
             self.detached = None;
             self.active = Some(i);
@@ -2415,6 +2421,7 @@ impl IdeApp {
 
     /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.
     fn reformat_code(&mut self) {
+        self.reconcile_document_markers();
         let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
         if tab.state.language != Language::Python {
             self.set_status("Reformat Code is available for Python files only");
@@ -2450,7 +2457,8 @@ impl IdeApp {
                     if formatted != text && !formatted.is_empty() {
                         let whole = TextRange::new(TextSize::new(0), tab.state.doc.len());
                         let carets = tab.state.carets.clone();
-                        tab.state.apply(vec![rustpy_text::Edit::replace(whole, formatted)], carets, rustpy_text::EditGroup::Separate, Some("Reformat Code"));
+                        let edits = document_markers::refine_formatter_edits(&tab.state.doc, &[(whole, formatted)]);
+                        tab.state.apply(edits, carets, rustpy_text::EditGroup::Separate, Some("Reformat Code"));
                         self.set_status(format!("Reformatted with {}", cs.formatter));
                     } else {
                         self.set_status("Already formatted");
@@ -2480,6 +2488,7 @@ impl IdeApp {
             Ok(edits) if edits.is_empty() => self.set_status("Already formatted"),
             Ok(edits) => {
                 let n = edits.len();
+                let edits = document_markers::refine_formatter_edits(&tab.state.doc, &edits).into_iter().map(|edit| (edit.range, edit.text)).collect();
                 tab.state.apply_text_edits(edits, "Reformat Code");
                 self.set_status(format!("Reformatted: {n} change(s)"));
             }
@@ -2729,7 +2738,7 @@ impl IdeApp {
                 }
             }
             ChoiceKind::ExtractOccurrences(kind, range) => {
-                self.sticky_highlights.clear();
+                self.clear_sticky_highlights();
                 self.run_extract_with(kind, range, Some(idx == 1));
             }
             ChoiceKind::Locations => {
@@ -2793,6 +2802,7 @@ impl IdeApp {
 
 
     fn toggle_bookmark(&mut self, mnemonic: Option<char>) {
+        self.reconcile_document_markers();
         let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) else { return };
         let Some(path) = tab.state.path.clone() else { return };
         let line = tab.state.doc.line_of(tab.state.primary().head()) + 1;
@@ -2806,6 +2816,7 @@ impl IdeApp {
             self.bookmarks.push(Bookmark { path, line, mnemonic, description: String::new() });
             self.set_status("Bookmark added (F11 toggles, Shift+F11 lists)");
         }
+        self.reconcile_document_markers();
         self.save_workspace();
     }
 
@@ -3031,10 +3042,10 @@ impl IdeApp {
         let usages = rustpy_semantic::usages::usages_in_file(&analysis, &file, caret);
         if usages.is_empty() {
             self.set_status("No usages found at the caret");
-            self.sticky_highlights.clear();
+            self.clear_sticky_highlights();
         } else {
             self.set_status(format!("{} usages highlighted (Esc to clear)", usages.len()));
-            self.sticky_highlights = usages.into_iter().map(|u| u.range).collect();
+            self.set_sticky_highlights(i, usages.into_iter().map(|u| u.range).collect());
         }
     }
 
@@ -3431,6 +3442,7 @@ impl IdeApp {
             self.everywhere.note_recent(p);
         }
         self.tabs.push(Tab { state, view: EditorView::new(id), pinned: false, group, preview: false, image: None, notebook: None });
+        self.reconcile_document_markers();
         self.active = Some(self.tabs.len() - 1);
         self.focus_editor = true;
         if let (Some(p), Some(path)) = (&mut self.project, self.tabs.last().and_then(|t| t.state.path.clone())) {
@@ -3671,6 +3683,7 @@ impl IdeApp {
     // ----- actions -----------------------------------------------------------
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
+        self.reconcile_document_markers();
         self.bg.freeze.note_action(action.text());
         self.learn_observe(action);
         self.macro_record_action(action);
@@ -4679,7 +4692,7 @@ impl IdeApp {
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.template_session = None;
-            self.sticky_highlights.clear();
+            self.clear_sticky_highlights();
         }
         if self.template_session.is_some() {
             self.sync_template_session();
@@ -5243,6 +5256,7 @@ impl IdeApp {
     }
 
     fn editor_area(&mut self, ui: &mut egui::Ui) {
+        self.reconcile_document_markers();
         let theme = self.theme.clone();
         if self.project.is_none() && self.tabs.is_empty() {
             self.welcome_screen(ui);
@@ -5279,6 +5293,7 @@ impl IdeApp {
 
     /// One editor group: its tab strip plus the editor of its active tab.
     fn group_area(&mut self, ui: &mut egui::Ui, group: u8) {
+        self.reconcile_document_markers();
         let theme = self.theme.clone();
         self.tab_bar(ui, group);
         let Some(i) = self.group_active_tab(group) else {
@@ -5298,16 +5313,18 @@ impl IdeApp {
             let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
             let run_lines = self.run_lines(i);
             let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
+            let search_highlights = self.sticky_highlights_for(i);
             let focused_now;
             let keyboard = self.editor_keyboard();
             {
                 let scheme = &self.scheme;
                 let settings = &self.settings.editor;
                 let tab = &mut self.tabs[i];
-                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &[], request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, inline_values: &inline_vals, bookmarks: &bm_lines, annotations: None, coverage: &[], keyboard };
+                let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus: false, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, inline_values: &inline_vals, bookmarks: &bm_lines, annotations: None, coverage: &[], keyboard };
                 let _ = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
                 focused_now = tab.view.focused;
             }
+            self.reconcile_document_markers();
             if focused_now {
                 self.active = Some(i);
                 self.group_active[group as usize] = Some(self.tabs[i].view.id);
@@ -5373,18 +5390,20 @@ impl IdeApp {
         let coverage: Vec<(usize, u8)> = tab_path.as_deref().map(|p| self.coverage_panel.lines_for(p)).unwrap_or_default().into_iter().map(|(l, s)| (l, match s { rustpy_run::LineCoverage::Covered => 0u8, rustpy_run::LineCoverage::Missed => 1, rustpy_run::LineCoverage::Excluded => 2, rustpy_run::LineCoverage::Partial => 3 })).collect();
         let exec_line = self.exec_point.as_ref().filter(|(p, _)| tab_path.as_deref() == Some(p.as_path())).map(|(_, l)| l.saturating_sub(1));
         let events;
+        let sticky_highlights = self.sticky_highlights_for(i);
         let keyboard = self.editor_keyboard();
         {
             let scheme = &self.scheme;
             let settings = &self.settings.editor;
             let mut search_highlights = if self.find.visible { self.find.matches.clone() } else { Vec::new() };
-            search_highlights.extend(self.sticky_highlights.iter().copied());
+            search_highlights.extend(sticky_highlights);
             let tab = &mut self.tabs[i];
             let line_changes: Vec<rustpy_vcs::LineChange> = self.line_changes.as_ref().filter(|(p, _, _)| tab.state.path.as_deref() == Some(p.as_path())).map(|(_, _, c)| c.clone()).unwrap_or_default();
             let bp_lines = bp_lines.clone();
             let cfg = ViewConfig { scheme, theme: &theme, settings, opts: &opts, keymap: &keymap, font_size, search_highlights: &search_highlights, request_focus, run_lines: &run_lines, line_changes: &line_changes, breakpoints: &bp_lines, exec_line, inline_values: &inline_vals, bookmarks: &bm_lines, annotations: annotations.as_deref(), coverage: &coverage, keyboard };
             events = view::show(ui, &mut tab.state, &mut tab.view, &cfg);
         }
+        self.reconcile_document_markers();
         let ctx = ui.ctx().clone();
         for ev in events {
             match ev {
@@ -7732,6 +7751,7 @@ impl eframe::App for IdeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.reconcile_document_markers();
         crate::i18n::sync_language(ui.ctx(), &self.settings.appearance.language);
         // Freeze detector: this frame ends when the guard drops (end of `ui`).
         let mut frame_guard = self.bg.freeze.frame();
@@ -7933,31 +7953,14 @@ impl eframe::App for IdeApp {
         if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             let v = tab.state.doc.version();
             if v != self.last_seen_version {
-                // Shift line markers (breakpoints, bookmarks) past edited regions.
+                // Navigation history retains its existing coarse line adjustment.
+                // Breakpoints and bookmarks use Document-owned markers above.
                 if let Some(path) = tab.state.path.clone() {
                     let new_lines = tab.state.doc.line_count();
                     let old_lines = self.last_line_counts.get(&path).copied().unwrap_or(new_lines);
                     let delta = new_lines as i64 - old_lines as i64;
                     if delta != 0 {
                         let first_edit_line = tab.state.doc.changes_since(self.last_seen_version).and_then(|chs| chs.iter().flat_map(|e| e.iter()).map(|e| e.range.start()).min()).map(|off| tab.state.doc.line_of(tab.state.doc.clamp(off)) + 1).unwrap_or(1);
-                        let shift = |line: usize| -> Option<usize> {
-                            if line > first_edit_line {
-                                let n = line as i64 + delta;
-                                if n >= first_edit_line as i64 && n >= 1 { Some(n as usize) } else { None }
-                            } else {
-                                Some(line)
-                            }
-                        };
-                        if self.breakpoints.shift_lines(&path, first_edit_line, delta) {
-                            if let Some(d) = self.debug.as_mut().filter(|d| d.is_active()) {
-                                self.breakpoints.sync(&path, d);
-                            }
-                        }
-                        for b in self.bookmarks.iter_mut().filter(|b| b.path == path) {
-                            if let Some(n) = shift(b.line) {
-                                b.line = n;
-                            }
-                        }
                         self.nav.history.shift_lines(&path, first_edit_line.saturating_sub(1), delta);
                     }
                     self.last_line_counts.insert(path, new_lines);
