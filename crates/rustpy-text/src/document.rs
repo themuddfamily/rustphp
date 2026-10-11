@@ -728,6 +728,37 @@ mod tests {
     }
 
     #[test]
+    fn ascii_latin1_cookie_controls_later_edit_and_save() {
+        let original = b"#!/usr/bin/python\r\n# coding: latin-1\r\ns = \"ascii\"\r\n";
+        let mut d = Document::from_bytes(original);
+        assert_eq!(d.encoding(), Encoding::Latin1);
+        assert_eq!(d.line_ending(), LineEnding::CrLf);
+        assert!(!d.is_modified());
+        let at = d.text().find("ascii").unwrap() as u32;
+        d.edit(vec![Edit::replace(TextRange::new(ts(at), ts(at + 5)), "é")], &[], &[], EditGroup::Separate, None).unwrap();
+        assert!(d.is_modified());
+        let saved = b"#!/usr/bin/python\r\n# coding: latin-1\r\ns = \"\xe9\"\r\n";
+        assert_eq!(d.to_bytes(), saved);
+        d.mark_saved();
+        d.reload_from_bytes(saved);
+        assert_eq!(d.encoding(), Encoding::Latin1);
+        assert!(d.text().contains("é"));
+        assert!(!d.is_modified());
+        assert_eq!(d.to_bytes(), saved);
+    }
+
+    #[test]
+    fn latin1_cookie_preserves_utf8_shaped_bytes_on_load_and_reload() {
+        let bytes = b"# coding: latin-1\r\ns = \"\xc3\xa9\"\r\n";
+        let mut d = Document::from_bytes(bytes);
+        assert!(d.text().contains("Ã©"));
+        assert_eq!(d.to_bytes(), bytes);
+        d.reload_from_bytes(bytes);
+        assert_eq!(d.encoding(), Encoding::Latin1);
+        assert_eq!(d.to_bytes(), bytes);
+    }
+
+    #[test]
     fn crlf_roundtrip() {
         let mut d = Document::from_bytes(b"a\r\nb\r\n");
         assert_eq!(d.line_ending(), LineEnding::CrLf);
