@@ -142,7 +142,12 @@ that list. This file tells the next agent where the work stands and how to conti
   `/tmp/rustpy-crate-ui-smoke/project/person.py` records the actual saved result;
   the author is repairing edit composition in `refactor2.rs`, with regressions
   through the actual Document application path. This branch is held from merge.
-  Project session `75173` remains live. Logs:
+  Project session `75173` completed successfully: 847 tests, zero failures,
+  one ignored, workspace Clippy and build passed. Actual Xvfb run consumed a
+  legacy saved configuration, explicit interpreter/environment and shared source
+  root, printed `PROJECT_OWNER_OK` and exited zero (`/tmp/rustpy-project-ui-smoke/run.png`).
+  It is ready for sequential integration after root VFS session `61279` closes;
+  do not mutate main source while that gate reads it. Logs:
   `/tmp/rustpy-crate-ui-{clippy,tests,build}.log` and
   `/tmp/rustpy-project-ui-{clippy,tests,build}.log`. Native acceptance remains
   pending final binaries. The rename branch retains its separate app bridge.
