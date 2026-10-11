@@ -12,12 +12,14 @@ mod graph;
 mod job;
 mod merge_text;
 mod ops;
+mod operation;
 mod push;
 mod workflow;
 
 pub use graph::GraphCommit;
 pub use job::{describe_failure, git_command, git_program, is_auth_failure, set_git_program, GitEnv, GitJob};
 pub use merge_text::merge_texts;
+pub use operation::{running_operation, RepositoryOperation, RepositoryReservation};
 pub use ops::{add_to_gitignore, BlameLine, FileDiff, MergeOutcome, ResetMode, StashEntry};
 pub use push::{is_protected_branch, is_valid_branch_name, is_valid_remote_name, parse_push_porcelain, push_result_message, PushRequest, PushTags, PushTarget, PushedRef};
 pub use workflow::{failure_reason, CheckoutBlockers, CheckoutOutcome, SyncOutcome, UpdateMethod};
@@ -133,6 +135,7 @@ pub struct CommitFile {
 pub struct GitRepo {
     repo: Repository,
     root: PathBuf,
+    operation_key: PathBuf,
 }
 
 impl GitRepo {
@@ -140,13 +143,21 @@ impl GitRepo {
     pub fn discover(path: &Path) -> Option<GitRepo> {
         let repo = Repository::discover(path).ok()?;
         let root = repo.workdir()?.to_path_buf();
-        Some(GitRepo { repo, root })
+        let operation_key = repo.commondir().canonicalize().unwrap_or_else(|_| repo.commondir().to_path_buf());
+        Some(GitRepo { repo, root, operation_key })
     }
 
     pub fn init(path: &Path) -> anyhow::Result<GitRepo> {
+        let _operation = RepositoryOperation::enter(path, "Git initialize")?;
         let repo = Repository::init(path)?;
         let root = repo.workdir().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf());
-        Ok(GitRepo { repo, root })
+        let operation_key = repo.commondir().canonicalize().unwrap_or_else(|_| repo.commondir().to_path_buf());
+        Ok(GitRepo { repo, root, operation_key })
+    }
+
+    /// The current operation, using the cached common-directory key for UI polling.
+    pub fn running_operation(&self) -> Option<String> {
+        operation::running_operation_key(&self.operation_key)
     }
 
     pub fn root(&self) -> &Path {
@@ -286,6 +297,7 @@ impl GitRepo {
 
     /// Creates a branch at HEAD (see [`GitRepo::create_branch_from`]).
     pub fn create_branch(&self, name: &str, checkout: bool) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git create branch")?;
         self.create_branch_from(name, "HEAD", checkout)
     }
 
@@ -322,6 +334,7 @@ impl GitRepo {
     /// name (like `git checkout`) and HEAD is attached to it; anything else (a
     /// tag, a commit, a remote-tracking branch) is checked out detached.
     pub fn checkout_branch(&self, name: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git checkout branch")?;
         let (object, reference) = self.repo.revparse_ext(&self.branch_spec(name))?;
         self.repo.checkout_tree(&object, Some(git2::build::CheckoutBuilder::new().safe()))?;
         match reference {
@@ -432,6 +445,7 @@ impl GitRepo {
     /// plus every `MERGE_HEAD` as parents, a cherry-pick keeps the picked
     /// commit's author, and the merge/cherry-pick/revert state is cleared.
     pub fn commit(&self, paths: &[PathBuf], message: &str, amend: bool) -> anyhow::Result<String> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git commit")?;
         let state = self.repo.state();
         let in_operation = !matches!(state, RepositoryState::Clean | RepositoryState::Bisect);
         if amend && in_operation {
@@ -559,6 +573,7 @@ impl GitRepo {
     /// index (like `git checkout HEAD -- <path>`). A renamed file is rolled back
     /// as a whole: its old path comes back and the new one goes.
     pub fn rollback(&self, path: &Path) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git rollback")?;
         let mut paths = vec![path.to_path_buf()];
         if let Some(old) = self.renamed_from(path) {
             self.rollback_file(&old)?;
@@ -572,6 +587,7 @@ impl GitRepo {
     /// unstaged, and a renamed file gets its old path back from HEAD while the
     /// new file stays as an unversioned copy.
     pub fn rollback_keeping_new(&self, path: &Path) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git rollback keeping new")?;
         let mut paths = vec![path.to_path_buf()];
         if let Some(old) = self.renamed_from(path) {
             self.rollback_file(&old)?;
@@ -630,6 +646,7 @@ impl GitRepo {
     /// committed as such. Untracked files and conflicted entries are left alone;
     /// the working tree is not touched. Returns the number of entries moved.
     pub fn track_move(&self, from: &Path, to: &Path) -> anyhow::Result<usize> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git track move")?;
         let (Some(from_rel), Some(to_rel)) = (self.rel(from), self.rel(to)) else { return Ok(0) };
         if from_rel.as_os_str().is_empty() || to_rel.as_os_str().is_empty() {
             return Ok(0);
@@ -667,6 +684,7 @@ impl GitRepo {
     /// Removes `path` from the index and keeps the working-tree file: rolls back a
     /// staged addition without deleting the local copy.
     pub fn unstage(&self, path: &Path) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git unstage")?;
         let rel = self.rel(path).ok_or_else(|| anyhow::anyhow!("{} is outside the repository", path.display()))?;
         match self.repo.head().ok().and_then(|h| h.peel_to_commit().ok()) {
             Some(head) => self.repo.reset_default(Some(head.as_object()), [rel.as_path()])?,
@@ -696,6 +714,7 @@ impl GitRepo {
     /// Runs the `git` CLI in the repository and waits (local operations such
     /// as merge; network operations run as a [`GitJob`]).
     pub fn run_git(&self, args: &[&str]) -> anyhow::Result<String> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git run git")?;
         let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         let out = git_command(&self.root, &owned, &GitEnv::default()).output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -736,6 +755,7 @@ impl GitRepo {
 
     /// Runs `git <args>` in `root` without terminal prompts (for background threads).
     pub fn run_git_in(root: &std::path::Path, args: &[String]) -> anyhow::Result<String> {
+        let _operation = RepositoryOperation::enter(root, format!("git {}", args.join(" ")))?;
         let out = git_command(root, args, &GitEnv::default()).output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -750,8 +770,11 @@ impl GitRepo {
     /// `git` process is killed as soon as `token` is cancelled. Errors carry
     /// the same text as `run_git_in`'s.
     pub fn run_git_cancellable(root: &std::path::Path, args: &[String], token: &rustpy_core::CancellationToken) -> Result<String, rustpy_core::TaskError> {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(args).current_dir(root).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null());
+        if token.is_cancelled() {
+            return Err(rustpy_core::TaskError::Cancelled);
+        }
+        let _operation = RepositoryOperation::enter(root, format!("git {}", args.join(" "))).map_err(|e| rustpy_core::TaskError::Failed(e.to_string()))?;
+        let mut cmd = git_command(root, args, &GitEnv::default());
         let out = rustpy_core::process::output_cancellable(&mut cmd, token)?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();

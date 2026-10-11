@@ -143,6 +143,7 @@ impl IdeApp {
     /// Runs a push in the background (the result goes to the status bar and
     /// the Git console).
     pub(super) fn start_push(&mut self, request: PushRequest, commits: Option<usize>) {
+        rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
         let Some(root) = self.git_repo().map(|g| g.root().to_path_buf()) else { return };
         let args = request.args();
         let status = format!("Pushing {} to {}…", request.local_branch, request.target_label());

@@ -162,6 +162,7 @@ impl GitRepo {
     /// [`GitRepo::checkout_branch`] (see [`GitRepo::is_checkout_conflict`]); the
     /// local branch exists by then, so [`GitRepo::smart_checkout`] can take over.
     pub fn checkout_remote_branch(&self, remote_ref: &str) -> anyhow::Result<String> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git checkout remote branch")?;
         let (_, short) = self.split_remote_ref(remote_ref).ok_or_else(|| anyhow!("'{remote_ref}' is not a remote branch"))?;
         let remote_oid = self.repo.find_branch(remote_ref, BranchType::Remote).with_context(|| format!("no remote branch '{remote_ref}'"))?.get().target().ok_or_else(|| anyhow!("'{remote_ref}' does not point at a commit"))?;
         let existing = self.repo.find_branch(&short, BranchType::Local).ok().and_then(|b| b.get().target());
@@ -190,6 +191,7 @@ impl GitRepo {
     /// optionally checks it out. A branch created from the remote branch of the
     /// same name tracks it, like `git branch x origin/x`.
     pub fn create_branch_from(&self, name: &str, start_point: &str, checkout: bool) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git create branch from")?;
         let name = name.trim();
         if name.is_empty() || !git2::Branch::name_is_valid(name).unwrap_or(false) {
             bail!("'{name}' is not a valid branch name");
@@ -256,6 +258,7 @@ impl GitRepo {
     /// Conflicts while re-applying are left for the conflict resolver and the
     /// stash is kept; it is dropped only after it went back cleanly.
     pub fn smart_checkout(&self, name: &str) -> anyhow::Result<CheckoutOutcome> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git smart checkout")?;
         let refused = match self.checkout_branch(name) {
             Ok(()) => return Ok(CheckoutOutcome::default()),
             Err(e) if Self::is_checkout_conflict(&e) => e,
@@ -339,9 +342,9 @@ impl GitRepo {
 
     /// Runs `git` without prompts or editors (messages are taken as prepared).
     pub(crate) fn git_cli(&self, args: &[&str]) -> anyhow::Result<String> {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&self.root)
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git git cli")?;
+        let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let out = crate::git_command(&self.root, &owned, &crate::GitEnv::default())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", "true")
             .env("GIT_SEQUENCE_EDITOR", "true")
@@ -363,6 +366,7 @@ impl GitRepo {
     /// changes around the operation (`--autostash`); when it stops on conflicts
     /// git restores them once the operation is continued or aborted.
     pub fn update(&self, method: UpdateMethod, autostash: bool) -> anyhow::Result<SyncOutcome> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git update")?;
         if let Some(op) = self.current_operation() {
             bail!("finish or abort the {op} in progress first");
         }
@@ -376,6 +380,7 @@ impl GitRepo {
     /// Pull into current using merge or rebase: fetches `remote_ref`
     /// (`origin/feature`) and integrates it into the current branch.
     pub fn pull_into_current(&self, remote_ref: &str, method: UpdateMethod, autostash: bool) -> anyhow::Result<SyncOutcome> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git pull into current")?;
         if let Some(op) = self.current_operation() {
             bail!("finish or abort the {op} in progress first");
         }
@@ -386,6 +391,7 @@ impl GitRepo {
 
     /// Rebase current onto `upstream` (a branch or revision).
     pub fn rebase_onto(&self, upstream: &str, autostash: bool) -> anyhow::Result<SyncOutcome> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git rebase onto")?;
         if let Some(op) = self.current_operation() {
             bail!("finish or abort the {op} in progress first");
         }
@@ -394,6 +400,7 @@ impl GitRepo {
 
     /// Continues a rebase stopped on conflicts (after they were resolved).
     pub fn rebase_continue(&self) -> anyhow::Result<SyncOutcome> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git rebase continue")?;
         let conflicts = self.conflicts()?;
         if !conflicts.is_empty() {
             bail!("resolve the {} conflicted file(s) first", conflicts.len());
@@ -404,6 +411,7 @@ impl GitRepo {
 
     /// Skips the commit a rebase stopped on.
     pub fn rebase_skip(&self) -> anyhow::Result<SyncOutcome> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git rebase skip")?;
         let result = self.git_cli(&["rebase", "--skip"]);
         self.sync_outcome(result, false, 0)
     }
@@ -413,6 +421,7 @@ impl GitRepo {
     /// (empty: the prepared message, see [`GitRepo::commit`]); a rebase or a
     /// multi-commit cherry-pick/revert continues through the git CLI.
     pub fn continue_operation(&self, message: &str) -> anyhow::Result<SyncOutcome> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git continue operation")?;
         let conflicts = self.conflicts()?;
         if !conflicts.is_empty() {
             bail!("resolve the {} conflicted file(s) first", conflicts.len());

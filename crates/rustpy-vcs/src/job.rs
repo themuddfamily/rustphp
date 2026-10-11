@@ -218,12 +218,14 @@ pub struct GitJob {
     /// The process group was killed (after `stop_grace`, or at once on Windows).
     killed_hard: bool,
     stop_grace: Duration,
+    reservation: Option<crate::RepositoryReservation>,
 }
 
 impl GitJob {
     /// Starts `git <args>` in `cwd`.
     pub fn spawn(cwd: &Path, args: &[String], env: &GitEnv) -> anyhow::Result<GitJob> {
         let command_line = std::iter::once("git".to_string()).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ");
+        let reservation = crate::RepositoryReservation::try_acquire(cwd, &command_line)?;
         let mut cmd = git_command(cwd, args, env);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().with_context(|| format!("cannot start {} ({})", command_line, git_program()))?;
@@ -237,7 +239,7 @@ impl GitJob {
             std::thread::spawn(move || pump(err, tx));
         }
         drop(tx);
-        Ok(GitJob { command_line, started: Instant::now(), lines: Vec::new(), progress: None, child: Some(child), rx, readers_done: false, ended: None, exit: None, stopped_at: None, killed_hard: false, stop_grace: STOP_GRACE })
+        Ok(GitJob { command_line, started: Instant::now(), lines: Vec::new(), progress: None, child: Some(child), rx, readers_done: false, ended: None, exit: None, stopped_at: None, killed_hard: false, stop_grace: STOP_GRACE, reservation: Some(reservation) })
     }
 
     /// Collects output and the exit status (non-blocking); returns the new
@@ -289,6 +291,7 @@ impl GitJob {
             if self.readers_done || at.elapsed() >= DRAIN_GRACE {
                 self.exit = Some(code);
                 self.progress = None;
+                self.reservation = None;
             }
         }
         new
@@ -386,6 +389,7 @@ impl Drop for GitJob {
             stopped_at: self.stopped_at,
             killed_hard: self.killed_hard,
             stop_grace: self.stop_grace,
+            reservation: self.reservation.take(),
         };
         std::thread::spawn(move || {
             while rest.is_running() {
@@ -585,9 +589,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         job.poll();
         assert!(job.is_running(), "the helper still holds the pipe within the grace period");
+        assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_err(), "cancelled job keeps its reservation through cleanup");
         assert!(job.wait(Duration::from_secs(10)), "the stubborn helper was killed");
         assert!(start.elapsed() >= Duration::from_millis(500) && start.elapsed() < Duration::from_secs(10));
         assert!(job.killed_hard && job.was_stopped() && !job.succeeded());
+        assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_ok(), "cleanup releases the repository");
         assert!(pids(dir.path()).into_iter().all(gone));
     }
 
@@ -600,17 +606,28 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let env = GitEnv { vars: vec![("GIT_SSH".into(), script(dir.path(), "slow-ssh", "#!/bin/sh\nsleep 30\n"))] };
-        let job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        let env = GitEnv { vars: vec![("GIT_SSH".into(), stubborn_ssh(dir.path())), ("GIT_SSH_VARIANT".into(), "ssh".into())] };
+        let mut job = GitJob::spawn(dir.path(), &["ls-remote".into(), "ssh://example.invalid/repo.git".into()], &env).unwrap();
+        job.stop_grace = Duration::from_millis(500);
         let pid = job.child.as_ref().unwrap().id();
-        std::thread::sleep(Duration::from_millis(300));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while pids(dir.path()).is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let start = Instant::now();
         drop(job);
         assert!(start.elapsed() < Duration::from_secs(1), "drop does not wait");
+        assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_err(), "dropping a job transfers its reservation to the cleanup worker");
         while exists(pid) && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!exists(pid), "git ended and was waited for");
+        while crate::running_operation(dir.path()).is_some() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(crate::RepositoryReservation::try_acquire(dir.path(), "Fetch").is_ok());
     }
 
     #[test]

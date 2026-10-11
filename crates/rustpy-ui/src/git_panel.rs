@@ -415,7 +415,6 @@ impl GitPanel {
         // pull runs, the panel's operations (commit, stash, rollback, …) wait.
         if let Some(running) = self.busy {
             ui.label(egui::RichText::new(format!("{running} Other Git operations are unavailable until it finishes.")).color(theme.warning));
-            ui.disable();
         }
         ui.horizontal(|ui| {
             if ui.selectable_label(self.tab == GitTab::LocalChanges, format!("Local Changes ({})", self.entries.len())).clicked() {
@@ -430,12 +429,12 @@ impl GitPanel {
             if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
                 self.refresh(repo, now);
             }
-            let busy = self.git_jobs.is_busy();
+            let busy = self.busy.is_some() || self.git_jobs.is_busy();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Fetch").clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("Fetch")).clicked() {
                     events.push(GitEvent::Fetch);
                 }
-                if ui.button("Pull").on_hover_text("Update Project: fetch and merge or rebase the upstream branch").clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("Pull")).on_hover_text("Update Project: fetch and merge or rebase the upstream branch").clicked() {
                     events.push(GitEvent::Update);
                 }
                 if ui.add_enabled(!busy, egui::Button::new("Push")).on_hover_text("Push the current branch; Git › Push… shows what will be pushed first").clicked() {
@@ -445,6 +444,9 @@ impl GitPanel {
             });
         });
         ui.separator();
+        if self.busy.is_some() {
+            ui.disable();
+        }
         match self.tab {
             GitTab::LocalChanges => self.local_changes(ui, theme, repo, now, &mut events),
             GitTab::Log => self.log_ui(ui, theme, repo, &mut events),
@@ -493,6 +495,14 @@ impl GitPanel {
     }
 
     fn run_confirmed(&mut self, c: Confirm, repo: &GitRepo, now: f64, events: &mut Vec<GitEvent>) {
+        let _operation = match rustpy_vcs::RepositoryOperation::enter(repo.root(), c.title()) {
+            Ok(operation) => operation,
+            Err(e) => {
+                events.push(GitEvent::Status(e.to_string()));
+                self.confirm = Some(c);
+                return;
+            }
+        };
         let root = self.root.clone();
         let base = history_store::base_dir();
         let rel = |p: &Path| p.strip_prefix(&root).unwrap_or(p).display().to_string();
