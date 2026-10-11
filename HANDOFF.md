@@ -241,13 +241,28 @@ that list. This file tells the next agent where the work stands and how to conti
   Next independent source work covers text undo tree/nested transactions and
   session scroll capture/restore in non-overlapping text and editor-view areas.
   Undo core `d4cb733` passed 50 tests, Clippy and independent 5,000-operation
-  branch/prune/nested rollback stress. Root connected Undo History picker and
-  actual nested Code Cleanup commands are frozen at `55c93e2` in
-  `/tmp/rustpy-undo-owner`; independent source review passed. Workspace Clippy,
-  text/UI tests and build run in root `90104`; native picker acceptance remains
-  pending. Source remains isolated from main until acceptance. Session focused
-  tests found a real deferred-layout scroll bug (three passed, one failed); author
-  is repairing retry/cancellation/loaded-empty handling before freezing source.
+  branch/prune/nested rollback stress. Connected Undo History and actual nested
+  Code Cleanup are frozen at `1eb7edf` in `/tmp/rustpy-undo-owner`. Independent
+  source review passed through `55c93e2`; the final delta corrects an unlabelled
+  child-node display label. Final workspace Clippy, 643 text/UI tests (zero failures,
+  one ignored) and build passed in `45996`. Root final-binary Xvfb restored an older
+  Unicode branch and saved valid Python; a separate Code Cleanup followed by one
+  Undo and Save restored the exact original unused import and unformatted statement.
+  Evidence: `/tmp/rustpy-undo-ui-native/final-restored.png` and `cleanup-undone.png`.
+  Fresh independent final-binary native acceptance remains pending before merging.
+  Session component `0da71e5` repairs the actual deferred-layout failure and passed
+  seven focused cases and full UI gates. Root bridges are frozen at `cbbf440` in
+  `/tmp/rustpy-session-ui`; independent source review found no remaining blockers.
+  They capture real viewport rows separately from the caret, persist project/task
+  positions, complete guarded background loads including empty documents, and
+  cancel deferred restores on navigation while guarding failed cross-file opens.
+  Prior bridge `908ffb5` passed workspace Clippy, 602 UI tests (one ignored) and
+  build in `6581`; final-source gates run in `18043`, with native checks pending.
+  Import comment repair `0557b29` passed 321 affected tests (one ignored), Clippy
+  and independent 13 focused cases. Header and inline suppression targets are fixed;
+  independent review found aliases still reorder inside outer isort/fmt-off regions.
+  That actual remaining defect is under format-only repair. Import integration stays
+  held for independent re-review and unchanged real-LSP/native acceptance.
   Further audited workspace-owner gaps are project environment generation, shared
   UI/LSP diagnostic composition and project-wide usage scan orchestration; a
   project duplicate-fragment detector was not found. Full workspace-layout ownership and these foundation rows remain partial.
