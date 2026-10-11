@@ -302,7 +302,6 @@ pub fn is_bundled_editor_font(family: &str) -> bool {
 /// after every family's own fonts.
 pub fn definitions(choice: &FontChoice, system: Option<&SystemFonts>, fallbacks: bool) -> FontDefinitions {
     let mut defs = theme::bundled_font_definitions();
-    install_emoji_fallback(&mut defs);
     let editor = system.filter(|_| !is_bundled_editor_font(&choice.editor_family)).and_then(|s| s.family(&choice.editor_family));
     for (slot, bold, italic, bundled) in theme::BUNDLED_MONO_FACES {
         if !choice.ligatures {
@@ -634,6 +633,7 @@ mod tests {
 
     #[test]
     fn modern_emoji_draw_with_bundled_editor_fonts_before_the_scan() {
+        assert_editor_emoji_drawn(theme::bundled_font_definitions());
         for ligatures in [false, true] {
             let defs = definitions(&FontChoice { ligatures, ..Default::default() }, None, false);
             assert_editor_emoji_drawn(defs);
