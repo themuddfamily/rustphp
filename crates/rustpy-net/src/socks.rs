@@ -10,9 +10,9 @@
 //! descriptive message.
 //!
 //! A bridge listener is on loopback, where any local program can connect to
-//! it. On Linux a bridge only serves connections made by this process (see
-//! [`accept_one`]), so another user's program that connects first cannot use
-//! the tunnel (or, for HTTP proxies, the credentials).
+//! it. On Linux, macOS and Windows a bridge only serves connections made by
+//! this process (see [`accept_one`]), so another user's program that connects
+//! first cannot use the tunnel (or, for HTTP proxies, the credentials).
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -24,6 +24,12 @@ use crate::proxy::{ProxyServer, SocksVersion};
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a bridge waits for ureq to connect to it.
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The SOCKS5 proxy wants a login and password, and none was offered.
+pub(crate) const AUTH_REQUIRED: &str = "the SOCKS5 proxy requires authentication";
+/// The SOCKS5 proxy accepts none of the offered methods (e.g. it wants a
+/// password and only "no authentication" was offered).
+pub(crate) const NO_ACCEPTABLE_METHOD: &str = "the SOCKS5 proxy accepts none of the offered authentication methods";
 
 fn err(kind: io::ErrorKind, msg: impl Into<String>) -> io::Error {
     io::Error::new(kind, msg.into())
@@ -86,8 +92,8 @@ pub fn socks5_handshake(stream: &mut (impl Read + Write), proxy: &ProxyServer, h
                 return Err(err(io::ErrorKind::PermissionDenied, "SOCKS5 proxy authentication failed (check the login and password)"));
             }
         }
-        (2, None) => return Err(err(io::ErrorKind::PermissionDenied, "the SOCKS5 proxy requires authentication")),
-        _ => return Err(err(io::ErrorKind::PermissionDenied, "the SOCKS5 proxy accepts none of the offered authentication methods")),
+        (2, None) => return Err(err(io::ErrorKind::PermissionDenied, AUTH_REQUIRED)),
+        _ => return Err(err(io::ErrorKind::PermissionDenied, NO_ACCEPTABLE_METHOD)),
     }
     let mut request = vec![5u8, 1, 0];
     match host.parse::<IpAddr>() {
@@ -210,63 +216,16 @@ pub(crate) fn relay(client: TcpStream, upstream: TcpStream) {
     }
 }
 
-/// The address of a socket as `/proc/net/tcp` (`v6 == false`) or
-/// `/proc/net/tcp6` prints it: the address bytes in native-endian 32-bit
-/// words, then the port, in upper-case hex. IPv4 addresses are v4-mapped in
-/// the IPv6 table (an IPv6 socket connected to an IPv4 listener).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn proc_net_address(addr: SocketAddr, v6: bool) -> Option<String> {
-    let octets: Vec<u8> = match (addr.ip(), v6) {
-        (IpAddr::V4(ip), false) => ip.octets().to_vec(),
-        (IpAddr::V4(ip), true) => ip.to_ipv6_mapped().octets().to_vec(),
-        (IpAddr::V6(ip), true) => ip.octets().to_vec(),
-        (IpAddr::V6(_), false) => return None,
-    };
-    let words: String = octets.chunks(4).map(|c| format!("{:08X}", u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))).collect();
-    Some(format!("{words}:{:04X}", addr.port()))
-}
-
-/// The inode of the socket from `local` to `remote` in a `/proc/net/tcp`
-/// table.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn socket_inode(table: &str, local: &str, remote: &str) -> Option<u64> {
-    table.lines().skip(1).find_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        (fields.len() > 9 && fields[1] == local && fields[2] == remote).then(|| fields[9].parse().ok()).flatten()
-    })
-}
-
-/// Whether the connection accepted on `local` from `peer` was made by another
-/// process: its client socket is listed in `/proc/net/tcp` (or `tcp6`) but
-/// is none of this process's file descriptors. False when that cannot be told
-/// (no `/proc`), and on other systems.
-#[cfg(target_os = "linux")]
-fn from_other_process(local: SocketAddr, peer: SocketAddr) -> bool {
-    let inode = [false, true].into_iter().find_map(|v6| {
-        let table = std::fs::read_to_string(if v6 { "/proc/net/tcp6" } else { "/proc/net/tcp" }).ok()?;
-        socket_inode(&table, &proc_net_address(peer, v6)?, &proc_net_address(local, v6)?)
-    });
-    let Some(inode) = inode else { return false };
-    let Ok(fds) = std::fs::read_dir("/proc/self/fd") else { return false };
-    let wanted = format!("socket:[{inode}]");
-    !fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target.as_os_str() == wanted.as_str()))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn from_other_process(_local: SocketAddr, _peer: SocketAddr) -> bool {
-    false
-}
-
 /// Waits for the one connection ureq makes to a bridge's `listener` (then
-/// closes the listener). Connections from other processes are dropped (on
-/// Linux, see [`from_other_process`]). None when nobody connected in time.
+/// closes the listener). Connections from other processes are dropped (see
+/// [`crate::own_sockets`]). None when nobody connected in time.
 pub(crate) fn accept_one(listener: TcpListener) -> Option<TcpStream> {
     listener.set_nonblocking(true).ok()?;
     let local = listener.local_addr().ok()?;
     let deadline = Instant::now() + ACCEPT_TIMEOUT;
     let client = loop {
         match listener.accept() {
-            Ok((s, peer)) if peer.ip().is_loopback() && !from_other_process(local, peer) => break s,
+            Ok((s, peer)) if peer.ip().is_loopback() && !crate::own_sockets::made_elsewhere(&s, local, peer) => break s,
             Ok((_, peer)) => {
                 log::warn!("proxy bridge: refused a connection from {peer}, which another program made");
                 continue;
@@ -419,6 +378,13 @@ pub(crate) mod tests {
                         }
                         buf.push(b[0]);
                     }
+                    // Read the request body too: closing with unread data would reset
+                    // the connection, and the reset can overtake the response.
+                    let head = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                    let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0usize);
+                    if c.read_exact(&mut vec![0u8; length]).is_err() {
+                        return;
+                    }
                     let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 });
             }
@@ -504,20 +470,6 @@ pub(crate) mod tests {
         assert_eq!(f.written[3..7], [5, 1, 0, 4]);
     }
 
-    #[test]
-    fn proc_net_tables() {
-        let v4: SocketAddr = "127.0.0.1:8080".parse().unwrap();
-        let local_hex = format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]));
-        assert_eq!(proc_net_address(v4, false).unwrap(), format!("{local_hex}:1F90"));
-        let ffff = format!("{:08X}", u32::from_ne_bytes([0, 0, 0xff, 0xff]));
-        let mapped = format!("0000000000000000{ffff}{local_hex}:1F90");
-        assert_eq!(proc_net_address(v4, true).unwrap(), mapped);
-        assert_eq!(proc_net_address("[::1]:80".parse().unwrap(), false), None);
-        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:9C40 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 424242 1 0000000000000000 20 4 30 10 -1\n";
-        assert_eq!(socket_inode(table, "0100007F:9C40", "0100007F:1F90"), Some(424242));
-        assert_eq!(socket_inode(table, "0100007F:1F90", "0100007F:9C40"), None);
-    }
-
     /// The other half of [`connections_from_other_processes_are_refused`]: runs
     /// in a child process, connects to the bridge and sends a request.
     #[test]
@@ -532,7 +484,7 @@ pub(crate) mod tests {
         println!("CLOSED {}", rest.len());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn connections_from_other_processes_are_refused() {
         use std::io::BufRead as _;

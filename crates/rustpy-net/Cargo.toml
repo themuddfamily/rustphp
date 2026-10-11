@@ -16,10 +16,14 @@ webpki-roots = "1"
 ring = "0.17"
 base64 = "0.22"
 url = "2"
+tempfile.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# getsockname/getpeername (and proc_pidinfo on macOS): proxy bridges serve only
+# connections made by this process.
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# The Windows certificate store (Tools › Server Certificates › trust the OS CAs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
-
-[dev-dependencies]
-tempfile.workspace = true
+# The Windows certificate store (Tools › Server Certificates › trust the OS CAs)
+# and the TCP connection table (proxy bridges serve only this process).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_NetworkManagement_IpHelper"] }
