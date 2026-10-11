@@ -2,6 +2,7 @@
 
 pub mod dap;
 pub mod model;
+mod port;
 pub mod session;
 
 pub use model::{Breakpoint, ColumnEncoding, CompletionItem, Completions, DebugOptions, ExceptionBreakpoints, ExceptionClassBreakpoint, StepInTarget};
