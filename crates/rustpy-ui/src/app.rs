@@ -2431,77 +2431,20 @@ impl IdeApp {
     /// Ctrl+Alt+L: PEP 8 / Black-style reformat of the selection or the whole file.
     fn reformat_code(&mut self) {
         self.reconcile_document_markers();
-        let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) else { return };
+        let Some(index) = self.active.filter(|&i| i < self.tabs.len()) else { return };
+        let tab = &self.tabs[index];
         if tab.state.language != Language::Python {
             self.set_status("Reformat Code is available for Python files only");
             return;
         }
-        let text = tab.state.doc.text();
-        let cs = self.settings.code_style.clone();
-        if cs.formatter != "builtin" {
-            let interp = self.project.as_ref().and_then(|p| p.interpreter.as_ref()).map(|i| i.path.clone()).unwrap_or_else(|| PathBuf::from("python3"));
-            let mut args: Vec<String> = vec!["-m".into(), cs.formatter.clone()];
-            match cs.formatter.as_str() {
-                "black" => args.extend(["-q".into(), "-".into()]),
-                "ruff" => args.extend(["format".into(), "-".into()]),
-                "autopep8" => args.push("-".into()),
-                "yapf" => {}
-                _ => {}
-            }
-            args.extend(cs.formatter_args.split_whitespace().map(|s| s.to_string()));
-            use std::io::Write;
-            let mut child = match std::process::Command::new(&interp).args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn() {
-                Ok(c) => c,
-                Err(e) => {
-                    self.set_status(format!("Cannot run {}: {e}", cs.formatter));
-                    return;
-                }
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            match child.wait_with_output() {
-                Ok(out) if out.status.success() => {
-                    let formatted = String::from_utf8_lossy(&out.stdout).to_string();
-                    if formatted != text && !formatted.is_empty() {
-                        let whole = TextRange::new(TextSize::new(0), tab.state.doc.len());
-                        let carets = tab.state.carets.clone();
-                        let edits = document_markers::refine_formatter_edits(&tab.state.doc, &[(whole, formatted)]);
-                        tab.state.apply(edits, carets, rustpy_text::EditGroup::Separate, Some("Reformat Code"));
-                        self.set_status(format!("Reformatted with {}", cs.formatter));
-                    } else {
-                        self.set_status("Already formatted");
-                    }
-                }
-                Ok(out) => self.set_status(format!("{} failed: {}", cs.formatter, String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("error"))),
-                Err(e) => self.set_status(format!("{} failed: {e}", cs.formatter)),
-            }
-            return;
-        }
-        // The file's indentation (detected / EditorConfig) and EditorConfig max_line_length.
-        let file_opts = crate::editor::indent_options::file_edit_options(&self.settings.editor, &tab.state).0;
-        let mut opts = rustpy_format::FormatOptions::pep8();
-        opts.max_line_length = file_opts.right_margin.max(40);
-        opts.indent = file_opts.indent_size.max(1);
-        opts.quote = match cs.quote_style.as_str() {
-            "double" => rustpy_format::QuoteStyle::Double,
-            "single" => rustpy_format::QuoteStyle::Single,
-            _ => rustpy_format::QuoteStyle::Preserve,
-        };
-        opts.magic_trailing_comma = cs.magic_trailing_comma;
-        opts.blank_lines_top_level = cs.blank_lines_top_level;
-        opts.blank_lines_in_class = cs.blank_lines_in_class;
-        let k = tab.state.primary();
-        let range = if k.has_selection() { k.range() } else { TextRange::new(TextSize::new(0), tab.state.doc.len()) };
-        match rustpy_format::format_range(&text, range, &opts) {
+        match self.prepare_format_edits(index, &tab.state.doc, &tab.state.carets) {
             Ok(edits) if edits.is_empty() => self.set_status("Already formatted"),
             Ok(edits) => {
-                let n = edits.len();
-                let edits = document_markers::refine_formatter_edits(&tab.state.doc, &edits).into_iter().map(|edit| (edit.range, edit.text)).collect();
-                tab.state.apply_text_edits(edits, "Reformat Code");
-                self.set_status(format!("Reformatted: {n} change(s)"));
+                let count = edits.len();
+                self.tabs[index].state.apply_text_edits(edits.into_iter().map(|edit| (edit.range, edit.text)).collect(), "Reformat Code");
+                self.set_status(format!("Reformatted: {count} change(s)"));
             }
-            Err(e) => self.set_status(format!("Cannot reformat: {e}")),
+            Err(error) => self.set_status(format!("Cannot reformat: {error}")),
         }
     }
 
