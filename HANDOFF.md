@@ -104,6 +104,19 @@ still open (they are listed in `docs/review-backlog.md`):
 - root-anchored `.gitignore` template patterns;
 - `.yml`/`.htm` refused by the YAML/HTML templates.
 
+### Paused work (2026-10-10)
+
+Work was paused at the user's request while four agents were checking the review backlog of
+four areas. Their unfinished, unreviewed changes are committed as WIP on branches (also on
+`origin`). Build, test and review each one before merging, or redo the area:
+
+| Area | Branch on origin | Local branch |
+|---|---|---|
+| Proxy, certificates, passwords | `paused/backlog-netsec` | `worktree-wf_3e9c8ed9-af8-1` |
+| Symbol index | `paused/backlog-index` | `worktree-wf_3e9c8ed9-af8-2` |
+| Plugins | `paused/backlog-plugins` | `worktree-wf_3e9c8ed9-af8-3` |
+| Run/test configurations | `paused/backlog-runtest` | `worktree-wf_3e9c8ed9-af8-4` |
+
 ### 3. Work through `docs/review-backlog.md`
 
 The open findings of merged branches whose review did not finish: core infrastructure,

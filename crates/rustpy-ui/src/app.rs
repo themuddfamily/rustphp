@@ -5478,6 +5478,10 @@ impl IdeApp {
     /// Semantic interactions after the editor was drawn: Ctrl+click navigation,
     /// completion auto-popup and rendering, hover documentation, quick doc.
     fn after_editor(&mut self, ui: &mut egui::Ui, i: usize) {
+        // Typing into a library or stub file: say why nothing happens (once per refusal).
+        if self.tabs[i].state.take_read_only_refusal() {
+            self.set_status("This file is read-only (a library or stub file). Click \"read-only\" in the status bar to edit it");
+        }
         let now = ui.input(|inp| inp.time);
         let (ctrl_click, typed, caret_rect, hovered, focused, version, caret) = {
             let t = &self.tabs[i];
