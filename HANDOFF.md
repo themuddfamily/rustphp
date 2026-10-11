@@ -7,6 +7,8 @@ that list. This file tells the next agent where the work stands and how to conti
 
 ## Where things stand (2026-10-11)
 
+- Latest verified integrated source: `2dd3c9c`, clean before this documentation update. Root gate `19650` closed successfully: workspace all-target Clippy with denied warnings, full workspace tests (2,555 passed, zero failed, 17 ignored; 118 targets), desktop build and all four tracked stdio regressions. Logs: `/tmp/rustpy-foundation-batch-repaired-{clippy,tests,build,stdio}.log`. The prior missing-input EOF failure is repaired; its failed gate remains recorded below. Combined binary SHA256 `ce6cf01bdc0a448fc507db687fd1be2c1e93b074077953ef0bd9e83fc1bb2832` passed fresh byte-identical-harness Xvfb checks: an older retained Unicode branch restored exactly, and one Undo after actual Code Cleanup restored exact original bytes. Root inspected both screenshots and compiled both saved Python files. Evidence: `/tmp/rustpy-foundation-batch-main-native/{branch-restored,cleanup-restored}.png`. Edit transactions and Undo/redo tree are now `[x]`, supported by independent source/native review and 5,000-operation stress. Full session and workspace-layout rows remain partial.
+- Isolated shared diagnostic clients `b3688c8` passed root gate `91627` (closed exit zero): workspace all-target Clippy, 875 affected tests, zero failures, two ignored, build and four stdio checks. Logs: `/tmp/rustpy-analysis-service-ui-{clippy,tests,build,stdio}.log`; binary SHA256 `ffb5a3333590885f1edb5e471b166474440691822fe7db59f6dcb51bc58afcd2`. Independent connected-source approval is complete; fresh actual CLI/LSP/UI acceptance is assigned to foundation_indexes. This branch still needs current-main union and renewed gates before sequential merge. Startup interpreter/first-terminal repairs are isolated in `/tmp/rustpy-project-startup-fix`; foundation_project owns author validation and foundation_vfs_review independent review. No acceptance is inferred while their gates are live.
 - Work resumed with **gpt-6.1-sol** subagents, as corrected by the user; the older
   Opus instruction is superseded. Plugins backlog fixes were independently
   reviewed and merged as `6f39a3a` (author commit `0ba08d2`); all six findings
@@ -323,26 +325,26 @@ that list. This file tells the next agent where the work stands and how to conti
   Shared analysis client bridges are frozen at isolated `b3688c8` after UI/CLI
   and LSP agents edited disjoint files. They preserve stage order/stub/dictionary
   policies, client scheduling/cache/library enrich/inlays, and propagate cancellation
-  without publishing partial/empty results. Root `91627` runs workspace Clippy,
-  affected tests/build/stdio; independent connected-source review is underway.
-  Further audited workspace-owner gaps are project environment generation, shared
-  UI/LSP diagnostic composition and project-wide usage scan orchestration; a
+  without publishing partial/empty results. Root `91627` passed workspace Clippy,
+  875 affected tests (two ignored), build and stdio; independent connected-source
+  review approved the source, with fresh runtime acceptance pending.
+  Further audited workspace-owner gaps are shared diagnostic integration and
+  project-wide usage scan orchestration; a
   project duplicate-fragment detector was not found. Full workspace-layout ownership and these foundation rows remain partial.
   All foundation agents were explicitly created using `gpt-6.1-sol`; the user
   reaffirmed that model and superseded every historical Opus/Claude instruction.
   No nested delegation.
   Independent templates audit resolved all six original findings (source/process
   probes and existing regressions); no fresh template GUI check is claimed.
-- Independent text-history audit found grouped edits and typing merging, but no
-  nested transaction begin/commit/rollback API. The edit-transactions row is
-  corrected to partial until a connected implementation and review pass. Alternate
-  redo branches are discarded; the undo-tree row remains partial.
+- The text-history audit originally found missing nested transactions and discarded
+  redo branches. Both gaps are now fixed in the independently reviewed, connected
+  implementation and verified on combined main; both roadmap rows are complete.
 - CI formatting was incorrectly marked complete: its `|| true` masks failures,
   and the read-only formatting audit fails across 411 files. The CI row is partial
   until a reviewed mechanical formatting batch and strict gate are integrated;
   defer that broad edit until active source branches are integrated to avoid overlap.
   Audit log: `/tmp/rustpy-format-audit.log`.
-- Roadmap: **74 items done `[x]`, 215 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
+- Roadmap: **76 items done `[x]`, 213 partly done `[~]`, 2 not started `[ ]`** (both `[ ]`
   lines only point at §6 items that are themselves `[~]`). The newest entries of the
   "Status log" at the end of `roadmap.md` describe what landed recently.
 - All historical feature branches are merged; the new roadmap branches listed
