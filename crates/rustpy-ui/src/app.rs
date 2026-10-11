@@ -1549,10 +1549,13 @@ impl IdeApp {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        if let Some(parent) = target.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::write(&target, &text) {
+        let result = git_workflows::file_change(&target, "Creating step definition", || {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&target, &text)
+        });
+        match result {
             Ok(()) => {
                 self.step_defs_cache = None;
                 if let Some(t) = self.tabs.iter().position(|t| t.state.path.as_deref() == Some(target.as_path())) {
@@ -1947,6 +1950,13 @@ impl IdeApp {
 
     /// [`Self::apply_file_ops`], returning the edits of closed files that could not be written.
     fn apply_file_ops_failures(&mut self, ops: Vec<rustpy_semantic::refactor2::FileOp>, title: &str) -> Vec<String> {
+        let _operation = match self.project.as_ref().and_then(|p| p.git.as_ref()) {
+            Some(git) => match rustpy_vcs::RepositoryOperation::enter(git.root(), title) {
+                Ok(operation) => Some(operation),
+                Err(e) => return vec![e.to_string()],
+            },
+            None => None,
+        };
         use rustpy_semantic::refactor2::FileOp;
         let mut touched = 0;
         let touched_paths = refactor_ui::file_op_paths(&ops);
@@ -3600,6 +3610,10 @@ impl IdeApp {
             self.set_status(format!("{} is read-only: nothing to save", path.display()));
             return true;
         }
+        let _operation = match rustpy_vcs::RepositoryOperation::enter(&path, "Saving file") {
+            Ok(operation) => operation,
+            Err(e) => { self.set_status(format!("Not saved: {e}")); return false; }
+        };
         if self.settings.code_style.format_on_save && self.tabs[i].state.language == Language::Python && self.active == Some(i) {
             self.reformat_code();
         }
@@ -6763,7 +6777,7 @@ impl IdeApp {
                 });
                 if create && !name.trim().is_empty() {
                     let name = name.trim().to_string();
-                    let result = match kind {
+                    let result = git_workflows::file_change(&dir, "Creating file", || match kind {
                         "copy" => {
                             let target = dir.join(&name);
                             match self.copy_source.clone() {
@@ -6788,7 +6802,7 @@ impl IdeApp {
                                 std::fs::write(&path, text).map(|_| Some(path))
                             }
                         }
-                    };
+                    });
                     match result {
                         Ok(open_path) => {
                             if let Some(p) = &mut self.project {
@@ -6833,11 +6847,15 @@ impl IdeApp {
                 });
                 if go && !name.trim().is_empty() {
                     let new_path = path.with_file_name(name.trim());
-                    match std::fs::rename(&path, &new_path) {
+                    let renamed = rustpy_vcs::RepositoryOperation::enter(&path, "Renaming file").and_then(|_operation| {
+                        std::fs::rename(&path, &new_path)?;
+                        if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
+                            let _ = g.track_move(&path, &new_path);
+                        }
+                        Ok(())
+                    });
+                    match renamed {
                         Ok(()) => {
-                            if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
-                                let _ = g.track_move(&path, &new_path);
-                            }
                             for t in &mut self.tabs {
                                 if let Some(rest) = t.state.path.as_ref().and_then(|p| p.strip_prefix(&path).ok()).map(Path::to_path_buf) {
                                     t.state.path = Some(if rest.as_os_str().is_empty() { new_path.clone() } else { new_path.join(rest) });
@@ -6890,7 +6908,7 @@ impl IdeApp {
                 });
                 if go {
                     self.snapshot_before_delete(std::slice::from_ref(&path));
-                    let res = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                    let res = git_workflows::file_change(&path, "Deleting file", || if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) });
                     match res {
                         Ok(()) => {
                             let idxs: Vec<usize> = self.tabs.iter().enumerate().filter(|(_, t)| t.state.path.as_ref().is_some_and(|p| p.starts_with(&path))).map(|(i, _)| i).collect();

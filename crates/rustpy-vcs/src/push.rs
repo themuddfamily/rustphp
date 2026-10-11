@@ -413,6 +413,7 @@ impl GitRepo {
     /// Changes the URL of a remote, as `git remote set-url` does: a
     /// separate push URL (`remote.<name>.pushurl`) is kept.
     pub fn set_remote_url(&self, name: &str, url: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git set remote url")?;
         let url = url.trim();
         check_remote_url(url)?;
         self.repo.find_remote(name).map_err(|_| anyhow!("no remote '{name}'"))?;
@@ -429,6 +430,7 @@ impl GitRepo {
     /// and points it at `url`, changing only what was edited (a separate
     /// push URL is kept). Returns whether anything changed.
     pub fn update_remote(&self, original: &str, name: &str, url: &str) -> anyhow::Result<bool> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git update remote")?;
         let (name, url) = (name.trim(), url.trim());
         let current = self.repo.find_remote(original).map_err(|_| anyhow!("no remote '{original}'"))?.url().ok().map(str::to_owned);
         // Checked before the rename, so a bad URL changes nothing.
@@ -447,6 +449,7 @@ impl GitRepo {
     /// Renames a remote (its remote-tracking branches and the upstream
     /// settings of local branches follow).
     pub fn rename_remote(&self, old: &str, new: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git rename remote")?;
         if old == new {
             return Ok(());
         }
@@ -465,6 +468,7 @@ impl GitRepo {
 
     /// Adds a remote after checking the name and URL.
     pub fn add_remote_checked(&self, name: &str, url: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git add remote checked")?;
         let (name, url) = (name.trim(), url.trim());
         if !is_valid_remote_name(name) {
             bail!("'{name}' is not a valid remote name");

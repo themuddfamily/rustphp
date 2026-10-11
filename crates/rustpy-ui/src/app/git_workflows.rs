@@ -7,6 +7,12 @@
 use super::*;
 use rustpy_vcs::{CheckoutOutcome, SyncOutcome, UpdateMethod};
 
+/// Protect project filesystem changes from concurrent Git operations.
+pub(super) fn file_change<R>(path: &std::path::Path, label: &str, change: impl FnOnce() -> std::io::Result<R>) -> std::io::Result<R> {
+    let _operation = rustpy_vcs::RepositoryOperation::enter(path, label).map_err(std::io::Error::other)?;
+    change()
+}
+
 /// Options of the Update Project dialog (saved to Settings › Version Control › Git).
 pub(super) struct UpdateDialog {
     method: UpdateMethod,
@@ -148,14 +154,29 @@ impl BranchOp {
 }
 
 impl IdeApp {
+    /// Reserve before saving or dispatching, so every job owner sees the
+    /// same operation (also while cancelled processes are cleaning up).
+    pub(super) fn reserve_git_operation(&mut self, label: &str) -> Option<rustpy_vcs::RepositoryReservation> {
+        rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
+        let Some(root) = self.project.as_ref().and_then(|p| p.git.as_ref()).map(|g| g.root().to_path_buf()) else {
+            self.set_status("Not a Git repository");
+            return None;
+        };
+        match rustpy_vcs::RepositoryReservation::try_acquire(&root, label) {
+            Ok(operation) => Some(operation),
+            Err(e) => { self.set_status(e.to_string()); None }
+        }
+    }
+
     /// `git push` (setting the upstream on a first push) on a worker thread.
     pub(super) fn push_in_background(&mut self) {
         let Some((root, args)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), g.push_args()))) else {
             self.set_status("Not a Git repository");
             return;
         };
+        let Some(operation) = self.reserve_git_operation("Pushing") else { return };
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || operation.run(|| {
             let msg = match rustpy_vcs::GitRepo::run_git_in(&root, &args) {
                 Ok(o) => format!("Pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
                 Err(e) => {
@@ -168,7 +189,7 @@ impl IdeApp {
                 }
             };
             let _ = tx.send(msg);
-        });
+        }));
         self.background_status.push(rx);
         self.set_status("Pushing…");
     }
@@ -182,9 +203,11 @@ impl IdeApp {
             self.set_status("Not a Git repository");
             return;
         };
+        let Some(operation) = self.reserve_git_operation(busy.trim_end_matches('…')) else { return };
+        operation.run(|| self.save_for_vcs());
         let label = history_label.to_string();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || operation.run(|| {
             let msg = match GitRepo::discover(&root) {
                 Some(repo) => {
                     crate::git_panel::snapshot_working_tree(&repo, &hist_root, &label, false);
@@ -193,7 +216,7 @@ impl IdeApp {
                 None => "Not a Git repository".to_string(),
             };
             let _ = tx.send(msg);
-        });
+        }));
         self.git_panel.jobs.push(rx);
         self.set_status(busy);
     }
@@ -282,6 +305,11 @@ impl IdeApp {
     /// saved the commit is cancelled rather than committing a version the user
     /// did not choose.
     pub(super) fn commit_from_git_panel(&mut self, push: bool, now: f64) {
+        let Some(root) = self.project.as_ref().and_then(|p| p.git.as_ref()).map(|g| g.root().to_path_buf()) else { return };
+        let _operation = match rustpy_vcs::RepositoryOperation::enter(&root, "Committing") {
+            Ok(operation) => operation,
+            Err(e) => { self.set_status(e.to_string()); return; }
+        };
         let unsaved = self.save_for_vcs();
         let changed = in_commit(&self.git_panel, &unsaved.changed_on_disk);
         if !changed.is_empty() {
@@ -305,6 +333,7 @@ impl IdeApp {
         if let Some(p) = &mut self.project {
             p.git_refreshed = -100.0;
         }
+        drop(_operation);
         match result {
             Ok(done) => {
                 let mut status = done.status;
@@ -329,14 +358,15 @@ impl IdeApp {
             return;
         };
         args.push("--force-with-lease".to_string());
+        let Some(operation) = self.reserve_git_operation("Force pushing") else { return };
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        std::thread::spawn(move || operation.run(|| {
             let msg = match GitRepo::run_git_in(&root, &args) {
                 Ok(o) => format!("Force pushed: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("done").trim()),
                 Err(e) => format!("Force push failed: {}", short_error(&e)),
             };
             let _ = tx.send(msg);
-        });
+        }));
         self.background_status.push(rx);
         self.set_status("Force pushing…");
     }
@@ -357,7 +387,6 @@ impl IdeApp {
     }
 
     fn run_update(&mut self, method: UpdateMethod, autostash: bool) {
-        self.save_for_vcs();
         self.spawn_git_job("Updating project…", "Before update", move |repo| match repo.update(method, autostash) {
             Ok(out) => describe_sync("Update Project", &out),
             Err(e) => format!("Update Project failed: {}", short_error(&e)),
@@ -582,6 +611,21 @@ impl IdeApp {
     /// Runs a Branches popup operation; returns whether the popup stays open
     /// (a prompt is waiting or the input needs fixing).
     fn run_branch_op(&mut self, op: BranchOp) -> bool {
+        if let BranchOp::Pull { remote_ref, method } = op {
+            let autostash = self.settings.vcs.update_autostash;
+            let what = format!("Pull '{remote_ref}' ({})", method.setting());
+            let busy = format!("Pulling '{remote_ref}'…");
+            self.spawn_git_job(&busy, "Before pull", move |repo| match repo.pull_into_current(&remote_ref, method, autostash) {
+                Ok(out) => describe_sync(&what, &out),
+                Err(e) => format!("{what} failed: {}", short_error(&e)),
+            });
+            return false;
+        }
+        let Some(operation) = self.reserve_git_operation("Branch operation") else { return true };
+        operation.run(|| self.run_reserved_branch_op(op))
+    }
+
+    fn run_reserved_branch_op(&mut self, op: BranchOp) -> bool {
         if op.changes_files() {
             self.save_for_vcs();
         }
@@ -676,15 +720,7 @@ impl IdeApp {
                     Err(e) => format!("Rebase onto '{name}' failed: {}", short_error(&e)),
                 }
             }
-            BranchOp::Pull { remote_ref, method } => {
-                let what = format!("Pull '{remote_ref}' ({})", method.setting());
-                let busy = format!("Pulling '{remote_ref}'…");
-                self.spawn_git_job(&busy, "Before pull", move |repo| match repo.pull_into_current(&remote_ref, method, autostash) {
-                    Ok(out) => describe_sync(&what, &out),
-                    Err(e) => format!("{what} failed: {}", short_error(&e)),
-                });
-                return false;
-            }
+            BranchOp::Pull { .. } => unreachable!("pulls run on a reserved worker"),
             BranchOp::Compare(name) => {
                 let diffs = git.compare_with_branch(&name).unwrap_or_default();
                 self.pending_dialog = Some(Dialog::CompareBranch { branch: name, diffs, selected: 0 });

@@ -9,12 +9,13 @@ use crate::git_jobs::{FinishedJob, GitOp};
 impl IdeApp {
     /// Starts Fetch or Pull (Update Project) in the background.
     pub(super) fn start_git_op(&mut self, op: GitOp) {
+        rustpy_vcs::set_git_program(&self.settings.vcs.git_executable);
         let Some((root, project_root)) = self.project.as_ref().and_then(|p| p.git.as_ref().map(|g| (g.root().to_path_buf(), p.root.clone()))) else {
             self.set_status("Not a Git repository");
             return;
         };
-        if let Some(r) = &self.git_panel.git_jobs.running {
-            self.set_status(format!("Wait for the running Git operation to finish ({})", r.job.command_line));
+        if let Some(running) = rustpy_vcs::running_operation(&root) {
+            self.set_status(format!("{running} is running: wait for it to finish before starting another Git operation"));
             return;
         }
         let args: Vec<String> = match &op {
@@ -25,7 +26,7 @@ impl IdeApp {
         if op == GitOp::Pull {
             // Like Update Project in PyCharm: editors are saved and the working
             // tree is copied to Local History before files change.
-            self.save_all();
+            self.save_for_vcs();
             if let Some(g) = self.project.as_ref().and_then(|p| p.git.as_ref()) {
                 crate::git_panel::snapshot_working_tree(g, &project_root, "Before update", false);
             }

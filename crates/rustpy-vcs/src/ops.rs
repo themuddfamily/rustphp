@@ -65,6 +65,7 @@ pub enum ResetMode {
 
 /// Appends `pattern` to `<root>/.gitignore` (creating the file) unless present.
 pub fn add_to_gitignore(root: &Path, pattern: &str) -> anyhow::Result<()> {
+    let _operation = crate::RepositoryOperation::enter(root, "Updating gitignore")?;
     let path = root.join(".gitignore");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     if existing.lines().any(|l| l.trim() == pattern.trim()) {
@@ -170,6 +171,7 @@ impl GitRepo {
     }
 
     pub fn stash_push(&self, message: Option<&str>, include_untracked: bool) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git stash push")?;
         let sig = self.signature()?;
         let mut r = self.mutable_handle()?;
         let flags = if include_untracked { git2::StashFlags::INCLUDE_UNTRACKED } else { git2::StashFlags::DEFAULT };
@@ -178,6 +180,7 @@ impl GitRepo {
     }
 
     pub fn stash_pop(&self, index: usize) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git stash pop")?;
         let mut r = self.mutable_handle()?;
         let mut opts = git2::StashApplyOptions::new();
         opts.reinstantiate_index();
@@ -186,6 +189,7 @@ impl GitRepo {
     }
 
     pub fn stash_apply(&self, index: usize) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git stash apply")?;
         let mut r = self.mutable_handle()?;
         let mut opts = git2::StashApplyOptions::new();
         opts.reinstantiate_index();
@@ -194,6 +198,7 @@ impl GitRepo {
     }
 
     pub fn stash_drop(&self, index: usize) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git stash drop")?;
         let mut r = self.mutable_handle()?;
         r.stash_drop(index)?;
         Ok(())
@@ -396,6 +401,7 @@ impl GitRepo {
 
     /// Writes the resolved content and marks the conflict as resolved in the index.
     pub fn resolve_conflict(&self, path: &Path, content: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git resolve conflict")?;
         let rel = self.rel(path).ok_or_else(|| anyhow!("{} is outside the repository", path.display()))?;
         std::fs::write(path, content)?;
         let mut index = self.repo.index()?;
@@ -432,6 +438,7 @@ impl GitRepo {
 
     /// Aborts the operation in progress (merge, cherry-pick, revert, rebase), restoring HEAD.
     pub fn abort_operation(&self) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git abort operation")?;
         let cli: Option<&[&str]> = match self.repo.state() {
             RepositoryState::Clean => return Ok(()),
             RepositoryState::Merge => Some(&["merge", "--abort"]),
@@ -454,11 +461,13 @@ impl GitRepo {
     }
 
     pub fn abort_merge(&self) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git abort merge")?;
         self.abort_operation()
     }
 
     /// Commits a resolved merge (parents: HEAD + MERGE_HEAD) and clears the merge state.
     pub fn finish_merge(&self, message: &str) -> anyhow::Result<String> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git finish merge")?;
         if !self.conflicts()?.is_empty() {
             bail!("unresolved conflicts remain");
         }
@@ -483,12 +492,14 @@ impl GitRepo {
 
     /// Creates a lightweight tag (no message) or an annotated one at HEAD.
     pub fn create_tag(&self, name: &str, message: Option<&str>) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git create tag")?;
         self.create_tag_at(name, "HEAD", message)
     }
 
     /// Creates a lightweight tag (no message) or an annotated one at `target`
     /// (a commit id or any revision).
     pub fn create_tag_at(&self, name: &str, target: &str, message: Option<&str>) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git create tag at")?;
         let name = name.trim();
         if name.is_empty() {
             bail!("the tag name is empty");
@@ -510,12 +521,14 @@ impl GitRepo {
     }
 
     pub fn delete_tag(&self, name: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git delete tag")?;
         self.repo.tag_delete(name)?;
         Ok(())
     }
 
     /// Deletes a local branch; without `force` the branch must be merged into HEAD.
     pub fn delete_branch(&self, name: &str, force: bool) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git delete branch")?;
         let mut branch = self.repo.find_branch(name, BranchType::Local)?;
         if branch.is_head() {
             bail!("cannot delete the current branch '{name}'");
@@ -535,6 +548,7 @@ impl GitRepo {
     }
 
     pub fn rename_branch(&self, old: &str, new: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git rename branch")?;
         let mut branch = self.repo.find_branch(old, BranchType::Local)?;
         branch.rename(new, false)?;
         Ok(())
@@ -543,6 +557,7 @@ impl GitRepo {
     /// Merges `name` (branch or revision) into HEAD: fast-forward when possible,
     /// otherwise a merge commit; conflicts leave the merge in progress.
     pub fn merge_branch(&self, name: &str) -> anyhow::Result<MergeOutcome> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git merge branch")?;
         // The branch, not a tag that happens to have its name.
         let spec = self.branch_spec(name);
         let (obj, reference) = self.repo.revparse_ext(&spec)?;
@@ -603,6 +618,7 @@ impl GitRepo {
 
     /// Cherry-picks `commit` onto HEAD; returns conflicted paths (the pick stays in progress) or an empty list.
     pub fn cherry_pick(&self, commit: &str) -> anyhow::Result<Vec<PathBuf>> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git cherry pick")?;
         let c = self.repo.revparse_single(commit)?.peel_to_commit()?;
         self.repo.cherrypick(&c, None)?;
         let conflicts = self.conflicts()?;
@@ -617,6 +633,7 @@ impl GitRepo {
 
     /// Reverts `commit` with a new commit; returns conflicted paths when it cannot be applied cleanly.
     pub fn revert_commit(&self, commit: &str) -> anyhow::Result<Vec<PathBuf>> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git revert commit")?;
         let c = self.repo.revparse_single(commit)?.peel_to_commit()?;
         self.repo.revert(&c, None)?;
         let conflicts = self.conflicts()?;
@@ -630,6 +647,7 @@ impl GitRepo {
     }
 
     pub fn reset(&self, commit: &str, mode: ResetMode) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git reset")?;
         let obj = self.repo.revparse_single(commit)?;
         let kind = match mode {
             ResetMode::Soft => git2::ResetType::Soft,
@@ -642,6 +660,7 @@ impl GitRepo {
 
     /// Checks out a commit, detaching HEAD.
     pub fn checkout_commit(&self, commit: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git checkout commit")?;
         let obj = self.repo.revparse_single(commit)?;
         let id = obj.peel_to_commit()?.id();
         self.repo.checkout_tree(&obj, Some(git2::build::CheckoutBuilder::new().safe()))?;
@@ -715,11 +734,13 @@ impl GitRepo {
     }
 
     pub fn add_remote(&self, name: &str, url: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git add remote")?;
         self.repo.remote(name, url)?;
         Ok(())
     }
 
     pub fn remove_remote(&self, name: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git remove remote")?;
         self.repo.remote_delete(name)?;
         Ok(())
     }
@@ -728,6 +749,7 @@ impl GitRepo {
 
     /// Appends `pattern` to the repository's `.gitignore`.
     pub fn add_to_gitignore(&self, pattern: &str) -> anyhow::Result<()> {
+        let _operation = crate::RepositoryOperation::enter(&self.root, "Git add to gitignore")?;
         add_to_gitignore(&self.root, pattern)
     }
 }

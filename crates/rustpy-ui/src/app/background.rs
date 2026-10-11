@@ -534,7 +534,7 @@ impl IdeApp {
     /// The running background Git operation ("Pulling…"), if any: one runs
     /// at a time, and the Git tool window and the Branches popup wait for it.
     pub(super) fn git_busy(&self) -> Option<&'static str> {
-        self.bg.git.first().map(|j| j.op.running_text())
+        self.project.as_ref().and_then(|p| p.git.as_ref()).and_then(|g| g.running_operation()).map(|_| "Git operation is running…")
     }
 
     /// `git push` (setting the upstream on a first push), `fetch` or `pull`
@@ -551,7 +551,9 @@ impl IdeApp {
             self.set_status(git_refusal(op, running));
             return;
         }
+        let Some(operation) = self.reserve_git_operation(op.title()) else { return };
         if op == GitOp::Pull {
+            operation.run(|| self.save_for_vcs());
             if let Some(p) = &self.project {
                 if let Some(g) = &p.git {
                     crate::git_panel::snapshot_working_tree(g, &p.root, "Before update", false);
@@ -565,7 +567,7 @@ impl IdeApp {
         let root = git_root.clone();
         let handle = TaskManager::global().task(op.title()).spawn(move |progress| {
             progress.set_text(format!("git {}", args.join(" ")));
-            rustpy_vcs::GitRepo::run_git_cancellable(&git_root, &args, progress.token())
+            operation.run(|| rustpy_vcs::GitRepo::run_git_cancellable(&git_root, &args, progress.token()))
         });
         self.bg.git.push(GitJob { op, root, handle });
         self.set_status(op.running_text());
