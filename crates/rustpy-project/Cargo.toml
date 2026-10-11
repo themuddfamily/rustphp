@@ -9,6 +9,7 @@ description = "RustPy IDE: project model, interpreter discovery and run configur
 [dependencies]
 rustpy-core.workspace = true
 ignore.workspace = true
+crossbeam-channel.workspace = true
 rustpy-settings.workspace = true
 serde.workspace = true
 serde_json.workspace = true

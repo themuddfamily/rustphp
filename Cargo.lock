@@ -3757,6 +3757,7 @@ name = "rustpy-project"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crossbeam-channel",
  "dirs",
  "ignore",
  "log",
