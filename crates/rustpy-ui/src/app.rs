@@ -37,6 +37,7 @@ mod inplace_rename;
 mod install_package;
 mod layout;
 mod local_history;
+mod session_ui;
 #[cfg(test)]
 mod menu_tests;
 mod navigation;
@@ -656,11 +657,7 @@ impl IdeApp {
         }
         for f in &ws.open_files {
             if f.path.is_file() {
-                self.open_file(&f.path);
-                if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
-                    tab.state.move_primary_to(rustpy_core::Position::new(f.caret_line, f.caret_column));
-                    tab.pinned = f.pinned;
-                }
+                self.restore_editor_session(f);
             }
         }
         if !ws.recent_files.is_empty() {
@@ -1579,7 +1576,9 @@ impl IdeApp {
     fn navigate_to(&mut self, path: &Path, range: TextRange) {
         self.mark_nav_jump();
         self.open_file(path);
-        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)) {
+        let normalized = if path.starts_with("<typeshed>") { path.to_path_buf() } else { rustpy_core::vfs::normalize_path(path) };
+        if let Some(tab) = self.active.and_then(|i| self.tabs.get_mut(i)).filter(|tab| tab.state.path.as_deref() == Some(normalized.as_path())) {
+            tab.view.cancel_session_restore();
             let start = tab.state.doc.clamp(range.start());
             let end = tab.state.doc.clamp(range.end());
             tab.state.reveal_offset(start);
@@ -3585,8 +3584,7 @@ impl IdeApp {
                 .tabs
                 .iter()
                 .filter_map(|t| {
-                    let pos = t.state.primary_position();
-                    t.state.path.clone().map(|path| OpenFileState { path, caret_line: pos.line, caret_column: pos.column, scroll_line: 0, pinned: t.pinned })
+                    t.state.path.clone().map(|path| t.view.session_position(&t.state).into_open_file_state(path, t.pinned))
                 })
                 .collect(),
             active_file: self.active.and_then(|i| self.tabs.get(i)).and_then(|t| t.state.path.clone()),
