@@ -40,6 +40,13 @@ impl StubDir {
         Self { root }
     }
 
+    /// Whether a filesystem event belongs to this generated typeshed cache.
+    /// Normalize existing ancestors and missing suffixes so aliases and deleted
+    /// files match, while parent escapes and similarly named siblings do not.
+    pub fn contains_generated_path(&self, path: &Path) -> bool {
+        rustpy_core::vfs::normalize_path(path).starts_with(rustpy_core::vfs::normalize_path(&self.root))
+    }
+
     /// The default location: `rustpy/typeshed` in the user's cache directory
     /// (inside `RUSTPY_CONFIG_DIR` when that is set).
     pub fn default_location() -> PathBuf {
@@ -134,4 +141,41 @@ mod tests {
         assert!(stubs.materialize(Path::new("<typeshed>/../evil.pyi"), "").is_none());
         assert!(stubs.virtual_path(Path::new("/elsewhere/x.pyi")).is_none());
     }
+
+    #[test]
+    fn generated_cache_ownership_uses_normalized_component_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let cache = root.join(".stubs");
+        std::fs::create_dir(&cache).unwrap();
+        let stubs = StubDir::new(cache.clone());
+        assert!(stubs.contains_generated_path(&cache));
+        assert!(stubs.contains_generated_path(&cache.join("missing/pkg.pyi")));
+        assert!(stubs.contains_generated_path(&root.join("pkg/../.stubs/deleted.pyi")));
+        assert!(!stubs.contains_generated_path(&root));
+        assert!(!stubs.contains_generated_path(&root.join(".stubs-other/user.pyi")));
+        assert!(!stubs.contains_generated_path(&cache.join("../user.pyi")));
+        assert!(!stubs.contains_generated_path(&root.join("user/.stubs/user.pyi")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_cache_ownership_resolves_aliases_but_not_links_to_user_stubs() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let cache = root.join("typeshed");
+        std::fs::create_dir(&cache).unwrap();
+        let alias = root.join("cache-alias");
+        symlink(&cache, &alias).unwrap();
+        let stubs = StubDir::new(alias.clone());
+        assert!(stubs.contains_generated_path(&cache.join("deleted.pyi")));
+        assert!(stubs.contains_generated_path(&alias.join("deleted.pyi")));
+        let user = root.join("user.pyi");
+        std::fs::write(&user, "class User: ...\n").unwrap();
+        symlink(&user, cache.join("linked.pyi")).unwrap();
+        assert!(!stubs.contains_generated_path(&cache.join("linked.pyi")));
+        assert!(!stubs.contains_generated_path(&alias.join("../user.pyi")));
+    }
+
 }
